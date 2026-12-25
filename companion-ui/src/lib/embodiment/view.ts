@@ -1,7 +1,7 @@
 import { PerspectiveCamera, Spherical, Vector3 } from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { approach, clamp, smoothstep } from './ease.js';
-import { FIELD_OF_VIEW, frameFigure, PICTURE_SLOPE, type Figure, type Shot, type StageInsets, type StageView } from './framing.js';
+import { FIELD_OF_VIEW, Framing, PICTURE_SLOPE, type Figure, type StageInsets, type StageShot } from './framing.js';
 
 const GLIDE_SECONDS = 0.7;
 const FOLLOW_SECONDS = 0.4;
@@ -22,8 +22,8 @@ export class View {
   readonly camera = new PerspectiveCamera(FIELD_OF_VIEW, 1, 0.05, 40);
   private readonly controls: OrbitControls;
   private figure: Figure | null = null;
-  private shot: Shot | null = null;
-  private view: StageView = 'portrait';
+  private framing: Framing | null = null;
+  private shot: StageShot = 'bust';
   private insets: StageInsets = { top: 0, bottom: 0 };
   private glide: { from: Place; to: Place; time: number } | null = null;
   /** How far the camera has gone along with her head. */
@@ -49,12 +49,21 @@ export class View {
     this.reframe('jump home');
   }
 
-  setView(view: StageView, insets: StageInsets): void {
-    const changed = view !== this.view;
+  setShot(shot: StageShot, insets: StageInsets): void {
+    const changed = shot !== this.shot;
     if (!changed && insets.top === this.insets.top && insets.bottom === this.insets.bottom) return;
-    this.view = view;
+    this.shot = shot;
     this.insets = insets;
     this.reframe(changed ? 'glide home' : 'glide along');
+  }
+
+  /** How far away she stands from the camera, in metres. */
+  get distance(): number { return this.camera.position.distanceTo(this.controls.target); }
+
+  /** What the person sees of her once the camera has arrived, however it got there. */
+  get visible(): StageShot {
+    const { radius, height } = this.glide?.to ?? this.here();
+    return this.framing?.shotAt(radius, height) ?? this.shot;
   }
 
   resize(aspect: number): void {
@@ -70,8 +79,8 @@ export class View {
    * rests, `hands` are the ones she lifts right now, or null while she makes no gesture.
    */
   advance(dt: number, headMoved: Vector3, hands: readonly Vector3[] | null): boolean {
-    const { controls, glide, shot } = this;
-    if (!shot) return false;
+    const { controls, glide, framing } = this;
+    if (!framing) return false;
     const opened = this.makeRoom(dt, hands);
     const { radius, height } = this.here();
     const step = this.follow(dt, headMoved, radius);
@@ -83,8 +92,7 @@ export class View {
       this.put({ theta: mix('theta'), phi: mix('phi'), radius: mix('radius'), height: mix('height') });
       if (share === 1) this.glide = null;
     } else {
-      // Zooming in leads to her face, not to her chest.
-      step.y += approach(height, this.heightAt(radius, shot), dt, 0.1) - height;
+      step.y += approach(height, framing.targetAt(radius), dt, 0.1) - height;
       controls.target.add(step);
       this.camera.position.add(step);
     }
@@ -101,24 +109,25 @@ export class View {
 
   private readonly onKey = (event: KeyboardEvent): void => {
     const step = { ArrowLeft: [-15, 0, 1], ArrowRight: [15, 0, 1], ArrowUp: [0, -8, 1], ArrowDown: [0, 8, 1], '+': [0, 0, 0.8], '-': [0, 0, 1.25] }[event.key];
-    if (!step || !this.shot || event.ctrlKey || event.metaKey || event.altKey) return;
+    if (!step || !this.framing || event.ctrlKey || event.metaKey || event.altKey) return;
     event.preventDefault();
     const [yaw = 0, polar = 0, zoom = 1] = step;
     const { theta, phi, radius } = this.glide?.to ?? this.here();
-    this.glideTo(this.shot, theta + yaw * DEGREE, phi + polar * DEGREE, radius * zoom);
+    this.glideTo(this.framing, theta + yaw * DEGREE, phi + polar * DEGREE, radius * zoom);
   };
 
   private reframe(how: 'jump home' | 'jump along' | 'glide home' | 'glide along'): void {
     if (!this.figure) return;
-    const shot = frameFigure(this.view, this.figure, this.camera.aspect, this.insets);
-    const zoom = this.shot ? (this.glide?.to ?? this.here()).radius / this.shot.distance : 1;
-    this.shot = shot;
-    this.controls.minDistance = shot.nearest;
-    this.controls.maxDistance = shot.farthest;
-    if (how.endsWith('home')) this.glideTo(shot, 0, shot.polar, shot.distance);
+    const { shot } = this;
+    const framing = new Framing(this.figure, this.camera.aspect, this.insets);
+    const zoom = this.framing ? (this.glide?.to ?? this.here()).radius / this.framing.distance(shot) : 1;
+    this.framing = framing;
+    this.controls.minDistance = framing.nearest;
+    this.controls.maxDistance = framing.farthest;
+    if (how.endsWith('home')) this.glideTo(framing, 0, framing.polar(shot), framing.distance(shot));
     else {
       const { theta, phi } = this.glide?.to ?? this.here();
-      this.glideTo(shot, theta, phi, shot.distance * zoom);
+      this.glideTo(framing, theta, phi, framing.distance(shot) * zoom);
     }
     if (how.startsWith('jump') && this.glide) {
       this.put(this.glide.to);
@@ -127,13 +136,13 @@ export class View {
     }
   }
 
-  private glideTo(shot: Shot, theta: number, phi: number, distance: number): void {
-    const radius = clamp(distance, shot.nearest, shot.farthest);
+  private glideTo(framing: Framing, theta: number, phi: number, distance: number): void {
+    const radius = clamp(distance, framing.nearest, framing.farthest);
     const from = this.here();
     this.glide = {
       from,
       // The short way around.
-      to: { theta: from.theta + Math.atan2(Math.sin(theta - from.theta), Math.cos(theta - from.theta)), phi: clamp(phi, POLAR.min, POLAR.max), radius, height: this.heightAt(radius, shot) },
+      to: { theta: from.theta + Math.atan2(Math.sin(theta - from.theta), Math.cos(theta - from.theta)), phi: clamp(phi, POLAR.min, POLAR.max), radius, height: framing.targetAt(radius) },
       time: 0,
     };
   }
@@ -160,11 +169,6 @@ export class View {
     camera.zoom = approach(camera.zoom, wanted, dt, FOLLOW_SECONDS);
     camera.updateProjectionMatrix();
     return true;
-  }
-
-  private heightAt(radius: number, shot: Shot): number {
-    const eyes = this.figure?.eyes ?? shot.target;
-    return eyes + (shot.target - eyes) * clamp((radius - shot.nearest) / (shot.distance - shot.nearest), 0, 1);
   }
 
   private here(): Place {

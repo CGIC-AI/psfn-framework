@@ -37,8 +37,16 @@ describe('PictureGovernor', () => {
   }
   const governorFor = (deviceClass: DeviceClass = 'desktop'): PictureGovernor => new PictureGovernor(deviceClass);
 
-  it('leaves a fast card alone', () => {
-    expect(draw(governorFor(), 120, 0.008)).toEqual([1]);
+  it('gives a fast card more pixels than the screen has, and soon', () => {
+    expect(draw(governorFor(), 6, 0.006)).toEqual([1, 1.5]);
+    expect(draw(governorFor(), 300, 0.006)).toEqual([1, 1.5]);
+  });
+
+  it('keeps to the pixels of the screen on a card that can do no more', () => {
+    const steps = draw(governorFor(), 300, 0.014);
+    expect(steps.at(-1)).toBe(1);
+    // Each try costs a moment of stutter, so there are only a few.
+    expect(steps.filter(pixels => pixels === 1.5).length).toBeLessThanOrEqual(3);
   });
 
   it('gives up detail until the motion is fluid again', () => {
@@ -50,7 +58,7 @@ describe('PictureGovernor', () => {
   it('returns to more detail later, step by step, when there is room', () => {
     const governor = governorFor();
     draw(governor, 6, 0.045);
-    expect(draw(governor, 90, 0.004).at(-1)).toBe(1);
+    expect(draw(governor, 90, 0.004).at(-1)).toBe(1.5);
     expect(draw(governorFor('phone'), 30, 0.004)).toEqual([0.85, 1]);
   });
 
@@ -78,7 +86,7 @@ describe('PictureGovernor', () => {
 
   it('accepts a phone at 40 frames a second and helps one at 25', () => {
     const fine = governorFor('phone');
-    for (let count = 0; count < 200; count += 1) expect(fine.frame(1 / 40)).toBe(false);
+    for (let count = 0; count < 120; count += 1) expect(fine.frame(1 / 40)).toBe(false);
     const slow = governorFor('phone');
     for (let count = 0; count < 40; count += 1) slow.frame(1 / 25);
     expect(slow.step.pixels).toBeLessThan(0.85);

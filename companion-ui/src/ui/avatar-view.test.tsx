@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render } from '@testing-library/react';
 import type { ComponentProps } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { EmbodimentActionPayload } from '../../../src/shared/contracts/embodiment-action.js';
+import { FIRST_SCENE } from '../lib/embodiment/scene.js';
 import { buildSpriteManifest } from '../lib/sprites/manifest.js';
 import { AvatarView } from './avatar-view.js';
 import type { CompanionStage } from './companion-stage.js';
@@ -138,7 +139,8 @@ describe('avatar view interactions', () => {
 
 describe('touching her 3D body', () => {
   const inputs = {
-    avatar: new File(['a model'], 'canopy.vrm'), quality: 'auto', turn: 'listening', voice: null, onShown: vi.fn(),
+    avatar: new File(['a model'], 'canopy.vrm'), scene: FIRST_SCENE, picture: null, turn: 'listening', voice: null,
+    onScene: vi.fn(), onPicture: vi.fn(), onShown: vi.fn(),
     movements: [{
       id: 'one', provenance: 'automatic', expression: 'curiosity', intensity: 1, holdMs: 1000, timestamp: '2026-01-01T00:00:00.000Z',
     }] satisfies EmbodimentActionPayload[],

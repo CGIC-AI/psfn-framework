@@ -32,16 +32,25 @@ export function chooseDeviceClass(choice: QualityChoice, device: DeviceFacts): D
     ? 'phone' : 'desktop';
 }
 
-/** Share of the full pixel ratio, and size of the shadow map; every step is clearly cheaper than the last. */
+/**
+ * Share of the full pixel ratio, size of the shadow map, and whether bright spots glow. Every step is
+ * clearly cheaper than the one before. More pixels than the screen has calm the weave of her clothes.
+ */
 const STEPS = [
-  { pixels: 1, shadow: 2048 },
-  { pixels: 0.85, shadow: 1024 },
-  { pixels: 0.7, shadow: 1024 },
-  { pixels: 0.55, shadow: 512 },
+  { pixels: 1.5, shadow: 2048, glow: true },
+  { pixels: 1, shadow: 2048, glow: true },
+  { pixels: 0.85, shadow: 1024, glow: true },
+  { pixels: 0.7, shadow: 1024, glow: false },
+  { pixels: 0.55, shadow: 512, glow: false },
 ] as const;
-/** The longest typical frame that still looks fluid, in seconds. */
-const SLOW: Readonly<Record<DeviceClass, number>> = { desktop: 1 / 50, phone: 1 / 38 };
+/** Where each kind of device begins and how far up it may go, and the longest typical frame that still looks fluid, in seconds. */
+const RANGE: Readonly<Record<DeviceClass, { readonly best: number; readonly first: number; readonly slow: number }>> = {
+  desktop: { best: 0, first: 1, slow: 1 / 50 },
+  phone: { best: 1, first: 2, slow: 1 / 38 },
+};
 const SAMPLE_SECONDS = 1.2;
+/** How long a picture has to run well before more is tried: soon after the start, later only now and then. */
+const FIRST_PATIENCE_SECONDS = 4;
 const PATIENCE_SECONDS = 20;
 
 /**
@@ -51,19 +60,19 @@ const PATIENCE_SECONDS = 20;
  */
 export class PictureGovernor {
   private level: number;
-  private readonly slow: number;
+  private readonly range: typeof RANGE[DeviceClass];
   private frames: number[] = [];
   private sampled = 0;
   /** Seconds since the last change, and how many of them the next experiment needs. */
   private quiet = 0;
-  private patience = PATIENCE_SECONDS;
+  private patience = FIRST_PATIENCE_SECONDS;
   private climbed = false;
   private descent: { from: number; before: number } | null = null;
   private helpless = false;
 
   constructor(deviceClass: DeviceClass) {
-    this.slow = SLOW[deviceClass];
-    this.level = deviceClass === 'phone' ? 1 : 0;
+    this.range = RANGE[deviceClass];
+    this.level = this.range.first;
   }
 
   get step(): typeof STEPS[number] { return STEPS[this.level]!; }
@@ -90,13 +99,14 @@ export class PictureGovernor {
     const { climbed, descent, level } = this;
     const last = STEPS.length - 1;
     this.climbed = false;
-    if (typical <= this.slow) {
+    if (typical <= this.range.slow) {
       this.descent = null;
       this.helpless = false;
-      if (level === 0 || this.quiet < this.patience) return level;
+      if (level === this.range.best || this.quiet < this.patience) return level;
       this.climbed = true;
       return level - 1;
     }
+    this.patience = Math.max(this.patience, PATIENCE_SECONDS);
     if (climbed) {
       this.patience *= 3;
       return level + 1;

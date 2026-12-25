@@ -25,7 +25,7 @@ test('shows her, moves her and lets her act once', async ({ page }) => {
     const { fixture } = window;
     const { canvas, stage } = fixture.open();
     const wait = (ms: number) => new Promise(resolve => { setTimeout(resolve, ms); });
-    stage.setView('full');
+    stage.setShot('full');
     await stage.load({ data: fixture.companionModel() });
     await stage.addMotions([{ id: 'wave', kind: 'gesture', gesture: 'wave', loop: false, data: fixture.motionFile({ seconds: 1.6 }) }]);
     const action = {
@@ -57,7 +57,7 @@ test('keeps the shadow under her feet wherever she stands', async ({ page }) => 
     const shades: number[] = [];
     for (const forward of [0.02, -0.02]) {
       const { canvas, stage } = fixture.open();
-      stage.setView('full');
+      stage.setShot('full');
       await stage.load({ data: fixture.companionModel(), motions: [{ id: 'idle', kind: 'idle', loop: true, data: fixture.motionFile({ forward }) }] });
       await new Promise(resolve => { setTimeout(resolve, 300); });
       shades.push((await fixture.look(canvas)).shade);
@@ -89,7 +89,7 @@ test('draws nothing while nobody looks, and keeps still for people who prefer it
     await count(50);
     const paused = await count(400);
     stage.setPaused(false);
-    stage.setView('full');
+    stage.setShot('full');
     const back = await count(400);
     stage.dispose();
     return { still, smiling, paused, back };
@@ -99,6 +99,48 @@ test('draws nothing while nobody looks, and keeps still for people who prefer it
   expect(drawn.back).toBeGreaterThan(0);
 });
 
+test('puts a room or a picture behind her, in another light too, and keeps what stood there when one fails', async ({ page }) => {
+  const complaints = await open(page);
+  const seen = await page.evaluate(async () => {
+    const { fixture } = window;
+    const { canvas, stage } = fixture.open();
+    const look = async () => {
+      await new Promise(resolve => { setTimeout(resolve, 1300); });
+      const { purple, corner } = await fixture.look(canvas);
+      return { purple, corner, light: corner.reduce((sum, part) => sum + part, 0) };
+    };
+    await stage.load({ data: fixture.companionModel() });
+    const studio = await look();
+    await stage.setBackdrop('apartment');
+    const day = await look();
+    stage.setLight('night');
+    const night = await look();
+    const card = document.createElement('canvas');
+    const context = card.getContext('2d')!;
+    context.fillStyle = 'rgb(20, 200, 60)';
+    context.fillRect(0, 0, card.width, card.height);
+    const picture = await new Promise<Blob | null>(resolve => { card.toBlob(resolve); });
+    await stage.setBackdrop('picture', picture!);
+    const own = await look();
+    const refused = await stage.setBackdrop('picture', new Blob(['no picture'])).then(() => 'shown', () => 'refused');
+    const after = await look();
+    // The newest wish counts, however long the one before takes.
+    await Promise.all([stage.setBackdrop('apartment'), stage.setBackdrop('studio')]);
+    const last = await look();
+    stage.dispose();
+    return { studio, day, night, own, refused, after, last };
+  });
+  expect(seen.day.light).toBeGreaterThan(seen.studio.light + 200);
+  expect(seen.night.light).toBeLessThan(seen.day.light - 200);
+  expect(seen.own.corner[1]).toBeGreaterThan(180);
+  expect(seen.own.corner[0]).toBeLessThan(40);
+  expect(seen.refused).toBe('refused');
+  expect(seen.after.corner[1]).toBeGreaterThan(180);
+  expect(seen.last.light).toBeLessThan(seen.day.light - 200);
+  for (const { purple } of [seen.studio, seen.day, seen.night, seen.own, seen.last]) expect(purple).toBeGreaterThan(0.02);
+  expect(complaints).toEqual([]);
+});
+
 test('leaves nothing behind when models change and when the stage closes', async ({ page }) => {
   const complaints = await open(page);
   const found = await page.evaluate(async () => {
@@ -106,7 +148,14 @@ test('leaves nothing behind when models change and when the stage closes', async
     const settle = () => new Promise(resolve => { setTimeout(resolve, 250); });
     const { canvas, stage } = fixture.open();
     const motions = () => [{ id: 'idle', kind: 'idle', loop: true, data: fixture.motionFile() }] as const;
-    const change = async () => { await stage.load({ data: fixture.companionModel(), motions: motions() }); await settle(); };
+    const change = async () => {
+      await stage.load({ data: fixture.companionModel(), motions: motions() });
+      for (const backdrop of ['apartment', 'studio'] as const) {
+        await stage.setBackdrop(backdrop);
+        // Until the one before has faded away.
+        await new Promise(resolve => { setTimeout(resolve, 900); });
+      }
+    };
     await change();
     await change();
     const early = fixture.held();
@@ -147,7 +196,7 @@ test('comes back after the graphics card dropped the picture', async ({ page }) 
     const interruptions: boolean[] = [];
     const { canvas, stage } = fixture.open({ onInterrupted: (interrupted) => { interruptions.push(interrupted); } });
     const settle = () => new Promise(resolve => { setTimeout(resolve, 400); });
-    stage.setView('full');
+    stage.setShot('full');
     await stage.load({ data: fixture.companionModel() });
     await settle();
     const before = await fixture.look(canvas);

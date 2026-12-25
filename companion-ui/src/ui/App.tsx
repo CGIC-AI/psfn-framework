@@ -59,6 +59,7 @@ import {
   SettingsDrawer,
 } from './settings-drawer.js';
 import { ThreadView } from './thread-view.js';
+import { isBright } from '../lib/embodiment/scene.js';
 import type { ActivityFilter, OverlayDrawer } from './types.js';
 import { useFleetRouting } from './use-fleet-routing.js';
 import {
@@ -194,16 +195,20 @@ export function App({ onAccessSettled }: {
   const [bodyShown, setBodyShown] = useState(false);
   // While she can be seen here, her movements come to this page, and she knows that somebody sees them.
   useEffect(() => { storeRef.current?.setBodyShown(bodyShown); }, [bodyShown, streamState.connection]);
+  useEffect(() => { display.follow(streamState.movements); }, [display.follow, streamState.movements]);
   const readAloud = display.readAloud && voicePlayback.audible;
   useEffect(() => {
     storeRef.current?.setSpeechWanted(!voicePlayback.audible ? 'never' : readAloud ? 'always' : 'conversation');
   }, [readAloud, voicePlayback.audible, streamState.connection]);
   const body = {
     avatar: display.file ?? ownAvatar.avatar,
-    quality: display.quality,
+    scene: display.scene,
+    picture: display.picture,
     turn: turnOf(presence),
     movements: streamState.movements,
     voice: voicePlayback.analyser,
+    onScene: display.setScene,
+    onPicture: display.choosePicture,
     onShown: setBodyShown,
   };
 
@@ -660,7 +665,8 @@ export function App({ onAccessSettled }: {
   }
 
   return (
-    <main className={`app-shell ${activeView === 'avatar' && display.mode === 'model' && body.avatar ? 'in-studio' : ''}`}>
+    <main className={`app-shell ${activeView === 'avatar' && display.mode === 'model' && body.avatar ? 'on-stage' : ''}`}
+      data-tone={isBright(display.scene) ? 'bright' : 'dark'}>
       <div className="ornament ornament-left" aria-hidden />
       <div className="ornament ornament-right" aria-hidden />
       <button className="floating-button activity-button" type="button" onClick={() => setOverlay('activity')} aria-label="Open activity and events">

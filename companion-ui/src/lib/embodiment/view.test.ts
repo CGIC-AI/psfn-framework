@@ -1,16 +1,16 @@
 import { Vector3 } from 'three';
 import { afterEach, describe, expect, it } from 'vitest';
-import type { Figure } from './framing.js';
+import type { Figure, StageShot } from './framing.js';
 import { View } from './view.js';
 
-const figure: Figure = { x: 0, z: 0, floor: 0, hips: 0.9, eyes: 1.45, crown: 1.65, halfWidth: 0.25 };
+const figure: Figure = { x: 0, z: 0, floor: 0, knees: 0.47, hips: 0.9, shoulders: 1.28, eyes: 1.45, crown: 1.65, halfWidth: 0.25 };
 const canvas = document.createElement('canvas');
 const views: View[] = [];
 
-function viewOf(kind: 'portrait' | 'full'): View {
+function viewOf(shot: StageShot): View {
   const view = new View(canvas);
   views.push(view);
-  view.setView(kind, { top: 0, bottom: 0 });
+  view.setShot(shot, { top: 0, bottom: 0 });
   view.show(figure);
   view.resize(1);
   return view;
@@ -29,8 +29,8 @@ function watch(view: View, headMoved: Vector3, seconds = 3, hands: Vector3[] | n
 afterEach(() => { for (const view of views.splice(0)) view.dispose(); });
 
 describe('View', () => {
-  it('keeps her head in a portrait when she bends down, and comes back up with her', () => {
-    const view = viewOf('portrait');
+  it('keeps her head in a close shot when she bends down, and comes back up with her', () => {
+    const view = viewOf('bust');
 
     const down = watch(view, new Vector3(0.1, -0.5, 0.2));
     expect(down.y).toBeCloseTo(-0.45, 1);
@@ -38,7 +38,7 @@ describe('View', () => {
   });
 
   it('holds still while she only breathes and sways', () => {
-    expect(watch(viewOf('portrait'), new Vector3(0.02, -0.03, 0.01)).length()).toBeLessThan(0.001);
+    expect(watch(viewOf('bust'), new Vector3(0.02, -0.03, 0.01)).length()).toBeLessThan(0.001);
   });
 
   it('does not run after her while the whole figure is in the picture', () => {
@@ -46,11 +46,11 @@ describe('View', () => {
   });
 
   it.each([
-    ['beside her in a portrait', 'portrait', new Vector3(-0.5, 1.5, 0.1)],
-    ['above her in a portrait', 'portrait', new Vector3(0.2, 1.95, 0)],
-    ['above her in a full view', 'full', new Vector3(0.2, 1.95, 0)],
-  ] as const)('makes room for a hand she lifts %s, and closes in again', (_, kind, hand) => {
-    const view = viewOf(kind);
+    ['beside her in a close shot', 'bust', new Vector3(-0.5, 1.5, 0.1)],
+    ['above her in a close shot', 'bust', new Vector3(0.2, 1.95, 0)],
+    ['above her in a full shot', 'full', new Vector3(0.2, 1.95, 0)],
+  ] as const)('makes room for a hand she lifts %s, and closes in again', (_, shot, hand) => {
+    const view = viewOf(shot);
     const reach = (): number => {
       const { x, y } = hand.clone().project(view.camera);
       return Math.max(Math.abs(x), Math.abs(y));
@@ -71,14 +71,35 @@ describe('View', () => {
   });
 
   it('keeps its picture for a hand that is already in it', () => {
-    const view = viewOf('portrait');
+    const view = viewOf('bust');
     watch(view, new Vector3(), 1, [new Vector3(0.1, 1.4, 0.1)]);
     expect(view.camera.zoom).toBe(1);
     expect(view.advance(1 / 60, new Vector3(), null)).toBe(false);
   });
 
+  it('glides from one shot to the next and knows which one the person sees', () => {
+    const view = viewOf('face');
+    expect(view.visible).toBe('face');
+    const close = view.camera.position.z;
+    view.setShot('knees', { top: 0, bottom: 0 });
+    // What she is told holds for the picture that is about to be there.
+    expect(view.visible).toBe('knees');
+    watch(view, new Vector3(), 0.2);
+    expect(view.camera.position.z).toBeGreaterThan(close);
+    const halfway = view.camera.position.z;
+    watch(view, new Vector3(), 2);
+    expect(view.camera.position.z).toBeGreaterThan(halfway);
+
+    for (let step = 0; step < 12; step += 1) canvas.dispatchEvent(new KeyboardEvent('keydown', { key: '-' }));
+    watch(view, new Vector3());
+    expect(view.visible).toBe('full');
+    view.reset();
+    watch(view, new Vector3());
+    expect(view.visible).toBe('knees');
+  });
+
   it('stays with her while the person looks at her from another side', () => {
-    const view = viewOf('portrait');
+    const view = viewOf('bust');
     watch(view, new Vector3(0, -0.5, 0));
     const low = view.camera.position.y;
     canvas.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight' }));

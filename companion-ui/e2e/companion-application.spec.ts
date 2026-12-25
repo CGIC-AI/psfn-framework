@@ -202,13 +202,17 @@ test('loads a local VRM for one companion and clears it for another companion an
   await expect(page.getByText('canopy.vrm', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Close Settings' }).click();
   await page.getByRole('button', { name: 'Avatar', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'Reset view', exact: true })).toBeEnabled();
+  // A phone has room for one button, which opens the others.
+  await expect(page.getByRole('button', { name: 'Full body', exact: true })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Framing', exact: true }).click();
+  await page.getByRole('button', { name: 'Full body', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Full body', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await expect(page.getByRole('img', { name: /^Canopy in 3D/ })).toBeVisible();
   await page.getByRole('button', { name: 'Thread', exact: true }).click();
   await selectCompanion(page, 'Meadow');
   await page.getByRole('button', { name: 'Avatar', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Meadow', exact: true })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Reset view', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Framing', exact: true })).toHaveCount(0);
   await page.getByRole('button', { name: 'Open settings', exact: true }).click();
   await page.getByRole('button', { name: 'Log out', exact: true }).click();
   await expect(page.getByLabel('Partner authority')).toContainText('Signed out');
@@ -223,7 +227,7 @@ test('shows a companion’s own body without any setup, and a local file only in
   const { sockets } = await attachCluster(page);
   await expect.poll(() => avatar.asked).toEqual([`/v1/companions/${CANOPY}/avatar/manifest.json`]);
   await page.getByRole('button', { name: 'Avatar', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'Reset view', exact: true })).toBeEnabled();
+  await expect(page.getByRole('button', { name: 'Bust', exact: true })).toBeEnabled();
   const body = page.getByRole('img', { name: /^Canopy in 3D/ });
   await expect(body).toBeVisible();
   await page.mouse.click(640, 180);
@@ -243,11 +247,69 @@ test('shows a companion’s own body without any setup, and a local file only in
   await page.getByRole('button', { name: 'Remove model', exact: true }).click();
   await expect(page.getByRole('button', { name: '3D model', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await page.getByRole('button', { name: 'Close Settings' }).click();
-  await expect(page.getByRole('button', { name: 'Reset view', exact: true })).toBeEnabled();
+  await expect(page.getByRole('button', { name: 'Bust', exact: true })).toBeEnabled();
 
   await selectCompanion(page, 'Meadow');
   await expect(page.getByRole('heading', { name: 'Meadow', exact: true })).toBeVisible();
   await expect(page.locator('.companion-stage canvas')).toHaveCount(0);
+});
+
+test('keeps a picture somebody puts behind her on their device, without its hidden notes, until they sign out', async ({ page }) => {
+  const avatar = keptAvatar();
+  await page.route('**/v1/companions/*/avatar/**', route => avatar.answer(route));
+  await page.setViewportSize({ width: 390, height: 844 });
+  await attachCluster(page);
+  const openPlace = async () => {
+    await page.getByRole('button', { name: 'Avatar', exact: true }).click();
+    await page.getByRole('button', { name: 'Room and light', exact: true }).click();
+  };
+  const own = page.getByRole('button', { name: 'Your picture', exact: true });
+  await openPlace();
+  await expect(page.getByRole('button', { name: 'Apartment', exact: true })).toHaveAttribute('aria-pressed', 'true');
+
+  const input = page.getByLabel('Picture for the background', { exact: true });
+  await input.setInputFiles({ name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('no picture') });
+  await expect(page.getByRole('alert')).toHaveText('This file could not be read as a picture.');
+  await expect(own).toHaveAttribute('aria-pressed', 'false');
+
+  const drawn = await page.evaluate(async () => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 3000;
+    canvas.height = 1500;
+    canvas.getContext('2d')!.fillRect(0, 0, 3000, 1500);
+    return canvas.toDataURL('image/jpeg').split(',')[1]!;
+  });
+  // A camera writes where it was into a comment like this one, right after the first two bytes.
+  const secret = Buffer.from('taken at the lighthouse');
+  const jpeg = Buffer.from(drawn, 'base64');
+  const comment = Buffer.concat([Buffer.from([0xff, 0xfe, 0, secret.length + 2]), secret]);
+  await input.setInputFiles({ name: 'beach.jpg', mimeType: 'image/jpeg', buffer: Buffer.concat([jpeg.subarray(0, 2), comment, jpeg.subarray(2)]) });
+  await expect(own).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByRole('alert')).toHaveCount(0);
+  const kept = async () => await page.evaluate(async () => {
+    const pictures: { width: number; text: string }[] = [];
+    for (const name of await caches.keys()) {
+      const cache = await caches.open(name);
+      for (const request of (await cache.keys()).filter(({ url }) => url.includes('own-picture'))) {
+        const blob = await (await cache.match(request))!.blob();
+        pictures.push({ width: (await createImageBitmap(blob)).width, text: new TextDecoder('latin1').decode(await blob.arrayBuffer()) });
+      }
+    }
+    return pictures;
+  });
+  await expect.poll(async () => (await kept()).length).toBe(1);
+  const [picture] = await kept();
+  expect(picture!.width).toBe(2560);
+  expect(picture!.text).not.toContain('lighthouse');
+
+  await page.reload();
+  await expect(page.getByLabel('Message your companion', { exact: true })).toBeEnabled();
+  await openPlace();
+  await expect(own).toHaveAttribute('aria-pressed', 'true');
+  await page.getByRole('button', { name: 'Open settings', exact: true }).click();
+  await page.getByRole('button', { name: 'Log out', exact: true }).click();
+  await expect(page.getByLabel('Partner authority')).toContainText('Signed out');
+  await expect.poll(async () => (await kept()).length).toBe(0);
 });
 
 test('shows how she feels while her view is open, and asks for nothing of it otherwise', async ({ page }) => {
@@ -297,7 +359,7 @@ test('never shows a body that arrived damaged, and gets it on the next try', asy
   await expect(page.getByRole('button', { name: 'Choose another appearance', exact: true })).toBeVisible();
   avatar.damage(false);
   await page.getByRole('button', { name: 'Try again', exact: true }).click();
-  await expect(page.getByRole('button', { name: 'Reset view', exact: true })).toBeEnabled();
+  await expect(page.getByRole('button', { name: 'Bust', exact: true })).toBeEnabled();
 });
 
 test('keeps words and drawn sprites on a device without 3D', async ({ page }) => {

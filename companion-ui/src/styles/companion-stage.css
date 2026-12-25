@@ -1,9 +1,36 @@
+/* What lies over her is glass: dark over a dark room, pale over a bright one. */
+.app-shell[data-tone="dark"] {
+  --stage-ink: #f6f1e7;
+  --stage-quiet: rgba(246, 241, 231, 0.76);
+  --stage-link: var(--color-gold-soft);
+  --stage-glass: rgba(26, 28, 35, 0.52);
+  --stage-line: rgba(255, 255, 255, 0.2);
+  --stage-hover: rgba(255, 255, 255, 0.1);
+  --stage-pressed: rgba(255, 255, 255, 0.2);
+  --stage-veil: transparent, rgba(20, 22, 28, 0.2) 18%, rgba(20, 22, 28, 0.64) 48%, rgba(20, 22, 28, 0.84);
+  --stage-halo: 0 1px 3px rgba(10, 11, 14, 0.8);
+  /* The wall of her studio, so that nothing flashes when the picture arrives. */
+  --stage-wall: radial-gradient(ellipse 50% 50% at 50% 42%, #4c505c, #22252d);
+}
+
+.app-shell[data-tone="bright"] {
+  --stage-ink: #2c2822;
+  --stage-quiet: rgba(44, 40, 34, 0.8);
+  --stage-link: #7a5a16;
+  --stage-glass: rgba(255, 253, 249, 0.68);
+  --stage-line: rgba(255, 255, 255, 0.8);
+  --stage-hover: rgba(44, 40, 34, 0.08);
+  --stage-pressed: rgba(201, 163, 90, 0.38);
+  --stage-veil: transparent, rgba(250, 247, 242, 0.3) 48%, rgba(250, 247, 242, 0.5);
+  --stage-halo: 0 0 5px rgba(255, 253, 249, 0.95);
+  --stage-wall: linear-gradient(#e6e3de, #dcd6cd);
+}
+
 .companion-stage {
   position: absolute;
   inset: 0;
-  /* The wall of her studio, so that nothing flashes when the picture arrives. */
-  background: radial-gradient(ellipse 50% 50% at 50% 42%, #4c505c, #22252d);
-  color: #f6f1e7;
+  background: var(--stage-wall);
+  color: var(--stage-ink);
 }
 
 /* The padding tells the camera which part of the picture the page covers with its controls. */
@@ -68,7 +95,7 @@
   height: 3px;
   border: 0;
   border-radius: 3px;
-  background: rgba(255, 255, 255, 0.16);
+  background: var(--stage-pressed);
   accent-color: var(--color-gold);
   appearance: none;
   overflow: hidden;
@@ -98,51 +125,148 @@
 
 .companion-stage button {
   min-height: 44px;
-  border-color: rgba(255, 255, 255, 0.2);
+  border-color: var(--stage-line);
   border-radius: 999px;
-  background: rgba(26, 28, 35, 0.52);
+  background: var(--stage-glass);
   color: inherit;
   backdrop-filter: blur(16px);
 }
 
-.companion-stage-views {
+.stage-controls {
   position: absolute;
   right: max(1rem, env(safe-area-inset-right));
   bottom: calc(1.4rem + env(safe-area-inset-bottom));
   z-index: 8;
-  display: grid;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
   gap: 0.6rem;
 }
 
-.companion-stage-views button {
-  width: 46px;
-  height: 46px;
+.stage-controls button {
+  width: 44px;
+  height: 44px;
   padding: 0;
 }
 
-/* The page around her takes on the light of the studio. */
-.in-studio .floating-button,
-.in-studio .floating-status,
-.in-studio .companion-view-switcher {
-  border-color: rgba(255, 255, 255, 0.16);
-  background: rgba(26, 28, 35, 0.46);
+.stage-controls svg {
+  width: 1.7rem;
+  height: 1.7rem;
+}
+
+.stage-controls .stage-controls-toggle {
+  display: none;
+}
+
+.stage-shots,
+.stage-place {
+  border: 1px solid var(--stage-line);
+  background: var(--stage-glass);
+  backdrop-filter: blur(16px);
+}
+
+.stage-shots {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 999px;
+}
+
+.stage-controls .stage-shots button,
+.stage-choice button {
+  border: 0;
+  background: transparent;
+  color: var(--stage-quiet);
+  backdrop-filter: none;
+}
+
+.stage-controls .stage-shots button:hover,
+.stage-choice button:hover {
+  background: var(--stage-hover);
+}
+
+.stage-controls .stage-shots button[aria-pressed="true"],
+.stage-choice button[aria-pressed="true"] {
+  background: var(--stage-pressed);
+  color: var(--stage-ink);
+}
+
+/* Room, light and look, beside the button that opens it. */
+.stage-place {
+  position: absolute;
+  right: calc(100% + 0.75rem);
+  bottom: 0;
+  display: grid;
+  gap: 0.9rem;
+  width: min(20rem, calc(100vw - 5.5rem));
+  padding: 1rem;
+  border-radius: 24px;
+}
+
+.stage-choice h3 {
+  margin: 0 0 0.35rem 0.3rem;
+  color: var(--stage-quiet);
+  font-size: 0.78rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.stage-choice > div {
+  display: grid;
+  grid-auto-columns: minmax(0, 1fr);
+  grid-auto-flow: column;
+  gap: 0.25rem;
+}
+
+.stage-controls .stage-choice button {
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  gap: 0.25rem;
+  width: auto;
+  height: auto;
+  min-height: 58px;
+  padding: 0.45rem 0.2rem;
+  border-radius: 14px;
+  font-size: 0.78rem;
+  line-height: 1.15;
+}
+
+.stage-choice svg {
+  width: 1.35rem;
+  height: 1.35rem;
+}
+
+.stage-place [role="alert"] {
+  margin: 0;
+  font-size: 0.85rem;
+  line-height: 1.4;
+}
+
+/* The page around her takes on the light of her room. */
+.on-stage .floating-button,
+.on-stage .floating-status,
+.on-stage .companion-view-switcher {
+  border-color: var(--stage-line);
+  background: var(--stage-glass);
   box-shadow: none;
-  color: #f6f1e7;
+  color: var(--stage-ink);
 }
 
-.in-studio .companion-view-switcher button {
-  color: rgba(246, 241, 231, 0.78);
+.on-stage .companion-view-switcher button {
+  color: var(--stage-quiet);
 }
 
-.in-studio .companion-view-switcher button.active {
-  background: rgba(255, 255, 255, 0.18);
+.on-stage .companion-view-switcher button.active {
+  background: var(--stage-pressed);
   box-shadow: none;
-  color: #fff;
+  color: var(--stage-ink);
 }
 
-.in-studio .authority-summary,
-body:has(.in-studio)::before,
-body:has(.in-studio)::after {
+.on-stage .authority-summary,
+body:has(.on-stage)::before,
+body:has(.on-stage)::after {
   display: none;
 }
 
@@ -152,9 +276,28 @@ body:has(.in-studio)::after {
   }
 
   /* Next to her head there is only wall. */
-  .companion-stage-views {
+  .stage-controls {
     top: calc(max(1rem, env(safe-area-inset-top)) + 3.4rem);
     bottom: auto;
+  }
+
+  .stage-controls .stage-controls-toggle {
+    display: inline-flex;
+  }
+
+  .stage-controls:not([data-open="shots"]) .stage-shots {
+    display: none;
+  }
+
+  /* Below her face, so that the choice can be seen on it. */
+  .stage-place {
+    position: fixed;
+    right: 1rem;
+    bottom: calc(8.2rem + env(safe-area-inset-bottom));
+    left: 1rem;
+    gap: 0.55rem;
+    width: auto;
+    padding: 0.8rem;
   }
 }
 
@@ -163,14 +306,38 @@ body:has(.in-studio)::after {
     padding-block: 1.2rem 0.6rem;
   }
 
-  .companion-stage-views {
+  .stage-controls {
     top: auto;
     right: auto;
     bottom: calc(1rem + env(safe-area-inset-bottom));
     left: max(1rem, env(safe-area-inset-left));
+    flex-direction: row;
   }
 
-  .in-studio .companion-view-switcher {
+  .stage-controls .stage-controls-toggle {
+    display: inline-flex;
+  }
+
+  .stage-controls:not([data-open="shots"]) .stage-shots {
+    display: none;
+  }
+
+  .stage-shots {
+    flex-direction: row;
+  }
+
+  .stage-place {
+    position: fixed;
+    top: calc(3.9rem + env(safe-area-inset-top));
+    right: max(0.8rem, env(safe-area-inset-right));
+    bottom: auto;
+    left: auto;
+    gap: 0.4rem;
+    width: min(20rem, 40vw);
+    padding: 0.7rem;
+  }
+
+  .on-stage .companion-view-switcher {
     right: 12.5rem;
     left: auto;
     transform: none;

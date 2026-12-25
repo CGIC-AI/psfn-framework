@@ -17,8 +17,6 @@ export const COMPANION_SCREEN_FORMS = ['phone', 'tablet', 'computer'] as const;
 /** How much of her is in the picture, always from the top of her head: down to the shoulders, the chest, the hips, the knees, the feet. */
 export const COMPANION_SCREEN_SHOTS = ['face', 'bust', 'half', 'knees', 'full'] as const;
 
-export type CompanionScreenShot = typeof COMPANION_SCREEN_SHOTS[number];
-
 /** `picture` is one the person put behind her. */
 export const COMPANION_SCREEN_BACKDROPS = [...EMBODIMENT_BACKDROPS, 'picture'] as const;
 
@@ -27,7 +25,7 @@ export const COMPANION_SCREEN_FIGURES = ['own', 'file'] as const;
 
 export interface CompanionScreen {
   form: typeof COMPANION_SCREEN_FORMS[number];
-  shot: CompanionScreenShot;
+  shot: typeof COMPANION_SCREEN_SHOTS[number];
   backdrop: typeof COMPANION_SCREEN_BACKDROPS[number];
   light: EmbodimentLight;
   figure: typeof COMPANION_SCREEN_FIGURES[number];

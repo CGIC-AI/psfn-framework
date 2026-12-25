@@ -1,9 +1,10 @@
-import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { EmbodimentActionPayload } from '../../../src/shared/contracts/embodiment-action.js';
 import { AvatarSource, showAvatar } from '../lib/embodiment/avatar-source.js';
 import type { EmbodimentStage, StageOptions } from '../lib/embodiment/index.js';
 import { AvatarModelError } from '../lib/embodiment/model-file.js';
+import { FIRST_SCENE } from '../lib/embodiment/scene.js';
 import { CompanionStage } from './companion-stage.js';
 
 const engine = vi.hoisted(() => ({ create: vi.fn() }));
@@ -12,8 +13,10 @@ vi.mock('../lib/embodiment/avatar-source.js', async original => ({ ...await orig
 const show = vi.mocked(showAvatar);
 
 const stageHandle = () => ({
-  deviceClass: vi.fn(() => 'phone' as const), load: vi.fn(async () => undefined), addMotions: vi.fn(async () => undefined),
-  setTurn: vi.fn(), act: vi.fn(() => true), react: vi.fn(() => true), setSpeech: vi.fn(), setView: vi.fn(), resetView: vi.fn(),
+  deviceClass: 'phone' as const, load: vi.fn(async () => undefined), addMotions: vi.fn(async () => undefined),
+  setTurn: vi.fn(), act: vi.fn(() => true), react: vi.fn(() => true), setSpeech: vi.fn(), setShot: vi.fn(),
+  visibleShot: vi.fn(() => 'bust' as const), resetView: vi.fn(),
+  setBackdrop: vi.fn(async () => undefined), setLight: vi.fn(), setLook: vi.fn(),
   setPaused: vi.fn(), setStill: vi.fn(), dispose: vi.fn(),
 }) satisfies EmbodimentStage;
 /** The stage that the component builds next, and what it tells the component. */
@@ -27,32 +30,42 @@ const movement: EmbodimentActionPayload = {
   id: 'one', provenance: 'automatic', expression: 'joy', intensity: 1, holdMs: 1000, timestamp: '2026-01-01T00:00:00.000Z',
 };
 const props = {
-  avatar: new File(['a model'], 'nova.vrm'), label: 'Nova', active: true, animated: true, quality: 'auto', turn: 'idle',
-  movements: [], touch: null, voice: null, onShown: vi.fn(), onTouch: vi.fn(() => true), onOtherAppearance: vi.fn(),
+  avatar: new File(['a model'], 'nova.vrm'), label: 'Nova', active: true, animated: true, scene: FIRST_SCENE, picture: null, turn: 'idle',
+  movements: [], touch: null, voice: null, onScene: vi.fn(), onPicture: vi.fn(async () => undefined), onShown: vi.fn(), onTouch: vi.fn(() => true), onOtherAppearance: vi.fn(),
 } as const;
 
 beforeEach(() => {
   engine.create.mockReset();
   props.onShown.mockReset();
+  props.onScene.mockReset();
+  props.onPicture.mockReset();
   show.mockReset();
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 describe('her body on the page', () => {
-  it('hands on what the conversation knows, and offers two views', async () => {
+  it('hands on what the conversation knows, and offers five shots of her', async () => {
     const { stage } = nextStage();
     const view = render(<CompanionStage {...props} />);
     expect(view.getByRole('status').textContent).toContain('Nova is on the way');
-    const portrait = await view.findByRole('button', { name: 'Show the whole figure' });
-    expect(stage.load).toHaveBeenCalledWith({ data: props.avatar, deviceClass: 'phone' }, expect.any(AbortSignal));
+    const shots = await view.findByRole('group', { name: 'How much of the companion to show' });
+    expect(within(shots).getAllByRole('button').map(button => [button.getAttribute('aria-label'), button.getAttribute('aria-pressed')])).toEqual([
+      ['Shoulders and up', 'false'], ['Bust', 'true'], ['Half body', 'false'], ['Three-quarter body', 'false'], ['Full body', 'false'],
+    ]);
+    expect(stage.load).toHaveBeenCalledWith({ data: props.avatar }, expect.any(AbortSignal));
     expect(view.queryByRole('status')).toBeNull();
     // The picture may stand a moment before its effects have run.
-    await waitFor(() => { expect(stage.setView).toHaveBeenLastCalledWith('portrait', { top: 0, bottom: 0 }); });
-    fireEvent.click(portrait);
-    expect(stage.setView).toHaveBeenLastCalledWith('full', { top: 0, bottom: 0 });
-    fireEvent.click(view.getByRole('button', { name: 'Reset view' }));
+    await waitFor(() => { expect(stage.setShot).toHaveBeenLastCalledWith('bust', { top: 0, bottom: 0 }); });
+    fireEvent.click(view.getByRole('button', { name: 'Full body' }));
+    expect(props.onScene).toHaveBeenCalledExactlyOnceWith({ shot: 'full' });
+    view.rerender(<CompanionStage {...props} scene={{ ...FIRST_SCENE, shot: 'full' }} />);
+    expect(stage.setShot).toHaveBeenLastCalledWith('full', { top: 0, bottom: 0 });
+    expect(stage.resetView).not.toHaveBeenCalled();
+    // The shot she is in already brings a turned camera back.
+    fireEvent.click(view.getByRole('button', { name: 'Full body' }));
     expect(stage.resetView).toHaveBeenCalledOnce();
+    expect(props.onScene).toHaveBeenCalledOnce();
     expect(props.onShown).toHaveBeenCalledExactlyOnceWith(true);
 
     const voice = {} as AnalyserNode;
@@ -70,12 +83,71 @@ describe('her body on the page', () => {
     expect(stage.dispose).toHaveBeenCalledOnce();
   });
 
+  it('puts her into the room and the light that were chosen, and offers the others', async () => {
+    const { stage } = nextStage();
+    const view = render(<CompanionStage {...props} />);
+    fireEvent.click(await view.findByRole('button', { name: 'Room and light' }));
+    expect(stage.setBackdrop).toHaveBeenCalledExactlyOnceWith('apartment', undefined);
+    const panel = within(view.getByRole('dialog', { name: 'Room and light' }));
+    expect(panel.getAllByRole('button', { pressed: true }).map(button => button.textContent)).toEqual(['Apartment', 'Day', 'Anime']);
+    for (const name of ['Studio', 'Evening', 'Natural']) fireEvent.click(panel.getByRole('button', { name }));
+    expect(props.onScene.mock.calls).toEqual([[{ backdrop: 'studio' }], [{ light: 'evening' }], [{ look: 'natural' }]]);
+    view.rerender(<CompanionStage {...props} scene={{ ...FIRST_SCENE, backdrop: 'studio', light: 'evening', look: 'natural' }} />);
+    expect([stage.setBackdrop.mock.lastCall, stage.setLight.mock.lastCall, stage.setLook.mock.lastCall]).toEqual([['studio', undefined], ['evening'], ['natural']]);
+    fireEvent.keyDown(panel.getByRole('button', { name: 'Day' }), { key: 'Escape' });
+    expect(view.queryByRole('dialog')).toBeNull();
+  });
+
+  it('puts the person’s own picture behind her, once it is known whether there is one', async () => {
+    const { stage } = nextStage();
+    const scene = { ...FIRST_SCENE, backdrop: 'picture' } as const;
+    const view = render(<CompanionStage {...props} scene={scene} picture={undefined} />);
+    await view.findByRole('button', { name: 'Room and light' });
+    expect(stage.setBackdrop).not.toHaveBeenCalled();
+    const picture = new Blob(['a beach']);
+    view.rerender(<CompanionStage {...props} scene={scene} picture={picture} />);
+    expect(stage.setBackdrop).toHaveBeenCalledExactlyOnceWith('picture', picture);
+  });
+
+  it('asks for a file when somebody wants their own picture, and says when it is none', async () => {
+    nextStage();
+    const view = render(<CompanionStage {...props} />);
+    fireEvent.click(await view.findByRole('button', { name: 'Room and light' }));
+    const input = view.getByLabelText('Picture for the background');
+    const asked = vi.spyOn(input, 'click');
+    fireEvent.click(view.getByRole('button', { name: 'Your picture' }));
+    expect(asked).toHaveBeenCalledOnce();
+    const file = new File(['not a picture'], 'beach.jpg');
+    props.onPicture.mockRejectedValueOnce(new Error('no picture'));
+    fireEvent.change(input, { target: { files: [file] } });
+    expect(props.onPicture).toHaveBeenCalledExactlyOnceWith(file);
+    expect((await view.findByRole('alert')).textContent).toBe('This file could not be read as a picture.');
+    expect(props.onScene).not.toHaveBeenCalled();
+    // With a picture on this device the button brings it back; pressed again, it asks for another one.
+    view.rerender(<CompanionStage {...props} picture={file} />);
+    fireEvent.click(view.getByRole('button', { name: 'Your picture' }));
+    expect(props.onScene).toHaveBeenCalledExactlyOnceWith({ backdrop: 'picture' });
+    view.rerender(<CompanionStage {...props} picture={file} scene={{ ...FIRST_SCENE, backdrop: 'picture' }} />);
+    fireEvent.click(view.getByRole('button', { name: 'Your picture' }));
+    expect(asked).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps showing her when a room cannot be loaded, and says so', async () => {
+    const { stage } = nextStage();
+    stage.setBackdrop.mockRejectedValueOnce(new Error('offline'));
+    const view = render(<CompanionStage {...props} />);
+    fireEvent.click(await view.findByRole('button', { name: 'Room and light' }));
+    expect((await view.findByRole('alert')).textContent).toBe('Apartment could not be loaded. Try again in a moment.');
+    view.rerender(<CompanionStage {...props} scene={{ ...FIRST_SCENE, backdrop: 'studio' }} />);
+    await waitFor(() => { expect(view.queryByRole('alert')).toBeNull(); });
+  });
+
   it('is seen by nobody while the page is in the background', async () => {
     nextStage();
     const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
     const turnPage = (away: boolean) => { hidden.mockReturnValue(away); fireEvent(document, new Event('visibilitychange')); };
     const view = render(<CompanionStage {...props} />);
-    await view.findByRole('button', { name: 'Show the whole figure' });
+    await view.findByRole('button', { name: 'Bust' });
     await waitFor(() => { expect(props.onShown).toHaveBeenLastCalledWith(false); });
     expect(props.onShown).not.toHaveBeenCalledWith(true);
     turnPage(false);
@@ -89,16 +161,17 @@ describe('her body on the page', () => {
   });
 
   it('brings her own avatar, shows how far it is, and lets her act only once she stands there', async () => {
-    const { stage } = nextStage();
+    const { stage, tell } = nextStage();
     let arrive: () => void = () => undefined;
     show.mockImplementationOnce(async (_stage, _source, _manifest, { onProgress }) => {
       onProgress?.(0.424);
       await new Promise<void>((resolve) => { arrive = resolve; });
     });
     const avatar = own();
-    const view = render(<CompanionStage {...props} avatar={avatar} quality="light" movements={[movement]} />);
+    const view = render(<CompanionStage {...props} avatar={avatar} scene={{ ...FIRST_SCENE, quality: 'light' }} movements={[movement]} />);
     await waitFor(() => { expect(view.getByRole('progressbar').getAttribute('value')).toBe('42'); });
-    expect(show).toHaveBeenCalledWith(stage, avatar.source, avatar.manifest, expect.objectContaining({ quality: 'light' }));
+    expect(tell().quality).toBe('light');
+    expect(show).toHaveBeenCalledWith(stage, avatar.source, avatar.manifest, expect.anything());
     expect([stage.act, props.onShown].map(({ mock }) => mock.calls)).toEqual([[], []]);
     await act(async () => { arrive(); });
     expect(stage.act).toHaveBeenCalledExactlyOnceWith(movement);
@@ -137,7 +210,7 @@ describe('her body on the page', () => {
     expect(props.onOtherAppearance).toHaveBeenCalledOnce();
     nextStage();
     fireEvent.click(view.getByRole('button', { name: 'Try again' }));
-    await view.findByRole('button', { name: 'Reset view' });
+    await view.findByRole('button', { name: 'Bust' });
     expect(view.queryByRole('alert')).toBeNull();
   });
 
@@ -163,11 +236,11 @@ describe('her body on the page', () => {
   it('survives an interruption of the graphics card, and says so when it does not', async () => {
     const { tell } = nextStage();
     const view = render(<CompanionStage {...props} />);
-    await view.findByRole('button', { name: 'Reset view' });
+    await view.findByRole('button', { name: 'Bust' });
     act(() => { tell().onInterrupted?.(true); });
     expect(view.getByRole('status').textContent).toContain('interrupted');
     act(() => { tell().onInterrupted?.(false); });
-    expect(view.getByRole('button', { name: 'Reset view' })).toBeTruthy();
+    expect(view.getByRole('button', { name: 'Bust' })).toBeTruthy();
     expect(props.onShown.mock.calls).toEqual([[true], [false], [true]]);
     act(() => { tell().onFailed?.(new AvatarModelError('The 3D view was interrupted.')); });
     expect(view.getByRole('alert').textContent).toContain('The 3D view was interrupted.');
@@ -184,7 +257,7 @@ describe('her body on the page', () => {
     expect(view.getByRole('status').textContent).toContain('interrupted');
     expect(props.onShown).not.toHaveBeenCalled();
     act(() => { tell().onInterrupted?.(false); });
-    expect(view.getByRole('button', { name: 'Reset view' })).toBeTruthy();
+    expect(view.getByRole('button', { name: 'Bust' })).toBeTruthy();
     expect(props.onShown).toHaveBeenCalledExactlyOnceWith(true);
   });
 

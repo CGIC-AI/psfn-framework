@@ -84,8 +84,6 @@ export type EmbodimentTail = typeof EMBODIMENT_TAILS[number];
 /** The picture behind her on the screen. It says nothing about where she or the person is. */
 export const EMBODIMENT_BACKDROPS = ['apartment', 'studio'] as const;
 
-export type EmbodimentBackdrop = typeof EMBODIMENT_BACKDROPS[number];
-
 export const EMBODIMENT_LIGHTS = ['day', 'sunset', 'evening', 'night'] as const;
 
 export type EmbodimentLight = typeof EMBODIMENT_LIGHTS[number];
@@ -130,7 +128,7 @@ export interface EmbodimentActionPayload {
   tail?: EmbodimentTail;
   /** The id of a motion in her avatar. A screen without it ignores it. */
   motion?: string;
-  backdrop?: EmbodimentBackdrop;
+  backdrop?: typeof EMBODIMENT_BACKDROPS[number];
   light?: EmbodimentLight;
   holdMs: number;
   keepMs?: number;

@@ -1,7 +1,16 @@
-import { act, renderHook } from '@testing-library/react';
+import { act, renderHook, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { EmbodimentActionPayload } from '../../../src/shared/contracts/embodiment-action.js';
+import { FIRST_SCENE } from '../lib/embodiment/scene.js';
+import { findPicture, forgetPicture, keepPicture, redraw } from '../lib/own-picture.js';
 import { buildSpriteManifest } from '../lib/sprites/manifest.js';
 import { useCompanionDisplay } from './use-companion-display.js';
+
+// What the browser does with pictures is tested in a browser.
+vi.mock('../lib/own-picture.js', () => ({
+  redraw: vi.fn(async (file: Blob) => file), keepPicture: vi.fn(async () => undefined),
+  findPicture: vi.fn(async () => null), forgetPicture: vi.fn(async () => undefined),
+}));
 
 describe('companion appearance ownership', () => {
   it('keeps models and display choices with their companion across switches', () => {
@@ -133,12 +142,118 @@ describe('reading replies aloud', () => {
 
   it('is nothing the next person inherits', () => {
     const { result, rerender } = device('person-one');
-    act(() => result.current.setReadAloud(true));
+    act(() => { result.current.setReadAloud(true); result.current.setScene({ shot: 'full' }); });
     // Another login in the same browser, without this page having seen the first one end.
-    expect(device('person-two').result.current.readAloud).toBe(false);
+    expect(device('person-two').result.current).toMatchObject({ readAloud: false, scene: { shot: 'bust' } });
     rerender({ who: null });
     rerender({ who: 'person-one' });
-    expect(result.current.readAloud).toBe(false);
+    expect(result.current).toMatchObject({ readAloud: false, scene: { shot: 'bust' } });
     expect(localStorage).toHaveLength(0);
+  });
+});
+
+describe('how somebody likes to see her', () => {
+  beforeEach(() => { localStorage.clear(); });
+  const device = (person: string | null | undefined, companion = 'companion-one') => renderHook(
+    ({ who }: { who: string | null | undefined }) => useCompanionDisplay(companion, true, who),
+    { initialProps: { who: person } },
+  );
+
+  it('is remembered on this device, for every companion', () => {
+    const first = device('person-one');
+    expect(first.result.current.scene).toEqual(FIRST_SCENE);
+    act(() => { first.result.current.setScene({ shot: 'knees' }); first.result.current.setScene({ quality: 'high', light: 'night' }); });
+    first.unmount();
+    const { result, rerender } = device(undefined, 'companion-two');
+    expect(result.current.scene).toEqual(FIRST_SCENE);
+    rerender({ who: 'person-one' });
+    expect(result.current.scene).toEqual({ ...FIRST_SCENE, shot: 'knees', quality: 'high', light: 'night' });
+  });
+
+  it('lasts until the page is closed while nobody is signed in', () => {
+    const { result } = device(null);
+    act(() => { result.current.setScene({ shot: 'full' }); });
+    expect(result.current.scene.shot).toBe('full');
+    expect(localStorage).toHaveLength(0);
+  });
+
+  it.each(['{', '7', '{"owner":"person-one","shot":"moon","quality":["high"],"followed":7}', '{"shot":"full"}'])('starts afresh where %s was kept', (kept) => {
+    localStorage.setItem('companion-ui.scene', kept);
+    expect(device('person-one').result.current.scene).toEqual(FIRST_SCENE);
+  });
+
+  describe('when she chooses the room or the light herself', () => {
+    const choice = (id: string, fields: Partial<EmbodimentActionPayload>): EmbodimentActionPayload => ({
+      id, provenance: 'chosen', expression: 'neutral', intensity: 1, holdMs: 1000, timestamp: '2026-01-01T00:00:00.000Z', ...fields,
+    });
+
+    it('follows her until the person picks something else, also when the gateway repeats her choice later', () => {
+      const evening = choice('one', { light: 'evening' });
+      const first = device('person-one');
+      act(() => { first.result.current.follow([choice('smile', {}), evening]); });
+      expect(first.result.current.scene).toEqual({ ...FIRST_SCENE, light: 'evening' });
+      act(() => { first.result.current.setScene({ light: 'day' }); });
+      act(() => { first.result.current.follow([evening]); });
+      expect(first.result.current.scene.light).toBe('day');
+      first.unmount();
+      const { result } = device('person-one');
+      act(() => { result.current.follow([evening]); });
+      expect(result.current.scene.light).toBe('day');
+      act(() => { result.current.follow([evening, choice('two', { backdrop: 'studio' })]); });
+      expect(result.current.scene).toEqual({ ...FIRST_SCENE, backdrop: 'studio' });
+    });
+
+    it('changes nothing for a movement without either', () => {
+      const { result } = device('person-one');
+      const before = result.current.scene;
+      act(() => { result.current.follow([choice('wave', { gesture: 'wave' })]); });
+      expect(result.current.scene).toBe(before);
+    });
+  });
+});
+
+describe('a picture of one’s own behind her', () => {
+  const beach = new File(['a beach'], 'beach.jpg');
+  beforeEach(() => {
+    localStorage.clear();
+    for (const mock of [redraw, keepPicture, findPicture, forgetPicture]) vi.mocked(mock).mockClear();
+  });
+  const device = (person: string | null | undefined) => renderHook(
+    ({ who }: { who: string | null | undefined }) => useCompanionDisplay('companion-one', true, who),
+    { initialProps: { who: person } },
+  );
+
+  it('is kept on this device for this person, and put behind her at once', async () => {
+    const { result } = device('person-one');
+    await waitFor(() => { expect(result.current.picture).toBeNull(); });
+    await act(async () => { await result.current.choosePicture(beach); });
+    expect(result.current).toMatchObject({ picture: beach, scene: { backdrop: 'picture' } });
+    expect(keepPicture).toHaveBeenCalledExactlyOnceWith('person-one', beach);
+  });
+
+  it('comes back with them, and gives way to the apartment when the browser has lost it', async () => {
+    const first = device('person-one');
+    act(() => { first.result.current.setScene({ backdrop: 'picture' }); });
+    first.unmount();
+    vi.mocked(findPicture).mockResolvedValueOnce(beach);
+    const second = device('person-one');
+    expect(second.result.current).toMatchObject({ picture: undefined, scene: { backdrop: 'picture' } });
+    await waitFor(() => { expect(second.result.current.picture).toBe(beach); });
+    second.unmount();
+    vi.mocked(findPicture).mockRejectedValueOnce(new Error('no storage'));
+    const third = device('person-one');
+    await waitFor(() => { expect(third.result.current).toMatchObject({ picture: null, scene: { backdrop: 'apartment' } }); });
+  });
+
+  it('is forgotten when they sign out, and nothing changes for a file that is no picture', async () => {
+    const { result, rerender } = device('person-one');
+    await act(async () => { await result.current.choosePicture(beach); });
+    expect(forgetPicture).not.toHaveBeenCalled();
+    rerender({ who: null });
+    expect(forgetPicture).toHaveBeenCalledOnce();
+    await waitFor(() => { expect(result.current).toMatchObject({ picture: null, scene: { backdrop: 'apartment' } }); });
+    vi.mocked(redraw).mockRejectedValueOnce(new Error('no picture'));
+    await act(async () => { await expect(result.current.choosePicture(new File(['?'], 'notes.txt'))).rejects.toThrow('no picture'); });
+    expect(result.current.scene.backdrop).toBe('apartment');
   });
 });

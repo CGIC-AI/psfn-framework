@@ -109,7 +109,7 @@ describe('showAvatar', () => {
     const loaded: StageModel[] = [];
     const learned: string[] = [];
     const handle = {
-      deviceClass: vi.fn(() => deviceClass),
+      deviceClass,
       load: vi.fn(async (next: StageModel) => { loaded.push(next); }),
       addMotions: vi.fn(async (motions: readonly StageMotion[]) => { learned.push(...motions.map(({ id }) => id)); }),
     };
@@ -119,10 +119,9 @@ describe('showAvatar', () => {
   it('shows the model for this device with what it needs to stand, then teaches it the rest', async () => {
     const { loaded, learned, stage: handle } = stage('phone');
     const progress: number[] = [];
-    await showAvatar(handle, server().source, parseAvatarManifest(MANIFEST), { quality: 'light', signal: signal(), onProgress: share => progress.push(share) });
-    expect(handle.deviceClass).toHaveBeenCalledWith('light');
+    await showAvatar(handle, server().source, parseAvatarManifest(MANIFEST), { signal: signal(), onProgress: share => progress.push(share) });
     expect(new TextDecoder().decode(loaded[0]!.data as ArrayBuffer)).toBe('small');
-    expect(loaded[0]).toMatchObject({ deviceClass: 'phone', materialRoles: { Skin: 'skin' }, motions: [{ id: 'stand', kind: 'idle', loop: true }] });
+    expect(loaded[0]).toMatchObject({ materialRoles: { Skin: 'skin' }, motions: [{ id: 'stand', kind: 'idle', loop: true }] });
     expect(progress.at(-1)).toBeCloseTo(1);
     await vi.waitFor(() => { expect([...learned].sort()).toEqual(['joy-body', 'wave-hand']); });
   });
@@ -142,7 +141,7 @@ describe('showAvatar', () => {
   it('takes the other model when none was made for this device', async () => {
     const { loaded, stage: handle } = stage('phone');
     await showAvatar(handle, server().source, parseAvatarManifest({ ...MANIFEST, models: [MANIFEST.models[0]] }), { signal: signal() });
-    expect(loaded[0]!.deviceClass).toBe('desktop');
+    expect(new TextDecoder().decode(loaded[0]!.data as ArrayBuffer)).toBe('large');
   });
 
   it('stops asking for files once nobody waits for them', async () => {

@@ -9,4 +9,4 @@
 /* Her 3D body is touched directly. These say the same with a keyboard or a screen reader. */
 .avatar-model-affection { position: absolute; left: max(1rem, env(safe-area-inset-left)); bottom: calc(1.4rem + env(safe-area-inset-bottom)); z-index: 8; display: flex; gap: 0.5rem; }
 .avatar-model-affection:not(:focus-within) { width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-.in-studio .avatar-model-affection button { border-color: rgba(255, 255, 255, 0.2); background: rgba(26, 28, 35, 0.72); color: #f6f1e7; }
+.on-stage .avatar-model-affection button { border-color: var(--stage-line); background: var(--stage-glass); color: var(--stage-ink); }

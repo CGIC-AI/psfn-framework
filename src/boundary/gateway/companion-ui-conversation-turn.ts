@@ -46,7 +46,7 @@ export async function runCompanionUiConversationTurn(input: Readonly<{
   if (!result.ok) {
     // An interrupted turn may end as a cancellation or as the error its
     // aborted run produced; either way the browser asked for it to stop.
-    if (signal?.aborted) throw new CompanionUiInteractionCancelledError();
+    if (signal?.aborted) throw new CompanionUiInteractionCancelledError(result.error.type !== 'request_cancelled');
     throw new Error(result.error.type);
   }
   // Routing provenance stays at the gateway; the browser receives only its

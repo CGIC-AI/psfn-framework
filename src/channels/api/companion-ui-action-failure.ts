@@ -22,9 +22,12 @@ export class CompanionUiSocketDeniedError extends Error {
   }
 }
 
-/** An admitted conversation turn ended because its interaction was interrupted. */
+/**
+ * An admitted conversation turn ended because its interaction was interrupted.
+ * Unless it had `reachedHer`, nothing of it is on record, and she does not know what was said.
+ */
 export class CompanionUiInteractionCancelledError extends Error {
-  constructor() {
+  constructor(readonly reachedHer = true) {
     super('Companion UI interaction was cancelled');
     this.name = new.target.name;
   }

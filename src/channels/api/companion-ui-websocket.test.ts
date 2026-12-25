@@ -335,12 +335,13 @@ describe('CompanionUiWebSocketAdapter upgrade policy', () => {
       }),
     ));
 
+    const input = built.execute.mock.calls[0]?.[0] as { signal?: AbortSignal; onReplyDelta?: (text: string) => void };
+    input.onReplyDelta?.('There is ');
     built.webSocket.emit('message', Buffer.from(JSON.stringify({
       schemaVersion: 1,
       type: 'audio.interrupt',
       requestId: 'z02-stream-interrupt',
     })), false);
-    const input = built.execute.mock.calls[0]?.[0] as { signal?: AbortSignal };
     await vi.waitFor(() => expect(input.signal?.aborted).toBe(true));
     finishAction();
     await delivering;

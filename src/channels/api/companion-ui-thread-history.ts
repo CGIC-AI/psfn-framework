@@ -50,7 +50,7 @@ export function readCompanionUiThreadHistory(
       .filter(record => record.status === 'completed'
         || record.calledOff === 'withdrawn' || record.calledOff === 'client_disconnected')
       .sort((left, right) => right.startedAt - left.startedAt)
-      // Nobody ever saw what she had written of a withdrawn answer.
+      // What she had written of a withdrawn answer went from the page with it.
       .map(record => [record.calledOff === 'withdrawn' ? undefined : record.assistantMessage, record.userMessage]),
   ];
   const newestFirst: CompanionUiThreadHistoryMessage[] = [];

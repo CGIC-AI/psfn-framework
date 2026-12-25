@@ -219,7 +219,9 @@ describe('A signed-in browser and its conversation', () => {
     await expect(second.result('turn-1')).resolves.toMatchObject({
       ok: true, result: { content: 'Reply to: second secret' },
     });
-    await expect(history(first)).resolves.toEqual(['first hello', 'Reply to: first hello']);
+    await expect(history(first)).resolves.toEqual([
+      'first hello', 'Reply to: first hello', 'first secret', 'to first secret —',
+    ]);
     await expect(history(second)).resolves.toEqual([
       'second hello', 'Reply to: second hello', 'second secret', 'Reply to: second secret',
     ]);

@@ -60,6 +60,10 @@ interface Voice {
   changed: () => void;
   /** The browser has something to stop. */
   sent: boolean;
+  /** She has said all of it, as far as the gateway can tell, or will not say the rest. */
+  over: boolean;
+  /** Settles when that is so. */
+  ended: Promise<void>;
 }
 
 /** One turn of a socket, as its reply comes in. */
@@ -72,21 +76,30 @@ export interface CompanionUiSpokenTurn {
   readonly end: () => void;
 }
 
-function until(at: number, signal: AbortSignal): Promise<void> {
+/** Waits for `event`, and fails at once where the voice is stopped before it. */
+async function unlessStopped(event: Promise<void>, signal: AbortSignal): Promise<void> {
+  signal.throwIfAborted();
+  const stopped = Promise.withResolvers<never>();
+  const stop = (): void => { stopped.reject(new Error('Spoken reply stopped')); };
+  signal.addEventListener('abort', stop, { once: true });
+  try {
+    await Promise.race([event, stopped.promise]);
+  } finally {
+    signal.removeEventListener('abort', stop);
+  }
+}
+
+async function until(at: number, signal: AbortSignal): Promise<void> {
   signal.throwIfAborted();
   const wait = at - Date.now();
-  if (wait <= 0) return Promise.resolve();
-  return new Promise((resolve, reject) => {
-    const stopped = (): void => {
-      clearTimeout(timer);
-      reject(new Error('Spoken reply stopped'));
-    };
-    const timer = setTimeout(() => {
-      signal.removeEventListener('abort', stopped);
-      resolve();
-    }, wait);
-    signal.addEventListener('abort', stopped, { once: true });
-  });
+  if (wait <= 0) return;
+  const reached = Promise.withResolvers<void>();
+  const timer = setTimeout(reached.resolve, wait);
+  try {
+    await unlessStopped(reached.promise, signal);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** Reads the replies to the Companion UI aloud, with whatever provider `ttsProvider` names. */
@@ -121,12 +134,12 @@ export class GatewayCompanionUiSpeech {
 
   /**
    * The sentences of a reply that are read aloud: whole ones, up to what a voice turn may say.
-   * `said` are the sentences of the same turn before them.
+   * `said` are the sentences of the same turn before them. `cut` when there are more than may be said.
    */
-  sentences(text: string, said: readonly string[] = []): readonly string[] {
+  sentences(text: string, said: readonly string[] = []): Readonly<{ sentences: readonly string[]; cut: boolean }> {
     const maxTtsChars = DEFAULT_VOICE_SECURITY_LIMITS.maxTtsChars
       - said.reduce((sum, sentence) => sum + Buffer.byteLength(sentence), 0);
-    if (maxTtsChars <= 0) return [];
+    if (maxTtsChars <= 0) return { sentences: [], cut: true };
     const splitter = createReplySegmenter(this.options.sentences);
     // Twice what fits: the end of this is a torn sentence, and always beyond the limit below.
     const start = text.slice(0, 2 * maxTtsChars);
@@ -139,8 +152,9 @@ export class GatewayCompanionUiSpeech {
       bytes += Buffer.byteLength(sentence);
       return bytes > maxTtsChars;
     });
+    if (tooMuch === -1) return { sentences: all, cut: false };
     // A first sentence that does not fit is refused below, where its failure is told.
-    return tooMuch === -1 ? all : all.slice(0, Math.max(said.length === 0 ? 1 : 0, tooMuch));
+    return { sentences: all.slice(0, Math.max(said.length === 0 ? 1 : 0, tooMuch)), cut: true };
   }
 
   /** One of the few places at the provider; `task` runs as soon as there is one. */
@@ -177,22 +191,25 @@ export class GatewayCompanionUiSpeech {
  * Her voice on one socket. It says the replies of the turns this socket ran,
  * one file per sentence, and nothing else. She begins while the reply is still
  * being written, with the same words the page shows by then. Whatever is newer
- * replaces what she is saying: a stop, the next turn, a page that no longer listens.
+ * replaces what she is saying: a stop, the next turn, a page that no longer
+ * listens. Only words that were said before she began wait for her to finish.
  */
 export class CompanionUiSpeechSession {
   private wanted = false;
   /** Changes with every turn and every stop; only the reply to the current one is spoken. */
   private turn = 0;
   private voice: Voice | null = null;
+  /** There while somebody else is talking. */
+  private talking: PromiseWithResolvers<void> | null = null;
 
   constructor(
     private readonly service: GatewayCompanionUiSpeech,
     private readonly socket: CompanionUiSpeechSocket,
   ) {}
 
-  /** Whether the page has something of hers to play. */
+  /** Whether she is in the middle of saying something. */
   get sounding(): boolean {
-    return this.voice?.sent ?? false;
+    return this.voice !== null && this.voice.sent && !this.voice.over;
   }
 
   /** Whether the page asked to hear her. It may change its mind while she thinks, or speaks. */
@@ -201,9 +218,47 @@ export class CompanionUiSpeechSession {
     if (!wanted) this.silence();
   }
 
+  /** Somebody is talking: she does not begin before {@link release}. What the page has of her already is not held. */
+  hold(): void {
+    this.talking ??= Promise.withResolvers<void>();
+  }
+
+  release(): void {
+    this.talking?.resolve();
+    this.talking = null;
+  }
+
   /** A turn of this socket begins. */
   beginTurn(): CompanionUiSpokenTurn {
     this.stop();
+    return this.currentTurn();
+  }
+
+  /** Like {@link beginTurn}, for words that did not interrupt her: she ends what she is saying before the reply to them. */
+  queueTurn(): CompanionUiSpokenTurn {
+    const before = this.voice;
+    this.turn += 1;
+    if (!before || before.over) return this.currentTurn();
+    const { turn } = this;
+    let begun: CompanionUiSpokenTurn | null = null;
+    const waiting: Array<(spoken: CompanionUiSpokenTurn) => void> = [];
+    const hand = (event: (spoken: CompanionUiSpokenTurn) => void): void => {
+      if (begun) event(begun);
+      else waiting.push(event);
+    };
+    void before.ended.then(() => {
+      if (turn !== this.turn) return;
+      begun = this.currentTurn();
+      for (const event of waiting) event(begun);
+    });
+    return {
+      write: text => { hand(spoken => spoken.write(text)); },
+      answer: result => { hand(spoken => spoken.answer(result)); },
+      end: () => { hand(spoken => spoken.end()); },
+    };
+  }
+
+  private currentTurn(): CompanionUiSpokenTurn {
     const { turn } = this;
     const current = (): boolean => turn === this.turn;
     const splitter = this.service.splitter();
@@ -220,11 +275,17 @@ export class CompanionUiSpeechSession {
           return;
         }
         for (const written of splitter.push(text)) {
-          const sentences = this.service.sentences(spoken.push(written), voice?.sentences);
-          if (sentences.length === 0) continue;
-          voice ??= this.begin();
-          voice.sentences.push(...sentences);
-          voice.changed();
+          const { sentences, cut } = this.service.sentences(spoken.push(written), voice?.sentences);
+          if (sentences.length > 0) {
+            voice ??= this.begin();
+            voice.sentences.push(...sentences);
+            voice.changed();
+          }
+          // She stops there. A shorter sentence further on would still fit, and nobody would know what is missing.
+          if (cut) {
+            follows = false;
+            return;
+          }
         }
       },
       answer: result => {
@@ -263,10 +324,11 @@ export class CompanionUiSpeechSession {
 
   private begin(): Voice {
     const voice: Voice = {
-      controller: new AbortController(), sentences: [], complete: false, changed: () => undefined, sent: false,
+      controller: new AbortController(), sentences: [], complete: false, changed: () => undefined,
+      sent: false, over: false, ended: Promise.resolve(),
     };
     this.voice = voice;
-    void this.speak(voice);
+    voice.ended = this.speak(voice).then(() => { voice.over = true; });
     return voice;
   }
 
@@ -279,7 +341,7 @@ export class CompanionUiSpeechSession {
     if (begun && (!text || rest === null)) this.silence();
     if (!text) return;
     const said = rest === null ? [] : begun?.sentences ?? [];
-    const sentences = this.service.sentences(rest ?? text, said);
+    const { sentences } = this.service.sentences(rest ?? text, said);
     if (sentences.length === 0 && said.length === 0) return;
     const voice = said.length > 0 ? begun! : this.begin();
     voice.sentences.push(...sentences);
@@ -291,14 +353,9 @@ export class CompanionUiSpeechSession {
   private async sentence(voice: Voice, index: number): Promise<string | undefined> {
     const { signal } = voice.controller;
     while (index >= voice.sentences.length && !voice.complete) {
-      await new Promise<void>((resolve, reject) => {
-        const stopped = (): void => { reject(new Error('Spoken reply stopped')); };
-        signal.addEventListener('abort', stopped, { once: true });
-        voice.changed = () => {
-          signal.removeEventListener('abort', stopped);
-          resolve();
-        };
-      });
+      const change = Promise.withResolvers<void>();
+      voice.changed = change.resolve;
+      await unlessStopped(change.promise, signal);
     }
     signal.throwIfAborted();
     return voice.sentences[index];
@@ -313,7 +370,11 @@ export class CompanionUiSpeechSession {
       await this.socket.refresh();
       for (let index = 0; ; index += 1) {
         const sentence = await this.sentence(voice, index);
-        if (sentence === undefined) return;
+        if (sentence === undefined) {
+          await until(heard.at(-1) ?? 0, signal);
+          return;
+        }
+        while (!voice.sent && this.talking) await unlessStopped(this.talking.promise, signal);
         await this.send({ type: 'text', data: 'audio-init' }, voice);
         await until(heard[index - CLIPS_AHEAD - 1] ?? 0, signal);
         const clip = await this.makeClip(connector, sentence, signal);

@@ -31,10 +31,12 @@ import { parseSatelliteRegistryConfig, SATELLITE_CLAIM_HEADERS } from '../../../
 import { SessionManager } from '../../../core/session/manager.js';
 import { createTurnId } from '../../../core/turns/id.js';
 import { SessionStore } from '../../../persistence/sessions/store.js';
-import type { SubstrateMessage } from '../../../shared/contracts/runtime.js';
+import type { MessageHandlerOptions } from '../../../shared/contracts/channel-prompt-port.js';
+import type { SubstrateMessage, TurnRecord } from '../../../shared/contracts/runtime.js';
 import type { ShardDirectoryPort } from '../../../shared/contracts/shard-directory.js';
 import { EventBus } from '../../../shared/event-bus.js';
 import { createCompanionId, type CompanionId } from '../../../shared/routing/companion-id.js';
+import { markBrokenOff } from '../../../shared/utils/broken-off.js';
 import type { FleetAuthAction, FleetAuthConfig, FleetAuthRole } from '../../../system/config/fleet-auth-config.js';
 import { testShadowIntakeScreening } from '../../../test-support/intake-screening.js';
 import { startOptionalGatewayApiServer } from '../api-surface.js';
@@ -215,6 +217,8 @@ export class SurfaceAgent {
   readonly backend: AgentApiBackend;
   /** The scripted model; a test replaces it to stream, wait or fail. */
   respond: (turn: SurfaceModelTurn) => Promise<string> = async ({ message }) => `Reply to: ${message.content}`;
+  /** What the agent does before it asks the model, when there is no model run to abort; a test replaces it to wait. */
+  prepare: (message: SubstrateMessage) => Promise<void> = async () => undefined;
   /** Runs between the reply and its durable record; a test replaces it to hold the record back. */
   beforeRecord: () => Promise<void> = async () => undefined;
   private readonly running = new Map<string, AbortController>();
@@ -239,11 +243,13 @@ export class SurfaceAgent {
     }));
     this.backend = new AgentApiBackend({
       agentLoop: fromAny({
-        handleMessage: (message: SubstrateMessage) => this.handleMessage(message),
+        handleMessage: (message: SubstrateMessage, _callbacks: undefined, options?: MessageHandlerOptions) => (
+          this.handleMessage(message, options?.signal)
+        ),
         abort: (requestId: string) => {
           const controller = this.running.get(requestId);
           controller?.abort();
-          return { status: controller ? 'signaled' : 'not_found' };
+          return { status: controller ? 'signaled' : 'not_active' };
         },
       }),
       eventBus: this.eventBus,
@@ -262,15 +268,19 @@ export class SurfaceAgent {
     });
   }
 
-  private async handleMessage(message: SubstrateMessage) {
+  private async handleMessage(message: SubstrateMessage, calledOff?: AbortSignal) {
     const controller = new AbortController();
-    this.running.set(message.id, controller);
     this.turns.push(message);
+    let written = '';
     try {
+      await this.prepare(message);
+      if (calledOff?.aborted) throw new Error('Request was aborted');
+      this.running.set(message.id, controller);
       const content = await this.respond({
         message,
         signal: controller.signal,
         stream: async text => {
+          if (!controller.signal.aborted) written += text;
           await this.eventBus.emit('agent.stream.delta', {
             channelId: message.channelId, text, originStage: 'agent.turn.prompt',
           });
@@ -285,9 +295,15 @@ export class SurfaceAgent {
       // As in the real turn: the reply goes out before its record is durable.
       await this.eventBus.emit('agent.turn.end', fromAny({ message, response }));
       await this.beforeRecord();
-      await this.recordTurn(message, content);
+      await this.recordTurn(message, { status: 'completed' }, content);
       return fromAny(response);
     } catch (error) {
+      if (calledOff?.aborted) {
+        const reason: NonNullable<TurnRecord['calledOff']> = calledOff.reason;
+        await this.recordTurn(message, { status: 'failed', calledOff: reason }, (
+          reason === 'client_disconnected' ? markBrokenOff(written) : ''
+        ));
+      }
       await this.eventBus.emit('agent.error', fromAny({ message, error }));
       throw error;
     } finally {
@@ -295,7 +311,11 @@ export class SurfaceAgent {
     }
   }
 
-  private async recordTurn(message: SubstrateMessage, reply: string): Promise<void> {
+  private async recordTurn(
+    message: SubstrateMessage,
+    outcome: Pick<TurnRecord, 'status' | 'calledOff'>,
+    reply: string,
+  ): Promise<void> {
     const at = this.clock += 10;
     const turnId = createTurnId();
     this.sessions.recordUserMessage(
@@ -311,11 +331,11 @@ export class SurfaceAgent {
       channelType: message.channelType,
       startedAt: at,
       completedAt: at + 5,
-      status: 'completed',
+      ...outcome,
       userMessage: {
         role: 'user', content: message.content, timestamp: message.timestamp.getTime(), sourceMessageId: message.id,
       },
-      assistantMessage: { role: 'assistant', content: reply, timestamp: at + 5 },
+      ...(reply ? { assistantMessage: { role: 'assistant' as const, content: reply, timestamp: at + 5 } } : {}),
       toolCalls: [],
       extractedMemoryIds: [],
       concernDeltaRefs: [],

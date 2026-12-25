@@ -181,6 +181,61 @@ describe('chat message body intake screening', () => {
   });
 
   it.each([
+    ['never answers', () => new Promise<never>(() => undefined)],
+    ['fails', async () => { throw new Error('contact store unavailable'); }],
+  ])('labels a message in shadow although the contact store %s', async (_name, getById) => {
+    const lookup = vi.fn(getById);
+    const screened = await screenChatMessageBody({
+      content: DIRECT_INJECTION,
+      screening: makeScreening('shadow'),
+      sourceClass: 'primary_user',
+      surface: 'api',
+      channelId: 'companion-ui:private-1',
+      messageId: 'message-private-1',
+      canonicalContactId: 'contact-primary',
+      channelPrivacy: 'private',
+      channelClass: 'companion_ui',
+      conversationScope: canonicalDirectScope('companion-ui:private-1', 'contact-primary'),
+      contactStore: { getById: lookup },
+    });
+
+    expect(screened.content).toBe(DIRECT_INJECTION);
+    expect(screened.snapshot).toMatchObject({
+      state: 'released',
+      enforcementPosture: 'shadow',
+      riskLabels: expect.arrayContaining(['injection/override_attempt']),
+    });
+    // What trust may relax is what would be enforced, and here nothing is.
+    expect(lookup).not.toHaveBeenCalled();
+  });
+
+  it('waits for the contact in strict, where its trust decides', async () => {
+    let answer = (_contact: Awaited<ReturnType<ReturnType<typeof contactStore>['getById']>>): void => undefined;
+    const getById = vi.fn(() => new Promise<Parameters<typeof answer>[0]>(resolve => { answer = resolve; }));
+    const answered = vi.fn();
+    const result = screenChatMessageBody({
+      content: DIRECT_INJECTION,
+      screening: makeScreening('strict'),
+      sourceClass: 'primary_user',
+      surface: 'api',
+      channelId: 'companion-ui:private-1',
+      messageId: 'message-private-1',
+      canonicalContactId: 'contact-primary',
+      channelPrivacy: 'private',
+      channelClass: 'companion_ui',
+      conversationScope: canonicalDirectScope('companion-ui:private-1', 'contact-primary'),
+      contactStore: { getById },
+    });
+    void result.then(answered);
+    await new Promise(resolve => { setImmediate(resolve); });
+    expect(getById).toHaveBeenCalledWith('contact-primary');
+    expect(answered).not.toHaveBeenCalled();
+
+    answer(await contactStore('primary').getById('contact-primary'));
+    expect((await result).content).toBe(DIRECT_INJECTION);
+  });
+
+  it.each([
     ['lower trust', { trust: 'trusted' as const }],
     ['missing canonical store', { missingStore: true }],
     ['unknown conversation topology', { missingScope: true }],

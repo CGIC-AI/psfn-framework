@@ -696,7 +696,8 @@ provider is cancelled, and a page that was told of her voice gets
 app itself falls silent and sends `audio.interrupt` as soon as words are
 recognised while she speaks. Noise without words does not stop her. An
 `audio.interrupt` within the first second of a new spoken turn that she has not begun
-to answer was meant for the turn before it, and does nothing.
+to answer was meant for the turn before it. It ends what she still says of that one, and
+nothing else.
 
 **When somebody speaks before she does.** What the recogniser shows while somebody
 talks is a guess. It may grow and still be taken back, as after a cough. It only keeps
@@ -705,9 +706,13 @@ complete, it depends on when somebody began to say them:
 
 - Within 2.5 seconds of a spoken turn, they mean that it was not over. She lets go of
   the answer, also where the page shows its first words, and answers once, after the
-  rest. An answer that was already complete stays in the chat and is not read aloud.
+  rest. An answer that was already complete is read then, and the one to the new words
+  after it.
 - Later somebody has waited for the answer. She gives it to its end, and answers the
   new words after it.
+
+The same holds in the middle of a reply where she is silent, as while a tool works. She
+does not go on while somebody talks, and answers what they said after the reply.
 
 **What stays of a turn that was cut short.** Everything that was said, also when the
 page is loaded again, and what she had written when she was stopped, with a dash where

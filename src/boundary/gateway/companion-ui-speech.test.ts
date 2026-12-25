@@ -275,6 +275,21 @@ describe('Her voice on one Companion UI socket', () => {
       expect(voice.asked).toEqual(['Here is what I found for you.', ...then]);
     });
 
+    it('reads every answer that waits, in the order of the questions', async () => {
+      const { events, session } = socketOn(service(voice));
+      const answers = ['Here is what I found for you.', 'And yes, I am still here.', 'It is a quarter past eight.'];
+      for (const words of answers) {
+        const turn = session.queueTurn();
+        turn.answer(reply(words));
+        turn.end();
+      }
+      await settle();
+      expect(voice.asked).toEqual(answers.slice(0, 1));
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(voice.asked).toEqual(answers);
+      expect(clips(events)).toHaveLength(3);
+    });
+
     it('reads the first answer also where she was still thinking about it', async () => {
       const { events, session } = socketOn(service(voice));
       const typed = session.beginTurn();
@@ -342,6 +357,24 @@ describe('Her voice on one Companion UI socket', () => {
       session.release();
       await vi.advanceTimersByTimeAsync(5_000);
       expect(clips(events)).toHaveLength(4);
+    });
+
+    it('is silent while nothing more is written, and does not go on before they are done', async () => {
+      const { events, session } = socketOn(service(voice));
+      const turn = session.beginTurn();
+      turn.write('One moment, I will look that up. ');
+      await settle();
+      expect([session.begun, session.sounding]).toEqual([true, true]);
+      await vi.advanceTimersByTimeAsync(500);
+      expect([session.begun, session.sounding]).toEqual([true, false]);
+      session.hold();
+      turn.answer(reply('One moment, I will look that up. It will be sunny tomorrow.'));
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(clips(events)).toHaveLength(1);
+      session.release();
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(clips(events)).toHaveLength(2);
+      expect(session.begun).toBe(false);
     });
 
     it('goes on with what the page has begun to play: whether that stops is for the page to say', async () => {

@@ -230,6 +230,7 @@ export class CompanionUiAudioSocketSession {
           }
         },
         onUtterance: text => {
+          if (this.closed) return this.turns;
           const said: Utterance = { saidAt: Date.now() };
           this.giveWay(this.hearing?.since ?? said.saidAt);
           this.hearsNothing();
@@ -283,8 +284,11 @@ export class CompanionUiAudioSocketSession {
   /** The page stops her. That never waits for a permission. */
   private async interrupt(): Promise<void> {
     const { running } = this;
-    if (running && !running.written && !this.options.speech?.sounding
-      && Date.now() - running.startedAt < STOP_ARRIVES_WITHIN_MS) return;
+    if (running && !running.written && Date.now() - running.startedAt < STOP_ARRIVES_WITHIN_MS) {
+      // What she still says is the answer before this one.
+      if (this.options.speech?.sounding) this.options.speech.silence();
+      return;
+    }
     this.stopTurn('client_disconnected');
     await this.options.refreshAuthority();
     this.options.send({
@@ -338,7 +342,8 @@ export class CompanionUiAudioSocketSession {
    * rest. After that somebody has waited for the answer: she gives it first.
    * While she speaks, the page stops her with the first words it is shown. A
    * short "Stop!" is recognised at once, without any words before it, and does
-   * it here.
+   * it here. Where she has begun and is silent, as while a tool works, she goes
+   * on after these words.
    */
   private giveWay(since: number): void {
     const { latest, running } = this;
@@ -346,6 +351,7 @@ export class CompanionUiAudioSocketSession {
       this.stopTurn('client_disconnected');
       return;
     }
+    if (this.options.speech?.begun) return;
     if (!latest || latest.over || since - latest.saidAt >= GOES_ON_WITHIN_MS) return;
     if (!running || running.said === latest) this.stopTurn('withdrawn');
     latest.over = 'withdrawn';
@@ -405,6 +411,8 @@ export class CompanionUiAudioSocketSession {
       );
       shown.close();
       this.owed = [];
+      // She remembers this answer as given. It is read, and nothing takes it back.
+      if (this.latest === said) this.latest = null;
       const content = responseContent(result);
       // Also where a stop came too late: she remembers it as said.
       if (content && !this.closed) this.sendConversation('assistant', content, { final: true });

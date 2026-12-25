@@ -60,6 +60,8 @@ interface Voice {
   changed: () => void;
   /** The browser has something to stop. */
   sent: boolean;
+  /** When the browser has played what it has; never, while a clip is on its way. */
+  audibleUntil: number;
   /** She has said all of it, as far as the gateway can tell, or will not say the rest. */
   over: boolean;
   /** Settles when that is so. */
@@ -196,9 +198,11 @@ export class GatewayCompanionUiSpeech {
  */
 export class CompanionUiSpeechSession {
   private wanted = false;
-  /** Changes with every turn and every stop; only the reply to the current one is spoken. */
+  /** Changes with every stop, and with every turn that replaces what she had to say. What is older is not spoken. */
   private turn = 0;
   private voice: Voice | null = null;
+  /** Settles when no reply waits for the ones before it. */
+  private queue: Promise<void> = Promise.resolve();
   /** There while somebody else is talking. */
   private talking: PromiseWithResolvers<void> | null = null;
 
@@ -207,8 +211,13 @@ export class CompanionUiSpeechSession {
     private readonly socket: CompanionUiSpeechSocket,
   ) {}
 
-  /** Whether she is in the middle of saying something. */
+  /** Whether she can be heard at this moment. */
   get sounding(): boolean {
+    return this.begun && Date.now() < this.voice!.audibleUntil;
+  }
+
+  /** Whether she is in the middle of saying something. She may be silent for a while, as when a tool works. */
+  get begun(): boolean {
     return this.voice !== null && this.voice.sent && !this.voice.over;
   }
 
@@ -218,7 +227,10 @@ export class CompanionUiSpeechSession {
     if (!wanted) this.silence();
   }
 
-  /** Somebody is talking: she does not begin before {@link release}. What the page has of her already is not held. */
+  /**
+   * Somebody is talking: she does not begin before {@link release}, nor go on
+   * after a silence. What the page has of her already is not held.
+   */
   hold(): void {
     this.talking ??= Promise.withResolvers<void>();
   }
@@ -236,44 +248,31 @@ export class CompanionUiSpeechSession {
 
   /**
    * Like {@link beginTurn}, for words that did not interrupt her. The reply to
-   * them takes its place with its first word: until then she may be thinking
-   * about another one, which is read as well.
+   * them takes its place with its first word, behind all she has to say by
+   * then: before that she may be thinking about another one, which is read as
+   * well.
    */
   queueTurn(): CompanionUiSpokenTurn {
-    const asked = this.turn;
-    let spoken: CompanionUiSpokenTurn | null = null;
-    const place = (): CompanionUiSpokenTurn | null => {
-      if (asked === this.turn) spoken ??= this.nextTurn();
-      return spoken;
-    };
-    return {
-      write: text => { place()?.write(text); },
-      answer: result => { place()?.answer(result); },
-      end: () => { spoken?.end(); },
-    };
-  }
-
-  /** She ends what she is saying before it. */
-  private nextTurn(): CompanionUiSpokenTurn {
-    const before = this.voice;
-    this.turn += 1;
-    if (!before || before.over) return this.currentTurn();
     const { turn } = this;
     let begun: CompanionUiSpokenTurn | null = null;
     const waiting: Array<(spoken: CompanionUiSpokenTurn) => void> = [];
     const hand = (event: (spoken: CompanionUiSpokenTurn) => void): void => {
-      if (begun) event(begun);
-      else waiting.push(event);
+      if (begun) {
+        event(begun);
+        return;
+      }
+      waiting.push(event);
+      if (waiting.length > 1) return;
+      this.queue = this.queue.then(() => this.voice?.ended).then(() => {
+        if (turn !== this.turn) return;
+        begun = this.currentTurn();
+        for (const next of waiting) next(begun);
+      });
     };
-    void before.ended.then(() => {
-      if (turn !== this.turn) return;
-      begun = this.currentTurn();
-      for (const event of waiting) event(begun);
-    });
     return {
-      write: text => { hand(spoken => spoken.write(text)); },
-      answer: result => { hand(spoken => spoken.answer(result)); },
-      end: () => { hand(spoken => spoken.end()); },
+      write: text => { hand(spoken => { spoken.write(text); }); },
+      answer: result => { hand(spoken => { spoken.answer(result); }); },
+      end: () => { if (waiting.length > 0) hand(spoken => { spoken.end(); }); },
     };
   }
 
@@ -333,7 +332,8 @@ export class CompanionUiSpeechSession {
     this.voice = null;
   }
 
-  private silence(): void {
+  /** Ends what she is saying. A reply that waits behind it is still read. */
+  silence(): void {
     const { voice } = this;
     if (!voice) return;
     this.voice = null;
@@ -344,7 +344,7 @@ export class CompanionUiSpeechSession {
   private begin(): Voice {
     const voice: Voice = {
       controller: new AbortController(), sentences: [], complete: false, changed: () => undefined,
-      sent: false, over: false, ended: Promise.resolve(),
+      sent: false, audibleUntil: 0, over: false, ended: Promise.resolve(),
     };
     this.voice = voice;
     voice.ended = this.speak(voice).then(() => { voice.over = true; });
@@ -393,7 +393,8 @@ export class CompanionUiSpeechSession {
           await until(heard.at(-1) ?? 0, signal);
           return;
         }
-        while (!voice.sent && this.talking) await unlessStopped(this.talking.promise, signal);
+        while (this.talking && Date.now() >= voice.audibleUntil) await unlessStopped(this.talking.promise, signal);
+        voice.audibleUntil = Infinity;
         await this.send({ type: 'text', data: 'audio-init' }, voice);
         await until(heard[index - CLIPS_AHEAD - 1] ?? 0, signal);
         const clip = await this.makeClip(connector, sentence, signal);
@@ -402,7 +403,8 @@ export class CompanionUiSpeechSession {
           await this.send({ type: 'audio', data: clip.file.toString('base64', offset, offset + CHUNK_BYTES) }, voice);
         }
         await this.send({ type: 'text', data: 'audio-end' }, voice);
-        heard.push(Math.max(heard.at(-1) ?? 0, Date.now()) + clip.durationMs);
+        voice.audibleUntil = Math.max(heard.at(-1) ?? 0, Date.now()) + clip.durationMs;
+        heard.push(voice.audibleUntil);
       }
     } catch (error) {
       if (signal.aborted) return;

@@ -102,9 +102,9 @@ describe('A signed-in browser with a microphone', () => {
     await surface.close();
   });
 
-  async function openMicrophone(person: SurfacePerson, token = surface.authority.signIn(person)) {
+  async function openMicrophone(person: SurfacePerson, token = surface.authority.signIn(person), ...known: string[]) {
     const socket = await surface.openBrowser(COMPANION_ONE, token);
-    await socket.configure('reply.deltas.v1', 'thread.history.v1');
+    await socket.configure('reply.deltas.v1', 'thread.history.v1', ...known);
     socket.sendRaw({ schemaVersion: 1, type: 'audio.start', requestId: 'microphone' });
     await socket.next(frame => frame.type === 'audio.ready');
     return { socket, microphone: microphones.at(-1)!, token };
@@ -902,6 +902,36 @@ describe('A signed-in browser with a microphone', () => {
     await page.configure('thread.history.v1');
     await eventually(async () => {
       await expect(history(page)).resolves.toEqual(['tell me a story', 'Reply to: tell me a story']);
+    });
+  });
+
+  describe('whose account is linked to no contact here', () => {
+    it('is told so, and is heard again once that is repaired', async () => {
+      const { socket, microphone } = await openMicrophone(PERSON_ONE, undefined, 'contact.unlinked.v1');
+      surface.contactIds.delete(PERSON_ONE.contactId);
+      const before = socket.frames.length;
+      microphone.hear('can you hear me');
+      await socket.next(frame => frame.type === 'result');
+      expect(socket.frames.slice(before)).toMatchObject([
+        { type: 'audio.turn.started' },
+        { type: 'event', event: { type: 'message', data: { role: 'user', content: 'can you hear me', final: true } } },
+        { type: 'audio.turn.ended' },
+        { type: 'result', requestId: '', ok: false, error: { code: 'contact_unlinked' } },
+      ]);
+
+      surface.contactIds.add(PERSON_ONE.contactId);
+      microphone.hear('and now');
+      await eventually(() => expect(spoken(socket).at(-1)).toMatchObject({ content: 'Reply to: and now' }));
+      expect(surface.agent(COMPANION_ONE).turns.map(({ content }) => content)).toEqual(['and now']);
+    });
+
+    it('loses the line where the page does not know that word', async () => {
+      const { socket, microphone } = await openMicrophone(PERSON_ONE);
+      surface.contactIds.delete(PERSON_ONE.contactId);
+      microphone.hear('can you hear me');
+      await expect(socket.closed).resolves.toMatchObject({ code: 4403 });
+      expect(JSON.stringify(socket.frames)).toContain('Companion audio relay failed');
+      expect(JSON.stringify(socket.frames)).not.toContain('contact_unlinked');
     });
   });
 

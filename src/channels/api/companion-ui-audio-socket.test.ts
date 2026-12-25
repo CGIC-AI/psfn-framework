@@ -36,6 +36,7 @@ describe('What the speech provider hears last', () => {
       screenTranscript: async ({ transcript }) => transcript,
       interactions: new CompanionUiInteractions(),
       speech: fromAny(speech),
+      reportTurnFailure: () => false,
       terminateSocket: () => undefined,
     });
     await control('audio.start');

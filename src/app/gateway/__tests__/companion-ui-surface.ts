@@ -232,6 +232,7 @@ export class SurfaceAgent {
     verifier: ReturnType<typeof createRequestCapabilityVerifier>;
     satelliteRegistry: ReturnType<typeof parseSatelliteRegistryConfig>;
     contactIds: ReadonlySet<string>;
+    appIdentities: Map<string, string>;
     shardDirectory?: ShardDirectoryPort;
     onStreamDelta: (requestId: string, text: string) => void;
     /** What the end of a model's answer waits for at the gateway. */
@@ -265,6 +266,11 @@ export class SurfaceAgent {
           ? { id, displayName: 'Synthetic person', trustLevel: 'regular', relationshipType: 'friend' }
           : undefined,
         getByChannelIdentity: async () => undefined,
+        linkChannelIdentity: async (contactId: string, _channel: string, principalId: string) => {
+          const owner = options.appIdentities.get(principalId) ?? contactId;
+          options.appIdentities.set(principalId, owner);
+          return owner === contactId ? 'linked' : 'identity_conflict';
+        },
       }),
       requestCapabilityVerifier: options.verifier,
       satelliteRegistry: options.satelliteRegistry,
@@ -526,11 +532,14 @@ export async function startCompanionUiSurface(options: CompanionUiSurfaceOptions
   const streams = new Map<string, (text: string) => void>();
   const heldAnswers = new Map<string, () => Promise<void>>();
   const contactIds = new Set([PERSON_ONE.contactId, PERSON_TWO.contactId]);
+  /** The contact that the app identity of a signed-in person is linked to, by their principal. */
+  const appIdentities = new Map<string, string>();
   const agents = new Map([COMPANION_ONE, COMPANION_TWO].map(companionId => [companionId, new SurfaceAgent(companionId, {
     dataDir: mkdtempSync(join(dataDir, 'agent-')),
     verifier,
     satelliteRegistry,
     contactIds,
+    appIdentities,
     onStreamDelta: (requestId, text) => streams.get(requestId)?.(text),
     mayFinish: async requestId => { await heldAnswers.get(requestId)?.(); },
     ...(options.shardDirectory ? { shardDirectory: options.shardDirectory(companionId) } : {}),
@@ -725,6 +734,7 @@ export async function startCompanionUiSurface(options: CompanionUiSurfaceOptions
     port,
     authority,
     contactIds,
+    appIdentities,
     eventBus,
     relay,
     dial,

@@ -538,11 +538,40 @@ describe('A signed-in browser and its conversation', () => {
     await expect(guest.say('hello'), 'its own thread goes on').resolves.toMatchObject({ ok: true });
   });
 
-  it('reports a person the companion does not know as a fault, not as a conversation', async () => {
-    const browser = await open(PERSON_ONE);
-    surface.contactIds.delete(PERSON_ONE.contactId);
-    await expect(browser.say('hello')).resolves.toMatchObject({ ok: false, error: { code: 'internal_error' } });
-    await expect(browser.closed).resolves.toMatchObject({ code: 4403 });
-    expect(surface.agent(COMPANION_ONE).turns).toEqual([]);
+  describe('whose account is linked to no contact here', () => {
+    const TOUCH = { kind: 'headpat', region: 'head', count: 1, durationMs: 20 };
+    const broken: ReadonlyArray<readonly [string, () => void, () => void]> = [
+      ['its contact does not exist',
+        () => { surface.contactIds.delete(PERSON_ONE.contactId); },
+        () => { surface.contactIds.add(PERSON_ONE.contactId); }],
+      ['the app is an identity of another contact',
+        () => { surface.appIdentities.set(PERSON_ONE.principalId, PERSON_TWO.contactId); },
+        () => { surface.appIdentities.delete(PERSON_ONE.principalId); }],
+    ];
+
+    it.each(broken)('tells the page when %s, and goes on once that is repaired', async (_what, breakLink, repair) => {
+      const browser = await surface.openBrowser(COMPANION_ONE, surface.authority.signIn(PERSON_ONE));
+      await expect(browser.configure('reply.deltas.v1', 'thread.history.v1', 'contact.unlinked.v1'))
+        .resolves.toMatchObject({ eventCapabilities: ['approvals.v2', 'reply.deltas.v1', 'thread.history.v1', 'contact.unlinked.v1'] });
+
+      breakLink();
+      const refused = { type: 'result', ok: false, error: { code: 'contact_unlinked' } };
+      await expect(browser.say('hello')).resolves.toMatchObject(refused);
+      await expect(browser.request('companion.interact', 'conversation.touch', TOUCH)).resolves.toMatchObject(refused);
+      await expect(history(browser)).resolves.toEqual([]);
+
+      repair();
+      await expect(browser.say('and now?')).resolves.toMatchObject({ ok: true });
+      expect(surface.agent(COMPANION_ONE).turns.map(({ content }) => content)).toEqual(['and now?']);
+      await browser.close();
+    });
+
+    it.each(broken)('reports a fault to a page that does not know that word when %s', async (_what, breakLink) => {
+      const browser = await open(PERSON_ONE);
+      breakLink();
+      await expect(browser.say('hello')).resolves.toMatchObject({ ok: false, error: { code: 'internal_error' } });
+      await expect(browser.closed).resolves.toEqual({ code: 4403, reason: 'action failed' });
+      expect(surface.agent(COMPANION_ONE).turns).toEqual([]);
+    });
   });
 });

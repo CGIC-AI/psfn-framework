@@ -252,6 +252,24 @@ describe('the line to her', () => {
     expect(page.sockets).toHaveLength(2);
   });
 
+  it('says that the account is linked to no contact here, and keeps the line', async () => {
+    const page = setup();
+    await page.openLine();
+    page.session.send('Hello');
+    const { requestId } = page.sockets[0]!.frames('conversation.interact')[0]!;
+    page.sockets[0]!.message({ type: 'result', requestId, ok: false, error: { code: 'contact_unlinked' } });
+    await page.flush();
+    expect(page.view()).toMatchObject({
+      phase: 'here', heard: null, notice: expect.stringMatching(/not linked to a contact here.*owner of this installation/u),
+    });
+
+    page.session.send('And now?');
+    reply(page.sockets[0]!, 'There you are.');
+    await page.flush();
+    expect(page.view()).toMatchObject({ phase: 'here', notice: null, subtitle: 'There you are.' });
+    expect(page.sockets).toHaveLength(1);
+  });
+
   it('does not give back what she is already answering', async () => {
     const page = setup();
     await page.openLine();

@@ -96,7 +96,7 @@ async function connectClient(
   expect(socket.sent.map(frame => JSON.parse(String(frame)))).toEqual([{
     schemaVersion: 1,
     type: 'session.configure',
-    eventCapabilities: ['approvals.v2', 'reply.deltas.v1', 'thread.history.v1'],
+    eventCapabilities: ['approvals.v2', 'reply.deltas.v1', 'thread.history.v1', 'contact.unlinked.v1'],
   }]);
   socket.message(ready);
   await connecting;
@@ -325,7 +325,7 @@ describe('hearing her replies', () => {
   it('asks for them only while the page wants them, beside her movements', async () => {
     const socket = new FakeSocket();
     const client = await connectClient(socket);
-    const asked = () => socket.sent.map(frame => JSON.parse(String(frame)).eventCapabilities.slice(3));
+    const asked = () => socket.sent.map(frame => JSON.parse(String(frame)).eventCapabilities.slice(3, -1));
     client.setSpeechWanted('always');
     client.setSpeechWanted('always');
     client.setBodyShown(true);
@@ -881,6 +881,71 @@ describe('saying how the screen shows her', () => {
     await flushAsyncMessage();
     expect(sessions).toHaveBeenCalledTimes(1);
     expect(socket.closeCalls).toEqual([]);
+  });
+});
+
+describe('a sign-in without a contact', () => {
+  const SENTENCE = 'Your account is not linked to a contact here, so your message was not delivered. '
+    + 'The owner of this installation can repair that.';
+  const refused = (requestId: string) => (
+    { schemaVersion: 1, type: 'result', requestId, ok: false, error: { code: 'contact_unlinked' } });
+
+  it('says who can repair it, waits for nobody and stays connected', async () => {
+    const socket = new FakeSocket();
+    const client = await connectClient(socket, ['turn-1', 'touch-1', 'touch-2', 'turn-2'], STREAMING_READY);
+    const store = new HubStreamStore(client);
+    client.sendUserText('Hello');
+    socket.message(refused('turn-1'));
+    await flushAsyncMessage();
+    expect(store.snapshot()).toMatchObject({
+      connection: 'ready', phase: 'listening', liveAssistant: null, failure: { message: SENTENCE, recoverable: true },
+    });
+    expect(store.snapshot().messages.map(message => message.content)).toEqual(['Hello']);
+
+    const pat = { kind: 'headpat', region: 'head', count: 1, durationMs: 20 } as const;
+    client.sendTouchInteraction(pat);
+    socket.message(refused('touch-1'));
+    await flushAsyncMessage();
+    expect(store.snapshot().failure?.message).toBe(SENTENCE);
+
+    // It is no longer true once she answers, whatever she answers to.
+    client.sendTouchInteraction(pat);
+    socket.message(reply('touch-2', 'Purr.'));
+    await flushAsyncMessage();
+    expect(store.snapshot().failure).toBeNull();
+    client.sendUserText('Hello again');
+    socket.message(reply('turn-2', 'There you are.'));
+    await flushAsyncMessage();
+    expect(store.snapshot().messages.map(message => message.content)).toEqual(['Hello', 'Purr.', 'Hello again', 'There you are.']);
+    expect(socket.closeCalls).toEqual([]);
+    store.destroy();
+  });
+
+  it('says so for spoken words too, until somebody speaks again', async () => {
+    const socket = new FakeSocket();
+    const client = await connectClient(socket, ['mic-1']);
+    const store = new HubStreamStore(client);
+    const heard = (state: Record<string, unknown>) => (
+      { schemaVersion: 1, type: 'event', event: { type: 'message', data: { role: 'user', content: 'Hello', ...state } } });
+    await microphoneOn(client, socket, 'mic-1');
+    for (const frame of [
+      audioFrame('audio.turn.started', 'mic-1'), heard({ final: true }), refused(''), audioFrame('audio.turn.ended', 'mic-1'),
+    ]) socket.message(frame);
+    await flushAsyncMessage();
+    expect(store.snapshot()).toMatchObject({ connection: 'ready', phase: 'listening', failure: { message: SENTENCE } });
+    socket.message(heard({ live: true }));
+    await flushAsyncMessage();
+    expect(store.snapshot().failure).toBeNull();
+    expect(socket.closeCalls).toEqual([]);
+    store.destroy();
+  });
+
+  it('is told about its own messages only', async () => {
+    const socket = new FakeSocket();
+    await connectClient(socket);
+    socket.message(refused('never-sent'));
+    await flushAsyncMessage();
+    expect(socket.closeCalls.at(-1)?.[0]).toBe(4002);
   });
 });
 

@@ -5,6 +5,7 @@ import type { HubToClientMessage } from '../protocol/events.js';
 import {
   COMPANION_APPROVALS_V2_CAPABILITY,
   COMPANION_EMBODIMENT_CAPABILITY,
+  COMPANION_UI_CONTACT_UNLINKED_CAPABILITY,
   COMPANION_UI_REPLY_DELTAS_CAPABILITY,
   COMPANION_UI_SPEECH_CAPABILITY,
   COMPANION_UI_THREAD_HISTORY_CAPABILITY,
@@ -280,6 +281,7 @@ export class CompanionGatewayClient {
         COMPANION_UI_THREAD_HISTORY_CAPABILITY,
         ...(this.bodyShown ? [COMPANION_EMBODIMENT_CAPABILITY] : []),
         ...(this.asksForSpeech() ? [COMPANION_UI_SPEECH_CAPABILITY] : []),
+        COMPANION_UI_CONTACT_UNLINKED_CAPABILITY,
       ],
       ...(screen ? { screen } : {}),
     }));
@@ -735,6 +737,7 @@ export class CompanionGatewayClient {
     const result = parseGatewayResult(value);
     if (!result) return this.failProtocol('Companion gateway frame was malformed');
     if (!result.ok && result.failure === 'cancelled') return this.consumeCancelled(result.requestId);
+    if (!result.ok && result.failure === 'contact_unlinked') return this.consumeContactUnlinked(result.requestId);
     if (!result.ok) {
       if (result.failure === 'internal_error') {
         this.emitLocalError('Companion action failed on the server', true);
@@ -785,6 +788,26 @@ export class CompanionGatewayClient {
     this.stoppedReplies.delete(requestId);
     this.replyStreams.delete(requestId);
     this.emitInbound({ type: 'assistant.interrupted', sessionId: this.session.sessionId ?? '', ...this.stillOpen() });
+    return false;
+  }
+
+  /** She never got this message. A spoken one has no request here, and its turn has ended already. */
+  private consumeContactUnlinked(requestId: string): false {
+    if (requestId) {
+      const pending = this.pending.get(requestId);
+      if (!pending || !STREAMED_REPLY_RESOURCES.has(pending.resource)) {
+        return this.failProtocol('Companion refusal did not match a pending message');
+      }
+      this.pending.delete(requestId);
+      this.stoppedReplies.delete(requestId);
+      this.finishWithoutWords(this.finishReplyStream(requestId));
+    }
+    this.emit('error', {
+      message: 'Your account is not linked to a contact here, so your message was not delivered. '
+        + 'The owner of this installation can repair that.',
+      recoverable: true,
+      scope: 'contact',
+    });
     return false;
   }
 

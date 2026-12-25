@@ -1379,7 +1379,8 @@ export interface LLMCapturedProviderWirePayload {
   /** Count of tool definitions in the body — each tool serialized exactly once. */
   toolCount: number;
   /**
-   * The provider request body exactly as handed to the transport, deep-cloned.
+   * The provider request body as handed to the transport, deep-cloned, with the
+   * data of its pictures left out.
    * Present on live captures; absent on diet-slimmed persisted records, where it
    * is recoverable through `bodyRef`.
    */
@@ -1413,7 +1414,8 @@ export interface LLMProviderObservability {
   systemRole: LLMSystemRoleCapabilityMetadata;
   promptCaching: LLMPromptCacheObservability;
   /**
-   * Flattened provider wire capture. Live captures always carry it; SLIM
+   * Flattened provider messages of a turn's snapshot, made from its PromptPlan;
+   * a model response does not carry them. Live snapshots always do; SLIM
    * persisted turn snapshots omit it when the view is byte-derivable from the
    * canonical PromptPlan (bead hgw3.3). Consumers must preserve absence —
    * never coerce a missing capture to [] (the Garden read path treats absence
@@ -1423,7 +1425,8 @@ export interface LLMProviderObservability {
   /**
    * The true provider wire body captured as-sent via pi-ai `onPayload`
    * (bead hgw3-80f6). Authoritative "raw wire" source for the Loom, replacing
-   * the pre-call reconstructions. Absent on legacy records that predate capture.
+   * the pre-call reconstructions. Only the streamed request that opens a turn
+   * has one. Absent on legacy records that predate capture.
    */
   capturedWirePayload?: LLMCapturedProviderWirePayload;
 }

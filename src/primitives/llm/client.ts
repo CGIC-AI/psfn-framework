@@ -944,15 +944,18 @@ export class LLMClient {
           const providerObservability = this.requestCapability.buildProviderObservability(
             candidateTarget,
             model,
-            requestPiContext,
             correlation,
             promptCaching ?? undefined,
           );
-          this.requestCapability.attachWirePayloadCapture(
-            requestOptions,
-            providerObservability,
-            model,
-          );
+          // A turn's record keeps the request that opened it. A round that goes on
+          // after a tool result is in no record, so it is not copied either.
+          if (requestPiContext.messages.at(-1)?.role !== 'toolResult') {
+            this.requestCapability.attachWirePayloadCapture(
+              requestOptions,
+              providerObservability,
+              model,
+            );
+          }
           const dispatchTracker = trackAttemptDispatch(requestOptions, transportSignal);
 
           const retried = await retryCompletionOnMissingRequiredToolCall({
@@ -1181,14 +1184,8 @@ export class LLMClient {
         const providerObservability = this.requestCapability.buildProviderObservability(
           candidateTarget,
           model,
-          requestPiContext,
           correlation,
           promptCaching ?? undefined,
-        );
-        this.requestCapability.attachWirePayloadCapture(
-          requestOptions,
-          providerObservability,
-          model,
         );
         const dispatchTracker = trackAttemptDispatch(requestOptions, transportSignal);
 

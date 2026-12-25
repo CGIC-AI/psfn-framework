@@ -10,6 +10,7 @@ import { SessionManager } from './manager.js';
 import type { PreCompactionExtractionHandler } from './manager/contracts.js';
 import { HISTORY_STAMP_PREFIX_RE } from './manager/context-support.js';
 import { EventBus } from '../../shared/event-bus.js';
+import { clearDiagnosticLogRingBufferForTests, getRecentDiagnosticLogRecords } from '../../shared/logger.js';
 import type { SubstrateConfig } from '../../system/config/runtime-config-contracts.js';
 import type { LLMProviderPort } from '../agent/contracts.js';
 import {
@@ -4519,9 +4520,14 @@ describe('SessionManager', () => {
       mgr.recordAssistantMessage('ch1', `Assistant ${String(i)} ${'B'.repeat(200)}`);
     }
 
+    clearDiagnosticLogRingBufferForTests();
     await expect(runScheduledCompaction(mgr, mockLLM, { throwOnFailure: true }))
       .rejects.toThrow('compaction provider failed');
     expect(store.getCompactionSummaries('ch1')).toHaveLength(0);
+    expect(getRecentDiagnosticLogRecords()).toContainEqual(expect.objectContaining({
+      level: 'error',
+      component: 'CompactionService',
+    }));
   });
 
   it('checks the background claim fence immediately before a compaction write', async () => {
@@ -4548,12 +4554,15 @@ describe('SessionManager', () => {
       mgr.recordAssistantMessage('ch1', `Assistant ${String(i)} ${'B'.repeat(200)}`);
     }
 
+    clearDiagnosticLogRingBufferForTests();
     await expect(runScheduledCompaction(mgr, mockLLM, {
       throwOnFailure: true,
       assertEffectAllowed,
     })).rejects.toThrow('background lease lost');
     expect(assertEffectAllowed).toHaveBeenCalledTimes(1);
     expect(store.getCompactionSummaries('ch1')).toHaveLength(0);
+    // The owner of the claim knows why, and yielding to a live turn is an everyday case.
+    expect(getRecentDiagnosticLogRecords().filter(record => record.component === 'CompactionService')).toEqual([]);
   });
 
   it('appendSystemNote stores an internal system entry that stays out of conversational context', async () => {

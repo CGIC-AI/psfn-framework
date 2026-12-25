@@ -41,8 +41,8 @@ const LOOPS_PER_VARIANT = 2;
 /** Seconds she stands quietly before she does something small. */
 const QUIET: readonly [number, number] = [9, 24];
 const MAX_OUTGOING = 4;
-/** A connection that comes back brings the last actions again. */
-const REMEMBERED_ACTIONS = 64;
+/** A connection that comes back brings the last actions again. The one that her light comes from may be hours old. */
+const REMEMBERED_ACTIONS = 4096;
 const HEAD_GESTURE_SECONDS: Readonly<Record<HeadGesture, number>> = { nod: 1.1, head_shake: 1.4 };
 
 const isHeadGesture = (gesture: EmbodimentGesture | undefined): gesture is HeadGesture =>
@@ -148,8 +148,17 @@ export class Director {
     if (next) this.start(next, FADES.gesture);
   }
 
-  /** Time that nobody saw. What would be over by now is over: what she holds, and a motion that plays once. */
+  /**
+   * Time that nobody saw. What would be over by now is over: what she holds, and what plays once, also if it still
+   * waited its turn. A picture that comes late skips a moment too, and then everything that waits has to stay.
+   */
   skip(seconds: number): void {
+    const { current, head, nextHead, queue } = this;
+    let left = seconds - (current ? current.motion.duration - current.time : 0);
+    while (queue[0] && left >= queue[0].duration) left -= queue.shift()!.duration;
+    if (head && nextHead && head.time + seconds >= HEAD_GESTURE_SECONDS[head.gesture] + HEAD_GESTURE_SECONDS[nextHead]) {
+      this.nextHead = null;
+    }
     this.pass(seconds);
     for (const layer of this.live) this.play(layer, seconds);
   }

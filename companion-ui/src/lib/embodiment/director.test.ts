@@ -256,6 +256,35 @@ describe('director', () => {
     expect(main(subject)).toBe('idle-1');
   });
 
+  it('does not begin what waited its turn when that would be over as well by the time somebody sees her again', () => {
+    const subject = director();
+    subject.act(action({ gesture: 'nod' }));
+    subject.act(action({ gesture: 'head_shake' }));
+    subject.act(action({ gesture: 'wave', expression: 'joy', pose: 'mood', holdMs: 30_000, keepMs: 600_000 }));
+    run(subject, 0.5);
+    expect([main(subject), subject.headGesture?.gesture]).toEqual(['gesture-wave', 'nod']);
+    subject.skip(60);
+    run(subject, STEP);
+    expect([main(subject), subject.headGesture]).toEqual(['idle-1', null]);
+  });
+
+  it.each([
+    ['every picture comes a little late', STEP, 0.002],
+    ['only one picture a second is drawn', 0.1, 0.9],
+    ['somebody looks away for a moment', STEP, 0, 1],
+  ])('still takes a posture after a gesture when %s', (_case, drawn, late, away = 0) => {
+    const subject = director();
+    subject.act(action({ gesture: 'wave', expression: 'joy', pose: 'mood', holdMs: 30_000 }));
+    subject.skip(away);
+    const seen = new Set<string | undefined>();
+    for (let time = 0; time < 12; time += drawn + late) {
+      subject.skip(late);
+      subject.advance(drawn);
+      seen.add(main(subject));
+    }
+    expect([...seen]).toEqual(['gesture-wave', 'mood-joy', 'idle-1']);
+  });
+
   it('dances as soon as the dance has arrived, for what is left of the hold', () => {
     const subject = director();
     subject.act(action({ motion: 'dance', holdMs: 9000 }));
@@ -277,6 +306,19 @@ describe('director', () => {
     subject.act(action());
     expect(subject.act(twitch)).toBe(false);
     expect(subject.wish).toEqual({ ears: null, tail: null, twitches: 1 });
+  });
+
+  // The relay tells an old light again under its old id, just before what she holds.
+  it('goes on with what she holds when it hears again of a light from the beginning of a long evening', () => {
+    const subject = director([...LIBRARY, DANCE]);
+    const light = action({ light: 'evening', holdMs: 500 });
+    subject.act(light);
+    for (let count = 0; count < 1000; count += 1) subject.act(action({ provenance: 'automatic' }));
+    subject.act(action({ motion: 'dance', holdMs: 30_000, keepMs: 300_000 }));
+    run(subject, 2);
+    expect(subject.act(light)).toBe(false);
+    run(subject, 3);
+    expect(main(subject)).toBe('dance');
   });
 
   it('keeps how she feels on her face, more lightly, and returns to it from what she chose', () => {

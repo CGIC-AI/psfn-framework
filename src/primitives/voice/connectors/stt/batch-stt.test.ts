@@ -152,6 +152,26 @@ describe('createBatchSttConnector', () => {
     expect(chunks.slice(1).map(({ type, text }) => [type, text])).toEqual([['final', 'Wait, I meant tomorrow.']]);
   });
 
+  it('gives the first words of a turn only after the turn before it', async () => {
+    const { requests, connector } = heldServer();
+    const session = await connector.startStream({ ...MONO_16K, earlyWords: true });
+    const { chunks, done } = read(session);
+
+    await speak(session, room(6, [[1, 1], [3.5, 1]]));
+    expect(requests).toHaveLength(4);
+    requests[2]!.answer('And');
+    await settle();
+    requests[1]!.answer('One.');
+    await settle();
+    requests[3]!.answer('And two.');
+    await session.endInput();
+    await done;
+
+    expect(chunks.map(({ type, text }) => [type, text])).toEqual([
+      ['final', 'One.'], ['partial', 'And'], ['final', 'And two.'],
+    ]);
+  });
+
   it('takes the first words back when the whole turn holds none', async () => {
     const { requests, connector } = heldServer();
     const session = await connector.startStream({ ...MONO_16K, earlyWords: true });

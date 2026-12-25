@@ -198,6 +198,8 @@ export interface GatewayMethodRuntime {
    * to the requesting connection (companion crossover would leak secrets).
    */
   notifyRequester(method: string, params: unknown): void;
+  /** Whether that connection does not read what it was sent: whoever can join messages waits. */
+  requesterCongested(): boolean;
   listPendingConfirmations(): ConfirmationQueueEntry[];
   listConfirmationHistory(): ConfirmationQueueHistoryEntry[];
   resolveConfirmation(params: ConfirmationResolveParams): Promise<ConfirmationResolveResult>;

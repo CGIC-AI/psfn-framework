@@ -97,6 +97,7 @@ describe('OpenRouter routing of a companion\'s calls on the provider wire', () =
       target: fromAny(boundary.server),
       llmProvider: new LLMClient(config, { runtime, usageRecorder: { recordUsageEvent: async (event) => { usage.push(event); } } }),
       notifyRequester: () => undefined,
+      requesterCongested: () => false,
       nextStreamRequestId: () => 'gateway-stream',
       authenticatedCompanionId: () => undefined,
       llmRequestCancellation: new GatewayLLMRequestCancellation(),

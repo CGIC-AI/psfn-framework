@@ -123,6 +123,7 @@ function createHarness(options: {
     workspacePath: process.cwd(),
     sessionHmacKeyring: { activeVersion: 'v1', keys: { v1: 'test' } },
     notifyRequester: vi.fn(),
+    requesterCongested: vi.fn(() => false),
     listPendingConfirmations: () => [],
     listConfirmationHistory: () => [],
     resolveConfirmation: vi.fn(async () => ({
@@ -158,6 +159,7 @@ function createHarness(options: {
     complete,
     modelDiscovery,
     notifyRequester: runtime.notifyRequester,
+    requesterCongested: runtime.requesterCongested,
     mcpInvocationAuthority,
   };
 }
@@ -506,6 +508,31 @@ describe('registerLLMMethods', () => {
       expect(harness.notifyRequester.mock.calls).toEqual(sent);
       await new Promise(resolve => setImmediate(resolve));
       expect(harness.notifyRequester.mock.calls).toEqual(sent);
+    });
+
+    it('wait for each other while the agent does not read, at the longest until the answer', async () => {
+      const harness = createHarness();
+      harness.stream.mockImplementationOnce(async (_context, callbacks) => {
+        const say = async (piece: string): Promise<void> => {
+          callbacks?.onText?.(piece);
+          await new Promise(resolve => setTimeout(resolve, 5));
+        };
+        await say('One ');
+        harness.requesterCongested.mockReturnValue(true);
+        await say('two ');
+        await say('three. ');
+        expect(harness.notifyRequester).toHaveBeenCalledTimes(1);
+        harness.requesterCongested.mockReturnValue(false);
+        await vi.waitFor(() => { expect(harness.notifyRequester).toHaveBeenCalledTimes(2); });
+        harness.requesterCongested.mockReturnValue(true);
+        await say('Four.');
+        return { content: 'One two three. Four.', toolCalls: [], model: 'mock-model', inputTokens: 1, outputTokens: 1, stopReason: 'stop' };
+      });
+
+      await harness.invoke('llm.chat', { ...ask, streamId });
+
+      expect(harness.notifyRequester.mock.calls.map(([, { text }]: [string, { text: string }]) => text))
+        .toEqual(['One ', 'two three. ', 'Four.']);
     });
 
     it('arrive also where the provider fails after them, and under the id of the request where the stream has none', async () => {

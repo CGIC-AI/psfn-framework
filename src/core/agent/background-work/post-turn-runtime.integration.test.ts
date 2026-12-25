@@ -187,6 +187,7 @@ async function createWorld(): Promise<World> {
     workspacePath: sessionsDir,
     sessionHmacKeyring: { activeVersion: 'v1', keys: { v1: 'test' } },
     notifyRequester: () => undefined,
+    requesterCongested: () => false,
     nextStreamRequestId: () => 'gw-stream',
     authenticatedCompanionId: () => undefined,
     llmRequestCancellation: new GatewayLLMRequestCancellation(),

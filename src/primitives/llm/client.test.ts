@@ -3793,6 +3793,7 @@ describe('LLMClient model budget gates and usage metering', () => {
         }),
         gate: options => options.handler,
       },
+      requesterCongested: () => false,
       notifyRequester(method, params) {
         receiveFromGateway?.({ jsonrpc: '2.0', method, params });
       },

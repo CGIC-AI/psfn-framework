@@ -38,6 +38,7 @@ async function harness(kind: 'unix' | 'wss', embedBatch: () => Promise<number[][
   const url = `wss://localhost:${port}/rpc`;
   const auditRecords: unknown[] = [];
   const eventBus = new EventBus();
+  const stream = vi.fn();
   const auditStore: GatewayAuditStorePort = {
     append: async entry => { auditRecords.push(structuredClone(entry)); return auditRecords.length; },
     complete: async (id, duration, error) => { auditRecords.push({ id, duration, error }); },
@@ -53,7 +54,7 @@ async function harness(kind: 'unix' | 'wss', embedBatch: () => Promise<number[][
     socketPath,
     ...(fixture ? { gatewayRpcEndpoint: { kind: 'wss' as const, host: '127.0.0.1', port, path: '/rpc', url, tls: fixture.serverTls } } : {}),
     companionId: A,
-    llmProvider: fromAny({ stream: vi.fn(), complete: vi.fn() }),
+    llmProvider: fromAny({ stream, complete: vi.fn() }),
     embeddingService: fromAny({ embed: vi.fn(), embedBatch, dims: 8 }),
     discordAdapter: fromAny({ id: 'discord', outbound: { textChunkLimit: 2000, sendText: vi.fn() } }),
     policyConfig: { workspacePath: '/workspace' },
@@ -79,6 +80,7 @@ async function harness(kind: 'unix' | 'wss', embedBatch: () => Promise<number[][
     auditRecords,
     eventBus,
     server,
+    stream,
     async open(companionId = A) {
       const peer = fixture
         ? new WebSocket(url, GATEWAY_RPC_WS_PROTOCOL, loadRawWebSocketTlsOptions(fixture.clientTls))
@@ -243,6 +245,36 @@ describe.each(['unix', 'wss'] as const)('%s Gateway per-connection RPC flow cont
       expect(peer.destroyed).toBe(false);
       expect(embedBatch).toHaveBeenCalledTimes(4);
     } finally { release(); await app.close(); }
+  });
+
+  it('holds back a reply while the agent that asked for it does not read, and sends all of it afterwards', async () => {
+    const app = await harness(kind, async () => [[1]]);
+    const pieces = Array.from({ length: 2_000 }, (_, index) => `${index} ${'word '.repeat(200)}`);
+    try {
+      const peer = await app.open();
+      await peer.ready();
+      let written = false;
+      app.stream.mockImplementationOnce(async (_context, { onText }: { onText(text: string): void }) => {
+        for (const piece of pieces) {
+          onText(piece);
+          await new Promise(resolve => setImmediate(resolve));
+        }
+        written = true;
+        return { content: 'The end.', toolCalls: [], model: 'mock-model', inputTokens: 1, outputTokens: 1, stopReason: 'stop' };
+      });
+      peer.pause();
+      peer.write(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'llm.chat', params: {
+        requestId: 'reply', messages: [{ role: 'user', content: 'Tell me a long story.' }], systemPrompt: 'system', stream: true,
+      } }) + '\n');
+      await waitFor(() => written, 10_000);
+      peer.resume();
+      await waitFor(() => peer.destroyed || peer.frames.some(({ id }) => id === 2), 10_000);
+
+      expect(peer.destroyed).toBe(false);
+      const chunks = peer.frames.filter(({ method }) => method === 'llm.chunk').map(({ params }) => (params as { text: string }).text);
+      expect(chunks.join('')).toBe(pieces.join(''));
+      expect(peer.frames.at(-1)).toMatchObject({ id: 2, result: { content: 'The end.' } });
+    } finally { await app.close(); }
   });
 
   it('routes a reverse response while all request workers are blocked and drops queued notifications on close', async () => {

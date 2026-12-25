@@ -359,7 +359,7 @@ const cancellableLlmDescriptors = [
       });
       const pieces = joinPieces(text => {
         runtime.notifyRequester('llm.chunk', { requestId: streamId, text } satisfies LLMChunkNotification);
-      });
+      }, () => runtime.requesterCongested());
       const captured = await withGatewayLLMCostCapture(
         async () => await exposeModelCallGateBlocks(async () => await runtime.llmProvider.stream(
           {

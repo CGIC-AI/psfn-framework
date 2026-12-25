@@ -202,6 +202,7 @@ export class GatewayConnectionRpcMethods {
           }
         : {}),
       notifyRequester: (method, params) => this.ports.connectionRouter.notifyRequestingConnection(conn, method, params),
+      requesterCongested: () => conn.congested,
       listPendingConfirmations: () => this.ports.approvalBoundary.listPendingConfirmations(),
       listConfirmationHistory: () => this.ports.approvalBoundary.listConfirmationHistory(),
       resolveConfirmation: (params) => {

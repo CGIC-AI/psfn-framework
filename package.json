@@ -207,8 +207,8 @@
     "@peculiar/x509": "1.14.3",
     "@redis/client": "6.0.1",
     "@sinclair/typebox": "0.34.48",
-    "@snazzah/davey": "0.1.9",
-    "discord.js": "14.26.4",
+    "@snazzah/davey": "0.1.12",
+    "discord.js": "14.29.0",
     "ipaddr.js": "2.2.0",
     "js-tiktoken": "1.0.21",
     "json-rpc-2.0": "1.7.1",
@@ -225,12 +225,6 @@
     "opusscript": "0.0.8"
   },
   "overrides": {
-    "@discordjs/rest": {
-      "undici": "6.29.1"
-    },
-    "discord.js": {
-      "undici": "6.29.1"
-    },
     "@protobufjs/utf8": "1.1.1",
     "adm-zip": "0.6.1",
     "basic-ftp": "5.3.1",

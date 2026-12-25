@@ -1221,6 +1221,59 @@ describe('PostgresBiographicalProfileStore — persistence across restart', () =
   });
 });
 
+describe('PostgresBiographicalProfileStore — rebuild queue', () => {
+  it('settles a list like one request after the other and keeps its bound for simultaneous callers', async () => {
+    await withStore(async (store, pool) => {
+      const brokenClaim = async (nickname: string) => ({
+        claim: await store.writeClaim({
+          subject: companion('purrs'),
+          kind: 'nickname',
+          value: { kind: 'nickname', nickname, scope: 'self' },
+          basis: 'explicit',
+          confidence: 0.9,
+          sources: [source()],
+          now: NOW,
+        }),
+        reason: 'missing' as const,
+        sourceRef: 'memory:m-1',
+      });
+      const done = await brokenClaim('Loaf');
+      const waiting = await brokenClaim('Biscuit');
+      const first = await brokenClaim('Pickle');
+      const second = await brokenClaim('Noodle');
+      const third = await brokenClaim('Waffle');
+      const [completed] = await store.enqueueRebuilds([done, waiting], { maxPending: 2, now: NOW });
+      await store.completeRebuild(completed!.request!.id, 'invalidated', NOW);
+
+      const settled = await store.enqueueRebuilds(
+        [done, waiting, first, first, second],
+        { maxPending: 2, now: NOW },
+      );
+      expect(settled.map(({ status, request }) => [status, request?.claimId, request?.status])).toEqual([
+        ['coalesced', done.claim.id, 'completed'],
+        ['coalesced', waiting.claim.id, 'pending'],
+        ['queued', first.claim.id, 'pending'],
+        ['coalesced', first.claim.id, 'pending'],
+        ['capacity-exhausted', undefined, undefined],
+      ]);
+
+      // The last place is free when the late caller looks, and taken once it gets the lock.
+      const query = vi.spyOn(pool, 'query');
+      const late = await store.runClaimTransaction(companion('purrs'), 'nickname', async other => {
+        expect(await other.enqueueRebuilds([second], { maxPending: 3, now: NOW }))
+          .toMatchObject([{ status: 'queued' }]);
+        const answer = store.enqueueRebuilds([third], { maxPending: 3, now: NOW });
+        expect(query).toHaveBeenCalledTimes(1);
+        await query.mock.results[0]?.value;
+        return { answer };
+      });
+      expect(await late.answer).toEqual([{ status: 'capacity-exhausted' }]);
+      query.mockRestore();
+      expect(await store.listRebuilds({ status: 'pending', limit: 10 })).toHaveLength(3);
+    });
+  });
+});
+
 describe('PostgresBiographicalProfileStore — transactional conflict admission', () => {
   it('rolls callback writes back on interruption before a retry', async () => {
     await withStore(async store => {

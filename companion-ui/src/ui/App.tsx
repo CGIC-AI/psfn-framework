@@ -437,7 +437,7 @@ export function App({ onAccessSettled }: {
     }
   }
 
-  /** Nobody can say who may see this page. What they let her hear and see waits, unsent, for the person who switched it on. */
+  /** Nobody can say who may see this page. A microphone, screen or camera that is on waits, unsent, for the person who switched it on. */
   function goOffline(message?: string) {
     clearHumanScopedState(true);
     setAccess({ state: 'offline' });

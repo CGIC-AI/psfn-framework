@@ -329,7 +329,7 @@ export class CompanionGatewayClient {
   showViews(views: readonly CompanionView[]): void {
     const { socket } = this;
     if (!this.session.takesViews || socket?.readyState !== SOCKET_OPEN) return;
-    // On a slow line her ears come first. What the microphone still holds back shows only here: the browser has sent the rest.
+    // On a slow line her ears come first. The microphone holds sound back itself, so the browser's buffer does not show all of it.
     const soundWaits = (this.activeAudio?.pendingAcks.size ?? 0) >= MAX_UNANSWERED_PCM_CHUNKS - 1;
     if (views.length > 0
       && (this.session.activeShardId || soundWaits || (socket.bufferedAmount ?? 0) > VIEWS_MAX_BUFFERED_BYTES)) return;

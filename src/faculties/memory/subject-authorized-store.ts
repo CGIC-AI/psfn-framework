@@ -316,6 +316,7 @@ export const MEMORY_STORE_METHOD_POLICY: Record<keyof MemoryStorePort, SubjectPr
   getEvolutionLinksForTargetMemory: 'authorized',
   getStats: 'authorized',
   getMemoriesByChannel: 'authorized',
+  listRoomScopedMemoriesSince: 'authorized',
   getMemoriesByContact: 'authorized',
   getRecentlyAccessedMemories: 'authorized',
   linkMemories: 'authorized',
@@ -579,13 +580,14 @@ export function createSubjectAuthorizedMemoryStore(
           })).memories;
         };
       }
-      if (property === 'listActiveMemoriesInWindow') {
-        // This window primitive is owned by companion-internal background
-        // reflection. Product/tool callers must not inherit its raw cross-subject
-        // scope through this proxy; no authorized projection exists here.
+      if (property === 'listActiveMemoriesInWindow' || property === 'listRoomScopedMemoriesSince') {
+        // These primitives are owned by companion-internal background work
+        // (reflection, the social-graph builder). Product/tool callers must not
+        // inherit their raw cross-subject scope through this proxy; no authorized
+        // projection exists here.
         return async () => {
           throw new Error(
-            'subject-authorized-memory-proxy: listActiveMemoriesInWindow is companion-internal only',
+            `subject-authorized-memory-proxy: ${property} is companion-internal only`,
           );
         };
       }

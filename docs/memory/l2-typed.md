@@ -358,9 +358,9 @@ store with an explicit subject-authorization projection for every
   hard SQL predicates, never post-hoc JS filtering. `getByIds`/link endpoints
   authorize every referenced endpoint in bounded batches of
   `MEMORY_SUBJECT_DETAILS_BATCH_MAX` (256); batching never widens access.
-- Companion-internal-only primitives (`listActiveMemoriesInWindow`) throw
-  through the proxy; maintenance lanes (`bulkUpdateSalience`,
-  `backfillMemorySubjectClassifications`) deny.
+- Companion-internal-only primitives (`listActiveMemoriesInWindow`,
+  `listRoomScopedMemoriesSince`) throw through the proxy; maintenance lanes
+  (`bulkUpdateSalience`, `backfillMemorySubjectClassifications`) deny.
 - The access context must come from resolved ingress/correlation
   (`memorySubjectAccessContextFromCorrelation` reads `viewerMemorySubjectContactId`
   and requester provenance) — never from tool or request parameters. Admin

@@ -383,14 +383,13 @@ export function buildCompanionSchedulerRuntime(
     && options.socialGraphWatermarkStore
   ) {
     const contactStore = options.contactStore;
-    const memoryStore = options.memoryStore;
     const builderCadence = options.schedulerConfig.socialGraphBuilder;
     const socialGraphBuilder = new SocialGraphBuilderWorker({
       memoryReader: createSocialGraphBuilderMemoryReader({
         listRoomChannelIds: async () => (
           await contactStore.listKnownRooms({ limit: builderCadence.scanMemoryLimit })
         ).map(room => room.channelId),
-        getMemoriesByChannel: (channelId, limit) => memoryStore.getMemoriesByChannel(channelId, limit),
+        memoryStore: options.memoryStore,
       }),
       contacts: contactStore,
       proposalStore: options.socialGraphProposalStore,

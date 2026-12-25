@@ -42,6 +42,7 @@ import type {
   MemoryStoreUpdateOptions,
   MemoryPatchEvent,
   MemoryUndoSoftDeleteOptions,
+  RoomScopedMemoryQuery,
   ScratchpadAddResult,
   ScratchpadEntry,
   ScratchpadEntryCreateOptions,
@@ -851,6 +852,10 @@ class PostgresMemoryStore implements PostgresMemoryStorePort {
 
   async getMemoriesByChannel(channelId: string, limit: number): Promise<PurrMemory[]> {
     return await this.readModel.getMemoriesByChannel(channelId, limit);
+  }
+
+  async listRoomScopedMemoriesSince(query: RoomScopedMemoryQuery): Promise<PurrMemory[]> {
+    return await this.readModel.listRoomScopedMemoriesSince(query);
   }
 
   async getMemoriesByContact(contactId: string, limit: number): Promise<PurrMemory[]> {

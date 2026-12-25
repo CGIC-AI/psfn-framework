@@ -3,19 +3,31 @@
 // subject-authorized proxy, whose list selector returns one page), and the
 // proactive-recall fallback is a bounded SQL slice equal to the former
 // whole-corpus sort.
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Pool } from 'pg';
+import { createPostgresContactStore } from '../../../core/contacts/postgres-adapter/factory.js';
 import { createPostgresPool } from '../../../persistence/postgres.js';
 import { MEMORY_SUBJECT_CLASSIFIER_VERSION } from '../../../shared/contracts/memory-subject.js';
 import {
   startPostgresTestHarness,
   type PostgresTestHarness,
 } from '../../../test-support/postgres-test-harness.js';
+import { recordStatements } from '../../../test-support/recorded-statements.js';
 import { createPostgresMemoryStoreFromPool } from '../postgres-store.js';
 import { createSubjectAuthorizedMemoryStore } from '../subject-authorized-store.js';
 import { activeMemoryPages, collectActiveMemories } from '../active-memory-scan.js';
 import { collectProactiveRecallCandidates } from '../retrieval/social-context.js';
 import { isInternalMemoryArtifact } from '../internal-artifacts.js';
+import {
+  SocialGraphBuilderWorker,
+  createSocialGraphBuilderMemoryReader,
+} from '../social-graph/graph-builder-worker.js';
+import {
+  createEmptySocialGraphBuilderWatermark,
+  createFileSocialGraphProposalStore,
+} from '../social-graph/proposals.js';
 import type { MemoryStorePort } from '../memory-store-port.js';
 import type { PurrMemory } from '../types.js';
 import { ANN_MIN_CANDIDATES, l2EmbeddingAnnIndexName } from './embedding-index.js';
@@ -276,6 +288,106 @@ describe('a vector search reads its candidates, not the whole index', () => {
       }
       // Fewer than the pool holds, so every one of them belongs to the answer.
       expect(totals).toEqual([100, 100, 100, 100]);
+    });
+  }, INTEGRATION_TIMEOUT_MS);
+});
+
+describe('the social graph builder reads all rooms with one statement', () => {
+  /** The builder's reader as the schedulers wire it, over the rooms one visitor was seen in. */
+  async function graphStack(pool: Pool) {
+    const statements = recordStatements(pool);
+    const store = await createPostgresMemoryStoreFromPool(pool, 4);
+    const contacts = await createPostgresContactStore('postgres://unused', undefined, { pool });
+    const visitor = await contacts.upsert({
+      displayName: 'Avery', discordUserId: 'avery-discord', trustLevel: 'trusted', relationshipType: 'friend',
+    });
+    const reader = createSocialGraphBuilderMemoryReader({
+      listRoomChannelIds: async () => (await contacts.listKnownRooms({ limit: 500 })).map(room => room.channelId),
+      memoryStore: store,
+    });
+    return {
+      statements,
+      store,
+      contacts,
+      reader,
+      visit: async (channelId: string): Promise<void> => {
+        await contacts.recordChannelActivity(visitor.id, 'discord', channelId, 'private');
+      },
+      remember: async (
+        id: string,
+        channelId: string,
+        extractedAt: number,
+        overrides: Partial<PurrMemory> = {},
+      ): Promise<void> => {
+        await store.insertMemory(makeMemory(id, {
+          sourceRef: `${channelId}:${id}`,
+          extractedAt,
+          provenance: { channelId, addressMode: 'reply_to_user' },
+          ...overrides,
+        }), EMBEDDING);
+      },
+    };
+  }
+
+  it('sends the same statements for two rooms and for fifty', async () => {
+    await withPool(async (pool) => {
+      const { statements, contacts, reader, visit, remember } = await graphStack(pool);
+      const worker = new SocialGraphBuilderWorker({
+        memoryReader: reader,
+        contacts,
+        // Nobody is named in these memories, so nothing is ever proposed.
+        proposalStore: createFileSocialGraphProposalStore(join(tmpdir(), 'psfn-no-proposals.json')),
+        watermarkStore: { get: createEmptySocialGraphBuilderWatermark, set: () => undefined },
+      });
+      const sent: number[] = [];
+      let rooms = 0;
+      for (const known of [2, 50]) {
+        for (; rooms < known; rooms += 1) {
+          await visit(`room-${rooms}`);
+          await remember(`said-in-${rooms}`, `room-${rooms}`, 1_700_000_000_000 + rooms);
+        }
+        const before = statements.length;
+        expect((await worker.run()).scanned).toBe(known);
+        sent.push(statements.length - before);
+      }
+      expect(sent[1]).toBe(sent[0]);
+    });
+  }, INTEGRATION_TIMEOUT_MS);
+
+  it('hands out what lies after the cursor, oldest first and each memory once', async () => {
+    await withPool(async (pool) => {
+      const { store, reader, visit, remember } = await graphStack(pool);
+      expect(await reader.listRoomScopedMemoriesSince(0, undefined, 500)).toEqual([]);
+
+      // The second room's id begins with the first one's.
+      for (const channelId of ['hall', 'hall:annex', 'yard']) await visit(channelId);
+      await remember('latest', 'yard', 4_000);
+      await remember('early', 'hall:annex', 1_000);
+      // The cursor compares ids as JavaScript does: capitals come first.
+      await remember('a-tie', 'hall', 2_000);
+      await remember('B-tie', 'yard', 2_000);
+      await remember('overheard', 'hall', 3_000, {
+        provenance: { channelId: 'hall', addressMode: 'overheard_room_context' },
+      });
+      await remember('from-an-unknown-room', 'cellar', 2_500);
+      await remember('from-the-api', 'hall', 2_500, { provenance: { channelId: 'hall', addressMode: 'system_api' } });
+      await remember('without-address', 'hall', 2_500, { provenance: { channelId: 'hall' } });
+      await remember('without-channel', 'hall', 2_500, { provenance: { addressMode: 'reply_to_user' } });
+      await remember('superseded', 'hall', 2_500, { supersededBy: 'early' });
+      await remember('deleted', 'hall', 2_500);
+      await store.softDeleteMemory('deleted', { deleteId: 'delete-room-memory', deletedBy: 'tester' });
+
+      const read = async (sinceMs: number, sinceId: string | undefined, limit: number): Promise<string[]> => (
+        ids(await reader.listRoomScopedMemoriesSince(sinceMs, sinceId, limit))
+      );
+      expect(await read(0, undefined, 500)).toEqual(['early', 'B-tie', 'a-tie', 'overheard', 'latest']);
+      // Page by page the same, also where a page ends between two memories of the same moment.
+      expect(await read(0, undefined, 2)).toEqual(['early', 'B-tie']);
+      expect(await read(2_000, 'B-tie', 2)).toEqual(['a-tie', 'overheard']);
+      expect(await read(3_000, 'overheard', 2)).toEqual(['latest']);
+      expect(await read(4_000, 'latest', 2)).toEqual([]);
+      // Without an id the whole moment lies behind the cursor.
+      expect(await read(2_000, undefined, 500)).toEqual(['overheard', 'latest']);
     });
   }, INTEGRATION_TIMEOUT_MS);
 });

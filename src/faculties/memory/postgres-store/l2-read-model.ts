@@ -5,6 +5,7 @@ import type {
   ActiveMemoryListOptions,
   MemoryListOptions,
   MemoryStoreStats,
+  RoomScopedMemoryQuery,
 } from '../memory-store-port.js';
 import {
   READABLE_PERSISTED_MEMORY_TYPES,
@@ -176,6 +177,33 @@ export class PostgresL2ReadModel {
       `${ACTIVE} AND starts_with(memory.source_ref, $1 || ':')`,
       [channelId, sqlRowLimit(limit, 'getMemoriesByChannel')],
       'ORDER BY memory.extracted_at DESC, memory.id DESC LIMIT $2',
+    );
+  }
+
+  async listRoomScopedMemoriesSince(query: RoomScopedMemoryQuery): Promise<PurrMemory[]> {
+    if (query.roomChannelIds.length === 0) return [];
+    const values: unknown[] = [
+      query.roomChannelIds,
+      query.addressModes,
+      sqlRowLimit(query.limit, 'listRoomScopedMemoriesSince'),
+      query.sinceMs,
+    ];
+    let afterCursor = 'memory.extracted_at > $4';
+    if (query.sinceId !== undefined) {
+      values.push(query.sinceId);
+      afterCursor = '(memory.extracted_at, memory.id COLLATE "C") > ($4, $5)';
+    }
+    return await this.selectMemories(
+      `${ACTIVE}
+        AND ${afterCursor}
+        AND memory.provenance_json->>'addressMode' = ANY($2::text[])
+        AND memory.provenance_json->>'channelId' <> ''
+        AND EXISTS (
+          SELECT 1 FROM unnest($1::text[]) AS room(channel_id)
+          WHERE starts_with(memory.source_ref, room.channel_id || ':')
+        )`,
+      values,
+      'ORDER BY memory.extracted_at ASC, memory.id COLLATE "C" ASC LIMIT $3',
     );
   }
 

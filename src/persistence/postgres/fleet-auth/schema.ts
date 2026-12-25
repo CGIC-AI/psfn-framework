@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { Pool } from 'pg';
-import { createPostgresPool } from '../../postgres.js';
+import { createPostgresPool, withPostgresSchemaChange } from '../../postgres.js';
 import { FLEET_AUTH_MIGRATIONS } from './migrations.js';
 import { FLEET_AUTH_RESTORE_QUARANTINE_GUARD_DDL_SQL } from './restore-quarantine-guard-sql.js';
 import { assertPostgresRolesAreLeastPrivilege } from '../role-posture.js';
@@ -463,13 +463,7 @@ export async function migrateFleetAuthSchema(options: {
       'Fleet auth migration',
       options.roles,
     );
-    const client = await pool.connect();
-    try {
-      await client.query('BEGIN');
-      await client.query(
-        'SELECT pg_advisory_xact_lock($1::integer, $2::integer)',
-        [MIGRATION_LOCK_CLASS, MIGRATION_LOCK_ID],
-      );
+    await withPostgresSchemaChange(pool, [MIGRATION_LOCK_CLASS, MIGRATION_LOCK_ID], async (client) => {
       await client.query(`CREATE SCHEMA IF NOT EXISTS "${FLEET_AUTH_SCHEMA_NAME}"`);
       const schemaOwner = await client.query<{ owner_name: string }>(`
         SELECT owner_role.rolname AS owner_name
@@ -511,13 +505,7 @@ export async function migrateFleetAuthSchema(options: {
       }
       await applyFleetAuthBoundedProcedures(client);
       await applyRoleGrants(client, options.roles);
-      await client.query('COMMIT');
-    } catch (error) {
-      await client.query('ROLLBACK').catch(() => undefined);
-      throw error;
-    } finally {
-      client.release();
-    }
+    });
   } finally {
     await pool.end();
   }

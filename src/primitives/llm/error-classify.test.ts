@@ -99,10 +99,12 @@ describe('classifyLLMError', () => {
     '402 This request requires more credits, or fewer max_tokens. You requested up to 64000 tokens, but can only afford 1200.',
     '402: {"message":"This request requires more credits, or fewer max_tokens.","code":402}',
     '402 status code (no body)',
-  ])('recognises a lack of credit in a library error without a status field: %s', (message) => {
+    'OpenAI API error (402): 402 status code (no body)',
+    'Azure OpenAI API error (402): {"message":"This request requires more credits, or fewer max_tokens."}',
+  ])('names a lack of credit that is only in the text and lets the next candidate try: %s', (message) => {
     expect(classifyLLMError(new Error(message))).toEqual({
       category: 'payment_required',
-      retryable: false,
+      retryable: true,
       statusCode: 402,
     });
   });
@@ -112,6 +114,7 @@ describe('classifyLLMError', () => {
     '413 status code (no body)',
     '422 status code (no body)',
     '503 upstream unavailable',
+    'OpenAI API error (400): something else entirely',
     'the body of the answer names 402 somewhere',
     '4020 status code (no body)',
   ])('leaves every other text without a status field to the next candidate: %s', (message) => {

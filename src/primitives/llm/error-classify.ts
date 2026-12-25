@@ -123,6 +123,11 @@ const EMPTY_RESPONSE_PATTERNS = [
   'provider template artifact',
 ] as const;
 
+// The stream path hands on only the text of a failure. The library begins it
+// with the HTTP status, for some APIs behind their name ("OpenAI API error
+// (402): ..."). Anchored, so a 402 inside a provider body does not count.
+const PAYMENT_REQUIRED_TEXT = /^(?:[\w -]+ API error \(402\):|402\b)/u;
+
 function getStatusCode(error: ErrorLike): number | undefined {
   const fromError = typeof error.status === 'number' ? error.status : undefined;
   if (fromError !== undefined && Number.isFinite(fromError)) return fromError;
@@ -136,16 +141,6 @@ function getStatusCode(error: ErrorLike): number | undefined {
   if (fromResponse !== undefined && Number.isFinite(fromResponse)) return fromResponse;
 
   return undefined;
-}
-
-// pi-ai composes provider failures with the HTTP status FIRST ("403 ..."); the
-// stream path surfaces that raw text without a structured status. Anchored, so
-// a status-looking number elsewhere in a provider body is never read as one.
-const LEADING_PROVIDER_STATUS = /^\s*([1-5]\d{2})\b/u;
-
-function readLeadingStatus(message: string): number | undefined {
-  const digits = LEADING_PROVIDER_STATUS.exec(message)?.[1];
-  return digits === undefined ? undefined : Number(digits);
 }
 
 function includesAny(haystack: string, needles: readonly string[]): boolean {
@@ -206,15 +201,11 @@ export function classifyLLMError(error: unknown): LLMErrorClassification {
     return { category: 'context_overflow', retryable: false, ...(statusCode !== undefined ? { statusCode } : {}) };
   }
 
-  // 402 is the only status read from the text here: it means the same whatever
-  // the provider writes after it. Reading a 400 would end the chain as a context
-  // overflow, and reading a 429 would cool the model down.
-  const paymentStatus = statusCode ?? readLeadingStatus(err.message);
-  if (paymentStatus === 402 || includesAny(text, PAYMENT_REQUIRED_PATTERNS)) {
+  if (statusCode === 402 || includesAny(text, PAYMENT_REQUIRED_PATTERNS)) {
     return {
       category: 'payment_required',
       retryable: false,
-      ...(paymentStatus !== undefined ? { statusCode: paymentStatus } : {}),
+      ...(statusCode !== undefined ? { statusCode } : {}),
     };
   }
 
@@ -243,8 +234,19 @@ export function classifyLLMError(error: unknown): LLMErrorClassification {
     return { category: 'empty_response', retryable: true, ...(statusCode !== undefined ? { statusCode } : {}) };
   }
 
+  // Last, and retryable: this only names what would be `unknown`. The next
+  // candidate may ask for fewer tokens or belong to another account.
+  if (statusCode === undefined && PAYMENT_REQUIRED_TEXT.test(err.message)) {
+    return { category: 'payment_required', retryable: true, statusCode: 402 };
+  }
+
   return { category: 'unknown', retryable: true, ...(statusCode !== undefined ? { statusCode } : {}) };
 }
+
+// pi-ai composes provider failures with the HTTP status FIRST ("403 ..."); the
+// stream path surfaces that raw text without a structured status. Anchored, so
+// a status-looking number elsewhere in a provider body is never read as one.
+const LEADING_PROVIDER_STATUS = /^\s*([1-5]\d{2})\b/u;
 
 // A 403 is not always about the key: OpenRouter answers 403 when a moderated
 // model flags the INPUT. That is a property of one request, not of the slot.
@@ -267,7 +269,8 @@ interface CredentialRejection {
  */
 export function credentialRejection(error: unknown): CredentialRejection | undefined {
   const err = toError(error);
-  const statusCode = getStatusCode(err as ErrorLike) ?? readLeadingStatus(err.message);
+  const statusCode = getStatusCode(err as ErrorLike)
+    ?? Number(LEADING_PROVIDER_STATUS.exec(err.message)?.[1] ?? Number.NaN);
   if (statusCode !== 401 && statusCode !== 403) return undefined;
   if (includesAny(err.message.toLowerCase(), CONTENT_MODERATION_PATTERNS)) return undefined;
   // A 403 whose text names a rate limit, payment, or context problem is that

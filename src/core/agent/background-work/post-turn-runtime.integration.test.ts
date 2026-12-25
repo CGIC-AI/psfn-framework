@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -11,6 +12,7 @@ import { registerLLMMethods } from '../../../boundary/gateway/methods/llm.js';
 import type { GatewayMethodRuntime } from '../../../boundary/gateway/methods/types.js';
 import { createGatewayRpcBoundary } from '../../../boundary/gateway/rpc-boundary.test-support.js';
 import { MemoryExtractor } from '../../../faculties/memory/extraction.js';
+import { resetLastExtractionCount } from '../../../faculties/memory/extraction/runtime-helpers.js';
 import { createPostgresMemoryStoreFromPool } from '../../../faculties/memory/postgres-store.js';
 import { createPostgresPool } from '../../../persistence/postgres.js';
 import { PostgresBackgroundWorkStore } from '../../../persistence/postgres/background-work-store.js';
@@ -103,6 +105,8 @@ interface World {
   gateway: LLMProviderPort;
   /** Whom the turns are with. */
   contactId: string;
+  /** The turns the intention hooks ran for, in order. */
+  hookedTurns: TurnID[];
   clock: { now: number };
   setDailyBudgetUsd(limit: number): void;
 }
@@ -203,6 +207,7 @@ async function createWorld(): Promise<World> {
     endpoint,
     gateway: boundary.client,
     contactId: 'contact-ines',
+    hookedTurns: [],
     clock: { now: Date.now() },
     setDailyBudgetUsd: (limit) => { budgetPolicy.dailyUsdLimit = limit; },
   };
@@ -213,6 +218,8 @@ async function startAgent(
   world: World,
   createExtractor?: (sessionManager: SessionManager, sessionStore: SessionStore) => MemoryExtractor,
 ): Promise<AgentProcess> {
+  // Which messages were extracted is remembered in the process and nowhere else.
+  resetLastExtractionCount();
   const { config, clock } = world;
   const store = await PostgresBackgroundWorkStore.connect(world.databaseUrl, { schema: SCHEMA });
   const fencePool = createPostgresPool(world.databaseUrl, { schema: SCHEMA, max: 4 });
@@ -254,7 +261,7 @@ async function startAgent(
       sessionManager,
       llmProvider: world.gateway,
       getMemoryExtractor: () => extractor,
-      runIntentionPostTurnHooks: async () => undefined,
+      runIntentionPostTurnHooks: async ({ turnId }) => { world.hookedTurns.push(turnId); },
       emotionRuntime: emotion,
       getEmotionTemplateVariables: () => ({}),
       tuning: POST_TURN_TUNING,
@@ -442,6 +449,32 @@ async function startAgent(
   return { store, emotion, completeTurn, settle, elapse, stop };
 }
 
+/** The person the turns are with, on record, and the extractor an agent process builds. */
+async function createMemories(world: World) {
+  const pool = createPostgresPool(world.databaseUrl, { schema: SCHEMA, max: 4, allowExitOnIdle: true });
+  cleanups.push(async () => await pool.end());
+  const contacts = await createPostgresContactStore(world.databaseUrl, undefined, { pool });
+  const memories = await createPostgresMemoryStoreFromPool(pool, 8);
+  const { id: contactId } = await contacts.upsert({ displayName: 'Ines', relationshipType: 'friend' });
+  world.contactId = contactId;
+  // Different texts point in different directions, so no fact counts as a repeat of another.
+  const embed = (text: string) => (
+    Float32Array.from(createHash('sha256').update(text).digest().subarray(0, 8), byte => byte - 127.5)
+  );
+  const createExtractor = (sessionManager: SessionManager, sessionStore: SessionStore) => new MemoryExtractor(
+    world.gateway,
+    sessionManager,
+    memories,
+    { dims: 8, embed: async text => embed(text), embedBatch: async texts => texts.map(embed) },
+    new EventBus(),
+    world.config,
+    null,
+    sessionStore,
+    contacts,
+  );
+  return { memories, contactId, createExtractor };
+}
+
 /** Every booked model call, with what it was for and whose turn caused it. */
 async function bookedCalls(world: World): Promise<unknown[]> {
   return (await world.pool.query(`
@@ -621,27 +654,8 @@ describe('memory extraction after a turn (dnm8e)', () => {
   it('stores what the user said as a fact about the user when every message triggers an extraction', async () => {
     const world = await createWorld();
     expect(world.config.extractionInterval).toBe(1);
-    const pool = createPostgresPool(world.databaseUrl, { schema: SCHEMA, max: 4, allowExitOnIdle: true });
-    cleanups.push(async () => await pool.end());
-    const contacts = await createPostgresContactStore(world.databaseUrl, undefined, { pool });
-    const memories = await createPostgresMemoryStoreFromPool(pool, 8);
-    const user = await contacts.upsert({ displayName: 'Ines', relationshipType: 'friend' });
-    world.contactId = user.id;
-    const agent = await startAgent(world, (sessionManager, sessionStore) => new MemoryExtractor(
-      world.gateway,
-      sessionManager,
-      memories,
-      {
-        dims: 8,
-        embed: async () => new Float32Array(8).fill(0.25),
-        embedBatch: async texts => texts.map(() => new Float32Array(8).fill(0.25)),
-      },
-      new EventBus(),
-      world.config,
-      null,
-      sessionStore,
-      contacts,
-    ));
+    const { memories, contactId, createExtractor } = await createMemories(world);
+    const agent = await startAgent(world, createExtractor);
 
     // The model can only report what its prompt shows it, and names no subject.
     const statement = 'I moved to Lisbon for a new job last month.';
@@ -661,19 +675,112 @@ describe('memory extraction after a turn (dnm8e)', () => {
     const stored = await memories.getAllActiveMemories(10);
     expect(stored).toEqual([expect.objectContaining({
       text: 'Ines moved to Lisbon for a new job.',
-      contactId: user.id,
+      contactId,
       sourceType: 'turn',
       provenance: expect.objectContaining({
         turnId,
         sourceSpeakerName: 'Ines',
-        sourceContactId: user.id,
-        subjectContactId: user.id,
+        sourceContactId: contactId,
+        subjectContactId: contactId,
       }),
     })]);
     expect(await memories.getMemorySubjectClassification(stored[0]!.id)).toMatchObject({
       status: 'current',
       subjectClass: 'single_contact',
-      subjectContactIds: [user.id],
+      subjectContactIds: [contactId],
     });
+  }, INTEGRATION_TIMEOUT_MS);
+});
+
+describe('a turn that comes and goes beside the jobs of the last one', () => {
+  const STATEMENTS = ['We planted the beans today.', 'The storm wrecked the greenhouse.', 'New glass is on its way.'];
+  type ModelJob = 'emotion_appraisal' | 'memory_extraction';
+
+  /** Two turns, and the model has not answered the `held` job of the second one yet. */
+  async function startWithHeldJob(held: ModelJob) {
+    const world = await createWorld();
+    const { memories, createExtractor } = await createMemories(world);
+    const agent = await startAgent(world, createExtractor);
+    const answered = Promise.withResolvers<void>();
+    // The model reports the newest statement it is shown.
+    const reply = async (prompt: string): Promise<string> => {
+      const kind: ModelJob = prompt.includes('chain-of-emotion appraisal') ? 'emotion_appraisal' : 'memory_extraction';
+      const shown = STATEMENTS.filter(statement => prompt.includes(statement));
+      if (kind === held && shown.at(-1) === STATEMENTS[1]) await answered.promise;
+      const newest = String(shown.at(-1));
+      return kind === 'emotion_appraisal'
+        ? newest
+        : `<response><fact><text>${newest}</text><type>semantic</type>`
+          + '<importance>0.9</importance><confidence>0.95</confidence></fact></response>';
+    };
+    for (let call = 0; call < 10; call += 1) world.endpoint.enqueue('complete', { reply });
+
+    const first = await agent.completeTurn(STATEMENTS[0]!, CONTENT);
+    await agent.settle();
+    const second = await agent.completeTurn(STATEMENTS[1]!, SHAKEN);
+    const heldJob = async () => (await world.pool.query(
+      `SELECT state, attempt_count FROM ${SCHEMA}.agent_background_work_jobs WHERE job_id = $1`,
+      [second.jobIds[held]],
+    )).rows[0];
+    await vi.waitFor(async () => {
+      expect(await heldJob()).toEqual({ state: 'running', attempt_count: 0 });
+    }, { timeout: 10_000 });
+
+    /** Every job ran to its end once and worked on its own turn. */
+    const expectEachTurnServedOnce = async (turns: ReadonlyArray<{ turnId: TurnID }>) => {
+      const { rows } = await world.pool.query(`
+        SELECT source_turn_id, kind, state, attempt_count FROM ${SCHEMA}.agent_background_work_jobs
+        WHERE kind <> 'auto_compaction' ORDER BY created_at_ms, kind
+      `);
+      const done = { state: 'succeeded', attempt_count: 0 };
+      expect(rows).toEqual(turns.flatMap(({ turnId }) => [
+        ...(turnId === second.turnId ? [{ source_turn_id: turnId, kind: 'emotion_appraisal', ...done }] : []),
+        { source_turn_id: turnId, kind: 'intention_post_turn_hooks', ...done },
+        { source_turn_id: turnId, kind: 'memory_extraction', ...done },
+      ]));
+      expect(world.hookedTurns).toEqual(turns.map(({ turnId }) => turnId));
+      const facts = (await memories.getAllActiveMemories(10))
+        .map(({ text, provenance }) => ({ text, turnId: provenance?.turnId }));
+      expect(facts).toHaveLength(turns.length);
+      expect(facts).toEqual(expect.arrayContaining(
+        turns.map(({ turnId }, index) => ({ text: STATEMENTS[index], turnId })),
+      ));
+    };
+    return { world, agent, createExtractor, answered, first, second, heldJob, expectEachTurnServedOnce };
+  }
+
+  it.each(['emotion_appraisal', 'memory_extraction'] as const)(
+    'leaves every job done once and for its own turn when that happens during the %s',
+    async (held) => {
+      const { agent, answered, first, second, heldJob, expectEachTurnServedOnce } = await startWithHeldJob(held);
+
+      const third = await agent.completeTurn(STATEMENTS[2]!, SHAKEN);
+      expect(await heldJob()).toEqual({ state: 'running', attempt_count: 0 });
+      answered.resolve();
+      await agent.settle();
+
+      await expectEachTurnServedOnce([first, second, third]);
+      expect(agent.emotion.getEmotionAppraisalChain(SESSION_ID)).toEqual([
+        expect.objectContaining({ turnId: second.turnId, summary: STATEMENTS[1] }),
+      ]);
+    },
+    INTEGRATION_TIMEOUT_MS,
+  );
+
+  it('puts the running job back when the process stops, and the next process ends it once', async () => {
+    const rig = await startWithHeldJob('memory_extraction');
+    const third = await rig.agent.completeTurn(STATEMENTS[2]!, SHAKEN);
+
+    const stopped = rig.agent.stop();
+    await vi.waitFor(async () => {
+      expect(await rig.heldJob()).toEqual({ state: 'queued', attempt_count: 0 });
+    }, { timeout: 10_000 });
+    // The answer still reaches the process that is stopping, but the job is no longer its own.
+    rig.answered.resolve();
+    await stopped;
+    const restarted = await startAgent(rig.world, rig.createExtractor);
+    await restarted.settle();
+
+    await rig.expectEachTurnServedOnce([rig.first, rig.second, third]);
   }, INTEGRATION_TIMEOUT_MS);
 });

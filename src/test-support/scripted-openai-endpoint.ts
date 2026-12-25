@@ -27,8 +27,9 @@ export interface ScriptedOpenAIEndpoint {
   /**
    * Script the next request; `delayMs` holds a `complete` answer that long
    * after its role chunk, `reply` writes its text from the request body (what
-   * the model was shown), and `usage` replaces its final usage chunk (cached
-   * prompt tokens, a provider-billed `cost`).
+   * the model was shown) and holds it until its promise settles, and `usage`
+   * replaces its final usage chunk (cached prompt tokens, a provider-billed
+   * `cost`).
    */
   enqueue(answer: ScriptedEndpointAnswer, options?: ScriptedAnswerOptions): void;
   /** Resolves once the next request has received its scripted opening. */
@@ -38,7 +39,7 @@ export interface ScriptedOpenAIEndpoint {
 
 export interface ScriptedAnswerOptions {
   delayMs?: number;
-  reply?: (requestBody: string) => string;
+  reply?: (requestBody: string) => string | Promise<string>;
   usage?: Record<string, unknown>;
 }
 
@@ -89,13 +90,15 @@ export async function startScriptedOpenAIEndpoint(): Promise<ScriptedOpenAIEndpo
         return;
       }
       arrived();
-      const content = next?.reply?.(Buffer.concat(body).toString('utf8')) ?? SCRIPTED_REPLY;
-      setTimeout(() => {
+      const send = (content: string) => {
         if (res.destroyed) return;
         sse(res, { id, choices: [{ index: 0, delta: { content }, finish_reason: 'stop' }] });
         sse(res, { id, choices: [], usage: next?.usage ?? SCRIPTED_USAGE });
         res.end('data: [DONE]\n\n');
-      }, next?.delayMs);
+      };
+      const reply = next?.reply?.(Buffer.concat(body).toString('utf8')) ?? SCRIPTED_REPLY;
+      if (typeof reply === 'string') setTimeout(send, next?.delayMs, reply);
+      else void reply.then(send);
     });
   });
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));

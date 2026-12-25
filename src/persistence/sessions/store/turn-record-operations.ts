@@ -31,6 +31,7 @@ import {
   TurnRecordEligibilitySnapshotChangedError,
   TurnRecordEligibilitySnapshotInvalidError,
   type SourceTurnRecordEligibility,
+  type SourceTurnRecordEligibilityKind,
 } from '../turn-record-eligibility-snapshot.js';
 
 import {
@@ -213,11 +214,11 @@ export class SessionTurnRecordOperations {
           entries: current,
           logicalSessionId: normalizedSessionId,
           requiredTurnIds: normalizedRequiredTurnIds,
-          lookupEligibility: (sourceChannelId, logicalOwnerSessionId, turnId) => (
-            this.lookupSourceTurnRecordEligibility(
+          lookupEligibility: (sourceChannelId, logicalOwnerSessionId, consumedTurnIds) => (
+            this.lookupSourceTurnRecordEligibilityWindow(
               sourceChannelId,
               logicalOwnerSessionId,
-              turnId,
+              consumedTurnIds,
             )
           ),
         });
@@ -435,11 +436,7 @@ export class SessionTurnRecordOperations {
     }
     const lookup = await this.lookupSourceTurnRecordIdentity(sourceChannelId, turnId, signal);
     signal?.throwIfAborted();
-    if (lookup.kind === 'missing') {
-      const owner = this.context.ensureChannelFullyLoaded(ownerSessionId.trim());
-      if (owner?.turnTombstones.has(turnId.trim())) return { kind: 'ineligible' };
-      return { kind: 'missing' };
-    }
+    if (lookup.kind === 'missing') return this.resolveMissingSourceTurnRecord(ownerSessionId, turnId);
     if (lookup.kind === 'duplicated') return { kind: 'ineligible' };
     const record = this.resolveEligibleSourceTurnRecord(
       sourceChannelId,
@@ -451,6 +448,47 @@ export class SessionTurnRecordOperations {
     return record
       ? { kind: 'eligible', record }
       : { kind: 'ineligible' };
+  }
+
+  /** A turn without a record stays ineligible when its owner journal tombstoned it. */
+  private resolveMissingSourceTurnRecord(
+    ownerSessionId: string,
+    turnId: string,
+  ): { readonly kind: 'missing' | 'ineligible' } {
+    const owner = this.context.ensureChannelFullyLoaded(ownerSessionId.trim());
+    return { kind: owner?.turnTombstones.has(turnId.trim()) ? 'ineligible' : 'missing' };
+  }
+
+  /**
+   * The verdicts of {@link lookupSourceTurnRecordEligibility} for all TurnIDs of
+   * one source channel, from one pass over its records. Each record is judged as
+   * the scan finds it and then dropped: a window can hold hundreds of them.
+   */
+  private async lookupSourceTurnRecordEligibilityWindow(
+    sourceChannelId: string,
+    ownerSessionId: string,
+    turnIds: readonly string[],
+  ): Promise<ReadonlyMap<string, SourceTurnRecordEligibilityKind>> {
+    const store = this.context.turnRecordStore;
+    if (!store.lookupTurnRecordIdentities) {
+      throw new Error('TurnRecord store does not support snapshot-consistent window identity lookup');
+    }
+    const lookups = await store.lookupTurnRecordIdentities(
+      sourceChannelId,
+      turnIds,
+      record => this.resolveEligibleSourceTurnRecord(
+        sourceChannelId,
+        ownerSessionId,
+        record.turnId,
+        record,
+      ) !== null,
+    );
+    return new Map([...lookups].map(([turnId, lookup]) => {
+      if (lookup.kind === 'missing') {
+        return [turnId, this.resolveMissingSourceTurnRecord(ownerSessionId, turnId).kind];
+      }
+      return [turnId, lookup.kind === 'unique' && lookup.record ? 'eligible' : 'ineligible'];
+    }));
   }
 
   getRecentTurnRecords(channelId: string, limit: number): TurnRecord[] {

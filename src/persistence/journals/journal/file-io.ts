@@ -605,7 +605,6 @@ function readJournalEntriesBeforeOnce(
     path: string,
     offset: number,
     previousPath: string | undefined,
-    isChecked = true,
   ): { entry: JournalEntry; startOffset: number; endOffset: number } | null => {
     const row = readJsonlLineAtOrAfter(path, offset, {
       chunkBytes: seekChunkBytes,
@@ -621,7 +620,7 @@ function readJournalEntriesBeforeOnce(
       appendQuarantinedLine(quarantined, row.line, error);
       return null;
     }
-    if (!trustSeekEntry || !isChecked) {
+    if (!trustSeekEntry) {
       return { entry, startOffset: row.startOffset, endOffset: row.endOffset };
     }
 
@@ -657,19 +656,13 @@ function readJournalEntriesBeforeOnce(
     }
   };
 
-  // Checking no step costs one check, whatever the size of the file. Unchecked
-  // lines may lead anywhere, so only the line looked for counts, and it is checked.
-  const findCursorOffset = (
-    path: string,
-    previousPath: string | undefined,
-    checksEveryStep: boolean,
-  ): number | null => {
+  const findCursorOffset = (path: string, previousPath: string | undefined): number | null => {
     const fileSize = statSync(path).size;
     let low = 0;
     let high = fileSize;
     while (high - low > seekChunkBytes) {
       const midpoint = low + Math.floor((high - low) / 2);
-      const sampled = readSeekEntry(path, midpoint, previousPath, checksEveryStep);
+      const sampled = readSeekEntry(path, midpoint, previousPath);
       if (!sampled) {
         high = midpoint;
         continue;
@@ -683,17 +676,13 @@ function readJournalEntriesBeforeOnce(
 
     let offset = low;
     while (offset < fileSize) {
-      const candidate = readSeekEntry(path, offset, previousPath, checksEveryStep);
+      const candidate = readSeekEntry(path, offset, previousPath);
       if (!candidate) return null;
-      if (candidate.entry.id >= beforeId) {
-        const isFound = checksEveryStep
-          || (candidate.entry.id === beforeId && readSeekEntry(path, candidate.startOffset, previousPath));
-        return isFound ? candidate.startOffset : null;
-      }
+      if (candidate.entry.id >= beforeId) return candidate.startOffset;
       if (candidate.endOffset <= offset) return null;
       offset = candidate.endOffset;
     }
-    return checksEveryStep ? fileSize : null;
+    return fileSize;
   };
 
   const scanCandidate = (path: string, endOffset?: number): boolean => {
@@ -758,10 +747,8 @@ function readJournalEntriesBeforeOnce(
   if (segmentSeekTrusted && candidateIndex >= 0) {
     for (let index = candidateIndex; index >= 0 && !truncated; index -= 1) {
       const candidateSize = statSync(nonEmptyPaths[index]!).size;
-      const previousPath = nonEmptyPaths[index - 1];
       const cursorOffset = index === candidateIndex && candidateSize > 256 * 1024
-        ? findCursorOffset(nonEmptyPaths[index]!, previousPath, false)
-          ?? findCursorOffset(nonEmptyPaths[index]!, previousPath, true)
+        ? findCursorOffset(nonEmptyPaths[index]!, index > 0 ? nonEmptyPaths[index - 1]! : undefined)
         : candidateSize;
       truncated = scanCandidate(
         nonEmptyPaths[index]!,

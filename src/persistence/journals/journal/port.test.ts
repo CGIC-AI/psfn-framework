@@ -392,55 +392,6 @@ describe('session journal port', () => {
     expect(retried.quarantined).toEqual([]);
   });
 
-  it('checks one line to find a place in a large file, and every step when that line is no proof', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'psfn-session-journal-seek-checks-'));
-    dirs.push(dir);
-    const port = createFilesystemSessionJournalPort();
-    const filePath = join(dir, 'journal.jsonl');
-    const lines = Array.from({ length: 400 }, (_, index) => JSON.stringify({
-      ...buildMessageJournalEntry(index + 1, {
-        channelId: 'ch1',
-        role: 'user',
-        content: 'x'.repeat(4 * 1024),
-        timestamp: index,
-      }),
-      _hmac: `hmac-${index + 1}`,
-    }));
-    const pageBefore300 = async (writtenLines: readonly string[]) => {
-      writeFileSync(filePath, `${writtenLines.join('\n')}\n`, 'utf8');
-      const reads = [port.readJournalEntriesBefore, port.readJournalEntriesBeforeAsync];
-      return await Promise.all(reads.map(async (read) => {
-        const checked: number[] = [];
-        const page = await read(filePath, {
-          beforeId: 300,
-          messageLimit: 2,
-          trustSeekEntry: (entry, previousHmac) => {
-            checked.push(entry.id);
-            return previousHmac === (entry.id === 1 ? null : `hmac-${entry.id - 1}`);
-          },
-        });
-        return { ids: page.entries.map(entry => entry.id), checked };
-      }));
-    };
-
-    // The first line decides about the whole file.
-    for (const { ids, checked } of await pageBefore300(lines)) {
-      expect(ids).toEqual([297, 298, 299]);
-      expect(checked).toEqual([1, 300]);
-    }
-    // Both of these lead an unchecked search past the place.
-    const oldLinesAtTheEnd = [...lines, ...lines.filter((_, index) => index < 290 && index % 2 === 0)];
-    const lowIdsBehindThePlace = lines.map((line, index) => (
-      index >= 300 && index < 303 ? line.replace(`"id":${index + 1}`, '"id":5') : line
-    ));
-    for (const misleading of [oldLinesAtTheEnd, lowIdsBehindThePlace]) {
-      for (const { ids, checked } of await pageBefore300(misleading)) {
-        expect(ids).toEqual([297, 298, 299]);
-        expect(checked.length).toBeGreaterThan(2);
-      }
-    }
-  });
-
   it('checks the first line of a file against the file before it when searching lines', () => {
     const dir = mkdtempSync(join(tmpdir(), 'psfn-session-journal-matching-'));
     dirs.push(dir);

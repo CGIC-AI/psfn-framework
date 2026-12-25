@@ -181,7 +181,7 @@ function readForMessage(store: SessionStore) {
 }
 
 describe('reading a long conversation for one message', () => {
-  it('costs the same for 500 and for 5,000 lines after a start', () => {
+  it('costs hardly more for 5,000 than for 500 lines after a start', () => {
     const [short, long] = [500, 5_000].map((lineCount) => {
       const { store, measure } = openCountingStore(writeLongTalk(lineCount));
       const { result, cost } = measure(() => readForMessage(store));
@@ -198,16 +198,19 @@ describe('reading a long conversation for one message', () => {
       return cost;
     });
 
-    expect(long).toEqual(short);
-    expect(long!.wholeFiles).toBe(0);
     // One search for summaries, one for redactions.
-    expect(long!.scans).toBe(2);
+    for (const cost of [short, long]) expect(cost).toMatchObject({ wholeFiles: 0, scans: 2 });
     // The 30 open lines, the 100 lines of the latest summary, the three summaries, and the line before each piece.
-    expect(long!.checks).toBeLessThanOrEqual(30 + 100 + 3 + 5);
+    expect(short!.checks).toBeLessThanOrEqual(30 + 100 + 3 + 5);
+    // Above 256 KiB the 100 lines have to be found first, and every step of that is checked.
+    expect(long!.checks).toBeLessThanOrEqual(short!.checks + 50);
   });
 
-  it('checks only its own new lines for the next message', () => {
-    const { store, measure } = openCountingStore(writeLongTalk(5_000));
+  it.each([
+    { lineCount: 500, checks: 2 },
+    { lineCount: 5_000, checks: 2 + 10 },
+  ])('needs at most $checks checks for two new lines behind $lineCount', ({ lineCount, checks }) => {
+    const { store, measure } = openCountingStore(writeLongTalk(lineCount));
     readForMessage(store);
 
     for (let turn = 0; turn < 3; turn += 1) {
@@ -216,7 +219,8 @@ describe('reading a long conversation for one message', () => {
       const { result, cost } = measure(() => readForMessage(store));
       expect(result.recent.at(-1)?.content).toBe(`answer ${turn}`);
       expect(result.summaries).toHaveLength(3);
-      expect(cost).toEqual({ checks: 2, wholeFiles: 0, scans: 0 });
+      expect(cost).toMatchObject({ wholeFiles: 0, scans: 0 });
+      expect(cost.checks).toBeLessThanOrEqual(checks);
     }
   });
 });
@@ -432,6 +436,50 @@ describe('bounded reads of a conversation against reading everything', () => {
       expect(read).toEqual(readEverything([filePath]).messages.filter(message => message.id >= 21));
       expect(read.map(message => message.id)).toEqual(expect.arrayContaining([38, 39, 40]));
       expect(incidents).toHaveLength(1);
+    }
+  });
+
+  /** Above 256 KiB a reader looks for its place in the file, and pasted lines may lead it elsewhere. */
+  function writeLargeTalk(paste: (lines: readonly string[]) => readonly string[]) {
+    const dir = newDir();
+    const filePath = join(dir, ROOT_FILE);
+    const lines = signAll(Array.from({ length: 60 }, (_, index) => (
+      messageLine(index + 1, index + 1, 'x'.repeat(10_000))
+    )));
+    writeFileSync(filePath, toText(paste(lines.map(entry => JSON.stringify(entry)))), 'utf8');
+    return { dir, filePath };
+  }
+
+  it('shows and reports lines pasted into a large file as reading everything does', async () => {
+    const { dir, filePath } = writeLargeTalk(lines => [
+      ...lines.slice(0, 31), lines[44]!, ...lines.slice(31, 50), lines[13]!, ...lines.slice(50),
+    ]);
+    const { messages } = readEverything([filePath]);
+    const page = messages.filter(message => message.id < 33).slice(-3);
+    const range = messages.filter(message => message.id >= 30 && message.id <= 32);
+    expect([page, range].map(read => read.map(message => message.id))).toEqual([[31, 32, 14], [30, 31, 32]]);
+
+    for (const [read, expected] of [
+      [(store: SessionStore) => store.getEntriesBefore(CHANNEL, 33, 3), page],
+      [(store: SessionStore) => store.getEntriesBeforeAsync(CHANNEL, 33, 3), page],
+      [(store: SessionStore) => store.getEntriesInRange(CHANNEL, 30, 32), range],
+    ] as const) {
+      const { store, incidents } = openCountingStore(dir);
+      expect(await read(store)).toEqual(expected);
+      expect(incidents).toEqual([expect.objectContaining({ failedEntryCount: 4, firstFailedEntryId: 14 })]);
+    }
+  });
+
+  it('finds the genuine page of a large file before old lines pasted at its end', async () => {
+    const { dir } = writeLargeTalk(lines => [...lines, ...lines.slice(50, 57)]);
+
+    for (const read of [
+      (store: SessionStore) => store.getEntriesBefore(CHANNEL, 53, 3),
+      (store: SessionStore) => store.getEntriesBeforeAsync(CHANNEL, 53, 3),
+    ]) {
+      const { store, incidents } = openCountingStore(dir);
+      expect((await read(store)).map(message => message.id)).toEqual([50, 51, 52]);
+      expect(incidents).toEqual([]);
     }
   });
 

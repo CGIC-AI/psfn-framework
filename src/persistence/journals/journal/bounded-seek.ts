@@ -104,7 +104,6 @@ export async function readJournalEntriesBeforeAsyncOnce(
     segment: SeekSegment,
     offset: number,
     previousSegment: SeekSegment | undefined,
-    isChecked = true,
   ): Promise<ParsedSeekRow | null> => {
     const row = await readJsonlLineAtOrAfterAsync(segment.path, offset, {
       chunkBytes: seekChunkBytes,
@@ -122,7 +121,7 @@ export async function readJournalEntriesBeforeAsyncOnce(
       params.appendQuarantinedLine(quarantined, row.line, error);
       return null;
     }
-    if (!params.trustSeekEntry || !isChecked) {
+    if (!params.trustSeekEntry) {
       return { entry, startOffset: row.startOffset, endOffset: row.endOffset };
     }
 
@@ -162,19 +161,16 @@ export async function readJournalEntriesBeforeAsyncOnce(
     }
   };
 
-  // Checking no step costs one check, whatever the size of the file. Unchecked
-  // lines may lead anywhere, so only the line looked for counts, and it is checked.
   const findCursorOffset = async (
     segment: SeekSegment,
     previousSegment: SeekSegment | undefined,
-    checksEveryStep: boolean,
   ): Promise<number | null> => {
     const fileSize = segment.size;
     let low = 0;
     let high = fileSize;
     while (high - low > seekChunkBytes) {
       const midpoint = low + Math.floor((high - low) / 2);
-      const sampled = await readSeekEntry(segment, midpoint, previousSegment, checksEveryStep);
+      const sampled = await readSeekEntry(segment, midpoint, previousSegment);
       if (!sampled) {
         high = midpoint;
         continue;
@@ -188,18 +184,13 @@ export async function readJournalEntriesBeforeAsyncOnce(
 
     let offset = low;
     while (offset < fileSize) {
-      const candidate = await readSeekEntry(segment, offset, previousSegment, checksEveryStep);
+      const candidate = await readSeekEntry(segment, offset, previousSegment);
       if (!candidate) return null;
-      if (candidate.entry.id >= params.beforeId) {
-        const isFound = checksEveryStep
-          || (candidate.entry.id === params.beforeId
-            && await readSeekEntry(segment, candidate.startOffset, previousSegment));
-        return isFound ? candidate.startOffset : null;
-      }
+      if (candidate.entry.id >= params.beforeId) return candidate.startOffset;
       if (candidate.endOffset <= offset) return null;
       offset = candidate.endOffset;
     }
-    return checksEveryStep ? fileSize : null;
+    return fileSize;
   };
 
   const scanCandidate = (segment: SeekSegment, endOffset?: number): boolean => (
@@ -261,10 +252,11 @@ export async function readJournalEntriesBeforeAsyncOnce(
     for (let index = candidateIndex; index >= 0 && !truncated; index -= 1) {
       const candidateSegment = nonEmptySegments[index]!;
       const candidateSize = candidateSegment.size;
-      const previousSegment = nonEmptySegments[index - 1];
       const cursorOffset = index === candidateIndex && candidateSize > 256 * 1024
-        ? await findCursorOffset(candidateSegment, previousSegment, false)
-          ?? await findCursorOffset(candidateSegment, previousSegment, true)
+        ? await findCursorOffset(
+          candidateSegment,
+          index > 0 ? nonEmptySegments[index - 1] : undefined,
+        )
         : candidateSize;
       truncated = scanCandidate(candidateSegment, cursorOffset ?? candidateSize);
     }

@@ -13,6 +13,7 @@ import { GatewayServer } from './server.js';
 import { deriveCompanionAuthToken } from './companion-auth.js';
 import type { GatewayAuditStorePort } from './audit-port.js';
 import { EventBus } from '../../shared/event-bus.js';
+import { logger } from '../../shared/logger.js';
 import { createCompanionId } from '../../shared/routing/companion-id.js';
 import { testShadowIntakeScreening } from '../../test-support/intake-screening.js';
 
@@ -292,6 +293,42 @@ describe.each(['unix', 'wss'] as const)('%s Gateway per-connection RPC flow cont
       await waitFor(() => next.frames.some(frame => frame.id === 2));
       expect(embedBatch).toHaveBeenCalledTimes(17);
     } finally { release(); await app.close(); }
+  });
+
+  it('logs a request its caller cancelled as cancelled, and a provider fault or a dropped connection as a failure', async () => {
+    let failProvider!: (error: Error) => void;
+    const embedBatch = vi.fn(() => new Promise<number[][]>((_resolve, reject) => { failProvider = reject; }));
+    const app = await harness(kind, embedBatch);
+    const written = vi.spyOn(logger, 'write');
+    const outcomes = () => written.mock.calls
+      .map(([info]) => info as { level?: string; message?: string; method?: string })
+      .filter(line => line.method === 'llm.embed')
+      .map(({ level, message }) => ({ level, message }));
+    try {
+      const peer = await app.open();
+      await peer.ready();
+      const embed = async (id: number, cancellationId: string) => {
+        peer.write(JSON.stringify({ jsonrpc: '2.0', id, method: 'llm.embed', params: { texts: ['work'], cancellationId } }) + '\n');
+        await waitFor(() => embedBatch.mock.calls.length === id - 1);
+      };
+      const cancelled = randomUUID();
+      await embed(2, cancelled);
+      peer.write(JSON.stringify({ jsonrpc: '2.0', id: 100, method: 'llm.cancel', params: { cancellationId: cancelled } }) + '\n');
+      await waitFor(() => peer.frames.some(frame => frame.id === 2 && frame.error));
+      const cancelledLine = { level: 'info', message: 'Gateway RPC method cancelled by its caller' };
+      expect(outcomes()).toEqual([cancelledLine]);
+
+      await embed(3, randomUUID());
+      failProvider(new Error('provider fault'));
+      await waitFor(() => peer.frames.some(frame => frame.id === 3 && frame.error));
+      const failedLine = { level: 'error', message: 'Gateway RPC method execution failed' };
+      expect(outcomes()).toEqual([cancelledLine, failedLine]);
+
+      await embed(4, randomUUID());
+      peer.destroy();
+      await waitFor(() => outcomes().length === 3);
+      expect(outcomes()[2]).toEqual(failedLine);
+    } finally { written.mockRestore(); await app.close(); }
   });
 
   it('expires active work, releases timers, and keeps shutdown bounded for abort-ignoring handlers', async () => {

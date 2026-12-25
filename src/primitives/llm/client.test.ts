@@ -20,6 +20,7 @@ import {
   createEnvCredentialVault,
   envCredential,
 } from '../../boundary/custody/credential-vault.js';
+import { logger } from '../../shared/logger.js';
 import { FallbackRunner } from './fallback.js';
 import { ModelCallPreemptedError } from './model-call-gate.js';
 import { createEligibilityGate, EligibilityDeniedError } from '../../system/capabilities/eligibility.js';
@@ -5900,6 +5901,7 @@ describe('LLMClient model budget gates and usage metering', () => {
     });
     const controller = new AbortController();
     const abortReason = new Error('503 workbench response deadline');
+    const written = vi.spyOn(logger, 'write');
 
     const pending = client.complete(
       {
@@ -5921,6 +5923,13 @@ describe('LLMClient model budget gates and usage metering', () => {
 
     await expect(pending).rejects.toBe(abortReason);
     expect(mocks.completeSimple).toHaveBeenCalledTimes(1);
+    const logged = written.mock.calls.map(([info]) => info as { level?: string; message?: string });
+    written.mockRestore();
+    expect(logged).toContainEqual(expect.objectContaining({
+      level: 'info',
+      message: 'Model call cancelled by its caller; not trying fallback models',
+    }));
+    expect(logged.map(line => line.message)).not.toContain('Stopping fallback due to non-recoverable classification');
     // i24ax: the provider resolved and produced billable tokens, so the call is
     // recorded exactly once with a cancelledAfterCompletion marker (which also
     // settles the ICP reservation via recordUsageEvent) BEFORE the abort surfaces.

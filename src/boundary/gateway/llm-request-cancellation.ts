@@ -3,6 +3,17 @@ import { retainGatewayRpcOperation } from './rpc-work-lifetime.js';
 const CANONICAL_UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+/**
+ * The agent that owns the request asked to stop it, usually because its own
+ * deadline passed. This is an expected answer, not a gateway failure.
+ */
+export class GatewayLLMRequestCancelledError extends Error {
+  constructor() {
+    super('Gateway LLM request cancelled by its owning connection');
+    this.name = 'GatewayLLMRequestCancelledError';
+  }
+}
+
 interface ActiveLLMRequest {
   readonly controller: AbortController;
   readonly cancellationId: string;
@@ -103,7 +114,7 @@ export class GatewayLLMRequestCancellation {
     if (!active) return false;
 
     this.release(active);
-    active.controller.abort(new Error('Gateway LLM request cancelled by its owning connection'));
+    active.controller.abort(new GatewayLLMRequestCancelledError());
     return true;
   }
 

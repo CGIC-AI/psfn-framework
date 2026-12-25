@@ -778,22 +778,17 @@ export class FakeEpisodicPool {
       ? String(values[cursor++] ?? '')
       : undefined;
     const limit = Number(values[cursor++] ?? this.arcs.size);
-    const direction = normalized.includes('arcs.source_episode_id = requested.episode_id or arcs.target_episode_id = requested.episode_id')
-      ? 'both'
-      : normalized.includes('arcs.target_episode_id = requested.episode_id')
-        ? 'incoming'
-        : 'outgoing';
+    const outgoing = normalized.includes('arcs.source_episode_id = requested.episode_id');
+    const incoming = normalized.includes('arcs.target_episode_id = requested.episode_id');
 
     const byId = new Map<string, StoredArcRow>();
     for (const episodeId of episodeIds) {
       const matches = [...this.arcs.values()]
         .filter(isActiveArc)
         .filter(row => arcKind === undefined || row.arc_kind === arcKind)
-        .filter((row) => {
-          if (direction === 'incoming') return row.target_episode_id === episodeId;
-          if (direction === 'outgoing') return row.source_episode_id === episodeId;
-          return row.source_episode_id === episodeId || row.target_episode_id === episodeId;
-        })
+        .filter(row => (
+          (outgoing && row.source_episode_id === episodeId) || (incoming && row.target_episode_id === episodeId)
+        ))
         .sort((left, right) => (
           right.updated_at.localeCompare(left.updated_at)
           || left.id.localeCompare(right.id)

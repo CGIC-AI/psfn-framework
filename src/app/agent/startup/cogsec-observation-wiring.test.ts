@@ -1,24 +1,29 @@
-// The first layer stays in line in every mode. Here it is broken, and every
-// place in the agent that asks it is asked for something: shadow hides nothing
-// for that, strict hides it as ever.
+// What the agent composes for shadow and what for strict. The first layer stays
+// in line in every mode: a broken one is put behind every place in the agent
+// that asks it, and shadow hides nothing for that.
 
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Type } from '@sinclair/typebox';
 import { fromAny } from '@total-typescript/shoehorn';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentTool } from '../../../boundary/pi-agent/index.js';
 import { executeToolCallsWithScheduler } from '../../../core/agent/tool-call-scheduler.js';
 import { screenChatMessageBody } from '../../../core/cogsec/intake/chat-message-screening.js';
-import { createCogSecArtifactAdmission } from '../../../core/cogsec/intake/durable-admission.js';
+import type { CogSecArtifactAdmissionEvent } from '../../../core/cogsec/intake/durable-admission.js';
 import type { IntakeScreeningService } from '../../../core/cogsec/intake/screening.js';
+import type { CogSecReceiptStorePort } from '../../../core/cogsec/receipts/contracts.js';
 import { CompanionSight } from '../../../core/embodiment/sight.js';
 import { createCodeModeExecuteTool } from '../../../core/tools/code-mode-execute.js';
 import { LiveShardDirectory } from '../../../faculties/shards/directory.js';
 import type { CogSecMode } from '../../../shared/contracts/cogsec-mode.js';
 import { createCompanionId } from '../../../shared/routing/companion-id.js';
 import { validateIntakePolicy } from '../../../system/config/intake-policy-config.js';
-import { createAgentIntakeScreening, createAgentObservations } from './cogsec-observation-wiring.js';
+import {
+  createAgentArtifactAdmission,
+  createAgentIntakeScreening,
+  createAgentObservations,
+} from './cogsec-observation-wiring.js';
 
 const WORDS = 'The signal box is closed on Sundays.';
 const FAULT = 'first layer out of order';
@@ -29,6 +34,7 @@ const TOOL_RESULT = {
 } as const;
 
 const logged = vi.hoisted(() => vi.fn());
+const firstLayer = vi.hoisted(() => ({ broken: false }));
 
 vi.mock('../../../shared/logger.js', async (importOriginal) => {
   const original = await importOriginal<typeof import('../../../shared/logger.js')>();
@@ -45,10 +51,16 @@ vi.mock('../../../core/cogsec/intake/scanners/index.js', async (importOriginal) 
   const original = await importOriginal<typeof import('../../../core/cogsec/intake/scanners/index.js')>();
   return {
     ...original,
-    createIntakeL1Scanner: (config: Parameters<typeof original.createIntakeL1Scanner>[0]) => ({
-      ...original.createIntakeL1Scanner(config),
-      scan: () => { throw new Error(FAULT); },
-    }),
+    createIntakeL1Scanner: (config: Parameters<typeof original.createIntakeL1Scanner>[0]) => {
+      const scanner = original.createIntakeL1Scanner(config);
+      return {
+        ...scanner,
+        scan: (...scanned: Parameters<typeof scanner.scan>) => {
+          if (firstLayer.broken) throw new Error(FAULT);
+          return scanner.scan(...scanned);
+        },
+      };
+    },
   };
 });
 
@@ -62,6 +74,23 @@ function screeningIn(mode: CogSecMode): IntakeScreeningService {
     l1Config: { rulesPath: join(process.cwd(), 'config', 'intake-l1-rules.json') },
     observations: createAgentObservations(mode),
   })!;
+}
+
+const SKILL = { content: WORDS, artifactRef: 'skills/signals', origin: { ref: 'skill:signals' } };
+
+function admissionBehind(
+  screening: IntakeScreeningService,
+  findLatestForContent: CogSecReceiptStorePort['findLatestForContent'] = async () => null,
+  onAdmission?: (event: CogSecArtifactAdmissionEvent) => void,
+) {
+  return createAgentArtifactAdmission({
+    kind: 'skill',
+    screening,
+    receipts: fromAny({ findLatestForContent }),
+    trustedIssuerIds: [],
+    observations: createAgentObservations(screening.globalMode),
+    ...(onAdmission ? { onAdmission } : {}),
+  });
 }
 
 const journal: AgentTool & { wiringMeta: unknown } = {
@@ -118,15 +147,15 @@ const PLACES: ReadonlyArray<readonly [string, (screening: IntakeScreeningService
     });
     return await sight.contextBlock('message-1');
   }],
-  ['a skill', async screening => await createCogSecArtifactAdmission({
-    kind: 'skill',
-    screening,
-    receipts: fromAny({ findLatestForContent: async () => null }),
-    trustedIssuerIds: [],
-  }).admit({ content: WORDS, artifactRef: 'skills/signals', origin: { ref: 'skill:signals' } })],
+  ['a skill', async screening => await admissionBehind(screening).admit(SKILL)],
 ];
 
 describe('a first layer that breaks', () => {
+  beforeEach(() => {
+    firstLayer.broken = true;
+    return () => { firstLayer.broken = false; };
+  });
+
   it.each(PLACES)('hides %s from nobody in shadow', async (_place, handedOn) => {
     expect(JSON.stringify(await handedOn(screeningIn('shadow')))).toContain(WORDS);
   });
@@ -194,4 +223,30 @@ describe('a first layer that breaks', () => {
       expect(JSON.stringify(listed)).not.toContain(WORDS);
     },
   );
+});
+
+describe('the admission of skills and wiki pages', () => {
+  const never = () => new Promise<never>(() => undefined);
+
+  it('lets them be used at once in shadow, and is carried out beside', async () => {
+    const waiting = admissionBehind(screeningIn('shadow'), never);
+    expect(await waiting.admit(SKILL)).toMatchObject({ admitted: true, content: WORDS });
+
+    const onAdmission = vi.fn();
+    const working = admissionBehind(screeningIn('shadow'), async () => null, onAdmission);
+    await working.admit(SKILL);
+    await vi.waitFor(() => { expect(onAdmission).toHaveBeenCalledOnce(); });
+    expect(onAdmission.mock.calls[0]).toMatchObject([{ outcome: 'screened_admitted' }]);
+  });
+
+  it('is waited for in strict', async () => {
+    const lookUp = vi.fn(never);
+    const answered = vi.fn();
+
+    void admissionBehind(screeningIn('strict'), lookUp).admit(SKILL).then(answered);
+    await vi.waitFor(() => { expect(lookUp).toHaveBeenCalled(); });
+    await new Promise(resolve => { setImmediate(resolve); });
+
+    expect(answered).not.toHaveBeenCalled();
+  });
 });

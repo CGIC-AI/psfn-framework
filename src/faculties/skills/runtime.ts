@@ -34,6 +34,8 @@ import {
 import type {
   CogSecArtifactAdmissionPort,
 } from '../../core/cogsec/intake/durable-admission.js';
+import { createComponentLogger } from '../../shared/logger.js';
+import { toErrorMessage } from '../../shared/utils/errors.js';
 import {
   normalizeSkillCategory,
   normalizeSkillDescription,
@@ -57,6 +59,8 @@ import type {
   SkillSkipRecord,
   SkillUsageStats,
 } from './types.js';
+
+const log = createComponentLogger('SkillsRuntime');
 
 /**
  * A skill body read for execution, or the typed reason it stays inert
@@ -84,7 +88,8 @@ export interface SkillsRuntimeOptions {
    * Absent (maintenance CLIs, focused tests, compositions with no CogSec
    * intake), skills load exactly as before. That is a composition-level
    * decision recorded here, never a per-skill exemption: no source, precedence,
-   * or bundled/system origin can skip the gate once it is wired.
+   * or bundled/system origin can skip the gate once it is wired. One that only
+   * observes (global shadow) is given every skill and keeps none back.
    */
   admission?: CogSecArtifactAdmissionPort;
 }
@@ -119,6 +124,18 @@ function requireSkillsRepoRoot(repoRoot: string): string {
   return resolve(normalized);
 }
 
+async function presentSkillDocument(
+  admission: CogSecArtifactAdmissionPort,
+  entry: SkillEntry,
+  options: SkillDocumentReadOptions = {},
+): ReturnType<CogSecArtifactAdmissionPort['admit']> {
+  return await admission.admit({
+    content: await readSkillDocument(entry, options),
+    artifactRef: entry.relativePath,
+    origin: { ref: `skill:${entry.relativePath}`, detail: entry.source },
+  });
+}
+
 export class SkillsRuntime {
   private options: SkillsRuntimeOptions;
   private store: SkillStore;
@@ -135,6 +152,8 @@ export class SkillsRuntime {
     generation: number;
     promise: Promise<SkillSnapshotCache>;
   } | null = null;
+  /** The index whose skills are being checked beside, in global shadow. */
+  private observedEntries: SkillEntry[] | null = null;
 
   constructor(options: SkillsRuntimeOptions) {
     this.options = options;
@@ -243,16 +262,9 @@ export class SkillsRuntime {
     entry: SkillEntry,
     options: SkillDocumentReadOptions = {},
   ): Promise<{ admitted: true; body: string } | { admitted: false; skip: SkillSkipRecord }> {
-    const document = await readSkillDocument(entry, options);
     const admission = this.options.admission;
-    if (!admission) {
-      return { admitted: true, body: readSkillBodyFromDocument(document, entry.relativePath) };
-    }
-    const outcome = await admission.admit({
-      content: document,
-      artifactRef: entry.relativePath,
-      origin: { ref: `skill:${entry.relativePath}`, detail: entry.source },
-    });
+    if (!admission) return { admitted: true, body: await readSkillContent(entry, options) };
+    const outcome = await presentSkillDocument(admission, entry, options);
     if (!outcome.admitted) {
       return {
         admitted: false,
@@ -685,13 +697,19 @@ export class SkillsRuntime {
    * Runs only when the snapshot fingerprint changed, so an unchanged skill
    * collection pays nothing here; a changed one pays one content-addressed
    * receipt lookup per skill and a real screen only for the bytes that have no
-   * admitted receipt under the current screening contract.
+   * admitted receipt under the current screening contract. In global shadow all
+   * of that runs beside whoever asked for the index.
    */
   private async admitSkillEntries(
     entries: SkillEntry[],
     limits: SkillCollectionLimits,
   ): Promise<{ entries: SkillEntry[]; skipped: SkillSkipRecord[] }> {
-    if (!this.options.admission) return { entries, skipped: [] };
+    const admission = this.options.admission;
+    if (!admission) return { entries, skipped: [] };
+    if (admission.observesOnly) {
+      void this.observeSkillEntries(admission, entries);
+      return { entries, skipped: [] };
+    }
     const readOptions = createSkillDocumentReadBudget(limits.maxContentBytes);
     const admitted: SkillEntry[] = [];
     const skipped: SkillSkipRecord[] = [];
@@ -704,6 +722,30 @@ export class SkillsRuntime {
       }
     }
     return { entries: admitted, skipped };
+  }
+
+  /**
+   * One skill at a time, so that a large collection leaves room for the other
+   * observations. Ends with their queue, or when a newer index has replaced
+   * this one.
+   */
+  private async observeSkillEntries(
+    admission: CogSecArtifactAdmissionPort,
+    entries: SkillEntry[],
+  ): Promise<void> {
+    this.observedEntries = entries;
+    for (const entry of entries) {
+      if (this.observedEntries !== entries) return;
+      try {
+        const outcome = await presentSkillDocument(admission, entry);
+        if (outcome.admitted && await outcome.observation === null) return;
+      } catch (error) {
+        log.warn('CogSec admission could not read a skill; it is offered unchecked', {
+          relativePath: entry.relativePath,
+          error: toErrorMessage(error),
+        });
+      }
+    }
   }
 
   private loadRuntimeConfig(): SkillsRuntimeConfig {

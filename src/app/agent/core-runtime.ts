@@ -138,10 +138,7 @@ import {
 } from '../../core/cogsec/intake/sink-gate-incidents.js';
 import { maybeCreateIntakeSinkGate } from '../../core/cogsec/intake/sink-gates.js';
 import type { ObservationQueue } from '../../core/cogsec/observation-queue.js';
-import {
-  createCogSecArtifactAdmission,
-  type CogSecArtifactAdmissionPort,
-} from '../../core/cogsec/intake/durable-admission.js';
+import type { CogSecArtifactAdmissionPort } from '../../core/cogsec/intake/durable-admission.js';
 import type { CogSecReceiptStorePort } from '../../core/cogsec/receipts/contracts.js';
 import type { CustodySnapshotStorePort } from '../../core/cogsec/disclosure/custody-snapshot.js';
 import type { EgressDeliveryRecordStorePort } from '../../core/cogsec/disclosure/index.js';
@@ -149,6 +146,7 @@ import { COGSEC_INTAKE_FIREWALL_ISSUER_ID } from '../../shared/contracts/cogsec-
 import { loadIntakePolicyConfig } from '../../system/config/intake-policy-config.js';
 import { createComponentLogger } from '../../shared/logger.js';
 import {
+  createAgentArtifactAdmission,
   createAgentIntakeScreening,
   createAgentObservations,
 } from './startup/cogsec-observation-wiring.js';
@@ -670,8 +668,9 @@ export async function buildAgentCoreRuntime(options: AgentCoreRuntimeOptions): P
     kind: 'skill' | 'wiki_document',
   ): CogSecArtifactAdmissionPort | undefined {
     if (!receiptStore || !localArtifactIntakeScreening) return undefined;
-    return createCogSecArtifactAdmission({
+    return createAgentArtifactAdmission({
       kind,
+      observations: cogSecObservations,
       screening: localArtifactIntakeScreening,
       receipts: receiptStore,
       trustedIssuerIds: [COGSEC_INTAKE_FIREWALL_ISSUER_ID],

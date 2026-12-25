@@ -31,12 +31,16 @@
 //
 // Path, mtime, inode, size, source precedence, and prior admission of a
 // DIFFERENT version of the same artifact are never trust substitutes.
+//
+// In global shadow the agent puts `createObservingArtifactAdmission` in front:
+// the artifact is used at once and all of the above runs beside.
 
 import { performance } from 'node:perf_hooks';
 import { createComponentLogger } from '../../../shared/logger.js';
 import { cogSecContentSha256 } from '../../../shared/contracts/cogsec-receipt.js';
 import type { IntakeRiskLabel, IntakeSourceClass } from '../../../shared/contracts/intake-envelope.js';
 import type { IntakeScanScope } from './scanners/index.js';
+import type { ObservationQueue } from '../observation-queue.js';
 import type { CogSecReceiptStorePort } from '../receipts/contracts.js';
 import { resolveAdmittedCogSecReceipt } from '../receipts/verification.js';
 import type { IntakeScreeningInput, IntakeScreeningService } from './screening.js';
@@ -87,8 +91,13 @@ type CogSecArtifactAdmission =
     content: string;
     /** Present when the admission is backed by a durable receipt. */
     receiptId?: string;
-    /** Whether an existing receipt was reused or the bytes were screened now. */
-    via: 'receipt' | 'screening';
+    /**
+     * Whether an existing receipt was reused, the bytes were screened now, or
+     * they were released at once and are admitted beside the caller.
+     */
+    via: 'receipt' | 'screening' | 'observation';
+    /** The admission beside the caller. Never rejects; null when it was dropped. */
+    observation?: Promise<CogSecArtifactAdmission | null>;
   }
   | {
     admitted: false;
@@ -126,6 +135,11 @@ export interface CogSecArtifactAdmissionEvent {
  * and must say so explicitly rather than assume clearance.
  */
 export interface CogSecArtifactAdmissionPort {
+  /**
+   * Set in global shadow: `admit` releases everything at once and checks beside.
+   * What the consumer reads only for the check may then hide nothing either.
+   */
+  readonly observesOnly?: true;
   admit(request: CogSecAdmissionRequest): Promise<CogSecArtifactAdmission>;
 }
 
@@ -291,4 +305,26 @@ export function createCogSecArtifactAdmission(
   }
 
   return { admit };
+}
+
+/** The same admission where nothing may wait for it or hide behind it. */
+export function createObservingArtifactAdmission(
+  underlying: CogSecArtifactAdmissionPort,
+  observations: ObservationQueue,
+): CogSecArtifactAdmissionPort {
+  return {
+    observesOnly: true,
+    async admit(request) {
+      return {
+        admitted: true,
+        content: request.content,
+        via: 'observation',
+        observation: observations.run(
+          'artifact_admission',
+          () => underlying.admit(request),
+          Buffer.byteLength(request.content),
+        ),
+      };
+    },
+  };
 }

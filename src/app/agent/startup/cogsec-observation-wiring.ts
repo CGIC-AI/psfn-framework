@@ -9,6 +9,12 @@ import {
   createObservationQueue,
   type ObservationQueue,
 } from '../../../core/cogsec/observation-queue.js';
+import {
+  createCogSecArtifactAdmission,
+  createObservingArtifactAdmission,
+  type CogSecArtifactAdmissionOptions,
+  type CogSecArtifactAdmissionPort,
+} from '../../../core/cogsec/intake/durable-admission.js';
 import { maybeCreateIntakeScreeningService } from '../../../core/cogsec/intake/screening.js';
 import { createFailOpenIntakeScreeningService } from '../../../core/cogsec/intake/shadow-release.js';
 import type { CogSecReceiptWriterPort } from '../../../core/cogsec/receipts/contracts.js';
@@ -72,4 +78,13 @@ export function createAgentIntakeScreening(
     policy: options.policy,
     actor: options.actor,
   });
+}
+
+/** The admission of skills and wiki pages. In shadow they are used at once. */
+export function createAgentArtifactAdmission(
+  options: CogSecArtifactAdmissionOptions & { observations: ObservationQueue | null },
+): CogSecArtifactAdmissionPort {
+  const { observations, ...admissionOptions } = options;
+  const admission = createCogSecArtifactAdmission(admissionOptions);
+  return observations ? createObservingArtifactAdmission(admission, observations) : admission;
 }

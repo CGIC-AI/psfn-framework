@@ -89,7 +89,8 @@ export interface WikiRuntimeDeps {
    * (psfn-framework-1fjvm.2). Wired, a document is served into a prompt — the
    * retrieval context block, the wiki tool, the semantic projection — only
    * after its exact canonical bytes hold an admitted receipt or are admitted by
-   * a fresh screen. Absent, wiki reads behave exactly as before.
+   * a fresh screen. Absent, wiki reads behave exactly as before. One that only
+   * observes (global shadow) is told of every document and hides none.
    */
   admission?: CogSecArtifactAdmissionPort;
   /** Runtime identity stamped on companion-authored shared-world proposals. */
@@ -119,6 +120,20 @@ export interface WikiRuntimeWiring {
   proposalStore: SharedWorldWikiProposalStore | null;
   sharedWorldCaretaker: SharedWorldWikiCaretakerService | null;
   close(): Promise<void>;
+}
+
+/**
+ * One document at a time, so that a large wiki leaves room for the other
+ * observations. Ends with their queue.
+ */
+async function observeDocuments(
+  documents: readonly WikiDocument[],
+  gate: WikiAdmissionGate,
+): Promise<void> {
+  for (const document of documents) {
+    const { observation } = await gate.admit(document);
+    if (await observation === null) return;
+  }
 }
 
 interface WikiRuntimeClosable {
@@ -293,10 +308,11 @@ export async function wireWikiRuntime(
    * (psfn-framework-1fjvm.2). Reads the canonical file, so a document that was
    * restored or rewritten since it was admitted reads back as unadmitted. A
    * missing document, an unreadable one, and a checksum mismatch are all
-   * withheld: the read paths fail closed, never open.
+   * withheld: the read paths fail closed, never open. Only in global shadow is
+   * one that cannot be read for this check served all the same.
    */
   const resolvePersonalDocumentAdmission = admissionGate
-    ? (documentId: string): { contentSha256: string } | null => {
+    ? (documentId: string): { contentSha256?: string } | null => {
       try {
         const document = store.get(documentId);
         if (!document) return null;
@@ -306,13 +322,14 @@ export async function wireWikiRuntime(
         // only ever name bytes that were actually cleared.
         const admission = admissionGate.status(document);
         if (admission.state !== 'admitted') return null;
-        return { contentSha256: admission.contentSha256 };
+        return admission.contentSha256 ? { contentSha256: admission.contentSha256 } : {};
       } catch (error) {
-        log.warn('Wiki admission check could not read the canonical document; withholding it', {
+        log.warn('Wiki admission check could not read the canonical document', {
           documentId,
+          withheld: !admissionGate.observesOnly,
           error: error instanceof Error ? error.message : String(error),
         });
-        return null;
+        return admissionGate.observesOnly ? {} : null;
       }
     }
     : undefined;
@@ -461,7 +478,8 @@ export async function wireWikiRuntime(
   // else, including chunks left behind by an earlier admitted version.
   //
   // With receipts wired this costs one content-addressed lookup per unchanged
-  // document and no screening at all.
+  // document and no screening at all. In global shadow the projection does not
+  // wait for it.
   const startupAdmissionGate = admissionGate;
   const startupProjection = projection;
   if (startupAdmissionGate || startupProjection) {
@@ -472,7 +490,11 @@ export async function wireWikiRuntime(
           .map(entry => store.get(entry.id))
           .filter((document): document is WikiDocument => document !== null);
         let admitted = documents;
-        if (startupAdmissionGate) {
+        if (startupAdmissionGate?.observesOnly) {
+          observeDocuments(documents, startupAdmissionGate).catch((error: unknown) => {
+            log.warn('Wiki admission at startup ended early', { error: String(error) });
+          });
+        } else if (startupAdmissionGate) {
           const gate = startupAdmissionGate;
           const outcomes = await Promise.all(documents.map(async (document) => ({
             document,

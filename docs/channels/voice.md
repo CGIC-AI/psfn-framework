@@ -280,10 +280,12 @@ Discord voice, `/v1/voice/ws` and the browser app read a reply through one filte
 emoji, and what she does between single asterisks: `*smiles softly*`, `*tilts her head*`,
 a whole line of it, or several words set off by pauses, as in `I am... *barely above a
 whisper* ...glad`. Other words between asterisks are stressed ones and are read with
-their sentence, as in `do *not* touch it`. Where it is not clear which they are, they are
-read: an action that is heard is a blemish, a missing "not" says the opposite. The filter
-knows the usual English actions. Actions in other languages, and those written in another
-way, such as `(smiles)` or `_smiles_`, may be read.
+their sentence, as in `do *not* touch it` or `*hugging you* never gets old`. So are the
+entries of a list, with a bullet or a number: `- *Take it at night.*` Where it is not clear
+which they are, they are read: an action that is heard is a blemish, a missing "not" says
+the opposite. The filter knows the usual English actions, and notes of them such as
+`*soft laugh*`. Actions in other languages, and those written in another way, such as
+`(smiles)` or `_smiles_`, may be read.
 
 Satellite Hub does not use this filter. Its ESPHome path hands her text to the speech
 service as it is. Its realtime websocket leaves out everything between asterisks or

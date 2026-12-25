@@ -690,9 +690,9 @@ is made: an open bracket means that she speaks or is about to. She can speak bef
 the `result` frame of the turn.
 Web addresses, code and emoji are not read, and neither is what she does between
 asterisks: `*smiles softly*`, `*tilts her head*`, or a whole line of it. Other words
-between asterisks are stressed ones and are read with their sentence. Where it is not
-clear which they are, they are read. A very long reply is read up to the last whole
-sentence that fits.
+between asterisks are stressed ones and are read with their sentence, and so are the
+entries of a list. Where it is not clear which they are, they are read. A very long reply
+is read up to the last whole sentence that fits.
 
 **What stops her.** The next typed message or touch, the Stop button of the app
 (`conversation.interrupt` or `audio.interrupt`), words that are recognised while she can

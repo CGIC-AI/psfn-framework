@@ -20,6 +20,9 @@ const ACTIONS: Array<[written: string, spoken: string]> = [
   ['*Smiles softly* you know that is not true.', 'you know that is not true.'],
   ['*Laughs and shakes her head.* You are silly.', 'You are silly.'],
   ['I see. *leans back, pleased with herself* so we go at nine.', 'I see. so we go at nine.'],
+  ['*rolls eyes* sure, whatever.', 'sure, whatever.'],
+  ['*Soft laugh* you are right.', 'you are right.'],
+  ['*Falls asleep on your shoulder.* Good night.', 'Good night.'],
   // In the middle of what she says.
   ['Oh *giggles* you did not.', 'Oh you did not.'],
   ['Oh *grin* you did not.', 'Oh you did not.'],
@@ -33,6 +36,11 @@ const ACTIONS: Array<[written: string, spoken: string]> = [
   ['So I made tea *holds up the cup* and thought of you.', 'So I made tea and thought of you.'],
   ['Yes, *smiles* of course.', 'Yes, of course.'],
   ['that is so funny *laughs* i love it', 'that is so funny i love it'],
+  ['Oh *in a whisper* come here.', 'Oh come here.'],
+  ['ok, *gets up* i am awake.', 'ok, i am awake.'],
+  ['I guess... *wags tail* maybe.', 'I guess... maybe.'],
+  ['So I made tea *pours you a cup* and sat down.', 'So I made tea and sat down.'],
+  ['You are not alone *gives you a hug* and never were.', 'You are not alone and never were.'],
   ['I am... *barely above a whisper* ...glad you came.', 'I am......glad you came.'],
   ['I was — *her voice catches* — worried.', 'I was — — worried.'],
   ['And you? *he does not look up from the book* I thought so.', 'And you? I thought so.'],
@@ -41,6 +49,8 @@ const ACTIONS: Array<[written: string, spoken: string]> = [
   // At the end, in place of a full stop.
   ['That is so sweet of you *blushes*', 'That is so sweet of you'],
   ['I am so tired *rubs her eyes*\nGood night.', 'I am so tired\nGood night.'],
+  ['i missed you all day *happy sigh*', 'i missed you all day'],
+  ['that sounds nice *leans on your shoulder*', 'that sounds nice'],
   // The words do not tell, but they stand for themselves.
   ['There you are. *ears up, tail going* did you eat?', 'There you are. did you eat?'],
   ['Good night. *a small, sleepy sound* Until tomorrow.', 'Good night. Until tomorrow.'],
@@ -108,10 +118,23 @@ const STRESSED: Array<[written: string, spoken: string]> = [
   ['Tu *cries* trop fort.', 'Tu cries trop fort.'],
   ['You had me *laughing* so hard.', 'You had me laughing so hard.'],
   ['*Crying* is allowed.', 'Crying is allowed.'],
+  // The sentence begins with them.
+  ['*Crying* never made anybody weak.', 'Crying never made anybody weak.'],
+  ['*Holding you* always helps.', 'Holding you always helps.'],
+  ['Please *hug* everyone there.', 'Please hug everyone there.'],
+  ['Thanks, *hugs* always help.', 'Thanks, hugs always help.'],
+  ['Yes. *Opens the door* but not the gate.', 'Yes. Opens the door but not the gate.'],
+  ['*Takes a week* to heal.', 'Takes a week to heal.'],
+  // They are a sentence of their own.
   ['*Breathe.* You are safe.', 'Breathe. You are safe.'],
+  ['Yes. *Covers the damage.* Not the theft.', 'Yes. Covers the damage. Not the theft.'],
   ['*Looks like rain.* Take a coat.', 'Looks like rain. Take a coat.'],
   ['My favourite film? *Amélie*', 'My favourite film? Amélie'],
+  // The entries of a list.
   ['I read two:\n- *Emma*\n- *Dune*', 'I read two:\nEmma\nDune'],
+  ['Buy:\n- *two eggs*\n- *no milk*', 'Buy:\ntwo eggs\nno milk'],
+  ['- *Take it at night.*\n- *Do not take two.*', 'Take it at night.\nDo not take two.'],
+  ['1. *Opens the door.*\n2. *Closes the gate.*', '1, Opens the door.\n2, Closes the gate.'],
 ];
 
 describe('spokenText', () => {
@@ -166,7 +189,7 @@ describe('spokenText', () => {
   });
 
   it.each([
-    ...['*', '* a', '*a* ', '[', '](', '`', '<a ', '_a', '| ', '~~', '\\', '![', '**a ', 'a*b '],
+    ...['*', '* a', '*a* ', '[', '](', '`', '<a ', '_a', '| ', '~~', '\\', '![', '**a ', 'a*b ', '*takes a* ', '- *a*\n'],
     ...['.', ',', ':', '!?', 'a.', ' ,', '```\n', ' ', '* ', '…', '— ', 'she '],
   ])('is done at once with a long row of %j', piece => {
     const text = `So ${piece.repeat(50_000 / piece.length)}`;

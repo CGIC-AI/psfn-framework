@@ -7,6 +7,7 @@ import {
   DURABLE_PREFERENCE_MEMORY_TAG,
   DURABLE_RETENTION_TAG,
   PREFERENCE_MEMORY_TAG,
+  type MemoryScopeKind,
 } from '../types.js';
 import {
   type AdminMemoryPrivacyAggregateRow,
@@ -108,6 +109,12 @@ export function addPostgresQueryValue(values: unknown[], value: unknown): string
   return `$${values.length}`;
 }
 
+/** Lets every spelling pass that trims and lower-cases to one of the kinds, and some that the reader refuses. */
+export function scopeKindCandidateCondition(values: unknown[], kinds: readonly MemoryScopeKind[]): string {
+  const pattern = `${addPostgresQueryValue(values, `(${kinds.join('|')})`)}::text`;
+  return `(scope_ref_kind ~* ${pattern} OR scope_tags::text ~* (${pattern} || ':'))`;
+}
+
 export function buildPostgresAdminMemoryWhere(options: MemoryAdminListOptions = {}): {
   sql: string;
   values: unknown[];
@@ -137,6 +144,9 @@ export function buildPostgresAdminMemoryWhere(options: MemoryAdminListOptions = 
   }
   if (options.endDate !== undefined) {
     clauses.push(`extracted_at <= ${addPostgresQueryValue(values, options.endDate)}`);
+  }
+  if (options.scopeKindCandidates) {
+    clauses.push(scopeKindCandidateCondition(values, options.scopeKindCandidates));
   }
   return {
     sql: clauses.map(clause => `(${clause})`).join(' AND '),

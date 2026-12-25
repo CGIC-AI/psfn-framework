@@ -48,6 +48,7 @@ import {
 } from '../faculties/memory/types.js';
 import {
   classifyInMemorySubject,
+  mayNameScopeKind,
   mutateInMemoryAuthorizedSubjects,
   persistInMemoryAuthorizedSubject,
   queryInMemoryAuthorizedAdmin,
@@ -347,13 +348,13 @@ export class InMemoryMemoryStore {
         if (options.preferenceOnly && !isPreferenceMemory(memory)) return false;
         if (options.startDate !== undefined && memory.extractedAt < options.startDate) return false;
         if (options.endDate !== undefined && memory.extractedAt > options.endDate) return false;
+        if (options.scopeKindCandidates && !mayNameScopeKind(memory, options.scopeKindCandidates)) return false;
         return true;
       })
       .sort((left, right) => right.extractedAt - left.extractedAt || right.id.localeCompare(left.id));
     return {
       memories: filtered.slice(offset, offset + limit),
       total: filtered.length,
-      privacySummary: this.getAdminMemoryPrivacySummary(),
     };
   }
 

@@ -27,7 +27,7 @@ import {
 } from '../faculties/memory/postgres-store/admin.js';
 import { classifyMemorySubject } from '../faculties/memory/subject-classification.js';
 import { isInternalMemoryArtifact } from '../faculties/memory/internal-artifacts.js';
-import type { MemoryScopeQuery, PurrMemory } from '../faculties/memory/types.js';
+import type { MemoryScopeKind, MemoryScopeQuery, PurrMemory } from '../faculties/memory/types.js';
 
 type Awaitable<T> = T | Promise<T>;
 
@@ -317,6 +317,14 @@ export function subjectAdminStats(memories: readonly PurrMemory[]): MemoryStoreS
   };
 }
 
+/** The same candidates as SQL: a kind anywhere in the scope reference, or before a colon anywhere in a tag. */
+export function mayNameScopeKind(memory: PurrMemory, kinds: readonly MemoryScopeKind[]): boolean {
+  return kinds.some(kind => (
+    memory.scopeRef?.kind.toLowerCase().includes(kind)
+    || memory.scopeTags?.some(tag => tag.toLowerCase().includes(`${kind}:`))
+  ));
+}
+
 export function subjectAdminFilter(
   memories: readonly PurrMemory[],
   options: MemoryAdminListOptions,
@@ -328,6 +336,7 @@ export function subjectAdminFilter(
     && (options.preferenceOnly !== true || subjectAdminIsPreference(memory))
     && (options.startDate === undefined || memory.extractedAt >= options.startDate)
     && (options.endDate === undefined || memory.extractedAt <= options.endDate)
+    && (options.scopeKindCandidates === undefined || mayNameScopeKind(memory, options.scopeKindCandidates))
   ));
 }
 

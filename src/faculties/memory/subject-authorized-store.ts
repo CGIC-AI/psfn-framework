@@ -589,30 +589,22 @@ export function createSubjectAuthorizedMemoryStore(
         };
       }
       if (property === 'listAdminMemories') {
-        // a27w.5: page + filtered total + privacy summary computed in Postgres
-        // with the subject authorization predicate applied inside each query,
-        // instead of hydrating the whole authorized corpus and filtering in JS.
+        // a27w.5: page + filtered total computed in Postgres with the subject
+        // authorization predicate applied inside the query, instead of
+        // hydrating the whole authorized corpus and filtering in JS.
         return async (options: MemoryAdminListOptions = {}) => {
-          const listAuth = authorization(currentContext(), 'list');
-          const countAuth = authorization(currentContext(), 'count');
-          if (!listAuth || !countAuth) {
-            return { memories: [], total: 0, privacySummary: emptyPrivacySummary() };
-          }
+          const auth = authorization(currentContext(), 'list');
+          if (!auth) return { memories: [], total: 0 };
           const page = await target.aggregateAuthorizedMemorySubjects({
-            authorization: listAuth,
+            authorization: auth,
             selector: { kind: 'admin_page', options },
           });
-          const summary = await target.aggregateAuthorizedMemorySubjects({
-            authorization: countAuth,
-            selector: { kind: 'privacy_summary' },
-          });
-          if (page.kind !== 'memories' || summary.kind !== 'privacy_summary') {
+          if (page.kind !== 'memories') {
             throw new Error('Unexpected subject admin aggregate result shape');
           }
           return {
             memories: page.memories,
             total: page.total,
-            privacySummary: summary.privacySummary,
             ...(currentContext().reportWithheldByAuthorization
               ? {
                 withheldBySubjectAuthorizationCount:

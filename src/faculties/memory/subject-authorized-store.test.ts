@@ -154,7 +154,6 @@ describe('subject-authorized memory store', () => {
     const list = await authorized.listAdminMemories({ type: 'semantic', limit: 10 });
     expect(list.memories.map(entry => entry.id)).toEqual(['visible']);
     expect(list.total).toBe(1);
-    expect(list.privacySummary.activeMemoryCount).toBe(3);
     expect(await authorized.getStats()).toEqual({ total: 3, byType: { semantic: 3 }, avgSalience: 0.7 });
     expect((await authorized.getAdminMemoryPrivacySummary()).activeMemoryCount).toBe(3);
     expect((await authorized.getMemoriesByChannel('discord', 5))[0]?.id).toBe('visible');
@@ -162,7 +161,6 @@ describe('subject-authorized memory store', () => {
 
     expect(admin.map(entry => [entry.authorization.action, entry.selector.kind])).toEqual([
       ['list', 'admin_page'],
-      ['count', 'privacy_summary'],
       ['count', 'stats'],
       ['count', 'privacy_summary'],
       ['list', 'channel_prefix'],

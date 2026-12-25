@@ -165,7 +165,6 @@ class InMemoryMemoryStorePort implements MemoryStorePort {
     return {
       memories: filtered.slice(offset, offset + limit).map(memory => ({ ...memory })),
       total: filtered.length,
-      privacySummary: this.getAdminMemoryPrivacySummary(),
     };
   }
 

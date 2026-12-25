@@ -5,16 +5,13 @@
 
 import type { EmbeddingRuntimeProvider } from '../../faculties/memory/embedding.js';
 import { isModelUsageLedgerAuthority } from '../../persistence/postgres/model-usage-store.js';
-import type { ModelUsageRecorder } from '../../shared/telemetry/model-usage.js';
 import type { SubstrateConfig } from '../../system/config/runtime-config-contracts.js';
 import { createProviderRuntimeServices } from '../../system/config/provider-runtime-factory.js';
 
-/** A dry run never embeds, so it books nothing; a recorded event is a defect. */
-const reportOnlyUsageRecorder: ModelUsageRecorder = {
-  recordUsageEvent: async () => {
-    throw new Error('An embedding repair dry run must not call the embedding provider');
-  },
-};
+/** A dry run never embeds, so there is nothing to book; one that tries is a defect. */
+async function refuseToEmbed(): Promise<never> {
+  throw new Error('An embedding repair dry run must not call the embedding provider');
+}
 
 /**
  * `report` (a dry run) needs only the provider's kind and dimensions, so it
@@ -26,8 +23,11 @@ export function createMaintenanceEmbeddingProvider(
   mode: 'report' | 'embed',
 ): EmbeddingRuntimeProvider {
   if (mode === 'report') {
-    return createProviderRuntimeServices({ config, modelUsageRecorder: reportOnlyUsageRecorder })
-      .embeddingProvider;
+    const { kind, model, dims } = createProviderRuntimeServices({
+      config,
+      modelUsageRecorder: { recordUsageEvent: refuseToEmbed },
+    }).embeddingProvider;
+    return { kind, model, dims, embed: refuseToEmbed, embedBatch: refuseToEmbed };
   }
   if (!isModelUsageLedgerAuthority(config)) {
     throw new Error(

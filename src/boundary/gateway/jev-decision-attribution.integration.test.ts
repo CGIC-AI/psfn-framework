@@ -201,6 +201,7 @@ describe('Jev decision usage attribution (d5e0p.26)', () => {
       }
 
       // The usage row carries the lane and ids.
+      await store.finishOpenBookings();
       const { rows } = await pool.query<Record<string, unknown>>(
         `SELECT companion_id, session_id, turn_id, request_id, channel_id, channel_type, call_type,
                 charge_lane, runtime_lane_class, purpose, origin_stage, service, process

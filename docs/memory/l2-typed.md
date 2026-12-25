@@ -184,7 +184,8 @@ during startup and is registered as optional readiness for the process.
 
 `withEmbeddingUsageAccounting` (`src/faculties/memory/embedding-accounting.ts`)
 wraps any embedding provider and records a `callKind: 'embedding'` usage event
-per call into the shared `ModelUsageRecorder`:
+per call into the shared `ModelUsageRecorder`. The row is written beside the
+result: an embedding neither waits for it nor fails with it.
 
 - **Settlement** is `complete` when provider cost evidence reconciles,
   `partial` when `hasProviderCostEvidenceConflict` fires on the raw usage, and

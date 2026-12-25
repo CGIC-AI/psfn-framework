@@ -65,6 +65,7 @@ import type {
   ModelUsageRecorder,
 } from '../../shared/telemetry/model-usage.js';
 import { resolveModelUsageChargeLane } from '../../shared/telemetry/model-usage-attribution.js';
+import { bookModelUsage } from '../../shared/telemetry/model-usage-booking.js';
 import {
   estimateConservativeModelUsageCostUsd,
   reconcileModelUsageAccounting,
@@ -494,8 +495,8 @@ export class LLMClient {
 
   /**
    * Admit a candidate against the model budget. The returned reservation holds
-   * the call's worst case until the caller releases it after the call's usage
-   * is booked (psfn-framework-z18rx).
+   * the call's worst case until the caller releases it, once the booking of the
+   * call's usage has begun (psfn-framework-z18rx).
    */
   private async admitBudget(
     purpose: RoutingPurpose,
@@ -588,7 +589,8 @@ export class LLMClient {
     ].join(':');
   }
 
-  private async recordUsage(
+  /** Books an attempt beside its answer. Builds the row at once, while the call's context still holds. */
+  private recordUsage(
     purpose: RoutingPurpose,
     callKind: 'chat' | 'completion',
     candidate: RoutingCandidate,
@@ -615,7 +617,7 @@ export class LLMClient {
       /** Dispatch and cancellation evidence that settles an unreported attempt's charge (ge9w7). */
       attemptOutcome?: UnreportedAttemptOutcome;
     },
-  ): Promise<void> {
+  ): void {
     const companionPrivate = correlation?.telemetryVisibility === 'companion_private';
     const service = this.resolveBudgetService(purpose, correlation);
     const process = this.resolveBudgetProcess(purpose, correlation);
@@ -758,8 +760,7 @@ export class LLMClient {
     };
 
     if (!this.usageRecorder) return;
-    try {
-      await this.usageRecorder.recordUsageEvent({
+    bookModelUsage(this.usageRecorder, {
       logicalCallId: options.logicalCallId,
       attempt: options.attempt,
       recordedAtMs: options.completedAtMs,
@@ -840,20 +841,7 @@ export class LLMClient {
         ? { errorCode: options.error.name, errorMessage: options.error.message }
         : {}),
       metadata,
-      });
-    } catch (error) {
-      log.warn('Failed to persist model usage event', {
-        error: error instanceof Error ? error.message : String(error),
-        provider: candidate.provider,
-        model: candidate.model,
-        purpose,
-        ...correlation,
-      });
-      throw markErrorAsNonRetryable(new Error(
-        `Failed to persist model usage event: ${error instanceof Error ? error.message : String(error)}`,
-        { cause: error },
-      ));
-    }
+    });
   }
 
   async stream(context: LLMContext, callbacks?: StreamCallbacks, options?: LLMProviderStreamOptions): Promise<LLMResponse> {
@@ -1018,7 +1006,7 @@ export class LLMClient {
                     usageAttempt,
                     promptCaching?.engaged === true,
                   ),
-                  recordUsage: async (record: StreamUsageRecord) => await this.recordUsage(
+                  recordUsage: (record: StreamUsageRecord) => this.recordUsage(
                     streamRoutingPurpose,
                     'chat',
                     candidateTarget,
@@ -1229,7 +1217,7 @@ export class LLMClient {
             );
           } catch (error) {
             const err = error instanceof Error ? error : new Error(String(error));
-            await this.recordUsage(
+            this.recordUsage(
               routingPurpose,
               'completion',
               candidateTarget,
@@ -1260,8 +1248,8 @@ export class LLMClient {
           }
           // i24ax: do NOT discard a resolved-under-abort provider result. The
           // provider already produced (and billed) tokens, so the usage event
-          // must be recorded and the ICP reservation settled BEFORE we surface
-          // the abort — otherwise the spend is lost to the budget SUM and the
+          // must be booked BEFORE we surface the abort: the row also settles the
+          // ICP reservation. Otherwise the spend is lost to the budget SUM and the
           // pre-taken reservation strands pending forever (no sweeper).
           const cancelledAfterCompletion = transportSignal.aborted;
           providerObservability.providerResponse = extractProviderResponseMetadata({
@@ -1289,7 +1277,7 @@ export class LLMClient {
             );
           } catch (error) {
             const err = error instanceof Error ? error : new Error(String(error));
-            await this.recordUsage(
+            this.recordUsage(
               routingPurpose,
               'completion',
               candidateTarget,
@@ -1341,7 +1329,7 @@ export class LLMClient {
             const settledUsage = partialOutput
               ? estimatePartialAttemptUsage(partialOutput, requestInputTokens())
               : usageDetails;
-            await this.recordUsage(
+            this.recordUsage(
               routingPurpose,
               'completion',
               candidateTarget,
@@ -1374,7 +1362,7 @@ export class LLMClient {
             );
             throw err;
           }
-          await this.recordUsage(
+          this.recordUsage(
             routingPurpose,
             'completion',
             candidateTarget,
@@ -1402,8 +1390,8 @@ export class LLMClient {
               },
             },
           );
-          // i24ax: usage now durably recorded and the reservation settled; surface
-          // the cancellation to the caller exactly as the pre-fix code did.
+          // i24ax: the usage is on its way to the ledger; surface the
+          // cancellation to the caller exactly as the pre-fix code did.
           throwIfTransportAborted(transportSignal);
           return response;
         };
@@ -1647,8 +1635,9 @@ export class LLMClient {
         );
         try {
           enforceImportRoutingPolicy(this.config, purpose, effectiveCandidate);
-          // `execute` books every attempt's usage before it settles, so the
-          // hold is released only once the ledger carries the call.
+          // `execute` begins to book every attempt's usage before it settles,
+          // and a spend read waits for the rows begun before it: the hold is
+          // released only once later admissions see the call in the ledger.
           const result = await this.runWithModelCallGate(
             purpose,
             effectiveCandidate,

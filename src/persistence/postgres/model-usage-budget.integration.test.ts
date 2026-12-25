@@ -918,8 +918,41 @@ describe('model budget in-flight reservations through the real LLMClient (z18rx)
       { companionId: 'companion-a' },
       [],
     )).dailyEstimatedCostUsd;
-    return { provider, complete, stream, admissionsDecided, bookedUsd };
+    return { provider, complete, stream, admissionsDecided, bookedUsd, pool };
   }
+
+  it('answers while the usage row still waits for the database, and judges the next call by that row', async () => {
+    const { provider, complete, bookedUsd, pool } = await setup({ dailyUsdLimit: 1.5, capacity: 8 });
+    await bookedUsd();
+    const writeLock = await pool.connect();
+    try {
+      // Nobody can write a usage row now; reading what was spent still works.
+      await writeLock.query('BEGIN');
+      await writeLock.query('LOCK TABLE model_usage_events IN SHARE MODE');
+
+      const answered = complete('answered-before-booked');
+      await provider.untilDispatched(1);
+      provider.held[0]?.answer('complete');
+      await vi.waitFor(() => expect(answered.settled).toBe(true), { timeout: SEQUENCING_TIMEOUT_MS });
+      expect(answered.outcome).toBe('completed');
+
+      // One worst case of ~$1.02 fits under $1.50, a second one does not. The
+      // first call holds nothing any more, only its row can speak for it.
+      const next = complete('judged-by-the-open-row');
+      const otherReader = new PostgresModelUsageStore(pool, { companionId: 'companion-a' }, { access: 'read_only' });
+      const seenByOthers = await otherReader.getModelBudgetSpend(Date.now(), { companionId: 'companion-a' });
+      expect(seenByOthers.dailyEstimatedCostUsd).toBe(0);
+      expect(next.settled).toBe(false);
+      expect(provider.dispatched()).toBe(1);
+
+      await writeLock.query('COMMIT');
+      expect(await next.result()).toBeInstanceOf(ModelBudgetExceededError);
+      expect(provider.dispatched()).toBe(1);
+      expect(await bookedUsd()).toBeGreaterThan(1);
+    } finally {
+      writeLock.release(true);
+    }
+  }, INTEGRATION_TIMEOUT_MS);
 
   it('admits only the calls whose worst cases fit while earlier admissions are unbooked', async () => {
     const limitUsd = 3.5;

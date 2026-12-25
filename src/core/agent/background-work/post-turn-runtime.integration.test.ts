@@ -99,6 +99,7 @@ interface World {
   databaseUrl: string;
   sessionsDir: string;
   pool: Pool;
+  usage: PostgresModelUsageStore;
   endpoint: ScriptedOpenAIEndpoint;
   gateway: LLMProviderPort;
   /** Whom the turns are with. */
@@ -200,6 +201,7 @@ async function createWorld(): Promise<World> {
     databaseUrl,
     sessionsDir,
     pool,
+    usage,
     endpoint,
     gateway: boundary.client,
     contactId: 'contact-ines',
@@ -444,6 +446,7 @@ async function startAgent(
 
 /** Every booked model call, with what it was for and whose turn caused it. */
 async function bookedCalls(world: World): Promise<unknown[]> {
+  await world.usage.finishOpenBookings();
   return (await world.pool.query(`
     SELECT turn_id, session_id, origin_stage, charge_lane, status
     FROM model_usage_events ORDER BY recorded_at_ms

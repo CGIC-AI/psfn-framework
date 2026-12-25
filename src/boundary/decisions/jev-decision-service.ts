@@ -22,6 +22,7 @@ import type { SubstrateConfig } from '../../system/config/runtime-config-contrac
 import type { TelemetryVisibility } from '../../shared/contracts/runtime.js';
 import type { HealthEventPublisher } from '../../shared/contracts/health-event.js';
 import type { ModelUsageBudgetQueryPort, ModelUsageRecorder } from '../../shared/telemetry/model-usage.js';
+import { bookModelUsage } from '../../shared/telemetry/model-usage-booking.js';
 import { createComponentLogger } from '../../shared/logger.js';
 import type { DecisionUsageAttribution } from '../../primitives/llm/decision/types.js';
 
@@ -133,54 +134,47 @@ export function createJevDecisionService(
     return settings;
   }
 
-  async function recordUsage(
+  function recordUsage(
     input: JevDecisionInput,
     requestedModel: string,
     startedAtMs: number,
     result: JevTransportResult,
     cost: ReturnType<typeof jevDecisionRowCost>,
-  ): Promise<void> {
+  ): void {
     if (!options.usageRecorder) return;
     const completedAtMs = now();
     const outcome = result.outcome;
-    try {
-      await options.usageRecorder.recordUsageEvent({
-        logicalCallId: `decision:${randomUUID()}`,
-        attempt: 1,
-        startedAtMs,
-        completedAtMs,
-        durationMs: Math.max(0, completedAtMs - startedAtMs),
-        status: outcome.ok ? 'success' : 'failure',
-        callKind: 'completion',
-        telemetryVisibility: 'operator_visible',
-        attribution: {
-          ...(input.companionId ? { companionId: input.companionId } : {}),
-          ...usageDimensions(input.usageAttribution),
-          callType: input.usageAttribution?.callType ?? 'background',
-          purpose: 'decision',
-          originType: 'background',
-          originStage: `decision:${input.siteId}`,
-          ...JEV_DECISION_USAGE_ATTRIBUTION,
-        },
-        provider: 'openrouter',
-        model: outcome.ok && outcome.model ? outcome.model : requestedModel,
-        requestedProvider: 'openrouter',
-        requestedModel,
-        inputTokens: result.usage?.inputTokens ?? 0,
-        outputTokens: result.usage?.outputTokens ?? 0,
-        ...(outcome.ok && outcome.costUsd !== undefined ? { providerCostUsd: outcome.costUsd } : {}),
-        ...cost,
-        ...(outcome.ok ? {} : {
-          errorCode: result.httpStatus !== undefined ? `http_${result.httpStatus}` : outcome.reason,
-        }),
-        metadata: { siteId: input.siteId, questionCount: Object.keys(input.questions).length },
-      });
-    } catch (error) {
-      log.warn('Failed to record Jev decision usage', {
-        siteId: input.siteId,
-        error: error instanceof Error ? error.message : String(error),
-      });
-    }
+    bookModelUsage(options.usageRecorder, {
+      logicalCallId: `decision:${randomUUID()}`,
+      attempt: 1,
+      startedAtMs,
+      completedAtMs,
+      durationMs: Math.max(0, completedAtMs - startedAtMs),
+      status: outcome.ok ? 'success' : 'failure',
+      callKind: 'completion',
+      telemetryVisibility: 'operator_visible',
+      attribution: {
+        ...(input.companionId ? { companionId: input.companionId } : {}),
+        ...usageDimensions(input.usageAttribution),
+        callType: input.usageAttribution?.callType ?? 'background',
+        purpose: 'decision',
+        originType: 'background',
+        originStage: `decision:${input.siteId}`,
+        ...JEV_DECISION_USAGE_ATTRIBUTION,
+      },
+      provider: 'openrouter',
+      model: outcome.ok && outcome.model ? outcome.model : requestedModel,
+      requestedProvider: 'openrouter',
+      requestedModel,
+      inputTokens: result.usage?.inputTokens ?? 0,
+      outputTokens: result.usage?.outputTokens ?? 0,
+      ...(outcome.ok && outcome.costUsd !== undefined ? { providerCostUsd: outcome.costUsd } : {}),
+      ...cost,
+      ...(outcome.ok ? {} : {
+        errorCode: result.httpStatus !== undefined ? `http_${result.httpStatus}` : outcome.reason,
+      }),
+      metadata: { siteId: input.siteId, questionCount: Object.keys(input.questions).length },
+    });
   }
 
   /** Resolves to a release for the call's in-flight reservation, or refuses. */
@@ -248,7 +242,7 @@ export function createJevDecisionService(
         ...(status !== undefined ? { httpStatus: status } : {}),
       });
     }
-    await recordUsage(
+    recordUsage(
       input,
       settings.jev.model,
       call.startedAtMs,
@@ -278,8 +272,9 @@ export function createJevDecisionService(
           buildJevDecisionsRequestBody(settings.jev.model, input.state, input.questions),
         )
         : undefined;
-      // The reservation is held until the call's usage row is written, so the
-      // next admission reads either the reservation or the row, never neither.
+      // The reservation is held until the write of the call's usage row has
+      // begun, and a spend read waits for such rows: the next admission reads
+      // either the reservation or the row, never neither.
       const releaseBudget = await admitWithinDailyBudget(input, settings, bounds?.worstCaseUsd, startedAtMs);
       try {
         return await dispatch(input, settings, { apiKey, apiBaseUrl, bounds, startedAtMs }, signal);

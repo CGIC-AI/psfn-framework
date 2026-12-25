@@ -603,6 +603,7 @@ describe('PostgresModelUsageStore per-lane spend attribution (mmo9.7.3)', () => 
         },
       });
 
+      await store.finishOpenBookings();
       const projection = await store.getUsageData({
         workloadType: 'automata_bus_indexing',
         groupBy: ['chargeLane', 'workloadType'],
@@ -1756,6 +1757,7 @@ describe('PostgresModelUsageStore reconciliation', () => {
         await accountedEmbedding.embedBatch(['hello']);
       });
 
+      await store.finishOpenBookings();
       const usage = await store.getUsageData({
         conversationId: reset.newLogicalSessionId,
         rootInitiationId: 'root-initiation-1',
@@ -1905,6 +1907,7 @@ describe('PostgresModelUsageStore reconciliation', () => {
         expect.any(String),
       ]);
       expect(new Set(providerChargeEventIds).size).toBe(2);
+      await store.finishOpenBookings();
       const usage = await store.getUsageData({ limit: 10 });
       expect(usage.totals.calls).toBe(2);
       expect(usage.recentEvents).toHaveLength(2);

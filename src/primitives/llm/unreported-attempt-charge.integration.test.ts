@@ -146,11 +146,14 @@ async function setup(options: { priced?: boolean } = {}) {
   const store = new PostgresModelUsageStore(pool, { companionId: COMPANION_ID });
   const runtime = new BeforeDispatchRuntime(new PiProviderRuntime(undefined, config));
   const client = new LLMClient(config, { runtime, usageRecorder: store, usageBudgetQuery: store });
-  const failureRows = async (): Promise<LedgerRow[]> => (await pool.query<LedgerRow>(`
-    SELECT status, settlement, input_tokens, output_tokens, estimated_cost_usd::text,
-           cost_source, error_code, metadata_json->>'unreportedAttemptCharge' AS charge
-    FROM model_usage_events WHERE status = 'failure' ORDER BY recorded_at_ms
-  `)).rows;
+  const failureRows = async (): Promise<LedgerRow[]> => {
+    await store.finishOpenBookings();
+    return (await pool.query<LedgerRow>(`
+      SELECT status, settlement, input_tokens, output_tokens, estimated_cost_usd::text,
+             cost_source, error_code, metadata_json->>'unreportedAttemptCharge' AS charge
+      FROM model_usage_events WHERE status = 'failure' ORDER BY recorded_at_ms
+    `)).rows;
+  };
   const spend = async () => await store.getModelBudgetSpend(Date.now(), { companionId: COMPANION_ID }, []);
   return { client, runtime, endpoint, failureRows, spend };
 }

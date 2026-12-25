@@ -134,6 +134,20 @@ describe('createGatewayJevDecisionService', () => {
     expect(JSON.stringify(usage[0])).not.toContain('checkout page');
   });
 
+  it('answers while the usage row is still being written', async () => {
+    const recordUsageEvent = vi.fn(() => new Promise<void>(() => undefined));
+    const svc = createGatewayJevDecisionService({
+      config: makeConfig(),
+      requireCompanionAttribution: false,
+      fetch: okFetch(),
+      usageRecorder: { recordUsageEvent },
+    });
+
+    await expect(svc.decide(INPUT)).resolves.toMatchObject({ ok: true });
+
+    expect(recordUsageEvent).toHaveBeenCalledOnce();
+  });
+
   it('records a failed call without the provider error body', async () => {
     const { svc, usage } = service(makeConfig(), okFetch(502, { error: { message: 'echo: checkout page' } }));
     const outcome = await svc.decide(INPUT);

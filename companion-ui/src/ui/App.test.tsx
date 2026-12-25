@@ -64,7 +64,7 @@ class GatewaySocket extends EventTarget {
     await act(async () => { for (const event of events) this.receive({ type: 'event', event }); });
   }
 
-  sent(name: string): unknown[] {
+  sent(name: string): Array<Record<string, unknown>> {
     return this.frames.filter(frame => frame.type === name || frame.resource === name);
   }
 }
@@ -157,10 +157,14 @@ async function openPage(): Promise<GatewaySocket> {
 }
 
 describe('speaking with her', () => {
-  async function talking(): Promise<GatewaySocket> {
+  async function listening(): Promise<GatewaySocket> {
     const gateway = await openPage();
     await press('Avatar');
     await press('Start hands-free voice');
+    return gateway;
+  }
+  async function talking(): Promise<GatewaySocket> {
+    const gateway = await listening();
     await act(async () => { gateway.receive({ type: 'audio.turn.started', requestId: gateway.frames.find(frame => frame.type === 'audio.start')!.requestId }); });
     await gateway.events(said('What is the weather today?'));
     return gateway;
@@ -176,6 +180,20 @@ describe('speaking with her', () => {
     expect(gateway.sent('audio.interrupt')).toEqual([]);
     await gateway.events(heard('Wait'));
     expect(gateway.sent('audio.interrupt')).toHaveLength(1);
+  });
+
+  it('leaves the reply to a typed message to its end when somebody makes a sound, and to the Stop button', async () => {
+    const gateway = await listening();
+    await press('Write a message');
+    await act(async () => { fireEvent.change(screen.getByLabelText('Write to Canopy'), { target: { value: 'When does the parcel come?' } }); });
+    await press('Send to Canopy');
+    const { requestId } = gateway.sent('conversation.interact')[0]!;
+    await act(async () => { gateway.receive({ type: 'delta', requestId, sequence: 0, text: 'It comes on Friday' }); });
+    await gateway.events(heard('Hm'));
+    await gateway.events(heard(''));
+    expect(gateway.sent('conversation.interrupt')).toEqual([]);
+    await press('Stop this reply');
+    expect(gateway.sent('conversation.interrupt')).toMatchObject([{ body: { interactionId: requestId } }]);
   });
 });
 

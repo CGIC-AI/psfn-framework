@@ -130,7 +130,6 @@ describe('CompanionGatewayClient reply deltas and thread history (mg891, jtr6e)'
     socket.message(delta('turn-1', 1, 'lo'));
     await flushAsyncMessage();
     expect(store.snapshot().liveAssistant).toMatchObject({ content: 'Hello' });
-    expect(store.snapshot().liveAssistant?.spoken).toBeUndefined();
     expect(store.snapshot().messages.map(message => message.content)).toEqual(['hello']);
     socket.message(reply('turn-1', 'Hello there'));
     await flushAsyncMessage();
@@ -583,9 +582,8 @@ describe('a turn without words', () => {
       expect(store.snapshot()).toMatchObject({ phase: 'listening', liveAssistant: null });
       return live;
     };
-    // The page leaves it to the gateway what ends an answer to spoken words.
     expect(await turn(said('user', 'I moved it.'), writes('Oh, '), writes('to when?')))
-      .toMatchObject({ content: 'Oh, to when?', spoken: true });
+      .toMatchObject({ content: 'Oh, to when?' });
     expect(await turn(said('user', 'To noon.'), writes('Noon'), said('assistant', 'Noon it is.'))).toBeNull();
     expect(words(store)).toEqual(['I moved it.', 'To noon.', 'Noon it is.']);
     expect(socket.closeCalls).toEqual([]);

@@ -363,9 +363,8 @@ export function App({ onAccessSettled }: {
   const microphoneNotice = ['requesting', 'active', 'error'].includes(browserMic.state.phase) ? browserMic.state.detail : null;
   const latestToolActivity = streamState.toolActivity.at(-1) ?? null;
   const latestTrace = traces.at(-1);
-  // In a spoken conversation the gateway knows whether somebody only coughed. Until she is heard, it decides.
+  // Until she is heard, no word stops her here: only the gateway knows whether somebody just coughed.
   const companionTalking = voicePlayback.active
-    || Boolean(streamState.liveAssistant && !streamState.liveAssistant.spoken)
     || (latestTrace?.operationClass === 'relay_tts' && latestTrace.status === 'active');
   const voiceStopActive = voicePlayback.active;
   const generationStopActive = Boolean(streamState.session?.capabilities?.control?.includes('interrupt'))

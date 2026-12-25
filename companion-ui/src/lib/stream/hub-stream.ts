@@ -66,8 +66,6 @@ export interface HubStreamMessage {
   channelId?: string;
   /** A message whose reply this connection will not carry: still being written, or none is coming. */
   reply?: 'pending' | 'missing';
-  /** Live words of hers in answer to something said aloud. */
-  spoken?: boolean;
   /** Live words of the person that were there when she began to speak. She answers them next, and they do not stop her. */
   waits?: boolean;
 }
@@ -1012,7 +1010,6 @@ function applyConversationMessage(
     receivedAt: at,
     sessionId: state.session?.sessionId,
     channelId: state.session?.channelId,
-    ...(message.data.spoken ? { spoken: true } : {}),
   };
 
   if (message.data.role === 'assistant' && streamMessage.live && !streamMessage.final) {

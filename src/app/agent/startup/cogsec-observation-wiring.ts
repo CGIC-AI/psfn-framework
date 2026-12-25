@@ -18,6 +18,7 @@ import {
 import { maybeCreateIntakeScreeningService } from '../../../core/cogsec/intake/screening.js';
 import { createFailOpenIntakeScreeningService } from '../../../core/cogsec/intake/shadow-release.js';
 import type { CogSecReceiptWriterPort } from '../../../core/cogsec/receipts/contracts.js';
+import type { VisionIntakeImageScreenerPort } from '../../../core/agent/substrate-agent/vision-attachments.js';
 import { GATEWAY_RPC_MAX_FRAME_BYTES } from '../../../boundary/gateway/transport-framing.js';
 import type { CogSecMode } from '../../../shared/contracts/cogsec-mode.js';
 import { COGSEC_INTAKE_FIREWALL_ISSUER_ID } from '../../../shared/contracts/cogsec-receipt.js';
@@ -87,4 +88,23 @@ export function createAgentArtifactAdmission(
   const { observations, ...admissionOptions } = options;
   const admission = createCogSecArtifactAdmission(admissionOptions);
   return observations ? createObservingArtifactAdmission(admission, observations) : admission;
+}
+
+/**
+ * The gateway's check of what the companion sees through the world camera. In
+ * shadow its answer is known beforehand, so the look does not wait for it.
+ */
+export function createAgentLookScreening(
+  gateway: VisionIntakeImageScreenerPort,
+  observations: ObservationQueue | null,
+): VisionIntakeImageScreenerPort {
+  const screenImageIntake: VisionIntakeImageScreenerPort['screenImageIntake'] =
+    input => gateway.screenImageIntake(input);
+  if (!observations) return { screenImageIntake };
+  return {
+    async screenImageIntake(input) {
+      void observations.run('world_look', () => screenImageIntake(input), input.imageBase64?.length);
+      return { kind: 'screened', mode: 'shadow', flagged: false, withheld: false };
+    },
+  };
 }

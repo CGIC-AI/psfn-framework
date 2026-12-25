@@ -7,7 +7,9 @@ import { join } from 'node:path';
 import { Type } from '@sinclair/typebox';
 import { fromAny } from '@total-typescript/shoehorn';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { createWorldTool } from '../../../boundary/integrations/world/tools.js';
 import type { AgentTool } from '../../../boundary/pi-agent/index.js';
+import type { VisionIntakeImageScreenerPort } from '../../../core/agent/substrate-agent/vision-attachments.js';
 import { executeToolCallsWithScheduler } from '../../../core/agent/tool-call-scheduler.js';
 import { screenChatMessageBody } from '../../../core/cogsec/intake/chat-message-screening.js';
 import type { CogSecArtifactAdmissionEvent } from '../../../core/cogsec/intake/durable-admission.js';
@@ -22,6 +24,7 @@ import { validateIntakePolicy } from '../../../system/config/intake-policy-confi
 import {
   createAgentArtifactAdmission,
   createAgentIntakeScreening,
+  createAgentLookScreening,
   createAgentObservations,
 } from './cogsec-observation-wiring.js';
 
@@ -225,9 +228,9 @@ describe('a first layer that breaks', () => {
   );
 });
 
-describe('the admission of skills and wiki pages', () => {
-  const never = () => new Promise<never>(() => undefined);
+const never = () => new Promise<never>(() => undefined);
 
+describe('the admission of skills and wiki pages', () => {
   it('lets them be used at once in shadow, and is carried out beside', async () => {
     const waiting = admissionBehind(screeningIn('shadow'), never);
     expect(await waiting.admit(SKILL)).toMatchObject({ admitted: true, content: WORDS });
@@ -248,5 +251,66 @@ describe('the admission of skills and wiki pages', () => {
     await new Promise(resolve => { setImmediate(resolve); });
 
     expect(answered).not.toHaveBeenCalled();
+  });
+});
+
+describe('the check of a look through the world camera', () => {
+  type Check = VisionIntakeImageScreenerPort['screenImageIntake'];
+  const PICTURE = 'iVBORw0KGgo=';
+  const failing = async () => { throw new Error('gateway lost'); };
+
+  const look = async (mode: CogSecMode, screenImageIntake: Check) => await createWorldTool(fromAny({
+    avatarPerceive: async () => ({ world: 'commons', capturedAt: 'now', people: [], things: [] }),
+    avatarSnapshot: async () => ({
+      available: true,
+      world: 'commons',
+      mimeType: 'image/png',
+      dataBase64: PICTURE,
+      bytes: 8,
+      capturedAt: 'now',
+    }),
+  }), {
+    placesRegistry: {
+      schemaVersion: 1,
+      sites: [{ siteId: 'eidoverse', displayName: 'Eidoverse', kind: 'virtual' }],
+      places: [{
+        placeId: 'eidoverse:commons',
+        siteId: 'eidoverse',
+        displayName: 'Commons',
+        kind: 'virtual',
+        eidoverse: { world: 'commons' },
+        affordances: [],
+      }],
+    },
+    screenImage: createAgentLookScreening({ screenImageIntake }, createAgentObservations(mode)),
+  }).execute('call-1', { action: 'perceive', placeId: 'eidoverse:commons', detail: 'snapshot' });
+
+  it.each([['never answers', never], ['fails', failing]])(
+    'keeps no picture back in shadow when it %s',
+    async (_what, answer) => {
+      const check = vi.fn<Check>(answer);
+
+      expect((await look('shadow', check)).content).toContainEqual(
+        { type: 'image', data: PICTURE, mimeType: 'image/png' },
+      );
+
+      await vi.waitFor(() => { expect(check).toHaveBeenCalledOnce(); });
+      expect(check.mock.calls[0]).toMatchObject([{ imageBase64: PICTURE, originDetail: 'commons:first' }]);
+    },
+  );
+
+  it('is waited for in strict, and a look without it fails', async () => {
+    const check = vi.fn<Check>(never);
+    const answered = vi.fn();
+
+    void look('strict', check).then(answered);
+    await vi.waitFor(() => { expect(check).toHaveBeenCalled(); });
+    await new Promise(resolve => { setImmediate(resolve); });
+
+    expect(answered).not.toHaveBeenCalled();
+    expect(await look('strict', failing)).toMatchObject({
+      content: [{ type: 'text', text: expect.stringContaining('gateway lost') }],
+      details: { isError: true },
+    });
   });
 });

@@ -15,6 +15,7 @@ import type {
   HumanEscalationFacts,
   HumanEscalationLedgerBounds,
   HumanEscalationLedgerSaturation,
+  HumanEscalationListQuery,
 } from '../../shared/escalation/contracts.js';
 
 const INTEGRATION_TIMEOUT_MS = 120_000;
@@ -114,6 +115,27 @@ describe('PostgresHumanEscalationStore bounds', () => {
     } finally {
       await pool.end();
     }
+  });
+
+  it('lists by kind and by state', async () => {
+    await withStore(async ({ store }) => {
+      const held = await store.openOrReopen(facts());
+      const waiting = await store.openOrReopen(facts({ kind: 'operator_confirmation', dedupeKey: 'waiting' }));
+      const answered = await store.openOrReopen(facts({ kind: 'operator_confirmation', dedupeKey: 'answered' }));
+      await store.applyResolution({
+        escalationId: answered.escalationId,
+        expectedState: 'open',
+        resolution: { state: 'resolved', reason: 'handled', actor: 'operator', resolvedAtMs: NOW_MS },
+      });
+      const idsOf = async (query: Omit<HumanEscalationListQuery, 'limit'>): Promise<string[]> =>
+        (await store.list({ ...query, limit: 10 })).map(({ escalationId }) => escalationId).sort();
+
+      expect(await idsOf({ kinds: ['operator_confirmation'], states: ['open'] })).toEqual([waiting.escalationId]);
+      expect(await idsOf({ kinds: ['operator_confirmation'] }))
+        .toEqual([waiting.escalationId, answered.escalationId].sort());
+      expect(await idsOf({ states: ['open'] })).toEqual([held.escalationId, waiting.escalationId].sort());
+      expect(await idsOf({})).toHaveLength(3);
+    });
   });
 
   it('never evicts an open escalation, however far past every bound the ledger runs', async () => {

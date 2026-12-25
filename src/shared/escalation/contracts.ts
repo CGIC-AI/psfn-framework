@@ -575,6 +575,8 @@ export function checkHumanEscalationTransition(
 
 /** Query for the operator attention surface. */
 export interface HumanEscalationListQuery {
+  /** Omitted means every kind. */
+  kinds?: readonly HumanEscalationKind[];
   /** Omitted means every state; the Garden surface defaults to open only. */
   states?: readonly HumanEscalationState[];
   limit: number;

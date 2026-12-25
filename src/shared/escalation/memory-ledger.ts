@@ -145,15 +145,15 @@ export function createInMemoryHumanEscalationLedger(): HumanEscalationLedgerPort
         : Math.max(record.lastNotifiedAtMs, notifiedAtMs);
     },
 
-    async list(query: HumanEscalationListQuery): Promise<HumanEscalationRecord[]> {
-      const states: readonly HumanEscalationState[] | undefined = query.states;
+    async list({ kinds, states, limit }: HumanEscalationListQuery): Promise<HumanEscalationRecord[]> {
       return [...byId.values()]
+        .filter(record => kinds === undefined || kinds.includes(record.kind))
         .filter(record => states === undefined || states.includes(record.state))
         .sort((left, right) => (
           right.lastRaisedAtMs - left.lastRaisedAtMs
           || right.escalationId.localeCompare(left.escalationId)
         ))
-        .slice(0, query.limit)
+        .slice(0, limit)
         .map(clone);
     },
 

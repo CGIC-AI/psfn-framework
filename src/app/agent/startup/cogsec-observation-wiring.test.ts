@@ -16,7 +16,9 @@ import {
 import { executeToolCallsWithScheduler } from '../../../core/agent/tool-call-scheduler.js';
 import { screenChatMessageBody } from '../../../core/cogsec/intake/chat-message-screening.js';
 import type { CogSecArtifactAdmissionEvent } from '../../../core/cogsec/intake/durable-admission.js';
+import type { CustodySnapshotStorePort } from '../../../core/cogsec/disclosure/custody-snapshot.js';
 import type { IntakeScreeningService } from '../../../core/cogsec/intake/screening.js';
+import type { ObservationQueue } from '../../../core/cogsec/observation-queue.js';
 import type { CogSecReceiptStorePort } from '../../../core/cogsec/receipts/contracts.js';
 import { CompanionSight } from '../../../core/embodiment/sight.js';
 import { createCodeModeExecuteTool } from '../../../core/tools/code-mode-execute.js';
@@ -27,6 +29,7 @@ import { createCompanionId } from '../../../shared/routing/companion-id.js';
 import { validateIntakePolicy } from '../../../system/config/intake-policy-config.js';
 import {
   createAgentArtifactAdmission,
+  createAgentCustodyStore,
   createAgentIntakeScreening,
   createAgentObservations,
   createAgentPictureScreening,
@@ -265,22 +268,74 @@ describe('the admission of skills and wiki pages', () => {
 type Check = VisionIntakeImageScreenerPort['screenImageIntake'];
 const PICTURE = 'iVBORw0KGgo=';
 
-describe('the check of pictures', () => {
-  it('holds up the records behind it for its time only', async () => {
-    const time = new AbortController();
-    vi.spyOn(AbortSignal, 'timeout').mockReturnValueOnce(time.signal);
+const CUSTODY_WRITES: ReadonlyArray<readonly [string, (store: CustodySnapshotStorePort) => Promise<unknown>]> = [
+  ['its snapshot', async store => await store.record(fromAny({}))],
+  ['its context manifest', async store => await store.recordContextManifest(fromAny({}))],
+];
+
+function custodyStoreThatAnswers(answer: () => Promise<unknown>): CustodySnapshotStorePort {
+  return fromAny({ record: answer, recordContextManifest: answer });
+}
+
+/** Lets the queue begin with what it has: it does so in the next turn of the event loop. */
+const queueBegins = async () => {
+  for (let turn = 0; turn < 2; turn += 1) await new Promise(resolve => { setImmediate(resolve); });
+};
+
+describe('what gets no answer in shadow', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    return () => { vi.useRealTimers(); };
+  });
+
+  it.each<readonly [string, (observations: ObservationQueue, silent: Mock) => Promise<unknown>]>([
+    ['a record', async (observations, silent) => await observations.run('egress_delivery_record', silent)],
+    ['the check of a picture', async (observations, silent) => await createAgentPictureScreening(
+      { screenImageIntake: silent },
+      observations,
+    ).screenImageIntake({ imageBase64: PICTURE, originRef: 'api:thread-1:message-1' })],
+  ])('holds up the records behind %s for its time only', async (_what, observe) => {
     const observations = createAgentObservations('shadow')!;
-    const check = vi.fn<Check>(never);
+    const silent = vi.fn(never);
     const write = vi.fn(async () => 'written');
 
-    await createAgentPictureScreening({ screenImageIntake: check }, observations)
-      .screenImageIntake({ imageBase64: PICTURE, originRef: 'api:thread-1:message-1' });
-    const record = observations.run('admission_receipt', write);
-    await vi.waitFor(() => { expect(check).toHaveBeenCalledOnce(); });
+    void observe(observations, silent);
+    const next = observations.run('admission_receipt', write);
+    await queueBegins();
+    expect(silent).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(29_999);
+    await queueBegins();
     expect(write).not.toHaveBeenCalled();
-    time.abort(new Error('no answer'));
+    await vi.advanceTimersByTimeAsync(1);
 
-    await expect(record).resolves.toBe('written');
+    await expect(next).resolves.toBe('written');
+  });
+
+  it.each(CUSTODY_WRITES)('keeps a turn waiting for %s for a moment only', async (_what, write) => {
+    const lost = expect(write(createAgentCustodyStore(
+      custodyStoreThatAnswers(never),
+      createAgentObservations('shadow'),
+    ))).rejects.toThrow('Timed out');
+
+    await vi.advanceTimersByTimeAsync(500);
+
+    await lost;
+  });
+});
+
+describe('the custody records of a turn', () => {
+  it.each(CUSTODY_WRITES)('tell in shadow what became of %s', async (_what, write) => {
+    const observations = createAgentObservations('shadow');
+
+    await expect(write(createAgentCustodyStore(custodyStoreThatAnswers(async () => 'diverged'), observations)))
+      .resolves.toBe('diverged');
+    await expect(write(createAgentCustodyStore(custodyStoreThatAnswers(failing), observations)))
+      .rejects.toThrow('gateway lost');
+  });
+
+  it('are waited for in strict', () => {
+    const store = custodyStoreThatAnswers(never);
+    expect(createAgentCustodyStore(store, createAgentObservations('strict'))).toBe(store);
   });
 });
 

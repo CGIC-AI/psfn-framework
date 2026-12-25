@@ -147,6 +147,7 @@ import { loadIntakePolicyConfig } from '../../system/config/intake-policy-config
 import { createComponentLogger } from '../../shared/logger.js';
 import {
   createAgentArtifactAdmission,
+  createAgentCustodyStore,
   createAgentIntakeScreening,
   createAgentObservations,
   createAgentPictureScreening,
@@ -742,7 +743,7 @@ export async function buildAgentCoreRuntime(options: AgentCoreRuntimeOptions): P
     backgroundWorkStore: options.backgroundWorkStore,
     backgroundWorkTuning: options.backgroundWorkTuning,
     ...(options.custodySnapshotStore
-      ? { custodySnapshotStore: options.custodySnapshotStore }
+      ? { custodySnapshotStore: createAgentCustodyStore(options.custodySnapshotStore, cogSecObservations) }
       : {}),
     ...(options.egressDeliveryRecordStore
       ? { egressDeliveryRecordStore: options.egressDeliveryRecordStore }

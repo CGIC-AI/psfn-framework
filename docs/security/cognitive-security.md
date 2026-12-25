@@ -670,15 +670,19 @@ the turns of an agent share a pool of three database connections, and the
 watching takes at most one of them. At most 500 observations with 64 MiB of
 content are open at a time. One beyond that is dropped (log line
 `CogSec observation dropped`), one that fails is not repeated
-(`CogSec observation failed`). A picture call that gets no answer within 30
-seconds counts as failed, so that the records behind it go on. A stopping agent
-waits one second for the open ones before it closes the stores. The mode is read
-when the process starts; a change of the policy takes a restart.
+(`CogSec observation failed`). One that has not ended after 30 seconds counts as
+failed too: its database statement is ended, and the observations behind it go
+on. A stopping agent waits one second for the open ones before it closes the
+stores. The mode is read when the process starts; a change of the policy takes a
+restart.
 
 What a turn still waits for in shadow:
 
 - the custody snapshot and the context manifest of its answer, because the turn
-  record is written right after them and says whether they exist;
+  record is written right after them and says whether they exist. Each gets half
+  a second. What has no answer by then is not written later either: the log says
+  so, and the turn record names no manifest or carries
+  `custodySnapshotAbsence: write_failed`;
 - decisions, which are no observations: disclosure, approvals, capability gates,
   memory candidacy (§9) and the hard trifecta tier (§7).
 

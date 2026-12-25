@@ -82,39 +82,21 @@ interface CheckedReply {
   rejected: boolean;
 }
 
-/** Puts what `check` returns in the place of a part it finds wrong, and says a `correction` once. */
-function correctReplyParts(
-  parts: readonly ReplyPart[],
-  correction: string,
-  check: (part: ReplyPart) => string | null,
-): CheckedReply {
-  let rejected = false;
-  let isCorrected = false;
-  const checked = rewriteReplyParts(parts, (text, part) => {
-    const instead = check(part);
-    if (instead === null) return text;
-    rejected = true;
-    if (instead !== correction) return instead;
-    if (isCorrected) return '';
-    isCorrected = true;
-    return correction;
-  });
-  return { parts: checked, rejected };
-}
-
-/** Pictures go out with the reply as a whole, so one of them backs a claim in any part. */
+/**
+ * Pictures go out with the reply as a whole, so one of them backs a claim in any
+ * part. A false claim is left out; the correction is for a reply that has nothing else.
+ */
 export function correctImageAttachmentClaims(parts: readonly ReplyPart[], attachmentCount: number): CheckedReply {
-  return correctReplyParts(parts, MISSING_IMAGE_ATTACHMENT_CORRECTION, ({ text }) => (
-    rejectsMissingImageAttachmentClaim({ responseText: text, attachmentCount })
-      ? healMissingImageAttachmentClaim(text) || MISSING_IMAGE_ATTACHMENT_CORRECTION
-      : null
-  ));
+  const isWrong = (text: string): boolean => rejectsMissingImageAttachmentClaim({ responseText: text, attachmentCount });
+  const rejected = parts.some(({ text }) => isWrong(text));
+  const healed = rewriteReplyParts(parts, text => isWrong(text) ? healMissingImageAttachmentClaim(text) : text);
+  return { rejected, parts: rejected && healed.length === 0 ? [{ text: MISSING_IMAGE_ATTACHMENT_CORRECTION }] : healed };
 }
 
 /**
  * Her last words answer for the whole turn. What she wrote before them can only
- * tell of the tools before it, and a refusal that she got over later is no
- * evidence against it.
+ * tell of the refusals before it, and like an answer it stands when a tool of the
+ * turn succeeded. The correction takes the place of a part and is said once.
  */
 export function correctToolExecutionClaims(parts: readonly ReplyPart[], input: {
   requestText: string;
@@ -123,20 +105,24 @@ export function correctToolExecutionClaims(parts: readonly ReplyPart[], input: {
   correction: string;
 }): CheckedReply {
   const { requestText, activeToolNames, turnMessages, correction } = input;
-  return correctReplyParts(parts, correction, (part) => {
+  let rejected = false;
+  const checked = rewriteReplyParts(parts, (responseText, part) => {
     const isAnswer = part === parts.at(-1);
     const { before, after } = splitResults(part, turnMessages);
-    const evidence = before.filter(({ toolName }) => !after.some(later => (
-      later.toolName === toolName && resolveToolCallOutcome(later) === 'success'
-    )));
-    return rejectsUnconfirmedToolExecutionClaim({
+    if (!rejectsUnconfirmedToolExecutionClaim({
       requestText,
       activeToolNames,
-      responseText: part.text,
-      turnMessages: isAnswer ? turnMessages : evidence,
+      responseText,
+      turnMessages: isAnswer
+        ? turnMessages
+        : [...before, ...after.filter(result => resolveToolCallOutcome(result) === 'success')],
       moreToCome: !isAnswer,
-    }) ? correction : null;
+    })) return responseText;
+    const isRepeated = rejected;
+    rejected = true;
+    return isRepeated ? '' : correction;
   });
+  return { parts: checked, rejected };
 }
 
 /** Whether the turn ends with words that announce an action. After words that a tool follows, she did act. */

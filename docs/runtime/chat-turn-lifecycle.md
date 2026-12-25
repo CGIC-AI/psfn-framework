@@ -282,9 +282,10 @@ stages:
    the tool results that belong to it (`substrate-agent/reply-parts.ts`). What it
    finds wrong changes that part and leaves the others.
    - A claim that a tool did something: her last words answer for the whole turn, an
-     earlier part only for the tools before it. The correction takes the place of the
-     part and is said once.
-   - A claim that a picture is attached: any part, against the pictures of the reply.
+     earlier part only for the refusals before it, and it stands when a tool of the turn
+     succeeded. The correction takes the place of the part and is said once.
+   - A claim that a picture is attached: any part, against the pictures of the reply. The
+     claim is left out; the correction is for a reply that has nothing else.
    - A tool call written as text, a picture or selfie that she only wrote about, and an
      announced action that never happened: her last words only. A call that she made as
      well is not asked for again, and its text is left out, as on the stream.

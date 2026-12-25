@@ -8491,6 +8491,10 @@ describe('a check of a reply in several parts', () => {
     ['when a second try went well', [
       { words: 'Let me save it.', ...REFUSED }, { words: 'I finished the entry. Once more.', ...TAKEN }, { words: 'Saved.' },
     ], {}],
+    ['when another tool did it', [
+      { words: 'Let me save it.', ...REFUSED },
+      { words: 'I finished the draft anyway. I will put it in the ledger.', calls: 'garden_ledger' }, { words: 'It is in the ledger.' },
+    ], {}],
   ])('takes nothing she wrote before a refused tool for a claim about it, %s', async (_, script, where) => {
     const { content, signals } = await check(script, where);
     expect(content).toBe(script.map(({ words }) => words).join('\n\n'));
@@ -8553,7 +8557,7 @@ describe('a check of a reply in several parts', () => {
       { words: "Here's your selfie!", calls: 'garden_ledger' }, { words: 'The camera is broken, sorry.' },
     ]);
     expect(prompts).toBe(1);
-    expect(content).toBe(`${MISSING_IMAGE_ATTACHMENT_CORRECTION}\n\nThe camera is broken, sorry.`);
+    expect(content).toBe('The camera is broken, sorry.');
   });
 
   it('sees no doubt about the clock in two parts that have none', async () => {

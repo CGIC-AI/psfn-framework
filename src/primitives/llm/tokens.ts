@@ -35,7 +35,13 @@ export interface TokenCountMessage {
   name?: string;
 }
 
-let tokenizerFactory: () => TokenizerLike = () => new Tiktoken(cl100kBase);
+/** A text may say `<|endoftext|>`: here it is a text like any other, and no order to the model. */
+function createTokenizer(): TokenizerLike {
+  const tiktoken = new Tiktoken(cl100kBase);
+  return { encode: text => tiktoken.encode(text, [], []) };
+}
+
+let tokenizerFactory = createTokenizer;
 let cachedTokenizer: TokenizerLike | null = null;
 let tokenizerUnavailable = false;
 const tokenCountCache = new Map<string, number>();
@@ -127,8 +133,6 @@ export function countTokens(text: string): number {
   try {
     return countWithCache(tokenizer, text);
   } catch {
-    tokenizerUnavailable = true;
-    cachedTokenizer = null;
     return estimateByChars(text);
   }
 }
@@ -181,7 +185,7 @@ export const __test = {
     tokenCountCache.clear();
     cachedTokenizer = null;
     tokenizerUnavailable = false;
-    tokenizerFactory = () => new Tiktoken(cl100kBase);
+    tokenizerFactory = createTokenizer;
   },
   setTokenizerFactory(factory: () => TokenizerLike): void {
     tokenCountCache.clear();

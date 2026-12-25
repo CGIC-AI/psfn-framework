@@ -41,6 +41,26 @@ describe('countTokens', () => {
     expect(countTokens('abcdefgh')).toBe(2);
   });
 
+  it('counts a text that names a control token of the model like any other text', () => {
+    const chinese = '你好世界你好世界';
+    const before = countTokens(chinese);
+
+    expect(countTokens('What does <|endoftext|> mean?')).toBe(10);
+    expect(countTokens(chinese)).toBe(before);
+  });
+
+  it('estimates only the text the tokenizer fails on', () => {
+    tokenTestUtils.setTokenizerFactory(() => ({
+      encode: (text: string) => {
+        if (text === 'not this one') throw new Error('encode failed');
+        return { length: 42 };
+      },
+    }));
+
+    expect(countTokens('not this one')).toBe(3);
+    expect(countTokens('but this one')).toBe(42);
+  });
+
   it('supports message framing overhead counting', () => {
     tokenTestUtils.setTokenizerFactory(() => ({
       encode: (text: string) => ({ length: text.length }),

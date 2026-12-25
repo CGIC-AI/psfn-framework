@@ -114,8 +114,10 @@ export interface CapturedSessionReadOperations {
     continuityUserId: string,
     privateChannelIds: readonly string[],
   ) => PrivateRelationshipActivitySummary | null;
+  getLatestMessageAt: (sessionIds: readonly string[]) => number;
   resolveConversationScope: (input: ResolveConversationScopeInput) => ConversationScope;
   resolveOwnConversation: (input: ResolveOwnConversationInput) => Promise<OwnConversation | undefined>;
+  recheckOwnConversation: (own: OwnConversation) => OwnConversation | undefined;
   reconcileSessionChannelFromDisk: (
   ) => ReturnType<SessionManagerTypeSurface['reconcileSessionChannelFromDisk']>;
 }
@@ -352,6 +354,12 @@ export class CapturedSessionReads {
     return this.operations.getPrivateRelationshipActivity(continuityUserId, privateChannelIds);
   }
 
+  /** When somebody last said something in one of these sessions; 0 when nobody did. */
+  getLatestMessageAt(sessionIds: readonly string[]): number {
+    this.assertScope('CapturedSessionReads.getLatestMessageAt');
+    return this.operations.getLatestMessageAt(sessionIds);
+  }
+
   resolveConversationScope(input: ResolveConversationScopeInput): ConversationScope {
     this.assertScope('CapturedSessionReads.resolveConversationScope');
     return this.operations.resolveConversationScope(input);
@@ -361,6 +369,11 @@ export class CapturedSessionReads {
   resolveOwnConversation(input: ResolveOwnConversationInput): Promise<OwnConversation | undefined> {
     this.assertScope('CapturedSessionReads.resolveOwnConversation');
     return this.operations.resolveOwnConversation(input);
+  }
+
+  recheckOwnConversation(own: OwnConversation): OwnConversation | undefined {
+    this.assertScope('CapturedSessionReads.recheckOwnConversation');
+    return this.operations.recheckOwnConversation(own);
   }
 
   reconcileSessionChannelFromDisk(

@@ -895,8 +895,9 @@ describe('Postgres contact store behavior', () => {
 
       const entries = await store.listMutationAuditEntries({ contactId: contact.id, field: 'channel_bond', limit: 10 });
       expect(entries.map(entry => entry.actor)).toEqual(['admin:api', 'app-sign-in']);
-      expect(entries[1]).toMatchObject({ oldValue: null });
-      expect(entries[1].newValue).toContain('"userId":"principal-one"');
+      expect(entries[1]).toMatchObject({
+        oldValue: null, newValue: expect.stringContaining('"userId":"principal-one"'),
+      });
     });
 
     it('records channel unlink mutations', async () => {

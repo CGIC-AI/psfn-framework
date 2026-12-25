@@ -957,12 +957,13 @@ describe('who wrote the user lines of a stored conversation', () => {
   async function openProjection(pool: FakePostgresPool) {
     const sessionsDir = mkdtempSync(join(tmpdir(), 'psfn-pg-speakers-'));
     dirs.push(sessionsDir);
-    const { transcriptProjection } = await createDefaultPostgresSessionAdapters('postgres://unused', {
-      sessionsDir, pool: pool as unknown as Pool,
-    });
+    const { transcriptProjection, exactSessionProjection } = await createDefaultPostgresSessionAdapters(
+      'postgres://unused', { sessionsDir, pool: pool as unknown as Pool },
+    );
     let nextId = 100;
     return {
       projection: transcriptProjection,
+      evictChannel: exactSessionProjection.evictChannel,
       say: (channelId: string, authorId: string | undefined, line: Partial<SessionEntry> = {}) => {
         transcriptProjection.upsertSessionEntry({
           id: nextId++, channelId, role: 'user', content: 'hello', timestamp: 1_000,
@@ -1047,10 +1048,10 @@ describe('who wrote the user lines of a stored conversation', () => {
 
   it('forgets a conversation that was purged', async () => {
     const pool = new FakePostgresPool();
-    const { projection, say, speakersOf } = await openProjection(pool);
+    const { projection, evictChannel, say, speakersOf } = await openProjection(pool);
     say('dm', 'robin');
     expect(await speakersOf('dm')).toMatchObject({ authorIds: ['robin'] });
-    projection.evictChannel?.('dm');
+    evictChannel('dm');
     await projection.flushPendingWrites?.();
     pool.records = [];
     expect(await speakersOf('dm')).toEqual({ authorIds: [], saidInGroup: false });

@@ -4,6 +4,7 @@ import { createEnvCredentialVault, envCredential } from '../../boundary/custody/
 import { SubstrateAgent } from '../../core/agent/substrate-agent.js';
 import { SessionManager } from '../../core/session/manager.js';
 import { SessionStore, type SessionStoreOptions } from '../../persistence/sessions/store.js';
+import type { LLMClient } from '../../primitives/llm/client.js';
 import { EventBus } from '../../shared/event-bus.js';
 import { createCompanionId } from '../../shared/routing/companion-id.js';
 import type { SubstrateConfig } from '../../system/config/runtime-config-contracts.js';
@@ -26,6 +27,8 @@ export function createApiTurnHarness(
   sessionManager: SessionManager;
   sessionStore: SessionStore;
   agent: SubstrateAgent;
+  llmClient: LLMClient;
+  config: SubstrateConfig;
   backend: AgentApiBackend;
   dispose(): void;
 } {
@@ -70,6 +73,8 @@ export function createApiTurnHarness(
     sessionManager,
     sessionStore,
     agent,
+    llmClient,
+    config,
     backend,
     dispose() {
       backend.dispose();

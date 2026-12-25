@@ -58,25 +58,36 @@ export class OwnConversationResolver {
     others.delete(sourceChannelId);
     if (others.size === 0) return undefined;
 
-    const routes = new Map(this.deps.listSessionRoutes().map(
-      route => [route.sourceChannelId, route.activeLogicalSessionId],
-    ));
+    const currentSessionOf = this.readCurrentSessions();
     const bondedUserIds = resolveBondedUserIds(bond, sourceChannelId);
     if (!bondedUserIds || !this.isPrivateOneToOne(turn)) {
       return this.refuse(sourceChannelId, 'turn_not_private_one_to_one', 'turn');
     }
     // `session resume` can point an API channel at any stored conversation.
-    if ((routes.get(sourceChannelId) ?? sourceChannelId) !== turn.logicalSessionId) {
+    if (currentSessionOf(sourceChannelId) !== turn.logicalSessionId) {
       return this.refuse(sourceChannelId, 'turn_in_another_session', 'turn');
     }
 
     const own = await Promise.all([...others].map(async channelId => (
-      this.proveOwnChannel(channelId, routes.get(channelId) ?? channelId, bondedUserIds)
+      this.proveOwnChannel(channelId, currentSessionOf(channelId), bondedUserIds)
     )));
     const proven = own.filter(channel => channel !== undefined);
     if (proven.length === 0) return undefined;
     const { sessionIds } = this.deps.store.getStoredConversation(turn.logicalSessionId);
     return [{ channelId: sourceChannelId, sessionIds }, ...proven];
+  }
+
+  /** What a worker got from the turn that sent it, until the owner resets one of these conversations. */
+  recheck(own: OwnConversation): OwnConversation | undefined {
+    const currentSessionOf = this.readCurrentSessions();
+    return own.every(({ channelId, sessionIds }) => currentSessionOf(channelId) === sessionIds[0]) ? own : undefined;
+  }
+
+  private readCurrentSessions(): (channelId: string) => string {
+    const routes = new Map(this.deps.listSessionRoutes().map(
+      route => [route.sourceChannelId, route.activeLogicalSessionId],
+    ));
+    return channelId => routes.get(channelId) ?? channelId;
   }
 
   private isPrivateOneToOne({ scope, sourceChannelId, logicalSessionId }: OwnConversationTurn): boolean {

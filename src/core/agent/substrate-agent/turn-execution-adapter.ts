@@ -52,6 +52,7 @@ import type { DisclosureLineage } from '../../cogsec/disclosure/contracts.js';
 import type { ActiveTurnEgressCustody } from '../../cogsec/disclosure/egress-delivery-record.js';
 import type { EgressDeliveryRecorder } from '../../cogsec/disclosure/egress-delivery-recorder.js';
 import type { ProviderRuntime } from '../../../primitives/llm/provider-runtime.js';
+import type { OwnConversation } from '../../../shared/contracts/own-conversation.js';
 
 import type { ViewerCeiling } from '../../session/viewer-ceiling.js';
 interface TurnExecutionAdapterCallbacks {
@@ -110,6 +111,7 @@ interface TurnExecutionAdapterCallbacks {
     conversationScope: import('../../session/conversation-scope.js').ConversationScope,
     participantRelationshipEdges: readonly ParticipantRelationshipEdgeInput[],
     capturedSessionReads: CapturedSessionReads,
+    ownConversation: OwnConversation | undefined,
   ) => Promise<Record<string, string>>;
   setCurrentSelfModelState: (
     state: InternalState,
@@ -399,6 +401,7 @@ export function createTurnExecutionRuntimeAdapter(
       conversationScope,
       participantRelationshipEdges,
       capturedSessionReads,
+      ownConversation,
     ) => options.callbacks.buildDynamicPromptTemplateVariables(
       message,
       resolvedUserName,
@@ -418,6 +421,7 @@ export function createTurnExecutionRuntimeAdapter(
       conversationScope,
       participantRelationshipEdges,
       capturedSessionReads,
+      ownConversation,
     ),
     setCurrentSelfModelState: (
       state,

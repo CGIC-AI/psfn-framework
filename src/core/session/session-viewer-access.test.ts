@@ -18,6 +18,13 @@ import { wireReflectionRuntime } from '../scheduler/reflection-runtime.js';
 import { createScheduleTool } from '../scheduler/schedule-tool.js';
 import { Scheduler } from '../scheduler/scheduler.js';
 import { SessionManager } from './manager.js';
+import {
+  canViewerReadStoredSession,
+  canViewerReadTranscriptEntry,
+  gateSessionSummariesForViewer,
+  type SessionPrivacyLookup,
+  type SessionSearchViewerContext,
+} from './session-viewer-access.js';
 
 /**
  * A human DM whose id carries no private prefix: only the stamp on its stored
@@ -331,5 +338,47 @@ describe('what was written in a private DM, read from another conversation', () 
     const tool = scheduleToolWithFollowUpIn(HUMAN_DM, undefined);
     expect(await call(tool, TRUSTED_ROOM, { action: 'list' })).toContain('"withheldByVisibility": 1');
     expect(await call(tool, OWNER_IN_PRIVATE, { action: 'list' })).toContain(SECRET);
+  });
+});
+
+describe('what counts as the reader\'s own conversation', () => {
+  const APP = 'companion-ui-thread:of-this-person';
+  const TODAY = `${HUMAN_DM}:session:20261201T090000Z-aaaaaaaa`;
+  const EARLIER = `${HUMAN_DM}:session:20261101T090000Z-bbbbbbbb`;
+  /** A trusted person in the app. The owner has reset their private messages twice. */
+  const viewer: SessionSearchViewerContext = {
+    channelId: APP,
+    trustLevel: 'trusted',
+    channelVisibility: 'private',
+    ownConversation: [
+      { channelId: APP, sessionIds: [APP] },
+      { channelId: HUMAN_DM, sessionIds: [TODAY, `${TODAY}#20261130_partner_user_111111`] },
+    ],
+  };
+  /** Like the session store: every session of a channel is answered with the channel. */
+  const sessions: SessionPrivacyLookup = {
+    getSessionStoredPrivacy: id => ({ channelId: id.split(':session:')[0]!, storedChannelPrivacy: 'private' }),
+  };
+
+  it.each([
+    { what: 'the private messages by their channel', id: HUMAN_DM, asSession: true, asHit: false },
+    { what: 'their session of today', id: TODAY, asSession: true, asHit: true },
+    { what: 'an archive of it', id: `${TODAY}#20261130_partner_user_111111`, asSession: true, asHit: true },
+    { what: 'the session before the last reset', id: EARLIER, asSession: false, asHit: false },
+    { what: 'an archive of that one', id: `${EARLIER}#20261031_partner_user_111111`, asSession: false, asHit: false },
+    { what: 'the private messages of somebody else', id: '900100200300400700', asSession: false, asHit: false },
+  ])('$what: read as a session $asSession, found by a search $asHit', ({ id, asSession, asHit }) => {
+    const entry = { channelId: id, channelVisibility: 'private' };
+    expect(canViewerReadStoredSession(viewer, sessions, id)).toBe(asSession);
+    expect(canViewerReadTranscriptEntry(viewer, sessions, entry)).toBe(asHit);
+    expect(gateSessionSummariesForViewer(viewer, [{ channelId: id, storedChannelPrivacy: 'private' }]).visible)
+      .toHaveLength(asHit ? 1 : 0);
+  });
+
+  it('opens nothing to a companion DM that receives the answer', () => {
+    const forSibling = { ...viewer, audienceChannelId: SIBLING_DM.channelId };
+    expect(canViewerReadStoredSession(forSibling, sessions, TODAY)).toBe(false);
+    expect(canViewerReadTranscriptEntry(forSibling, sessions, { channelId: TODAY, channelVisibility: 'private' }))
+      .toBe(false);
   });
 });

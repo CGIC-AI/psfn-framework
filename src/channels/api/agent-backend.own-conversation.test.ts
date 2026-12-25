@@ -1,3 +1,4 @@
+import { fromPartial } from '@total-typescript/shoehorn';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { SessionEntry } from '../../core/session/types.js';
 import {
@@ -17,7 +18,10 @@ vi.mock('discord.js', async importOriginal => (
 
 let world: TwoChannelWorld;
 
-afterEach(() => world.dispose());
+afterEach(() => {
+  vi.useRealTimers();
+  world.dispose();
+});
 
 function line(entry: SessionEntry): Record<string, unknown> {
   const { role, authorId, content, channelVisibility, channelId } = entry;
@@ -141,5 +145,31 @@ describe('the app and the private messages of one person', () => {
       ['assistant', 'I hear you.'],
       ['user', 'back on my phone'],
     ]);
+  });
+
+  it('are one conversation also in how long ago somebody spoke', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.parse('2026-12-01T12:00:00Z') });
+    world = await createTwoChannelWorld();
+    await bondDiscord();
+    const { agent, sessionManager } = world.harness;
+    sessionManager.configureActiveTemporalFrame({ enabled: true, minIdleMs: 60 * 60_000 });
+    agent.promptComposer = fromPartial({
+      composeSplit: () => ({
+        staticPrefix: 'You are a test companion.',
+        dynamicSuffix: 'Somebody last spoke {{runtime_last_message_received_ago}}.',
+        dynamicSections: [],
+        staticHash: 'test',
+      }),
+    });
+
+    await world.inTheApp('conversation.interact', { content: 'I am in the app' });
+    vi.setSystemTime(Date.parse('2026-12-04T12:00:00Z'));
+    await world.onDiscord('three days later on Discord');
+    vi.setSystemTime(Date.parse('2026-12-04T12:01:00Z'));
+    await world.inTheApp('conversation.interact', { content: 'and in the app again' });
+
+    const prompt = JSON.stringify(world.wire.at(-1)!.messages);
+    expect(prompt).toContain('Somebody last spoke 1 minute ago.');
+    expect(prompt).not.toContain('temporal_frame_update');
   });
 });

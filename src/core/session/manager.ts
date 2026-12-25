@@ -661,19 +661,25 @@ export class SessionManager implements SessionManagerTypeSurface {
           ));
         // The list holds the person's last lines anywhere: a long talk in rooms pushes the private ones out.
         const lastDirectInteractionAtMs = latestPrivateActivity?.lastTimestamp
-          ?? Math.max(0, ...privateChannelIds
+          ?? this.getLatestMessageAt(privateChannelIds
             .filter(channelId => channelId !== sourceChannelId)
-            .map(channelId => this.store.getStoredConversation(this.resolveStoredSessionId(channelId)).lastMessageAt));
+            .map(channelId => this.resolveStoredSessionId(channelId)));
         return lastDirectInteractionAtMs > 0 ? { lastDirectInteractionAtMs } : null;
       },
+      getLatestMessageAt: (sessionIds) => this.getLatestMessageAt(sessionIds),
       resolveConversationScope: (input) => (
         this.resolveConversationScopeForResolvedChannel(logicalSessionId, input)
       ),
       resolveOwnConversation: (input) => this.ownConversationResolver.resolve({ ...owner, ...input }),
+      recheckOwnConversation: (own) => this.ownConversationResolver.recheck(own),
       reconcileSessionChannelFromDisk: async () => (
         await this.store.reloadChannelFromDisk(logicalSessionId)
       ),
     };
+  }
+
+  private getLatestMessageAt(sessionIds: readonly string[]): number {
+    return Math.max(0, ...sessionIds.map(id => this.store.getStoredConversation(id).lastMessageAt));
   }
 
   listSessionRoutes(): SourceChannelSessionRoute[] {

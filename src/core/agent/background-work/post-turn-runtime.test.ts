@@ -322,6 +322,9 @@ function makeDependencies(input: {
       getActiveFocusMemoryScopeQuery: () => null,
       getRecentConversationSpeakers: () => [],
       getPrivateRelationshipActivity: () => null,
+      getLatestMessageAt: () => 0,
+      resolveOwnConversation: async () => undefined,
+      recheckOwnConversation: () => undefined,
       resolveConversationScope: () => {
         throw new Error('Unexpected resolveConversationScope call');
       },

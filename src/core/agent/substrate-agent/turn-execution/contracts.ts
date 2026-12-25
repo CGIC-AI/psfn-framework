@@ -75,6 +75,7 @@ import type { ApprovalQueuePort } from '../../../../system/capabilities/approval
 import type { NotificationPort } from '../../../../shared/contracts/notification-port.js';
 import type { TurnCallOffReason } from '../../../../shared/contracts/turn-call-off.js';
 import type { ArtifactEgressDestination } from '../../../artifacts/sensitivity-egress.js';
+import type { OwnConversation } from '../../../../shared/contracts/own-conversation.js';
 import type { PromptCacheTurnRuntime } from './prompt-cache-runtime.js';
 import type { CompletionNoticeBuffer } from '../../completion-notices.js';
 import type { ProviderRuntime } from '../../../../primitives/llm/provider-runtime.js';
@@ -313,6 +314,7 @@ export interface TurnExecutionRuntime {
     // raw SessionManager: it runs inside the captured owner scope where mutable
     // reads fail closed (assertMutableSessionReadAllowed).
     capturedSessionReads: CapturedSessionReads,
+    ownConversation: OwnConversation | undefined,
   ) => Promise<Record<string, string>>;
   setCurrentSelfModelState: (
     state: InternalState,

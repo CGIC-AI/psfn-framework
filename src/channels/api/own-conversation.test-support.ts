@@ -52,6 +52,7 @@ export interface TwoChannelWorld {
   robin: SignedInPerson;
   /** Every request the model got, in order. */
   wire: Array<Record<string, unknown>>;
+  /** What the model says next; asked for several times, one after the other. */
   replyWith(reply: Partial<WireReply>): void;
   onDiscord(content: string, options?: DiscordMessageOptions): Promise<void>;
   inTheApp(
@@ -111,13 +112,9 @@ export async function createTwoChannelWorld(options: {
     body: new CompanionBody(harness.eventBus), motions: { list: () => [] }, screens: async () => 1,
   }), 'core');
 
-  let nextReply: Partial<WireReply> = {};
+  const nextReplies: Array<Partial<WireReply>> = [];
   const wire = captureWire({
-    reply: () => {
-      const reply = { content: 'I hear you.', promptTokens: 3, completionTokens: 1, ...nextReply };
-      nextReply = {};
-      return reply;
-    },
+    reply: () => ({ content: 'I hear you.', promptTokens: 3, completionTokens: 1, ...nextReplies.shift() }),
   });
 
   const discord = new DiscordAdapter(fromPartial({
@@ -143,7 +140,7 @@ export async function createTwoChannelWorld(options: {
 
   return {
     harness, contacts, contactPool, projection, robin, wire,
-    replyWith(reply) { nextReply = reply; },
+    replyWith(reply) { nextReplies.push(reply); },
     async onDiscord(content, { channelId = ROBINS_MESSAGES, authorId = ROBIN_ON_DISCORD, authorName = 'Robin', guildId } = {}) {
       messageId += 1n;
       await fromAny<{ onDiscordMessage(message: unknown): Promise<void> }, unknown>(discord).onDiscordMessage({

@@ -2038,6 +2038,7 @@ export class SubstrateAgent {
           conversationScope,
           participantRelationshipEdges,
           capturedSessionReads,
+          ownConversation,
         ) => this.promptContextBuilder.buildDynamicPromptTemplateVariables(
           turnMessage,
           resolvedUserName,
@@ -2057,6 +2058,7 @@ export class SubstrateAgent {
           conversationScope,
           participantRelationshipEdges,
           capturedSessionReads,
+          ownConversation,
         ),
         setCurrentSelfModelState: async (state, snapshotRef, metacognitiveFlags) => {
           this.currentInternalState = state;

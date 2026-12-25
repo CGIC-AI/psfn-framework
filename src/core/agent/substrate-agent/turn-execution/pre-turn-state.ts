@@ -19,6 +19,7 @@ import type {
   ActiveMemoryContextSnapshot,
 } from '../../../../faculties/memory/active-context.js';
 import { isCompanionDmChannel } from '../../../../shared/contracts/companion-channels.js';
+import type { OwnConversation } from '../../../../shared/contracts/own-conversation.js';
 import type { WikiContextSnapshot } from '../../../../shared/contracts/wiki-context.js';
 import type { MemoryProvider, WikiRetrievalRequest } from '../../contracts.js';
 import type { ContextManifestMemorySeed } from '../../../session/context-manifest.js';
@@ -602,12 +603,16 @@ export async function prepareTurnIdentityState(input: {
     conversationScope = capConversationScopeToCeiling(conversationScope, viewerCeiling);
   }
 
-  const ownConversation = authorContext.channelBond
-    ? await sessionReads.resolveOwnConversation({
+  let ownConversation: OwnConversation | undefined;
+  if (viewerCeiling) {
+    ownConversation = viewerCeiling.ownConversation
+      && sessionReads.recheckOwnConversation(viewerCeiling.ownConversation);
+  } else if (authorContext.channelBond) {
+    ownConversation = await sessionReads.resolveOwnConversation({
       scope: conversationScope,
       bond: authorContext.channelBond,
-    })
-    : undefined;
+    });
+  }
 
   const requesterProvenance = resolveRequesterProvenance(authorContext, message);
   let requestAudience: RequestAudience | undefined;
@@ -852,7 +857,8 @@ export async function computePreTurnState(input: {
       ...(currentSessionEntryId !== null ? { excludeSessionEntryId: currentSessionEntryId } : {}),
       // Channel bonding is a 1:1 continuity surface:
       // a group room never joins a bond, so a group scope drops the opt-in.
-      ...(authorContext.channelBond && conversationScope.kind !== 'group'
+      // A worker looks things up; its own timeline is its task.
+      ...(authorContext.channelBond && conversationScope.kind !== 'group' && !conversationScope.audienceChannelId
         ? { channelBond: authorContext.channelBond, ...(ownConversation ? { ownConversation } : {}) }
         : {}),
     })

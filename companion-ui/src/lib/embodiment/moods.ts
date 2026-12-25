@@ -70,7 +70,8 @@ export class MoodTimeline {
 
   private fade(expression: EmbodimentExpression, to: number, seconds: number): void {
     const from = this.weight(expression);
-    if (from === 0 && to === 0) return;
+    // A mood that began in this very moment weighs nothing yet, but would go on rising.
+    if (from === 0 && to === 0) { this.fades.delete(expression); return; }
     this.fades.set(expression, { from, to, elapsed: 0, seconds });
   }
 }

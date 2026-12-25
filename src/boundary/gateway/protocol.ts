@@ -1041,17 +1041,13 @@ export interface GitHubProjectBulkSyncResult {
   }>;
 }
 
-export type BeadsExternalSyncResult =
-  | GitHubProjectSyncResult
-  | GitHubProjectBulkSyncResult;
-
 export interface BeadsActionResult {
   actor: string;
   action: BeadsAction;
   target: string;
   result: 'success';
   payload: unknown;
-  sync?: BeadsExternalSyncResult[];
+  sync?: GitHubProjectBulkSyncResult[];
 }
 
 export type ImageGenerationRpcResult = ImageGenerationResult;

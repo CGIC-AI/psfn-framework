@@ -613,6 +613,14 @@ function extractIssueId(action: BeadsAction, target: string, payload: unknown): 
   return undefined;
 }
 
+/**
+ * Workspaces whose mirror was found switched off, and until when that counts.
+ * Asking costs a `bd` process for every change of an issue; a full sync always
+ * asks and so notices at once that the mirror was switched on.
+ */
+const switchedOffUntil = new Map<string, number>();
+const SWITCHED_OFF_COUNTS_FOR_MS = 10 * 60_000;
+
 async function loadConfig(
   runner: CommandRunner,
   workspacePath: string,
@@ -626,7 +634,13 @@ async function loadConfig(
     },
   );
   const payload = parseJson<Record<string, unknown>>(stdout, 'bd config list');
-  return resolveProjectConfig(payload);
+  const config = resolveProjectConfig(payload);
+  if ('disabled' in config && config.disabled) {
+    switchedOffUntil.set(workspacePath, Date.now() + SWITCHED_OFF_COUNTS_FOR_MS);
+  } else {
+    switchedOffUntil.delete(workspacePath);
+  }
+  return config;
 }
 
 async function ensureProjectAccess(
@@ -1134,6 +1148,7 @@ export async function syncMutatedBeadToGitHubProject(
   payload: unknown,
   runner: CommandRunner = createSpawnCommandRunner(),
 ): Promise<GitHubProjectSyncResult | undefined> {
+  if (Date.now() < (switchedOffUntil.get(workspacePath) ?? 0)) return undefined;
   let resolvedConfig: GitHubProjectSyncConfig | undefined;
   try {
     const config = await loadConfig(runner, workspacePath);

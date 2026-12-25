@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fromAny } from '@total-typescript/shoehorn';
 import {
   syncAllBeadsToGitHubProject,
@@ -43,6 +43,50 @@ class FakeRunner {
 }
 
 describe('beads GitHub Project sync helper', () => {
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('asks once in a while whether a mirror is switched off, not for every change', async () => {
+    vi.useFakeTimers();
+    const off = { stdout: JSON.stringify({ 'custom.github_project_sync.enabled': 'false' }) };
+    const runner = new FakeRunner([off, off]);
+    const change = async () => await syncMutatedBeadToGitHubProject(
+      '/workspace-switched-off', 'update', 'PSFN-1', [{ id: 'PSFN-1' }], fromAny(runner),
+    );
+
+    expect(await change()).toBeUndefined();
+    expect(await change()).toBeUndefined();
+    expect(runner.calls.map(call => call.label)).toEqual(['bd config list']);
+
+    vi.advanceTimersByTime(60 * 60_000);
+    expect(await change()).toBeUndefined();
+    expect(runner.calls).toHaveLength(2);
+  });
+
+  it('mirrors the next change after a full sync has found the mirror switched on', async () => {
+    const on = {
+      stdout: JSON.stringify({
+        'custom.github_project_sync.owner': 'example-owner',
+        'custom.github_project_sync.project_number': '2',
+      }),
+    };
+    const runner = new FakeRunner([
+      { stdout: '{}' },
+      on,
+      { stdout: JSON.stringify({ id: 'PVT_x' }) },
+      { stdout: '' },
+      on,
+      { stdout: JSON.stringify({ id: 'PVT_x' }) },
+      { stdout: JSON.stringify([{ id: 'PSFN-1', title: 'Closed before it was mirrored', status: 'closed' }]) },
+    ]);
+    const change = async () => await syncMutatedBeadToGitHubProject(
+      '/workspace-switched-on', 'close', 'PSFN-1', [{ id: 'PSFN-1' }], fromAny(runner),
+    );
+
+    expect(await change()).toBeUndefined();
+    expect(await syncAllBeadsToGitHubProject('/workspace-switched-on', fromAny(runner))).toMatchObject({ state: 'synced' });
+    expect(await change()).toMatchObject({ state: 'skipped', issueId: 'PSFN-1' });
+  });
+
   it('creates a draft project item for an open bead and stores the mapping in metadata', async () => {
     const runner = new FakeRunner([
       {

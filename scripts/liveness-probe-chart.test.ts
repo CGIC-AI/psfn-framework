@@ -5,11 +5,13 @@ import { createServer as createHttpsServer } from 'node:https';
 import { createServer as createPlainServer, type AddressInfo, type Server } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { rootCertificates } from 'node:tls';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { LOOPBACK_TLS_CERTIFICATE, LOOPBACK_TLS_PRIVATE_KEY } from '../src/test-support/loopback-tls-certificate.js';
 import { findContainer } from './verify-chart-render.js';
 
 const COMPANION_ID = '11111111-1111-4111-8111-111111111111';
+const CERTIFICATE = { cert: LOOPBACK_TLS_CERTIFICATE, key: LOOPBACK_TLS_PRIVATE_KEY };
 
 interface Probe {
   exec?: { command: string[] };
@@ -100,12 +102,24 @@ describe.each(PROBES)('the liveness probe of the $name', ({ tls, probe }) => {
   });
 
   it.each([200, 401, 503])('takes the answer %i as alive', async (status) => {
+    let requests = 0;
     const answer = (_request: unknown, response: { writeHead(code: number): { end(): void } }): void => {
+      requests += 1;
       response.writeHead(status).end();
     };
+    // An agent lets in only who has a certificate. This one has signed itself.
     const server = tls
-      ? createHttpsServer({ cert: LOOPBACK_TLS_CERTIFICATE, key: LOOPBACK_TLS_PRIVATE_KEY }, answer)
+      ? createHttpsServer({ ...CERTIFICATE, ca: LOOPBACK_TLS_CERTIFICATE, requestCert: true }, answer)
       : createHttpServer(answer);
+    expect(await exitCodeOnPort(await listen(server))).toBe(0);
+    expect(requests).toBe(1);
+  });
+
+  it('takes a refusal by the process itself as alive', async () => {
+    // An agent reads its authority once. After a renewal by another one it refuses this certificate, and is well.
+    const server = tls
+      ? createHttpsServer({ ...CERTIFICATE, ca: rootCertificates[0]!, requestCert: true })
+      : createPlainServer(socket => { socket.destroy(); });
     expect(await exitCodeOnPort(await listen(server))).toBe(0);
   });
 

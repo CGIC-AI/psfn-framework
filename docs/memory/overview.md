@@ -530,7 +530,11 @@ Both tools are bounded and dry-run first; take a backup before an apply.
 - **Transcript replay** — `POST /api/admin/group-memory/:channelId/backfill`
   (Garden admin) replays an existing session range through extraction.
   `mode: "dry_run"` reports the planned chunks and the exact message ids each
-  will send; `mode: "live"` runs them. Group rooms take the salience-selected
+  will send; `mode: "live"` runs them and answers when all are done. The Garden
+  waits 15 seconds for that: a `503 admin transport timed out` after a live call
+  means that the run goes on in the agent without its report, not that it failed.
+  A second call then answers `extraction_in_flight`, and
+  `GET /api/admin/group-memory/:channelId` shows how far it is. Group rooms take the salience-selected
   group lane. A 1:1 DM (a transcript recorded with private visibility) or a
   companion-DM (`companion-dm:<a>:<b>`) takes the direct lane: chunks are at
   most the 50-entry extraction recovery window, facts route to the single

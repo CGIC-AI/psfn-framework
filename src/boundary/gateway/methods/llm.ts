@@ -54,6 +54,7 @@ import {
 import { extractProviderAttemptUsageDetails } from '../../../shared/telemetry/provider-attempt-error.js';
 import { hasProviderCostEvidenceConflict } from '../../../shared/telemetry/provider-cost-evidence.js';
 import { stripChargeAttribution } from '../../../shared/telemetry/model-usage-attribution.js';
+import { joinPieces } from '../../../shared/utils/join-pieces.js';
 import { ModelBudgetExceededError } from '../../../primitives/llm/model-budget.js';
 import { credentialRejection } from '../../../primitives/llm/error-classify.js';
 import { IcpConversationCostBreakerError } from '../../../primitives/llm/icp-conversation-cost-breaker.js';
@@ -338,6 +339,7 @@ const cancellableLlmDescriptors = [
       const messages = resolveRetainedImageReferences(params, runtime);
       const shardRouting = resolveShardChannelRouting(params.channelId);
       const requestId = params.requestId ?? runtime.nextStreamRequestId();
+      const streamId = params.streamId ?? requestId;
       const callType = params.callType ?? (shardRouting ? 'tool' : 'chat');
       const purpose = normalizePurpose(params.purpose) ?? (shardRouting ? 'shard.execution' : 'chat');
       const modelHint = normalizeModelHint(params, OPTIONAL_MODEL_HINT_NORMALIZATION);
@@ -355,6 +357,9 @@ const cancellableLlmDescriptors = [
         purpose,
         telemetryVisibility: params.telemetryVisibility,
       });
+      const pieces = joinPieces(text => {
+        runtime.notifyRequester('llm.chunk', { requestId: streamId, text } satisfies LLMChunkNotification);
+      });
       const captured = await withGatewayLLMCostCapture(
         async () => await exposeModelCallGateBlocks(async () => await runtime.llmProvider.stream(
           {
@@ -367,12 +372,10 @@ const cancellableLlmDescriptors = [
             correlation,
           },
           params.stream ? {
-            onText: (text) => {
-              runtime.notifyRequester('llm.chunk', { requestId, text } satisfies LLMChunkNotification);
-            },
+            onText: pieces.add,
             onFirstOutput: (observation) => {
               runtime.notifyRequester('llm.first_output', {
-                requestId,
+                requestId: streamId,
                 ...observation,
               } satisfies LLMFirstOutputNotification);
             },
@@ -386,7 +389,7 @@ const cancellableLlmDescriptors = [
           // gateway's strict eligibility gate fails closed on the missing id.
           buildProviderCallOptions(workSpec, eligibilityCompanionId, signal),
         )),
-      );
+      ).finally(pieces.flush);
       throwIfCancellableLlmRequestAborted(signal);
       const response = applyGatewayCapturedProviderCost(
         captured.result,

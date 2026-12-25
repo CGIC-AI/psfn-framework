@@ -37,6 +37,7 @@ async function harness(kind: 'unix' | 'wss', embedBatch: () => Promise<number[][
   await new Promise<void>(resolve => listener.close(() => resolve()));
   const url = `wss://localhost:${port}/rpc`;
   const auditRecords: unknown[] = [];
+  const eventBus = new EventBus();
   const auditStore: GatewayAuditStorePort = {
     append: async entry => { auditRecords.push(structuredClone(entry)); return auditRecords.length; },
     complete: async (id, duration, error) => { auditRecords.push({ id, duration, error }); },
@@ -58,7 +59,7 @@ async function harness(kind: 'unix' | 'wss', embedBatch: () => Promise<number[][
     policyConfig: { workspacePath: '/workspace' },
     sessionHmacKeyring: KEYRING,
     wyomingShardRouting: { enabled: false },
-    eventBus: new EventBus(),
+    eventBus,
     auditStore,
     intakeScreeningMode: 'shadow',
     ...(fleetCompanionIds ? {
@@ -76,6 +77,7 @@ async function harness(kind: 'unix' | 'wss', embedBatch: () => Promise<number[][
   server.start();
   return {
     auditRecords,
+    eventBus,
     server,
     async open(companionId = A) {
       const peer = fixture
@@ -208,6 +210,38 @@ describe.each(['unix', 'wss'] as const)('%s Gateway per-connection RPC flow cont
       peer.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, result: { ok: true } }) + '\n');
       await expect(reverse).resolves.toEqual({ ok: true });
       expect(peer.destroyed).toBe(false);
+    } finally { release(); await app.close(); }
+  });
+
+  it('takes all that a peer may send at once of short news and of replies while slow requests fill the connection', async () => {
+    let release!: () => void;
+    const blocked = new Promise<void>(resolve => { release = resolve; });
+    const embedBatch = vi.fn(async () => { await blocked; return [[1]]; });
+    const app = await harness(kind, embedBatch);
+    const ids = Array.from({ length: 128 }, (_, index) => `${index}`);
+    try {
+      const peer = await app.open();
+      await peer.ready();
+      for (let id = 2; id < 18; id++) peer.write(JSON.stringify({ jsonrpc: '2.0', id, method: 'llm.embed', params: { texts: ['work'] } }) + '\n');
+      await waitFor(() => embedBatch.mock.calls.length === 4);
+
+      const heard: string[] = [];
+      app.eventBus.on('companion.tool.activity', ({ payload }) => { heard.push(payload.id); });
+      for (const id of ids) {
+        peer.write(JSON.stringify({ jsonrpc: '2.0', method: 'companion.event.publish', params: {
+          kind: 'tool.activity', payload: { id, tool: 'notes', phase: 'started', timestamp: new Date().toISOString() },
+        } }) + '\n');
+      }
+      await waitFor(() => heard.length === ids.length || peer.destroyed);
+      expect(heard).toEqual(ids);
+
+      const asked = ids.map(id => app.server.requestAgent('health.test', { id }));
+      const requests = () => peer.frames.filter(frame => frame.method === 'health.test');
+      await waitFor(() => requests().length === ids.length);
+      for (const { id, params } of requests()) peer.write(JSON.stringify({ jsonrpc: '2.0', id, result: params }) + '\n');
+      await expect(Promise.all(asked)).resolves.toEqual(ids.map(id => expect.objectContaining({ id })));
+      expect(peer.destroyed).toBe(false);
+      expect(embedBatch).toHaveBeenCalledTimes(4);
     } finally { release(); await app.close(); }
   });
 

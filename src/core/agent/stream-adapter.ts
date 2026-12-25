@@ -776,15 +776,10 @@ function enqueueMissingTextEvents(
     text: content,
   };
   state.textStreamStarted = true;
+  // As for the first piece of a stream: its text is in the partial message.
   queue.push({
     type: 'text_start',
     contentIndex,
-    partial: cloneAssistantMessage(state.partial),
-  } as AssistantMessageEvent);
-  queue.push({
-    type: 'text_delta',
-    contentIndex,
-    delta: content,
     partial: cloneAssistantMessage(state.partial),
   } as AssistantMessageEvent);
 }

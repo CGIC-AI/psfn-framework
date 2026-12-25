@@ -84,6 +84,7 @@ import {
 import { resolveApiTurnIdentity } from './external-channel-claim.js';
 import type { ExternalChannelProfileConfig } from '../backplane/config.js';
 import { toErrorMessage } from '../../shared/utils/errors.js';
+import { joinPieces } from '../../shared/utils/join-pieces.js';
 import {
   isExplicitToolContractError,
   isExplicitToolRequestError,
@@ -197,28 +198,6 @@ interface ObservedTurnCompletion {
 /** A message can be stored. What the person let her see must not be. */
 function withoutViews({ heard, seen, screen }: CompanionUiPage): Omit<CompanionUiPage, 'views'> {
   return { heard, seen, ...(screen ? { screen } : {}) };
-}
-
-/**
- * Pieces of a reply on their way to the gateway, joined for each pass of the
- * event loop. The gateway closes a connection that sends more messages at once
- * than it holds, and this process ends with it. A reply's pieces do come at once:
- * after any pause, and when they were held back until the reply was complete.
- */
-function joinPieces(send: (text: string) => void): { add(text: string): void; flush(): void } {
-  let waiting = '';
-  const flush = (): void => {
-    const text = waiting;
-    waiting = '';
-    if (text) send(text);
-  };
-  return {
-    add(text) {
-      if (!waiting) setImmediate(flush);
-      waiting += text;
-    },
-    flush,
-  };
 }
 
 function isAbortSignalAborted(signal: AbortSignal): boolean {

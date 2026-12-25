@@ -14,7 +14,7 @@ import type { GatewayRpcConnection } from './transport.js';
 import { GatewayInlineImageRetention } from './inline-image-retention.js';
 import { createSocketServer, createWebSocketRpcServer } from './transport.js';
 import { GatewayRpcSocketAdmission } from './transport-admission.js';
-import { GatewayConnectionWork } from './server/connection-work.js';
+import { GatewayConnectionWork, workKind } from './server/connection-work.js';
 import { GatewayRpcWorkBudget } from './server/work-budget.js';
 import { GatewayRpcClient } from './server/rpc-client.js';
 import {
@@ -720,9 +720,7 @@ export class GatewayServer {
       }
       const bytes = serializedBytes ?? Buffer.byteLength(JSON.stringify(message), 'utf8');
       const frame = message as Record<string, unknown>;
-      const control = rpcClient.expectsResponse(frame)
-        || frame.method === 'llm.cancel' || frame.method === 'mcp.cancel' || frame.method === 'fs.cancel';
-      work.accept(message, bytes, control);
+      work.accept(message, bytes, rpcClient.expectsResponse(frame) ? 'control' : workKind(frame));
     });
 
     conn.on('close', () => {

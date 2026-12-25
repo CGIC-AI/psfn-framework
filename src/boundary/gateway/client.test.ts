@@ -511,7 +511,7 @@ describe('GatewayClient streaming', () => {
     await streaming;
   });
 
-  it('routes streamed callbacks by the transported work-spec request id', async () => {
+  it('streams a work spec under its own request id, and routes its callbacks by the stream', async () => {
     const parentCorrelation = {
       turnId: 'parent-turn',
       requestId: 'parent-request',
@@ -545,7 +545,7 @@ describe('GatewayClient streaming', () => {
     const request = conn.sent[0] as {
       id: number;
       method: string;
-      params: Record<string, unknown> & { workSpec: Record<string, unknown> };
+      params: Record<string, unknown> & { streamId: string; workSpec: Record<string, unknown> };
     };
 
     expect(request.method).toBe('llm.chat');
@@ -567,12 +567,12 @@ describe('GatewayClient streaming', () => {
 
     conn._emit({
       method: 'llm.chunk',
-      params: { requestId: 'worker-request', text: 'worker ' },
+      params: { requestId: request.params.streamId, text: 'worker ' },
     });
     conn._emit({
       method: 'llm.first_output',
       params: {
-        requestId: 'worker-request',
+        requestId: request.params.streamId,
         kind: 'text',
         monotonicAtMs: 123,
         timestampMs: 456,
@@ -599,7 +599,7 @@ describe('GatewayClient streaming', () => {
     }]);
   });
 
-  it('uses an opaque routing id without exposing private source correlation', async () => {
+  it('uses opaque ids without exposing private source correlation', async () => {
     const sourceCorrelation = {
       turnId: 'private-source-turn',
       requestId: 'private-source-request',
@@ -620,7 +620,7 @@ describe('GatewayClient streaming', () => {
     );
     const request = conn.sent[0] as {
       id: number;
-      params: Record<string, unknown> & { requestId: string };
+      params: Record<string, unknown> & { requestId: string; streamId: string };
     };
 
     expect(request.params).toMatchObject({
@@ -635,7 +635,7 @@ describe('GatewayClient streaming', () => {
 
     conn._emit({
       method: 'llm.chunk',
-      params: { requestId: request.params.requestId, text: 'private chunk' },
+      params: { requestId: request.params.streamId, text: 'private chunk' },
     });
     conn._emit({
       jsonrpc: '2.0',
@@ -1028,37 +1028,31 @@ describe('GatewayClient streaming', () => {
     await expect(completePromise).resolves.toMatchObject({ content: 'complete saw resent image' });
   });
 
-  it('routes chunks to the correct handler by requestId', async () => {
+  it('keeps two streams of one request apart, such as her reply and what a helper writes for it', async () => {
     const chunksA: string[] = [];
     const chunksB: string[] = [];
+    const correlation = { turnId: 'one-turn', requestId: 'one-request' };
 
-    // Start two concurrent streams
     const streamA = client.stream(
-      { systemPrompt: 'test', messages: [{ role: 'user', content: 'a' }] },
+      { systemPrompt: 'test', messages: [{ role: 'user', content: 'a' }], correlation },
       { onText: (text) => chunksA.push(text) },
     );
     const streamB = client.stream(
-      { systemPrompt: 'test', messages: [{ role: 'user', content: 'b' }] },
+      { systemPrompt: 'test', messages: [{ role: 'user', content: 'b' }], correlation },
       { onText: (text) => chunksB.push(text) },
     );
 
-    // Both requests should have been sent — extract their requestIds
     // sent[0] is stream A's RPC request, sent[1] is stream B's RPC request
     expect(conn.sent.length).toBe(2);
-    const reqA = conn.sent[0] as { id: number; params: { requestId: string } };
-    const reqB = conn.sent[1] as { id: number; params: { requestId: string } };
-    const requestIdA = reqA.params.requestId;
-    const requestIdB = reqB.params.requestId;
-
-    expect(requestIdA).toBeTruthy();
-    expect(requestIdB).toBeTruthy();
-    expect(requestIdA).not.toBe(requestIdB);
+    const reqA = conn.sent[0] as { id: number; params: { requestId: string; streamId: string } };
+    const reqB = conn.sent[1] as { id: number; params: { requestId: string; streamId: string } };
+    expect([reqA.params.requestId, reqB.params.requestId]).toEqual(['one-request', 'one-request']);
 
     // Simulate interleaved chunk notifications from gateway
-    conn._emit({ method: 'llm.chunk', params: { requestId: requestIdA, text: 'hello-A' } });
-    conn._emit({ method: 'llm.chunk', params: { requestId: requestIdB, text: 'hello-B' } });
-    conn._emit({ method: 'llm.chunk', params: { requestId: requestIdA, text: ' world-A' } });
-    conn._emit({ method: 'llm.chunk', params: { requestId: requestIdB, text: ' world-B' } });
+    conn._emit({ method: 'llm.chunk', params: { requestId: reqA.params.streamId, text: 'hello-A' } });
+    conn._emit({ method: 'llm.chunk', params: { requestId: reqB.params.streamId, text: 'hello-B' } });
+    conn._emit({ method: 'llm.chunk', params: { requestId: reqA.params.streamId, text: ' world-A' } });
+    conn._emit({ method: 'llm.chunk', params: { requestId: reqB.params.streamId, text: ' world-B' } });
 
     // Resolve stream A
     conn._emit({
@@ -1090,7 +1084,7 @@ describe('GatewayClient streaming', () => {
         inputTokens: 10,
         outputTokens: 5,
         stopReason: 'end',
-        requestId: requestIdA,
+        requestId: 'one-request',
       },
     });
 
@@ -1105,7 +1099,7 @@ describe('GatewayClient streaming', () => {
         inputTokens: 10,
         outputTokens: 5,
         stopReason: 'end',
-        requestId: requestIdB,
+        requestId: 'one-request',
       },
     });
 
@@ -1121,7 +1115,7 @@ describe('GatewayClient streaming', () => {
     expect(resultA.providerObservability?.systemRole.transport).toBe('openai_developer');
   });
 
-  it('routes exactly one provider first-output observation by requestId', async () => {
+  it('routes exactly one provider first-output observation to its stream', async () => {
     const observations: Array<Record<string, unknown>> = [];
     const streamPromise = client.stream(
       { systemPrompt: 'test', messages: [{ role: 'user', content: 'use a tool' }] },
@@ -1129,14 +1123,14 @@ describe('GatewayClient streaming', () => {
     );
     const req = conn.sent[0] as {
       id: number;
-      params: { requestId: string; stream: boolean };
+      params: { streamId: string; stream: boolean };
     };
 
     expect(req.params.stream).toBe(true);
     conn._emit({
       method: 'llm.first_output',
       params: {
-        requestId: req.params.requestId,
+        requestId: req.params.streamId,
         kind: 'tool',
         monotonicAtMs: 1_234,
         timestampMs: 5_678,
@@ -1145,7 +1139,7 @@ describe('GatewayClient streaming', () => {
     conn._emit({
       method: 'llm.first_output',
       params: {
-        requestId: req.params.requestId,
+        requestId: req.params.streamId,
         kind: 'text',
         monotonicAtMs: 1_235,
         timestampMs: 5_679,
@@ -1180,8 +1174,8 @@ describe('GatewayClient streaming', () => {
       { onText: (text) => chunks.push(text) },
     );
 
-    const req = conn.sent[0] as { id: number; params: { requestId: string } };
-    const requestId = req.params.requestId;
+    const req = conn.sent[0] as { id: number; params: { streamId: string } };
+    const requestId = req.params.streamId;
 
     // Send a chunk before completion
     conn._emit({ method: 'llm.chunk', params: { requestId, text: 'before' } });
@@ -1451,8 +1445,8 @@ describe('GatewayClient streaming', () => {
       },
     );
 
-    const req = conn.sent[0] as { id: number; params: { requestId: string } };
-    const requestId = req.params.requestId;
+    const req = conn.sent[0] as { id: number; params: { streamId: string } };
+    const requestId = req.params.streamId;
 
     // Send a chunk before the error
     conn._emit({ method: 'llm.chunk', params: { requestId, text: 'before-error' } });
@@ -2980,8 +2974,8 @@ describe('GatewayClient reverse RPC (onHandleMessage)', () => {
       { onText: (text) => chunks.push(text) },
     );
 
-    const req = conn.sent[0] as { id: number; params: { requestId: string } };
-    const requestId = req.params.requestId;
+    const req = conn.sent[0] as { id: number; params: { streamId: string } };
+    const requestId = req.params.streamId;
 
     // Chunk should still be routed correctly via handleChunkNotification
     conn._emit({ method: 'llm.chunk', params: { requestId, text: 'chunk-1' } });

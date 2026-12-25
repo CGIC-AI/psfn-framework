@@ -484,6 +484,43 @@ describe('registerLLMMethods', () => {
     expect(providerSignal).toBeUndefined();
   });
 
+  describe('the pieces of a reply on their way to the agent', () => {
+    const streamId = '4b1d0a5e-7c3f-4a52-9d0e-2f6b8c1a3e77';
+    const ask = { requestId: 'request-1', messages: [{ role: 'user', content: 'hello' }], systemPrompt: 'system', stream: true };
+
+    it('travel together where they come at once, under the id of their stream, and arrive before the answer', async () => {
+      const harness = createHarness();
+      harness.stream.mockImplementationOnce(async (_context, callbacks) => {
+        for (const piece of ['One ', 'two ', 'three. ']) callbacks?.onText?.(piece);
+        await new Promise(resolve => setTimeout(resolve, 5));
+        for (const piece of ['Four ', 'five.']) callbacks?.onText?.(piece);
+        return { content: 'One two three. Four five.', toolCalls: [], model: 'mock-model', inputTokens: 1, outputTokens: 1, stopReason: 'stop' };
+      });
+
+      await harness.invoke('llm.chat', { ...ask, streamId });
+
+      const sent = [
+        ['llm.chunk', { requestId: streamId, text: 'One two three. ' }],
+        ['llm.chunk', { requestId: streamId, text: 'Four five.' }],
+      ];
+      expect(harness.notifyRequester.mock.calls).toEqual(sent);
+      await new Promise(resolve => setImmediate(resolve));
+      expect(harness.notifyRequester.mock.calls).toEqual(sent);
+    });
+
+    it('arrive also where the provider fails after them, and under the id of the request where the stream has none', async () => {
+      const harness = createHarness();
+      harness.stream.mockImplementationOnce(async (_context, callbacks) => {
+        callbacks?.onText?.('One mom');
+        throw new Error('the provider hung up');
+      });
+
+      await expect(harness.invoke('llm.chat', ask)).rejects.toThrow('the provider hung up');
+
+      expect(harness.notifyRequester.mock.calls).toEqual([['llm.chunk', { requestId: 'request-1', text: 'One mom' }]]);
+    });
+  });
+
   it('forwards provider first-output observations as content-free requester notifications', async () => {
     const harness = createHarness();
     harness.stream.mockImplementationOnce(async (_context, callbacks) => {

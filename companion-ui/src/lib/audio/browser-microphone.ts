@@ -1,13 +1,11 @@
 import workletModuleUrl from './pcm16-capture-worklet.ts?worker&url';
-import { PcmAudioNotUnderstoodError, type PcmAudioStreamPort } from '../api/pcm-audio.js';
+import { MAX_UNANSWERED_PCM_CHUNKS, PcmAudioNotUnderstoodError, type PcmAudioStreamPort } from '../api/pcm-audio.js';
 import {
   COMPANION_PCM_CHUNK_BYTES,
   COMPANION_PCM_SAMPLE_RATE_HZ,
   COMPANION_PCM_WORKLET_NAME,
 } from './pcm16-downsampler.js';
 
-/** Chunks of 20 ms under way at once: a round trip may last longer than one. The gateway accepts 32. */
-const MAX_UNANSWERED_PCM_CHUNKS = 16;
 /** Fifteen seconds of speech may wait while the page or the line is busy: a slow line needs that for two pictures. */
 const MAX_QUEUED_PCM_CHUNKS = 750;
 /** The last two seconds heard without a stream are sent on the next one: a renewal takes about one, and no words. */

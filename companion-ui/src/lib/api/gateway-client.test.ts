@@ -3,6 +3,7 @@ import type { SatelliteHubWebSocketLike } from './client.js';
 import { HubStreamStore } from '../stream/hub-stream.js';
 import { deriveOperationalTraces } from '../traces.js';
 import { CompanionGatewayClient } from './gateway-client.js';
+import { MAX_UNANSWERED_PCM_CHUNKS } from './pcm-audio.js';
 import { parseCompanionUiAudioChunk } from '../../../../src/shared/contracts/companion-ui-audio.js';
 
 class FakeSocket implements SatelliteHubWebSocketLike {
@@ -712,6 +713,21 @@ describe('showing her something', () => {
     client.showViews([DESKTOP]);
     client.showViews([]);
     expect(looks(socket)).toEqual([]);
+  });
+
+  it('waits while the gateway has yet to answer all the sound that may be under way', async () => {
+    const socket = new FakeSocket();
+    const client = await connectClient(socket, ['mic-1'], SEEING_READY);
+    await microphoneOn(client, socket, 'mic-1');
+    // The microphone shows her something just before it sends the last of them.
+    for (let sequence = 1; sequence < MAX_UNANSWERED_PCM_CHUNKS; sequence += 1) void client.pcmAudio.write(new Uint8Array(640));
+    client.showViews([DESKTOP]);
+    client.showViews([]);
+    expect(looks(socket)).toMatchObject([{ views: [] }]);
+    socket.message({ ...audioFrame('audio.ack', 'mic-1'), sequence: 0 });
+    await flushAsyncMessage();
+    client.showViews([DESKTOP]);
+    expect(looks(socket)).toMatchObject([{ views: [] }, { views: [DESKTOP] }]);
   });
 
   it('waits behind speech on a slow line, but taking it back does not', async () => {

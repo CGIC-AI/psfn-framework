@@ -1,6 +1,6 @@
 import type { TouchInteraction } from '../touch-interactions.js';
 import type { DeviceLocationSample } from '../geolocation.js';
-import { PcmAudioNotUnderstoodError, type PcmAudioStreamPort } from './pcm-audio.js';
+import { MAX_UNANSWERED_PCM_CHUNKS, PcmAudioNotUnderstoodError, type PcmAudioStreamPort } from './pcm-audio.js';
 import type { HubToClientMessage } from '../protocol/events.js';
 import {
   COMPANION_APPROVALS_V2_CAPABILITY,
@@ -329,8 +329,10 @@ export class CompanionGatewayClient {
   showViews(views: readonly CompanionView[]): void {
     const { socket } = this;
     if (!this.session.takesViews || socket?.readyState !== SOCKET_OPEN) return;
-    // On a slow line her ears come first.
-    if (views.length > 0 && (this.session.activeShardId || (socket.bufferedAmount ?? 0) > VIEWS_MAX_BUFFERED_BYTES)) return;
+    // On a slow line her ears come first. What the microphone still holds back shows only here: the browser has sent the rest.
+    const soundWaits = (this.activeAudio?.pendingAcks.size ?? 0) >= MAX_UNANSWERED_PCM_CHUNKS - 1;
+    if (views.length > 0
+      && (this.session.activeShardId || soundWaits || (socket.bufferedAmount ?? 0) > VIEWS_MAX_BUFFERED_BYTES)) return;
     socket.send(JSON.stringify({
       schemaVersion: 1,
       type: 'session.sight',

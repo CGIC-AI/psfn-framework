@@ -523,7 +523,10 @@ export interface WireGatewayChannelMessagesInput {
   discordAccounts?: Array<{ accountId: string; adapter: Pick<DiscordAdapter, 'onMessage'> }>;
   telegram?: Pick<TelegramAdapter, 'onMessage'>;
   plugins?: ChannelPluginHost;
-  gateway: Pick<GatewayServer, 'notifyChannelMessage' | 'requestAgentVoiceStream' | 'notifyOperator'>;
+  gateway: Pick<
+    GatewayServer,
+    'notifyChannelMessage' | 'notifyRoomReplyFetched' | 'requestAgentVoiceStream' | 'notifyOperator'
+  >;
   serializeMessage: (message: SubstrateMessage) => Record<string, unknown>;
   /**
    * Companion-initiated block gate (htm9.16). When present, inbound from a
@@ -653,6 +656,9 @@ export function wireGatewayChannelMessages(input: WireGatewayChannelMessagesInpu
         ? input.gateway.requestAgentVoiceStream(message, options)
         : input.gateway.requestAgentVoiceStream(message)
     ),
+    notifyRoomReplyFetched: (message, accountRoute) => {
+      input.gateway.notifyRoomReplyFetched(message, accountRoute);
+    },
     notifyOperator: params => input.gateway.notifyOperator(params),
   });
 }

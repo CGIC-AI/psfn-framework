@@ -1,5 +1,6 @@
 import type { CompanionId } from '../../shared/routing/companion-id.js';
 import type { CredentialVaultPort } from '../../boundary/custody/credential-vault.js';
+import type { ChannelFetchedMessage } from '../../shared/contracts/channel-fetched-message.js';
 import type { AgentResponse, SubstrateMessage } from '../../shared/contracts/runtime.js';
 import type { ChannelSurfaceSupervisor } from '../backplane/channel-isolation.js';
 import type { MessageHandlerOptions } from '../backplane/types.js';
@@ -37,6 +38,7 @@ export interface ChannelPluginMessageWiring {
     model: string;
     durationMs: number;
   }>;
+  notifyRoomReplyFetched: (message: ChannelFetchedMessage, accountRoute?: ChannelPluginAccountRoute) => void;
   notifyOperator: (input: {
     sender: { kind: 'system'; provenance: string };
     title: string;
@@ -167,6 +169,9 @@ export class ChannelPluginHost {
           priority: 5,
           idempotencyKey: alert.idempotencyKey,
         });
+      });
+      instance.onOutboundFetched?.((message) => {
+        wiring.notifyRoomReplyFetched(message, accountId ? { pluginId, accountId } : undefined);
       });
       onMessage.call(instance.adapter, async (message: SubstrateMessage, options?: MessageHandlerOptions) => {
         const requestOptions = {

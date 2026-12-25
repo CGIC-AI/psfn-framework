@@ -4230,4 +4230,88 @@ describe('GatewayServer agent-initiated external channel delivery (mgsaf)', () =
       await pager.stop();
     }
   });
+
+  it('tells the owning companion that its bridge fetched a reply, also when she was away then', async () => {
+    const sms = externalAdapter('sms', COMPANION_A, 'sms-bridge-token');
+    const pager = externalAdapter('pager', COMPANION_B, 'pager-bridge-token');
+    void new ExternalChannelMcpRoute([sms, pager], []);
+    await sms.start();
+    await pager.start();
+    const { server, connect, connectClient } = await setupServer({
+      ...createMinimalOptions(),
+      multiCompanion: multiCompanion({}, {}, { external: { sms: COMPANION_A, pager: COMPANION_B } }),
+      roomReplyOutbound: createGatewayRoomReplyOutbound({
+        multiCompanion: true,
+        targets: resolveRoomReplyOutboundTargets({ multiCompanion: true, externalAdapters: [sms, pager] }),
+      }),
+    });
+    for (const adapter of [sms, pager]) {
+      adapter.onOutboundFetched(reply => {
+        server.notifyRoomReplyFetched(reply, { pluginId: 'external', accountId: adapter.instanceId });
+      });
+    }
+    const fetchedBy = (client: GatewayClient): string[] => {
+      const contents: string[] = [];
+      client.onRoomReplyFetched(reply => { contents.push(`${reply.channelId} ${reply.content}`); });
+      return contents;
+    };
+    try {
+      const first = await connectClient(COMPANION_A);
+      const forA = fetchedBy(first);
+      const forB = fetchedBy(await connectClient(COMPANION_B));
+      await first.channelSendRoomReply('external', 'external:sms:room', 'one');
+      await first.channelSendRoomReply('external', 'external:sms:room', 'two');
+      expect(forA).toEqual([]);
+
+      sms.pullOutbound({ protocolVersion: 1, maxItems: 1 });
+      await vi.waitFor(() => { expect(forA).toEqual(['external:sms:room one']); });
+
+      first.destroy();
+      await vi.waitFor(() => { expect(first.isConnected()).toBe(false); });
+      await new Promise(resolve => setTimeout(resolve, 5));
+      sms.pullOutbound({ protocolVersion: 1 });
+      const returned = await connect();
+      await identifyAgent(returned, COMPANION_A);
+      await vi.waitFor(() => {
+        expect(returned.sent.filter((sent: any) => sent.method === 'channel.roomReplyFetched')).toMatchObject([
+          { params: { channelId: 'external:sms:room', content: 'two' } },
+        ]);
+      });
+      expect(forB).toEqual([]);
+    } finally {
+      await sms.stop();
+      await pager.stop();
+    }
+  });
+
+  it('holds a fetched reply for a single companion until her restarted runtime listens', async () => {
+    const { server, connect } = await setupServer(createMinimalOptions());
+    const fetched = (content: string): void => server.notifyRoomReplyFetched({
+      channelId: 'external:sms:room', content, fetchedAt: '2026-01-02T03:04:05.000Z',
+    });
+    const heard = (conn: MockConnection): string[] => conn.sent
+      .filter((sent: any) => sent.method === 'channel.roomReplyFetched')
+      .map((sent: any) => sent.params.content);
+
+    fetched('while away');
+    const agent = await connect();
+    await invokeRpc(agent, 1, 'gateway.client.identify', { role: 'agent' });
+    // Connected is not listening yet: her handlers are only installed once she declares herself ready.
+    fetched('while starting');
+    expect(heard(agent)).toEqual([]);
+
+    await invokeRpc(agent, 2, 'gateway.client.ready', {});
+    expect(heard(agent)).toEqual(['while away', 'while starting']);
+    fetched('while listening');
+    expect(heard(agent)).toEqual(['while away', 'while starting', 'while listening']);
+
+    // Nothing is held yet when this one arrives, and it must still wait for the runtime.
+    agent._emitClose();
+    const restarted = await connect();
+    await invokeRpc(restarted, 1, 'gateway.client.identify', { role: 'agent' });
+    fetched('while restarting');
+    expect(heard(restarted)).toEqual([]);
+    await invokeRpc(restarted, 2, 'gateway.client.ready', {});
+    expect(heard(restarted)).toEqual(['while restarting']);
+  });
 });

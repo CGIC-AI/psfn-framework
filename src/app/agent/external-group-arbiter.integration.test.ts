@@ -53,7 +53,11 @@ import {
   EXTERNAL_CHANNEL_TEST_COMPANION_ID,
   EXTERNAL_CHANNEL_TEST_LIMITS,
 } from '../../test-support/external-channel-conformance.js';
-import { createAgentLoopEgressReplySender, createSessionRoomTranscript } from './egress-reply-sender.js';
+import {
+  createAgentLoopEgressReplySender,
+  createSessionRoomTranscript,
+  recordFetchedRoomReplies,
+} from './egress-reply-sender.js';
 import { registerGatewayMessageHandlers } from './gateway-message-handlers.js';
 
 const TEST_IMAGE = 'postgres:16-alpine';
@@ -286,6 +290,10 @@ async function createRig(jevAnswer: DecisionOutcome) {
   if (!onHandleMessage) throw new Error('gateway handle handler was not registered');
   const handle = onHandleMessage;
   adapter.onMessage(async message => await handle(overRpc(message)));
+  recordFetchedRoomReplies(
+    { onRoomReplyFetched: record => { adapter.onOutboundFetched(record); return () => undefined; } },
+    createSessionRoomTranscript(sessionStore),
+  );
   await adapter.start();
 
   return {
@@ -343,10 +351,12 @@ describe('external group room through the real speaking arbiter (znqh6)', () => 
       const egress = infoEvent(rig.info, 'Participation egress.settled');
       expect(egress).toMatchObject({ action: 'reply', outcome: 'delivered' });
       expect(egress?.confidence as number).toBeCloseTo(0.43 / 0.73, 10);
+      const transcript = () => rig.sessionStore.getRecent(`external:loopback:${ROOM}`, 10);
+      expect(transcript()).toEqual([]);
       expect(rig.adapter.pullOutbound({ protocolVersion: 1 }).messages).toMatchObject([
         { conversationId: ROOM, text: 'Selene: mint does well in shade.' },
       ]);
-      const stored = rig.sessionStore.getRecent(`external:loopback:${ROOM}`, 10);
+      const stored = transcript();
       expect(stored).toMatchObject([
         { role: 'assistant', content: 'Selene: mint does well in shade.' },
       ]);

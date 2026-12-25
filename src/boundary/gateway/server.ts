@@ -28,6 +28,7 @@ import {
   type GatewayChannelSurface,
   type GatewayMultiCompanionConfig,
 } from './multi-companion.js';
+import type { ChannelFetchedMessage } from '../../shared/contracts/channel-fetched-message.js';
 import type { ChannelPluginAccountRoute } from '../../channels/plugins/types.js';
 import type { SessionHmacKeyring } from '../../persistence/journals/journal-utils.js';
 import { createComponentLogger } from '../../shared/logger.js';
@@ -200,7 +201,7 @@ export class GatewayServer {
       removeConnection: conn => this.removeConnection(conn),
       companionDisplayLabel: companionId => this.companionDisplayLabel(companionId),
       ntfyNotifier: this.ntfyNotifier,
-      flushInboundChannelReplay: companionId => this.inboundChannelDelivery.flushInboundChannelReplay(companionId),
+      onAgentReady: companionId => this.inboundChannelDelivery.onAgentReady(companionId),
       refreshConnectionHealth: now => this.refreshConnectionHealth(now),
       alarmCompanionViolation: (event, message, details) => (
         this.companionViolations.alarmCompanionViolation(event, message, details)
@@ -213,6 +214,7 @@ export class GatewayServer {
       resolveReadyCompanionConnection: companionId => (
         this.connectionRouter.resolveReadyCompanionConnection(companionId)
       ),
+      resolveListeningSoleAgentConnection: () => this.connectionRouter.resolveListeningSoleAgentConnection(),
       resolveRoutedCompanionId: (surface, route) => (
         this.connectionRouter.resolveRoutedCompanionId(surface, route)
       ),
@@ -644,7 +646,7 @@ export class GatewayServer {
       lastHealthcheckAt: Date.now(),
       lastTransitionAt: Date.now(),
       healthcheckStaleAfterMs: DEFAULT_CONNECTION_HEALTHCHECK_STALE_AFTER_MS,
-      runtimeReadyDeclared: !this.multiCompanion.enabled,
+      runtimeReadyDeclared: false,
     });
     this.connectionLifecycle.appendConnectionTransition(conn, 'none', 'registering', 'connection_opened');
 
@@ -786,6 +788,14 @@ export class GatewayServer {
     discordAccountId?: string,
   ): number {
     return this.inboundChannelDelivery.notifyChannelMessage(surface, method, params, discordAccountId);
+  }
+
+  /** Tells the companion that an external bridge fetched the room reply she had queued for it. */
+  notifyRoomReplyFetched(
+    reply: ChannelFetchedMessage,
+    accountRoute?: ChannelPluginAccountRoute,
+  ): void {
+    this.inboundChannelDelivery.notifyRoomReplyFetched(reply, accountRoute);
   }
 
   /**

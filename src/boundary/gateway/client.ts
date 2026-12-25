@@ -76,6 +76,7 @@ import type { SessionIntegrityProvider } from '../../persistence/sessions/store.
 import type { VisionIntakeImageScreenResult } from './intake/vision-screener.js';
 import type { JournalEntry } from '../../core/session/types.js';
 import type { ConfirmationResolveResult } from '../../system/capabilities/confirmation-queue.js';
+import type { ChannelFetchedMessage } from '../../shared/contracts/channel-fetched-message.js';
 import type { CompanionRelayPublishParams } from '../../channels/backplane/companion-relay/relay.js';
 import { isGardenQueueName, type GardenQueueName } from '../../shared/event-bus.js';
 import { isRecord } from '../../shared/utils/types.js';
@@ -1709,6 +1710,12 @@ export class GatewayClient implements
     return this.onNotification('companion.message', (params) => {
       const notification = params as CompanionMessageNotification;
       return handler(notification.message);
+    });
+  }
+
+  onRoomReplyFetched(handler: (reply: ChannelFetchedMessage) => void): () => void {
+    return this.onNotification('channel.roomReplyFetched', (params) => {
+      handler(params as ChannelFetchedMessage);
     });
   }
 

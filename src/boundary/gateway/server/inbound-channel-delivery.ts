@@ -1,16 +1,21 @@
 // Routed inbound channel delivery: single-companion broadcast, multi-companion
-// exact-owner delivery, the per-companion replay queue that holds messages
+// exact-owner delivery, the per-companion replay queue that holds notifications
 // until the owning agent is ready, and the audited operator alert when the
 // replay queue drops a message.
 import { createComponentLogger } from '../../../shared/logger.js';
 import { toErrorMessage } from '../../../shared/utils/errors.js';
+import { DEFAULT_COMPANION_ID } from '../../../core/identity/companion-naming.js';
 import type { CompanionId } from '../../../shared/routing/companion-id.js';
+import type { ChannelFetchedMessage } from '../../../shared/contracts/channel-fetched-message.js';
+import type { ChannelPluginAccountRoute } from '../../../channels/plugins/types.js';
 import type { GatewayChannelSurface } from '../multi-companion.js';
 import {
   GatewayInboundChannelReplay,
   inboundChannelMessageId,
   type InboundChannelReplayDrop,
+  type InboundChannelReplayOwner,
 } from '../inbound-channel-replay.js';
+import type { GatewayRpcConnection } from '../transport.js';
 import type { GatewayServerPorts } from './ports.js';
 
 const log = createComponentLogger('Gateway');
@@ -22,12 +27,14 @@ export class GatewayInboundChannelDelivery {
     private readonly ports: Pick<
       GatewayServerPorts,
       | 'multiCompanion'
+      | 'options'
       | 'notifyAll'
       | 'notifyOne'
       | 'audit'
       | 'auditComplete'
       | 'operatorAlertDispatcher'
       | 'resolveReadyCompanionConnection'
+      | 'resolveListeningSoleAgentConnection'
       | 'resolveRoutedCompanionId'
       | 'refreshConnectionHealth'
       | 'recordCompanionViolation'
@@ -58,11 +65,47 @@ export class GatewayInboundChannelDelivery {
       surface,
       discordAccountId ? { kind: 'discord', accountId: discordAccountId } : undefined,
     );
+    return this.deliverOrHold(companionId, surface, method, params);
+  }
+
+  /**
+   * Held in both modes while she is away or still starting: until her runtime
+   * hears it, her reply is not on her transcript. A gateway stop loses it.
+   */
+  notifyRoomReplyFetched(
+    reply: ChannelFetchedMessage,
+    accountRoute?: ChannelPluginAccountRoute,
+  ): void {
+    const companionId = this.ports.multiCompanion.enabled
+      ? this.ports.resolveRoutedCompanionId(
+          'external',
+          accountRoute ? { kind: 'plugin', ...accountRoute } : undefined,
+        )
+      : this.soleCompanionId();
+    this.deliverOrHold(companionId, 'external', 'channel.roomReplyFetched', reply);
+  }
+
+  private soleCompanionId(): InboundChannelReplayOwner {
+    return this.ports.options.companionId ?? DEFAULT_COMPANION_ID;
+  }
+
+  private resolveOwnerConnection(companionId: InboundChannelReplayOwner): GatewayRpcConnection | null {
+    return this.ports.multiCompanion.enabled && companionId !== DEFAULT_COMPANION_ID
+      ? this.ports.resolveReadyCompanionConnection(companionId)
+      : this.ports.resolveListeningSoleAgentConnection();
+  }
+
+  private deliverOrHold(
+    companionId: InboundChannelReplayOwner,
+    surface: GatewayChannelSurface,
+    method: string,
+    params: unknown,
+  ): number {
     this.ports.refreshConnectionHealth();
     this.flushInboundChannelReplay(companionId);
 
     if (this.inboundChannelReplay.size(companionId) === 0) {
-      const conn = this.ports.resolveReadyCompanionConnection(companionId);
+      const conn = this.resolveOwnerConnection(companionId);
       if (conn && this.ports.notifyOne(conn, method, params)) {
         return 1;
       }
@@ -73,7 +116,6 @@ export class GatewayInboundChannelDelivery {
       surface,
       method,
       params,
-      ...(discordAccountId ? { discordAccountId } : {}),
       enqueuedAt: Date.now(),
     });
     const messageId = inboundChannelMessageId(params);
@@ -90,8 +132,14 @@ export class GatewayInboundChannelDelivery {
     return 1;
   }
 
-  flushInboundChannelReplay(companionId: CompanionId): void {
-    const conn = this.ports.resolveReadyCompanionConnection(companionId);
+  /** An agent of `companionId` became ready. A single companion need not have named herself. */
+  onAgentReady(companionId: CompanionId | undefined): void {
+    const owner = this.ports.multiCompanion.enabled ? companionId : this.soleCompanionId();
+    if (owner) this.flushInboundChannelReplay(owner);
+  }
+
+  private flushInboundChannelReplay(companionId: InboundChannelReplayOwner): void {
+    const conn = this.resolveOwnerConnection(companionId);
     if (!conn) return;
 
     let replayed = 0;

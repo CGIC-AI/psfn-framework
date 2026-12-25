@@ -1,5 +1,6 @@
 import type { CredentialReference } from '../../boundary/custody/credential-vault.js';
 import type { IntakeScreeningService } from '../../core/cogsec/intake/screening.js';
+import type { ChannelFetchedMessage } from '../../shared/contracts/channel-fetched-message.js';
 import type { CompanionId } from '../../shared/routing/companion-id.js';
 import type { RuntimeChannelLifecycleLogger } from '../backplane/channel-lifecycle.js';
 import type { ChannelAdapterPort } from '../backplane/types.js';
@@ -74,6 +75,8 @@ export interface ChannelPluginCreateInput<TConfig = unknown> {
 
 export interface ChannelPluginInstance {
   adapter: ChannelAdapterPort;
+  /** Only for an adapter whose `sendText` queues: reports when a message really left. */
+  onOutboundFetched?: (handler: (message: ChannelFetchedMessage) => void) => void;
   onOperatorAlert?: (handler: (alert: ChannelPluginOperatorAlert) => Promise<void>) => void;
 }
 

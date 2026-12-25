@@ -9,6 +9,7 @@ import type {
   WorldAvatarPerception,
 } from '../../shared/contracts/world-avatar.js';
 import type { ExternalMemoryExecuteParams, ExternalMemoryExecuteResult } from '../../shared/contracts/external-memory.js';
+import type { ChannelFetchedMessage } from '../../shared/contracts/channel-fetched-message.js';
 // ── JSON-RPC 2.0 method definitions ──
 // The contract between gateway (host) and agent (container).
 
@@ -1402,6 +1403,8 @@ export interface GatewayNotifications {
   'llm.chunk': LLMChunkNotification;
   'llm.first_output': LLMFirstOutputNotification;
   'discord.message': DiscordMessageNotification;
+  /** `channel.sendRoomReply` on an external channel only queues; this says when the bridge took it. */
+  'channel.roomReplyFetched': ChannelFetchedMessage;
   'companion.message': CompanionMessageNotification;
   'companion.message.delivery_failure': CompanionMessageDeliveryFailureNotification;
   'api.stream.delta': ApiStreamDeltaNotification;

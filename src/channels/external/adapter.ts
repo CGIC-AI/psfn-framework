@@ -18,6 +18,7 @@ import type { AgentResponse } from '../../shared/contracts/runtime.js';
 import { toError } from '../../shared/utils/errors.js';
 import { isExpectedApiToken } from '../backplane/http/auth.js';
 import type { RuntimeChannelLifecycleLogger } from '../backplane/channel-lifecycle.js';
+import type { ChannelFetchedMessage } from '../../shared/contracts/channel-fetched-message.js';
 import type {
   ChannelAdapterMeta,
   ChannelAdapterPort,
@@ -95,6 +96,7 @@ export class ExternalChannelAdapter implements ChannelAdapterPort {
   readonly #inFlight = new Map<string, AbortController>();
   readonly #lastReported = new Map<DegradedKind, number>();
   #handler: MessageHandler | undefined;
+  #fetchedHandler: ((message: ChannelFetchedMessage) => void) | undefined;
   #running = false;
   #endpointAttached = false;
   #endpointRefusal: Error | undefined;
@@ -143,6 +145,11 @@ export class ExternalChannelAdapter implements ChannelAdapterPort {
 
   onMessage(handler: MessageHandler): void {
     this.#handler = handler;
+  }
+
+  /** Called for every message a bridge pulls. A message dropped from the queue is never reported. */
+  onOutboundFetched(handler: (message: ChannelFetchedMessage) => void): void {
+    this.#fetchedHandler = handler;
   }
 
   /** The MCP route serves this adapter; without it the adapter refuses to start. */
@@ -249,7 +256,25 @@ export class ExternalChannelAdapter implements ChannelAdapterPort {
   pullOutbound(input: ExternalChannelPullInput): ExternalChannelPullResult {
     this.#touch();
     const max = Math.min(input.maxItems ?? this.limits.outboundPullMax, this.limits.outboundPullMax);
-    return { messages: this.#queue.drain(max) };
+    const messages = this.#queue.drain(max);
+    for (const { conversationId, text } of messages) this.#reportFetched(conversationId, text);
+    return { messages };
+  }
+
+  /** The messages have left the queue, so a failed report must not keep them from the bridge. */
+  #reportFetched(conversationId: string, content: string): void {
+    try {
+      this.#fetchedHandler?.({
+        channelId: `${this.#prefix}${conversationId}`,
+        content,
+        fetchedAt: new Date(this.#now()).toISOString(),
+      });
+    } catch (error) {
+      this.#options.log.error('External channel message was fetched but its companion was not told', {
+        instanceId: this.instanceId,
+        error: toError(error).message,
+      });
+    }
   }
 
   /** An authenticated request the route could not parse still proves liveness, and is counted. */

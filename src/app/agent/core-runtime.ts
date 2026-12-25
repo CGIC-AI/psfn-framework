@@ -747,6 +747,7 @@ export async function buildAgentCoreRuntime(options: AgentCoreRuntimeOptions): P
     ...(options.egressDeliveryRecordStore
       ? { egressDeliveryRecordStore: options.egressDeliveryRecordStore }
       : {}),
+    ...(cogSecObservations ? { cogSecObservations } : {}),
     ...(options.backgroundWorkWelfare ? { backgroundWorkWelfare: options.backgroundWorkWelfare } : {}),
     ...(options.automataRuntime
       ? {

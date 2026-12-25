@@ -13,8 +13,8 @@
 //     `cogSecItemEnforcementPosture(mode, 'outbound_publication')` — no new
 //     switch, no second policy. Shadow observes; boundary and strict withhold.
 //
-// The write is a single indexed insert. It adds no model call and no extra
-// round trip beyond that insert, so the user hot path stays bounded.
+// The write is a single indexed insert. Where the posture enforces, the egress
+// waits for it; in shadow nothing may hold for it, so it runs beside the egress.
 
 import {
   cogSecItemEnforcementPosture,
@@ -25,6 +25,7 @@ import { resolveHealthEventOwner } from '../../../shared/contracts/health-event.
 import { createComponentLogger } from '../../../shared/logger.js';
 import { toErrorMessage } from '../../../shared/utils/errors.js';
 import type { SensitivityLevel } from '../../../system/trust/types.js';
+import type { ObservationQueue } from '../observation-queue.js';
 import { custodyIdentity } from './custody-snapshot.js';
 import type { DisclosureClassification, DisclosureDestination } from './contracts.js';
 import {
@@ -71,7 +72,7 @@ export interface EgressDeliveryRecordRequest {
   triggerEventRef?: string;
 }
 
-/** Whether the durable record for this egress actually exists. */
+/** Whether the durable record for this egress exists; in shadow: whether it was handed over. */
 export interface EgressDeliveryRecordResult {
   readonly written: boolean;
   readonly record: EgressDeliveryRecord | null;
@@ -83,6 +84,8 @@ export interface EgressDeliveryRecorderOptions {
   companionId?: string | undefined;
   /** Live CogSec mode; read per call so an owner-file reload takes effect. */
   getCogSecMode: () => CogSecMode;
+  /** Carries the writes of a shadow posture out beside the egress; absent, every egress waits. */
+  observations?: ObservationQueue | undefined;
   now?: () => number;
 }
 
@@ -96,12 +99,14 @@ export class EgressDeliveryRecorder {
   private readonly store: EgressDeliveryRecordStorePort;
   private readonly companionId: string | undefined;
   private readonly getCogSecMode: () => CogSecMode;
+  private readonly observations: ObservationQueue | undefined;
   private readonly now: () => number;
 
   constructor(options: EgressDeliveryRecorderOptions) {
     this.store = options.store;
     this.companionId = options.companionId;
     this.getCogSecMode = options.getCogSecMode;
+    this.observations = options.observations;
     this.now = options.now ?? Date.now;
   }
 
@@ -131,6 +136,14 @@ export class EgressDeliveryRecorder {
       });
       return { written: false, record: null };
     }
+    if (this.observations && built.enforcementPosture === 'shadow') {
+      void this.observations.run('egress_delivery_record', () => this.write(built));
+      return { written: true, record: built };
+    }
+    return await this.write(built);
+  }
+
+  private async write(built: EgressDeliveryRecord): Promise<EgressDeliveryRecordResult> {
     try {
       const outcome = await this.store.record(built);
       if (outcome === 'diverged') {

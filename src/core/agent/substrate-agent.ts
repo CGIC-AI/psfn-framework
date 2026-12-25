@@ -47,6 +47,7 @@ import {
 } from '../../system/trust/policy.js';
 import type { DisclosureLineage } from '../cogsec/disclosure/contracts.js';
 import type { CustodySnapshotStorePort } from '../cogsec/disclosure/custody-snapshot.js';
+import type { ObservationQueue } from '../cogsec/observation-queue.js';
 import type {
   ActiveTurnEgressCustody,
   CompletedTurnEgressCustody,
@@ -327,6 +328,11 @@ export interface SubstrateAgentOptions {
    * behaves exactly as before this bead.
    */
   egressDeliveryRecordStore?: EgressDeliveryRecordStorePort;
+  /**
+   * Carries records that only serve the watching out beside the turn. Wired in
+   * global shadow only; absent, the turn waits for them.
+   */
+  cogSecObservations?: ObservationQueue;
 }
 
 function requireBackgroundWorkTuning(
@@ -849,6 +855,7 @@ export class SubstrateAgent {
         store: options.egressDeliveryRecordStore,
         companionId: this.config.companionId,
         getCogSecMode: () => this.cogSecMode,
+        observations: options.cogSecObservations,
       })
       : null;
     installContextCoherenceMonitor({

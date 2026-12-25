@@ -639,6 +639,12 @@ describe('composeGatewayIntakeScreeningRuntime in global shadow', () => {
     origin: { ref: 'https://example.org/page' },
     scope: 'context',
   } as const;
+  const message = {
+    sourceClass: 'regular_contact',
+    surface: { channelClass: 'private_direct' },
+    origin: { ref: 'discord:channel:message' },
+    scope: 'context',
+  } as const;
   /** Answers the warm-up call at startup and nothing after it. */
   const stuckClassifier = () => {
     const injectionProbability = vi.fn(() => never).mockResolvedValueOnce(0.01);
@@ -646,6 +652,14 @@ describe('composeGatewayIntakeScreeningRuntime in global shadow', () => {
       injectionProbability,
       injectionBackendFactory: async () => ({ ...fakeInjectionBackend(), injectionProbability }),
     };
+  };
+  const setMaxQueueDepth = (systemDataDir: string, maxQueueDepth: number): void => {
+    const ownerPath = join(systemDataDir, 'intake-policy.json');
+    const owner = JSON.parse(readFileSync(ownerPath, 'utf8')) as {
+      screeningPool: { maxQueueDepth: number };
+    };
+    owner.screeningPool.maxQueueDepth = maxQueueDepth;
+    writeFileSync(ownerPath, JSON.stringify(owner, null, 2));
   };
 
   it('releases texts and pictures although the checks behind them never answer', async () => {
@@ -661,19 +675,14 @@ describe('composeGatewayIntakeScreeningRuntime in global shadow', () => {
 
     const page = await runtime.screeningFor()!.screen('A page about trams.', webPage);
     await vi.waitFor(() => { expect(injectionProbability).toHaveBeenCalledTimes(2); });
-    const message = await runtime.screeningFor()!.screen('A message after it.', {
-      sourceClass: 'regular_contact',
-      surface: { channelClass: 'private_direct' },
-      origin: { ref: 'discord:channel:message' },
-      scope: 'context',
-    });
+    const next = await runtime.screeningFor()!.screen('A message after it.', message);
     const picture = await runtime.resolve().visionIntake!.screenImage({
       image: { dataBase64: 'aGVsbG8=', mimeType: 'image/png' },
       originRef: 'discord:channel:message',
     });
 
     expect(page).toMatchObject({ effectiveText: 'A page about trams.', withheld: false });
-    expect(message).toMatchObject({ effectiveText: 'A message after it.', withheld: false });
+    expect(next).toMatchObject({ effectiveText: 'A message after it.', withheld: false });
     expect(picture).toMatchObject({ kind: 'screened', flagged: false, withheld: false });
     // A stopping gateway does not wait for them either.
     await runtime.dispose();
@@ -714,12 +723,7 @@ describe('composeGatewayIntakeScreeningRuntime in global shadow', () => {
 
   it('reports a check there is no room for as a check that did not happen', async () => {
     const input = makeDataDirs('shadow', false);
-    const ownerPath = join(input.systemDataDir, 'intake-policy.json');
-    const owner = JSON.parse(readFileSync(ownerPath, 'utf8')) as {
-      screeningPool: { maxQueueDepth: number };
-    };
-    owner.screeningPool.maxQueueDepth = 1;
-    writeFileSync(ownerPath, JSON.stringify(owner, null, 2));
+    setMaxQueueDepth(input.systemDataDir, 1);
     const onFailClosedScreening = vi.fn();
     const runtime = await composeGatewayIntakeScreeningRuntime({
       ...input,
@@ -738,6 +742,83 @@ describe('composeGatewayIntakeScreeningRuntime in global shadow', () => {
       undefined,
       expect.objectContaining({ sourceClass: 'web_fetch', error: 'queue_full' }),
     );
+    await runtime.dispose();
+  });
+
+  it('checks a companion at once although two others have full queues of checks that never end', async () => {
+    const input = makeDataDirs('shadow', false);
+    const queueDepth = 4;
+    setMaxQueueDepth(input.systemDataDir, queueDepth);
+    const [idle, ...busy] = ['a', 'b', 'c'].map(letter => createCompanionId(
+      '00000000-0000-4000-8000-000000000000'.replaceAll('0', letter),
+      `test companion ${letter}`,
+    ));
+    const stuckRecord = vi.fn(() => never);
+    const runtime = await composeGatewayIntakeScreeningRuntime({
+      ...input,
+      multiCompanion: true,
+      companions: [idle!, ...busy].map(companionId => ({
+        companionId,
+        companionDataDir: join(input.companionDataDir, companionId),
+      })),
+      screenerBackend: TEST_SCREENER_BACKEND,
+      screenerTestCompletion: unusedScreenerCompletion,
+      injectionBackendFactory: fakeInjectionBackendFactory,
+      resolveReceipts: companionId => ({
+        store: { record: companionId === idle ? async () => undefined : stuckRecord },
+        issuerId: 'gateway:test',
+        ttlMs: 1_000,
+      }),
+    });
+    for (const companionId of busy) {
+      for (let index = 0; index < queueDepth; index += 1) {
+        await runtime.screeningFor(companionId)!.screen(`message ${index}`, message);
+      }
+    }
+    await vi.waitFor(() => { expect(stuckRecord).toHaveBeenCalledTimes(busy.length); });
+
+    const { observation } = await runtime.screeningFor(idle)!.screen('the only message', message);
+    const checked = vi.fn();
+    void observation!.then(checked);
+
+    await vi.waitFor(() => {
+      expect(checked).toHaveBeenCalledWith(expect.objectContaining({ withheld: false }));
+    });
+    expect(runtime.screeningPool.stats().waitingForAdmission).toBe(0);
+    await runtime.dispose();
+  });
+
+  it('reports a check that never ends as lost when its time is up', async () => {
+    const input = makeDataDirs('shadow', false);
+    const { injectionProbability, injectionBackendFactory } = stuckClassifier();
+    const onFailClosedScreening = vi.fn();
+    const runtime = await composeGatewayIntakeScreeningRuntime({
+      ...input,
+      multiCompanion: false,
+      screenerBackend: TEST_SCREENER_BACKEND,
+      screenerTestCompletion: unusedScreenerCompletion,
+      injectionBackendFactory,
+      onFailClosedScreening,
+    });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const page = await runtime.screeningFor()!.screen('A page about trams.', webPage);
+      await vi.waitFor(() => { expect(injectionProbability).toHaveBeenCalledTimes(2); });
+      expect(onFailClosedScreening).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(60_000);
+
+      expect(onFailClosedScreening).toHaveBeenCalledExactlyOnceWith(
+        undefined,
+        expect.objectContaining({
+          sourceClass: 'web_fetch',
+          error: expect.stringContaining('exceeded its deadline'),
+        }),
+      );
+      await expect(page.observation).resolves.toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
     await runtime.dispose();
   });
 });

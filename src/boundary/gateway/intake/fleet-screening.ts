@@ -407,7 +407,11 @@ export async function composeGatewayIntakeScreeningRuntime(
     const observations = createObservationQueue<IntakeSourceClass>({
       maxItems: screeningPolicy.screeningPool.maxQueueDepth,
       maxBytes: MAX_OBSERVED_BYTES,
-      execute: observe => pool.run(streamKey, observe),
+      // A check that hangs counts as lost at the deadline, but it keeps its
+      // worker until it really ends.
+      execute: observe => pool.run(streamKey, observe, {
+        deadlineMs: screeningPolicy.screeningPool.itemDeadlineMs,
+      }),
       onLost: (sourceClass, error) => {
         onFailClosed({ stage: 'escalation', sourceClass, error, timestamp: Date.now() });
       },

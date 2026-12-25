@@ -3,6 +3,10 @@
 // In the global 'shadow' mode CogSec holds nothing back, so nothing may wait
 // for it either. Where a composition runs in shadow mode it hands its checks
 // and their records to a queue like this one instead of awaiting them.
+//
+// A queue carries them out one after the other: its records never take more than
+// one of the few database connections from a turn, and its waiting checks take
+// no place in a pool that others share.
 
 import { setImmediate as nextMacrotask, setTimeout as delay } from 'node:timers/promises';
 import { createComponentLogger } from '../../shared/logger.js';
@@ -15,10 +19,7 @@ export interface ObservationQueueOptions<Purpose extends string = string> {
   maxItems: number;
   /** Bytes those observations may keep alive together. */
   maxBytes: number;
-  /**
-   * Carries out one observation. Default: one after the other, so that records
-   * never take more than one of the few database connections from a turn.
-   */
+  /** Runs the observation whose turn it is, in a shared pool for example. */
   execute?: <T>(observe: () => Promise<T>) => Promise<T>;
   /** Told about every observation that was dropped or failed, except at shutdown. */
   onLost?: (purpose: Purpose, reason: string) => void;
@@ -36,20 +37,13 @@ export interface ObservationQueue<Purpose extends string = string> {
   close(graceMs: number): Promise<void>;
 }
 
-function oneAfterTheOther(): NonNullable<ObservationQueueOptions['execute']> {
-  let last: Promise<unknown> = Promise.resolve();
-  return observe => {
-    const current = last.then(observe);
-    last = current.catch(() => undefined);
-    return current;
-  };
-}
-
 export function createObservationQueue<Purpose extends string = string>(
   options: ObservationQueueOptions<Purpose>,
 ): ObservationQueue<Purpose> {
-  const execute = options.execute ?? oneAfterTheOther();
+  const execute: NonNullable<ObservationQueueOptions['execute']> = options.execute
+    ?? (observe => observe());
   const open = new Set<Promise<unknown>>();
+  let last: Promise<unknown> = Promise.resolve();
   let openBytes = 0;
   let dropped = 0;
   let closed = false;
@@ -76,7 +70,8 @@ export function createObservationQueue<Purpose extends string = string>(
       openBytes += bytes;
       // The macrotask lets the caller use its answer before a scan takes the
       // event loop.
-      const item = nextMacrotask()
+      const item = last
+        .then(() => nextMacrotask())
         .then(() => execute(observe))
         .catch((error: unknown) => {
           // close() has already named what a shutdown leaves behind.
@@ -91,6 +86,7 @@ export function createObservationQueue<Purpose extends string = string>(
           openBytes -= bytes;
           open.delete(item);
         });
+      last = item;
       open.add(item);
       return item;
     },

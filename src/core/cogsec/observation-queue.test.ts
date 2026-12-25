@@ -82,15 +82,20 @@ describe('createObservationQueue', () => {
     await expect(queue.run('image', async () => 'second', 200)).resolves.toBe('second');
   });
 
-  it('leaves the order to the executor it is given', async () => {
-    const executed: string[] = [];
-    const queue = createObservationQueue({
-      ...UNBOUNDED,
-      execute: async observe => { executed.push('pool'); return await observe(); },
-    });
+  it('gives a shared pool one observation at a time', async () => {
+    const first = controlled('first');
+    const execute = vi.fn(<T>(observe: () => Promise<T>) => observe());
+    const queue = createObservationQueue({ ...UNBOUNDED, execute });
 
-    await expect(queue.run('message', async () => 'checked')).resolves.toBe('checked');
-    expect(executed).toEqual(['pool']);
+    const firstResult = queue.run('message', first.observe);
+    const secondResult = queue.run('message', async () => 'second');
+    await vi.waitFor(() => { expect(first.started()).toBe(true); });
+    expect(execute).toHaveBeenCalledTimes(1);
+
+    first.finish();
+    await expect(firstResult).resolves.toBe('first');
+    await expect(secondResult).resolves.toBe('second');
+    expect(execute).toHaveBeenCalledTimes(2);
   });
 
   it('settles once nothing is open, including what was added meanwhile', async () => {

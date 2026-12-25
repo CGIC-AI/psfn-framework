@@ -5,6 +5,8 @@ import type { SessionEntry } from '../types.js';
 
 type IcpDeliveryStatus = 'prepared' | 'delivered' | 'failed' | 'suppressed';
 const DELIVERY_PROJECTION_PAGE_SIZE = 256;
+/** Observations follow their reply closely, so reads near the tail need only the newest ones. */
+const NEWEST_OBSERVATION_COUNT = 32;
 
 function parseJsonObject(value: string, label: string): Record<string, unknown> {
   let parsed: unknown;
@@ -34,49 +36,89 @@ function pendingIcpSourceMessageId(entry: SessionEntry): string | null {
   return metadata.turn.sourceMessageId.trim();
 }
 
-function parseDeliveryObservation(entry: SessionEntry): {
-  sourceMessageId: string;
-  status: IcpDeliveryStatus;
-} | null {
-  if (entry.role !== 'system'
-    || !entry.content.startsWith('{"schemaVersion":1,"kind":"icp_delivery"')) return null;
-  let value: unknown;
-  try {
-    value = JSON.parse(entry.content);
-  } catch {
-    throw new Error('ICP delivery observation is malformed JSON');
-  }
-  if (!isRecord(value)
-    || typeof value.sourceMessageId !== 'string'
-    || !value.sourceMessageId.trim()) {
-    throw new Error('ICP delivery observation is malformed');
-  }
-  const observation = parseIcpDeliveryObservation(entry.content, {
-    channelId: entry.channelId,
-    sourceMessageId: value.sourceMessageId.trim(),
-  });
-  return {
-    sourceMessageId: observation.sourceMessageId,
-    status: observation.status,
-  };
+type IcpDeliveryStatusResolver = (sourceMessageId: string) => IcpDeliveryStatus | null;
+
+function isDeliveryObservation(entry: SessionEntry): boolean {
+  return entry.role === 'system'
+    && entry.content.startsWith('{"schemaVersion":1,"kind":"icp_delivery"');
 }
 
-function findDeliveryStatus(
+function observedSourceMessageId(entry: SessionEntry): string {
+  const value = parseJsonObject(entry.content, 'ICP delivery observation');
+  if (typeof value.sourceMessageId !== 'string' || !value.sourceMessageId.trim()) {
+    throw new Error('ICP delivery observation is malformed');
+  }
+  return value.sourceMessageId.trim();
+}
+
+/**
+ * Delivery status for the pending rows of ONE projected read.
+ *
+ * The journal is scanned at most twice, for the newest observations and then
+ * for all of them, however many pending rows the read covers: a scan per row
+ * blocks the event loop for seconds once a companion DM holds hundreds of
+ * observations. The resolver must not outlive its read, because a later
+ * observation can change the status.
+ *
+ * Only the newest observation of a message decides, so only that one is
+ * validated in full. If it is malformed, or a newer observation does not say
+ * which message it is about, the read fails instead of releasing output that
+ * may not have been delivered.
+ */
+function createDeliveryStatusResolver(
   store: SessionStore,
   channelId: string,
-  sourceMessageId: string,
-): IcpDeliveryStatus | null {
-  const entry = store.findLatestEntries(
-    channelId,
-    candidate => parseDeliveryObservation(candidate)?.sourceMessageId === sourceMessageId,
-    1,
-  ).at(0);
-  return entry ? parseDeliveryObservation(entry)?.status ?? null : null;
+): IcpDeliveryStatusResolver {
+  let newestObservations = new Map<string, SessionEntry>();
+  let newestUnreadable: { id: number; error: unknown } | undefined;
+  let scanned: 'none' | 'newest' | 'all' = 'none';
+  const observedIds = new Map<number, string>();
+  // Runs before the store checks a row's signature. An unreadable row must be
+  // noted here: a row that fails that check is replaced and no longer looks
+  // like an observation, which would let an older `delivered` one decide.
+  const isReadableObservation = (entry: SessionEntry): boolean => {
+    if (!isDeliveryObservation(entry)) return false;
+    if (observedIds.has(entry.id)) return true;
+    try {
+      observedIds.set(entry.id, observedSourceMessageId(entry));
+      return true;
+    } catch (error) {
+      if (!newestUnreadable || entry.id > newestUnreadable.id) newestUnreadable = { id: entry.id, error };
+      return false;
+    }
+  };
+  const scan = (limit: number): void => {
+    const observations = store.findLatestEntries(channelId, isReadableObservation, limit);
+    scanned = observations.length < limit ? 'all' : 'newest';
+    newestObservations = new Map();
+    for (const entry of observations) {
+      const observedId = observedIds.get(entry.id)!;
+      const newest = newestObservations.get(observedId);
+      if (!newest || entry.id > newest.id) newestObservations.set(observedId, entry);
+    }
+  };
+  const statuses = new Map<string, IcpDeliveryStatus | null>();
+  return (sourceMessageId) => {
+    const known = statuses.get(sourceMessageId);
+    if (known !== undefined) return known;
+    if (scanned === 'none') scan(NEWEST_OBSERVATION_COUNT);
+    if (scanned === 'newest' && !newestObservations.has(sourceMessageId)) scan(Number.MAX_SAFE_INTEGER);
+    const observation = newestObservations.get(sourceMessageId);
+    if (newestUnreadable && newestUnreadable.id > (observation?.id ?? 0)) throw newestUnreadable.error;
+    const status = observation
+      ? parseIcpDeliveryObservation(observation.content, {
+          channelId: observation.channelId,
+          sourceMessageId,
+        }).status
+      : null;
+    statuses.set(sourceMessageId, status);
+    return status;
+  };
 }
 
 function filterUndeliveredIcpAssistantEntries(
   entries: readonly SessionEntry[],
-  resolveStatus: (sourceMessageId: string) => IcpDeliveryStatus | null,
+  resolveStatus: IcpDeliveryStatusResolver,
 ): SessionEntry[] {
   return entries.filter((entry) => {
     const sourceMessageId = pendingIcpSourceMessageId(entry);
@@ -98,6 +140,7 @@ function deliveryContiguousCompactionPrefix(
   );
   const proposedIds = new Set(proposedEntries.map(entry => entry.id));
   const proposedEndId = proposedEntries[proposedEntries.length - 1]!.id;
+  const resolveStatus = createDeliveryStatusResolver(store, channelId);
   let cursor = coveredUpTo + 1;
 
   while (cursor <= proposedEndId) {
@@ -110,7 +153,7 @@ function deliveryContiguousCompactionPrefix(
       const sourceMessageId = pendingIcpSourceMessageId(entry);
       if (sourceMessageId !== null
         && (!proposedIds.has(entry.id)
-          || findDeliveryStatus(store, channelId, sourceMessageId) !== 'delivered')) {
+          || resolveStatus(sourceMessageId) !== 'delivered')) {
         return proposedEntries.filter(candidate => candidate.id < entry.id);
       }
     }
@@ -136,13 +179,14 @@ export function createIcpDeliveryProjectionStore(store: SessionStore): SessionSt
           // hot-tail views can contribute rows newer than the local journal.
           const lastEntry = target.getRecent(channelId, 1).at(-1);
           if (!lastEntry) return [];
+          const resolveStatus = createDeliveryStatusResolver(target, channelId);
           let cursor = lastEntry.id;
           let projected: SessionEntry[] = [];
           while (cursor > 0 && projected.length < normalizedLimit) {
             const pageStart = Math.max(1, cursor - DELIVERY_PROJECTION_PAGE_SIZE + 1);
             const page = filterUndeliveredIcpAssistantEntries(
               target.getEntriesInRange(channelId, pageStart, cursor),
-              sourceMessageId => findDeliveryStatus(target, channelId, sourceMessageId),
+              resolveStatus,
             );
             projected = [...page, ...projected].slice(-normalizedLimit);
             cursor = pageStart - 1;
@@ -155,7 +199,7 @@ export function createIcpDeliveryProjectionStore(store: SessionStore): SessionSt
         return (channelId: string, startId: number, endId: number): SessionEntry[] => (
           filterUndeliveredIcpAssistantEntries(
             target.getEntriesInRange(channelId, startId, endId),
-            sourceMessageId => findDeliveryStatus(target, channelId, sourceMessageId),
+            createDeliveryStatusResolver(target, channelId),
           )
         );
       }
@@ -167,13 +211,7 @@ export function createIcpDeliveryProjectionStore(store: SessionStore): SessionSt
           const normalizedLimit = Math.max(0, Math.floor(limit));
           if (normalizedBeforeId <= 0 || normalizedLimit <= 0) return [];
 
-          const statuses = new Map<string, IcpDeliveryStatus | null>();
-          const resolveStatus = (sourceMessageId: string): IcpDeliveryStatus | null => {
-            if (statuses.has(sourceMessageId)) return statuses.get(sourceMessageId) ?? null;
-            const status = findDeliveryStatus(target, channelId, sourceMessageId);
-            statuses.set(sourceMessageId, status);
-            return status;
-          };
+          const resolveStatus = createDeliveryStatusResolver(target, channelId);
           let cursor = normalizedBeforeId;
           let projected: SessionEntry[] = [];
           while (cursor > 0 && projected.length < normalizedLimit) {
@@ -205,13 +243,7 @@ export function createIcpDeliveryProjectionStore(store: SessionStore): SessionSt
           limit = 1,
           options: { stopBeforeTimestamp?: number } = {},
         ): SessionEntry[] => {
-          const statuses = new Map<string, IcpDeliveryStatus | null>();
-          const resolveStatus = (sourceMessageId: string): IcpDeliveryStatus | null => {
-            if (statuses.has(sourceMessageId)) return statuses.get(sourceMessageId) ?? null;
-            const status = findDeliveryStatus(target, channelId, sourceMessageId);
-            statuses.set(sourceMessageId, status);
-            return status;
-          };
+          const resolveStatus = createDeliveryStatusResolver(target, channelId);
           return target.findLatestEntries(
             channelId,
             candidate => predicate(candidate)

@@ -421,7 +421,7 @@ export function renderVisionScreeningTranscript(verdict: VisionScreenerVerdict):
 // Delimiter neutralization for the transcript's OWN wrapper tag, so OCR'd
 // pixels can never forge or break out of the untrusted-data label they are
 // delivered under (same discipline as the shared screener transport).
-const TRANSCRIPT_TAG_PATTERN = /<\s*\/?\s*untrusted_image_transcript\b[^<>]*>?/giu;
+const TRANSCRIPT_TAG_PATTERN = /<\s*(?:\/\s*)?untrusted_image_transcript\b[^<>]*>?/giu;
 
 /**
  * The clearly-labeled untrusted block delivered ALONGSIDE a benign image in

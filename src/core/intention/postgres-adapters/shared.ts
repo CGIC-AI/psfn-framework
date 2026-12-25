@@ -674,7 +674,7 @@ export function inferBehavioralResponseStrategy(responseContent: string): (typeo
   }
   if (
     normalized.includes('```')
-    || /^\s*1\.\s/m.test(normalized)
+    || /^[^\S\n]*1\.\s/m.test(normalized)
     || /\b(step|steps|algorithm|implementation|debug)\b/.test(lower)
     || /\b(api|schema|typescript|function|compile|stack trace)\b/.test(lower)
   ) {

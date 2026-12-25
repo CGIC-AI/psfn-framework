@@ -567,7 +567,7 @@ function sanitizeMetadata(value: string): string {
     // C0/C1 controls, DEL, NEL, and line/paragraph separators -> a plain space.
     .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/gu, ' ')
     // Neutralize any forged datamark boundary in the quoted metadata.
-    .replace(/<\s*\/?\s*untrusted_context\b[^<>]*>?/giu, '[wrapper-collision-removed]')
+    .replace(/<\s*(?:\/\s*)?untrusted_context\b[^<>]*>?/giu, '[wrapper-collision-removed]')
     .replace(/\s+/gu, ' ')
     .trim();
   return cleaned.length === 0 ? '[untitled]' : cleaned;

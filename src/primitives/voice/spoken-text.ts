@@ -109,7 +109,7 @@ export function createSpokenTextStream(): SpokenTextStream {
   let held = '';
   const say = (): string => {
     const said = spokenText(held);
-    const gap = /\s*$/u.exec(held)![0];
+    const gap = held.slice(held.trimEnd().length);
     held = '';
     return said && said + gap;
   };

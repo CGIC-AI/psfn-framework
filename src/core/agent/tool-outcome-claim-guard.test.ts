@@ -78,7 +78,7 @@ describe('tool outcome final-response conformance', () => {
     const started = performance.now();
     expect(rejectsUnconfirmedToolExecutionClaim({ responseText, turnMessages: [] })).toBe(false);
     expect(detectsUnfinishedToolExecutionNarration(responseText)).toBe(false);
-    // Milliseconds in practice; the patterns alone took minutes for this.
+    // Milliseconds in practice; it was minutes when a run could be shared out in many ways.
     expect(performance.now() - started).toBeLessThan(2_000);
   });
 

@@ -146,7 +146,7 @@ const MAX_INTERLEAVE_SOURCE_CHARS = 64 * 1024;
 
 /** Wrapper-tag forgery guard: tag-shaped external_content sequences inside the content are neutralized. */
 function neutralizeWrapperCollisions(text: string): string {
-  return text.replace(/<\s*\/?\s*external_content\b[^<>]*>?/giu, '[wrapper-collision-removed]');
+  return text.replace(/<\s*(?:\/\s*)?external_content\b[^<>]*>?/giu, '[wrapper-collision-removed]');
 }
 
 function escapeAttribute(value: string): string {

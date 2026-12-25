@@ -265,7 +265,7 @@ function hasCodeBlock(content: string): boolean {
 }
 
 function hasOrderedSteps(content: string): boolean {
-  return /^\s*1\.\s/m.test(content) || /\b(step|steps|algorithm|implementation|debug)\b/.test(content);
+  return /^[^\S\n]*1\.\s/m.test(content) || /\b(step|steps|algorithm|implementation|debug)\b/.test(content);
 }
 
 export function inferBehavioralResponseStrategy(responseContent: string): BehavioralResponseStrategy {

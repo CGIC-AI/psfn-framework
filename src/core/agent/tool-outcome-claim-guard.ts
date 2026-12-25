@@ -6,11 +6,14 @@ import {
 import { resolveExplicitToolRequestSequence } from '../../shared/tools/explicit-tool-request.js';
 import { CANONICAL_FIRST_PARTY_TOOL_SURFACES } from './tool-surface/registry.js';
 
+// These checks read whatever a model wrote, on the one thread the whole
+// companion runs on. A sentence start is `[.!?]\s)\s*`: with `\s+)\s*` a long run
+// of blanks has a different match for every way to share it out.
 const EXECUTION_SUCCESS_CLAIM_PATTERNS = [
-  /(?:^|[.!?]\s+)\s*(?:done|completed|finished|success)\s*[.!?]?(?:\s|$)/iu,
+  /(?:^|[.!?]\s)\s*(?:done|completed|finished|success)\s*[.!?]?(?:\s|$)/iu,
   /\b(?:i(?:'ve| have)?|we(?:'ve| have)?)\s+(?:successfully\s+)?(?:completed|finished|executed|ran|sent|saved|wrote|created|updated|deleted|fetched|downloaded|uploaded|attached|posted|published|scheduled|cancelled|canceled)\b/iu,
   /\b(?:the|that|your)\s+(?:operation|request|task|action|file|message|document|event|job)\s+(?:has been|was|is)\s+(?:successfully\s+)?(?:completed|finished|executed|sent|saved|created|updated|deleted|fetched|downloaded|uploaded|attached|posted|published|scheduled|cancelled|canceled)\b/iu,
-  /(?:^|[.!?]\s+)\s*(?:successfully\s+)?(?:completed|finished|executed|ran|sent|saved|wrote|created|updated|deleted|fetched|downloaded|uploaded|attached|posted|published|scheduled|cancelled|canceled)\b/iu,
+  /(?:^|[.!?]\s)\s*(?:successfully\s+)?(?:completed|finished|executed|ran|sent|saved|wrote|created|updated|deleted|fetched|downloaded|uploaded|attached|posted|published|scheduled|cancelled|canceled)\b/iu,
 ];
 
 export const UNCONFIRMED_TOOL_EXECUTION_CORRECTION =
@@ -21,24 +24,14 @@ export const UNAVAILABLE_REQUESTED_TOOL_CORRECTION =
 
 const STRUCTURED_EXECUTION_SUCCESS_KEY = /^(?:success|succeeded|completed|done|created|updated|deleted|sent|saved|wrote|written|executed|ran|fetched|downloaded|uploaded|attached|posted|published|scheduled|cancelled|canceled|restored|imported|appended|notified|inspected|viewed|listed|linked|redacted|considered|started|worked|toggled(?:Twice)?|disabledThenRestored)$/iu;
 const STRUCTURED_EXECUTION_FAILURE_PATTERN = /\b(?:could not|cannot|can't|failed|failure|error|denied|blocked|refused|rejected|retired|unavailable|not executed|not completed)\b/iu;
-const UNFINISHED_TOOL_EXECUTION_NARRATION_PATTERN = /(?:^|[.!?]\s+)\s*(?:(?:now|next|then)\s+(?:(?:i|we)(?:'ll|\s+will|'m|\s+am|\s+are)?\s+)?|(?:i|we)(?:'ll|\s+will)\s+(?:now\s+)?)(?:call(?:ing)?|us(?:e|ing)|invok(?:e|ing)|runn?ing|execut(?:e|ing)|trigger(?:ing)?|updat(?:e|ing)|creat(?:e|ing)|send(?:ing)?|writ(?:e|ing)|delet(?:e|ing)|redact(?:ing)?|import(?:ing)?|patch(?:ing)?|mov(?:e|ing)|set(?:ting)?)\b/iu;
+const UNFINISHED_TOOL_EXECUTION_NARRATION_PATTERN = /(?:^|[.!?]\s)\s*(?:(?:now|next|then)\s+(?:(?:i|we)(?:'ll|\s+will|'m|\s+am|\s+are)?\s+)?|(?:i|we)(?:'ll|\s+will)\s+(?:now\s+)?)(?:call(?:ing)?|us(?:e|ing)|invok(?:e|ing)|runn?ing|execut(?:e|ing)|trigger(?:ing)?|updat(?:e|ing)|creat(?:e|ing)|send(?:ing)?|writ(?:e|ing)|delet(?:e|ing)|redact(?:ing)?|import(?:ing)?|patch(?:ing)?|mov(?:e|ing)|set(?:ting)?)\b/iu;
 
 export function detectsUnfinishedToolExecutionNarration(responseText: string): boolean {
   // A structured JSON reply (e.g. a sleeptime-review plan) is data: its string
   // values describe proposed writes, not actions the assistant narrates.
   const structured = parseStructuredResponse(responseText);
   if (structured !== null && typeof structured === 'object') return false;
-  return UNFINISHED_TOOL_EXECUTION_NARRATION_PATTERN.test(withSingleSpaces(responseText).trim());
-}
-
-/**
- * These checks read whatever a model wrote, on the one thread everything else
- * of the companion runs on. The patterns look for blanks around a sentence
- * end, which takes the square of the length of a run of blanks, so such a run
- * becomes one space first.
- */
-function withSingleSpaces(text: string): string {
-  return text.replace(/\s+/gu, ' ');
+  return UNFINISHED_TOOL_EXECUTION_NARRATION_PATTERN.test(responseText.trim());
 }
 
 /** What is inside the code fence when the whole reply is one, otherwise the reply. */
@@ -97,8 +90,7 @@ function claimsExecutionSuccess(responseText: string, explicitToolRequest: boole
   // operation as not done is not a success claim, whatever its preamble says
   // ("Updated final:" read as an "updated" success verb).
   if (reportsStructuredExecutionFailure(structured)) return false;
-  const plain = withSingleSpaces(responseText);
-  if (EXECUTION_SUCCESS_CLAIM_PATTERNS.some(pattern => pattern.test(plain))) return true;
+  if (EXECUTION_SUCCESS_CLAIM_PATTERNS.some(pattern => pattern.test(responseText))) return true;
   if (containsStructuredExecutionSuccess(structured)) return true;
   if (!explicitToolRequest || STRUCTURED_EXECUTION_FAILURE_PATTERN.test(responseText)) return false;
   return (Array.isArray(structured) && structured.length > 0)

@@ -9,6 +9,20 @@ describe('sanitizeWebContent', () => {
     expect(result.content).not.toContain('<b>');
   });
 
+  it('leaves what follows the last tag, also when a sign there never closes', () => {
+    const result = sanitizeWebContent('<p>5 > 3 <b\n class="x">and</b> 2 < 4 <i', 'https://example.com');
+    expect(result.content).toContain('\n5 > 3 and 2 < 4 <i\n');
+  });
+
+  it('is done with the largest page we fetch at once, also when it is nothing but opening signs', () => {
+    // The gateway serves everybody on one thread. A pattern looked for the end again at every sign.
+    const page = '<'.repeat(8 * 1024 * 1024);
+    const started = performance.now();
+    const result = sanitizeWebContent(page, 'https://example.com');
+    expect(performance.now() - started).toBeLessThan(5_000);
+    expect(result.content).toContain('[Content truncated at 50KB]');
+  });
+
   it('wraps content in untrusted_content tags', () => {
     const result = sanitizeWebContent('safe content', 'https://example.com');
     expect(result.content).toContain('<untrusted_content source="https://example.com">');

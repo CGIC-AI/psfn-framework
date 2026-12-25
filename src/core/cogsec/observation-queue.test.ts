@@ -112,6 +112,17 @@ describe('createObservationQueue', () => {
     ]);
   });
 
+  it('names the turn of what it loses where there is no envelope', async () => {
+    const written = vi.spyOn(logger, 'write');
+    const queue = createObservationQueue({ ...UNBOUNDED, maxItems: 0 });
+
+    await queue.run('delivery', async () => 'never', 0, undefined, 'turn-1');
+
+    const lines = written.mock.calls.map(([info]) => info as Record<string, unknown>);
+    written.mockRestore();
+    expect(lines).toEqual([expect.objectContaining({ purpose: 'delivery', turnId: 'turn-1' })]);
+  });
+
   it('gives a shared pool one observation at a time', async () => {
     const first = controlled('first');
     const execute = vi.fn(<T>(observe: () => Promise<T>) => observe());

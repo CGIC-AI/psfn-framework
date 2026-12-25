@@ -137,7 +137,7 @@ export class EgressDeliveryRecorder {
       return { written: false, record: null };
     }
     if (this.observations && built.enforcementPosture === 'shadow') {
-      void this.observations.run('egress_delivery_record', () => this.write(built));
+      void this.observations.run('egress_delivery_record', () => this.write(built), 0, undefined, built.turnId);
       return { written: true, record: built };
     }
     return await this.write(built);
@@ -152,6 +152,7 @@ export class EgressDeliveryRecorder {
         // actually left under — and the divergence is never swallowed.
         log.error('Egress delivery record diverged from the stored record', {
           surface: built.surface,
+          turnId: built.turnId,
           generationContextRef: built.generationContextRef,
           deliveryRef: built.deliveryRef,
         });
@@ -160,6 +161,7 @@ export class EgressDeliveryRecorder {
     } catch (error) {
       log.error('Egress delivery record write failed; this egress has no durable record', {
         surface: built.surface,
+        turnId: built.turnId,
         generationContextRef: built.generationContextRef,
         disposition: built.disposition,
         error: toErrorMessage(error),

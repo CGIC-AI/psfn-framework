@@ -29,6 +29,7 @@ import type { CogSecReceiptWriterPort } from '../../../core/cogsec/receipts/cont
 import type { VisionIntakeImageScreenerPort } from '../../../core/agent/substrate-agent/vision-attachments.js';
 import { GATEWAY_RPC_MAX_FRAME_BYTES } from '../../../boundary/gateway/transport-framing.js';
 import { runWithPostgresDeadline } from '../../../persistence/postgres/deadline.js';
+import { getRequestContext } from '../../../primitives/llm/request-context.js';
 import type { CogSecMode } from '../../../shared/contracts/cogsec-mode.js';
 import { COGSEC_INTAKE_FIREWALL_ISSUER_ID } from '../../../shared/contracts/cogsec-receipt.js';
 import { intakeReceiptTtlMs } from '../../../system/config/intake-policy-config.js';
@@ -79,7 +80,7 @@ function writeBeside(
 ): CogSecReceiptWriterPort {
   return {
     async record(receipt) {
-      void observations.run('admission_receipt', () => store.record(receipt));
+      void observations.run('admission_receipt', () => store.record(receipt), 0, receipt.verdict.envelopeId);
     },
   };
 }
@@ -137,7 +138,13 @@ export function createAgentPictureScreening(
   if (!observations) return gateway;
   return {
     async screenImageIntake(input) {
-      void observations.run('picture', () => gateway.screenImageIntake(input), input.imageBase64?.length);
+      void observations.run(
+        'picture',
+        () => gateway.screenImageIntake(input),
+        input.imageBase64?.length,
+        undefined,
+        getRequestContext()?.turnId,
+      );
       return { kind: 'screened', mode: 'shadow', flagged: false, withheld: false };
     },
   };

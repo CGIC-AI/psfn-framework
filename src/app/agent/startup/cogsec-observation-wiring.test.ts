@@ -19,12 +19,17 @@ import type { CogSecArtifactAdmissionEvent } from '../../../core/cogsec/intake/d
 import type { CustodySnapshotStorePort } from '../../../core/cogsec/disclosure/custody-snapshot.js';
 import type { IntakeScreeningService } from '../../../core/cogsec/intake/screening.js';
 import type { ObservationQueue } from '../../../core/cogsec/observation-queue.js';
-import type { CogSecReceiptStorePort } from '../../../core/cogsec/receipts/contracts.js';
+import type {
+  CogSecReceiptStorePort,
+  CogSecReceiptWriterPort,
+} from '../../../core/cogsec/receipts/contracts.js';
 import { CompanionSight } from '../../../core/embodiment/sight.js';
 import { createCodeModeExecuteTool } from '../../../core/tools/code-mode-execute.js';
 import { LiveShardDirectory } from '../../../faculties/shards/directory.js';
+import { runWithRequestContext } from '../../../primitives/llm/request-context.js';
 import type { CogSecMode } from '../../../shared/contracts/cogsec-mode.js';
-import type { Attachment } from '../../../shared/contracts/runtime.js';
+import type { Attachment, TurnID } from '../../../shared/contracts/runtime.js';
+import { logger as rootLogger } from '../../../shared/logger.js';
 import { createCompanionId } from '../../../shared/routing/companion-id.js';
 import { validateIntakePolicy } from '../../../system/config/intake-policy-config.js';
 import {
@@ -74,7 +79,11 @@ vi.mock('../../../core/cogsec/intake/scanners/index.js', async (importOriginal) 
   };
 });
 
-function screeningIn(mode: CogSecMode): IntakeScreeningService {
+function screeningIn(
+  mode: CogSecMode,
+  observations = createAgentObservations(mode),
+  receiptStore?: CogSecReceiptWriterPort,
+): IntakeScreeningService {
   const seed = JSON.parse(
     readFileSync(join(process.cwd(), 'config', 'intake-policy.seed.json'), 'utf8'),
   ) as Record<string, unknown>;
@@ -82,7 +91,8 @@ function screeningIn(mode: CogSecMode): IntakeScreeningService {
     policy: validateIntakePolicy({ ...seed, mode }, 'broken-first-layer.test'),
     actor: 'agent:test',
     l1Config: { rulesPath: join(process.cwd(), 'config', 'intake-l1-rules.json') },
-    observations: createAgentObservations(mode),
+    ...(receiptStore ? { receiptStore } : {}),
+    observations,
   })!;
 }
 
@@ -320,6 +330,44 @@ describe('what gets no answer in shadow', () => {
     await vi.advanceTimersByTimeAsync(500);
 
     await lost;
+  });
+});
+
+describe('the log line of an observation that is lost in shadow', () => {
+  /** What the queue says of what `observe` hands over. */
+  const linesOf = async (observe: (observations: ObservationQueue) => Promise<unknown>) => {
+    const write = vi.spyOn(rootLogger, 'write');
+    const observations = createAgentObservations('shadow')!;
+    await observe(observations);
+    await observations.settled();
+    const lines = write.mock.calls.map(([line]) => line as Record<string, unknown>);
+    write.mockRestore();
+    return lines.filter(line => line.component === 'CogSecObservation');
+  };
+
+  it('names the envelope of a receipt', async () => {
+    let envelopeId: string | undefined;
+
+    const lines = await linesOf(async (observations) => {
+      const screening = screeningIn('shadow', observations, { record: failing });
+      envelopeId = (await screening.screen(WORDS, TOOL_RESULT)).snapshot.envelopeId;
+    });
+
+    expect(envelopeId).toBeDefined();
+    expect(lines).toEqual([expect.objectContaining({ purpose: 'admission_receipt', envelopeId })]);
+  });
+
+  it('names the turn of a picture', async () => {
+    const lines = await linesOf(async (observations) => {
+      const screener = createAgentPictureScreening({ screenImageIntake: failing }, observations);
+      await runWithRequestContext({ turnId: 'turn-1' as TurnID }, async () => await screener.screenImageIntake({
+        imageBase64: PICTURE,
+        originRef: 'world-avatar-snapshot',
+        requestScope: 'thread-1',
+      }));
+    });
+
+    expect(lines).toEqual([expect.objectContaining({ purpose: 'picture', turnId: 'turn-1' })]);
   });
 });
 

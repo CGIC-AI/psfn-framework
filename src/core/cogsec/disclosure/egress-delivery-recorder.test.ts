@@ -5,6 +5,7 @@
 
 import { describe, expect, it, vi } from 'vitest';
 
+import { logger } from '../../../shared/logger.js';
 import { createObservationQueue } from '../observation-queue.js';
 import { EgressDeliveryRecorder } from './egress-delivery-recorder.js';
 import { egressContentSha256, type EgressDeliveryRecord } from './egress-delivery-record.js';
@@ -189,6 +190,29 @@ describe('EgressDeliveryRecorder', () => {
       await queue.settled();
 
       expect(result.written).toBe(true);
+    });
+
+    it.each([
+      ['has no room', 0, 'CogSec observation dropped'],
+      ['is written to a store that fails', 100, 'Egress delivery record write failed'],
+    ])('names the turn of a shadow record that %s', async (_what, maxItems, message) => {
+      const lines = vi.spyOn(logger, 'write');
+      const store = fakeStore();
+      store.port.record.mockRejectedValue(new Error('connection terminated'));
+      const queue = createObservationQueue({ maxItems, maxBytes: 1_000_000 });
+
+      await new EgressDeliveryRecorder({
+        store: store.port,
+        getCogSecMode: () => 'shadow',
+        observations: queue,
+      }).record(baseRequest);
+      await queue.settled();
+
+      const written = lines.mock.calls.map(([line]) => line);
+      lines.mockRestore();
+      expect(written).toEqual([
+        expect.objectContaining({ message: expect.stringContaining(message), turnId: TURN_ID }),
+      ]);
     });
 
     it('still reports a shadow record that cannot be built', async () => {

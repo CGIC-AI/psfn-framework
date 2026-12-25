@@ -34,13 +34,14 @@ export interface ObservationQueue<Purpose extends string = string> {
   /**
    * Starts `observe` once the caller has moved on. Never rejects: null means
    * the observation was dropped or failed. The log says which, and names the
-   * envelope it belongs to.
+   * envelope it belongs to, or the turn.
    */
   run<T>(
     purpose: Purpose,
     observe: () => Promise<T>,
     bytes?: number,
     envelopeId?: string,
+    turnId?: string,
   ): Promise<T | null>;
   /** Resolves once no observation is waiting or running. */
   settled(): Promise<void>;
@@ -69,8 +70,13 @@ export function createObservationQueue<Purpose extends string = string>(
   };
 
   return {
-    run(purpose, observe, bytes = 0, envelopeId) {
-      const subject = { purpose, ...owner, ...(envelopeId ? { envelopeId } : {}) };
+    run(purpose, observe, bytes = 0, envelopeId, turnId) {
+      const subject = {
+        purpose,
+        ...owner,
+        ...(envelopeId ? { envelopeId } : {}),
+        ...(turnId ? { turnId } : {}),
+      };
       if (closing || open.size >= options.maxItems || openBytes + bytes > options.maxBytes) {
         dropped += 1;
         const reason = closing ? 'shutting_down' : 'queue_full';

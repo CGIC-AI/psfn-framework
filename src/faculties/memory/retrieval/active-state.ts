@@ -59,6 +59,7 @@ export interface ActiveMemoryRefreshTarget {
   fingerprint?: ActiveMemoryRefreshFingerprint;
   accessPolicyHash?: string;
   roomVisibility?: RetrievalRoomVisibilityContext;
+  loadingMs: number;
   /** How deep to search, asked while the memories were loading. */
   queryIntent?: ReturnType<typeof askQueryIntent>;
 }

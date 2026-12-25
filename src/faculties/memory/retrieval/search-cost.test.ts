@@ -378,6 +378,27 @@ describe('loading the memories for an answer', () => {
     expect(found.contextBlock).toContain('number 0');
   });
 
+  it('reports the time of the loading, which is no part of the total', async () => {
+    vi.useFakeTimers({ toFake: ['performance'] });
+    try {
+      const onTelemetry = vi.fn();
+      await refresh(makeRetriever({
+        store: makeStore(makeMemory('kept')),
+        embeddings: {
+          ...embeddingService,
+          embed: async (text) => {
+            vi.advanceTimersByTime(400);
+            return vectorFor(text);
+          },
+        },
+        onTelemetry,
+      }), question);
+      expect(onTelemetry.mock.lastCall?.[0].stageTimingsMs).toMatchObject({ loading: 400, total: 0 });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('keeps the last good memories when both halves of the loading fail, one after the other', async () => {
     const unhandled = vi.fn();
     process.on('unhandledRejection', unhandled);

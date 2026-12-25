@@ -703,6 +703,7 @@ export class MemoryRetriever implements MemoryProvider {
         : undefined;
       // Nobody reads the answer when the loading fails or finds nothing.
       queryIntent?.catch(() => undefined);
+      const loadingStartedAt = performance.now();
       const turnSnapshot = typeof this.captureTurnMemorySnapshot === 'function'
         ? await this.captureTurnMemorySnapshot(
           request.contextText,
@@ -726,6 +727,7 @@ export class MemoryRetriever implements MemoryProvider {
           request.rolledOutSessionBoundary,
         )
         : undefined;
+      const loadingMs = Math.max(0, performance.now() - loadingStartedAt);
 
       await this.retrieve(
         request.contextText,
@@ -747,6 +749,7 @@ export class MemoryRetriever implements MemoryProvider {
           fingerprint,
           accessPolicyHash,
           roomVisibility,
+          loadingMs,
           queryIntent,
         },
       );
@@ -1145,7 +1148,7 @@ export class MemoryRetriever implements MemoryProvider {
       emotionalContinuityCount: 0,
       embeddingCalls: 0,
       searchCalls: 0,
-      stageTimingsMs: {},
+      stageTimingsMs: activeContextTarget ? { loading: activeContextTarget.loadingMs } : {},
     };
     const emitTelemetry = async (): Promise<void> => {
       telemetry.stageTimingsMs.total = Math.max(0, performance.now() - retrievalStartedAt);
@@ -1877,7 +1880,7 @@ function toErrorMessage(error: unknown): string {
 
 function addRetrievalStageTiming(
   telemetry: RetrievalTelemetry,
-  stage: Exclude<keyof RetrievalTelemetry['stageTimingsMs'], 'total' | 'preparation'>,
+  stage: Exclude<keyof RetrievalTelemetry['stageTimingsMs'], 'total' | 'loading' | 'preparation'>,
   startedAt: number,
 ): void {
   const elapsedMs = Math.max(0, performance.now() - startedAt);

@@ -134,7 +134,9 @@ export interface RetrievalTelemetry {
   rerankDecision?: DecisionSiteTrace;
   embeddingCalls: number;
   searchCalls: number;
+  /** `loading` is the time of the reads before a refresh searches; `total` starts after it. */
   stageTimingsMs: Partial<Record<
+    | 'loading'
     | 'preparation'
     | 'embedding'
     | 'vector_search'

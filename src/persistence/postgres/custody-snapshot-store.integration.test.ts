@@ -2,7 +2,7 @@
 // disclosure lineage per turn is written record-first, survives a restart, is
 // idempotent on its generation context, and never lets a body byte into a row.
 
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import {
   DEFAULT_POSTGRES_TEST_IMAGE,
@@ -26,6 +26,7 @@ import type {
 } from '../../core/cogsec/disclosure/contracts.js';
 import { createPostgresPool } from '../postgres.js';
 import { PostgresCustodySnapshotStore } from './custody-snapshot-store.js';
+import { runWithPostgresDeadline } from './deadline.js';
 
 const TIMEOUT_MS = 120_000;
 const SCHEMA = 'companion_custody_snapshots';
@@ -233,8 +234,8 @@ describe('PostgresCustodySnapshotStore', () => {
         turnId: OTHER_TURN_ID,
         requestId: REQUEST_ID,
       });
-      // Retention runs before a write, never after it: a fresh row is never at
-      // risk from the sweep that its own insert triggered.
+      // The first write of a day would start this beside itself.
+      await store.pruneExpired();
       expect(await store.record(stale)).toBe('recorded');
       expect(await store.record(fresh)).toBe('recorded');
 
@@ -244,6 +245,48 @@ describe('PostgresCustodySnapshotStore', () => {
         .toEqual(fresh);
     } finally {
       await store.close();
+    }
+  }, TIMEOUT_MS);
+}, TIMEOUT_MS);
+
+describe('a custody write that ran out of time', () => {
+  it('stays unwritten, and occupies neither the pool nor the server', async () => {
+    if (!harness) throw new Error('Postgres integration harness is unavailable');
+    const { databaseUrl } = await harness.createDatabase();
+    const operator = createPostgresPool(databaseUrl, { applicationName: 'custody-operator' });
+    const store = await PostgresCustodySnapshotStore.connect(databaseUrl, RETENTION_DAYS, {
+      now: () => NOW_MS,
+    });
+    const snapshot = buildCustodySnapshot({
+      lineage: lineageOf(TURN_ID, [sessionSource]),
+      turnId: TURN_ID,
+      requestId: REQUEST_ID,
+    });
+    try {
+      await store.pruneExpired();
+      const maintenance = await operator.connect();
+      try {
+        await maintenance.query('BEGIN; LOCK TABLE custody_snapshots IN ACCESS EXCLUSIVE MODE');
+
+        await expect(runWithPostgresDeadline(200, () => store.record(snapshot)))
+          .rejects.toThrow(/timed out|timeout/iu);
+
+        // The lock still stands: the server has given up by itself.
+        await vi.waitFor(async () => {
+          const waiting = await operator.query('SELECT pid FROM pg_locks WHERE NOT granted');
+          expect(waiting.rows).toEqual([]);
+        }, TIMEOUT_MS);
+        await maintenance.query('COMMIT');
+      } finally {
+        maintenance.release();
+      }
+
+      expect(await store.getByGenerationContextRef(snapshot.generationContextRef)).toBeNull();
+      expect(await runWithPostgresDeadline(TIMEOUT_MS, () => store.record(snapshot))).toBe('recorded');
+      expect(await store.getByGenerationContextRef(snapshot.generationContextRef)).toEqual(snapshot);
+    } finally {
+      await store.close();
+      await operator.end();
     }
   }, TIMEOUT_MS);
 }, TIMEOUT_MS);

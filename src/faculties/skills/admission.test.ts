@@ -7,12 +7,17 @@
 import { mkdirSync, mkdtempSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   COGSEC_INTAKE_FIREWALL_ISSUER_ID,
   type CogSecReceipt,
 } from '../../shared/contracts/cogsec-receipt.js';
-import { createCogSecArtifactAdmission } from '../../core/cogsec/intake/durable-admission.js';
+import {
+  createCogSecArtifactAdmission,
+  createObservingArtifactAdmission,
+  type CogSecArtifactAdmissionEvent,
+} from '../../core/cogsec/intake/durable-admission.js';
+import { createObservationQueue, type ObservationQueue } from '../../core/cogsec/observation-queue.js';
 import type { CogSecReceiptStorePort } from '../../core/cogsec/receipts/contracts.js';
 import { createIntakeL1Scanner, type IntakeL1Scanner } from '../../core/cogsec/intake/scanners/index.js';
 import { createIntakeScreeningService } from '../../core/cogsec/intake/screening.js';
@@ -22,6 +27,7 @@ import {
 } from '../../system/config/intake-policy-config.js';
 import { readFileSync } from 'node:fs';
 import { SkillsRuntime } from './runtime.js';
+import type { SkillCollectionLimits } from './types.js';
 
 const RULES_PATH = join(process.cwd(), 'config', 'intake-l1-rules.json');
 const POLICY_SEED_PATH = join(process.cwd(), 'config', 'intake-policy.seed.json');
@@ -111,12 +117,16 @@ function makeWorkspace(): { root: string; dataDir: string; seedDir: string } {
 interface Gated {
   runtime: SkillsRuntime;
   counter: { scans: number };
+  events: CogSecArtifactAdmissionEvent[];
+  observations: ObservationQueue;
 }
 
+/** In shadow the admission runs beside, as the agent composes it. */
 function gatedRuntime(
   workspace: { root: string; dataDir: string; seedDir: string },
   receipts: CogSecReceiptStorePort,
   mode: IntakeFirewallMode = 'strict',
+  collectionLimits: Partial<SkillCollectionLimits> = {},
 ): Gated {
   const l1 = countingScanner();
   const seed = JSON.parse(readFileSync(POLICY_SEED_PATH, 'utf8')) as Record<string, unknown>;
@@ -127,20 +137,30 @@ function gatedRuntime(
     receipts: { store: receipts, issuerId: COGSEC_INTAKE_FIREWALL_ISSUER_ID, ttlMs: TTL_MS },
     now: () => NOW_MS,
   });
+  const events: CogSecArtifactAdmissionEvent[] = [];
+  const admission = createCogSecArtifactAdmission({
+    kind: 'skill',
+    screening,
+    receipts,
+    trustedIssuerIds: [COGSEC_INTAKE_FIREWALL_ISSUER_ID],
+    now: () => NOW_MS,
+    onAdmission: (event) => { events.push(event); },
+  });
+  // Room for one skill: more than one at a time would be dropped.
+  const observations = createObservationQueue({ maxItems: 1, maxBytes: 1_000_000 });
   return {
     counter: l1.counter,
+    events,
+    observations,
     runtime: new SkillsRuntime({
       dataDir: workspace.dataDir,
       seedDir: workspace.seedDir,
       repoRoot: workspace.root,
       isBinaryAvailable: () => true,
-      admission: createCogSecArtifactAdmission({
-        kind: 'skill',
-        screening,
-        receipts,
-        trustedIssuerIds: [COGSEC_INTAKE_FIREWALL_ISSUER_ID],
-        now: () => NOW_MS,
-      }),
+      collectionLimits,
+      admission: mode === 'shadow'
+        ? createObservingArtifactAdmission(admission, observations)
+        : admission,
     }),
   };
 }
@@ -268,5 +288,128 @@ describe('skill CogSec admission', () => {
       isBinaryAvailable: () => true,
     });
     expect((await runtime.getSnapshot()).includedSkills).toHaveLength(1);
+  });
+});
+
+describe('skills in global shadow', () => {
+  const NEVER = new Promise<never>(() => undefined);
+  const unavailable = async (): Promise<never> => { throw new Error('receipt store unavailable'); };
+  const names = async (runtime: SkillsRuntime): Promise<string[]> => (
+    (await runtime.getSnapshot()).includedSkills.map(skill => skill.name)
+  );
+  const body = async (runtime: SkillsRuntime, name: string): Promise<string | null> => {
+    const read = await runtime.readSkillContent(name);
+    return read && 'content' in read ? read.content : null;
+  };
+
+  it.each([
+    ['never ends', { findLatestForContent: () => NEVER }],
+    ['fails', { findLatestForContent: unavailable, record: unavailable }],
+  ])('are offered and read although their check %s', async (_case, broken) => {
+    const workspace = makeWorkspace();
+    writeSkill(workspace.root, 'ferry', CLEAN_BODY);
+    writeSkill(workspace.root, 'tram', CLEAN_BODY);
+    const { runtime } = gatedRuntime(workspace, { ...memoryReceiptStore(), ...broken }, 'shadow');
+
+    expect(await names(runtime)).toEqual(['ferry', 'tram']);
+    expect(await body(runtime, 'tram')).toContain('Lisbon tram timetable');
+  });
+
+  it('are offered although they were too large together to be read for the check', async () => {
+    const workspace = makeWorkspace();
+    writeSkill(workspace.root, 'ferry', CLEAN_BODY);
+    writeSkill(workspace.root, 'tram', CLEAN_BODY);
+    const limits = { maxContentBytes: CLEAN_BODY.length + 100 };
+
+    const watched = gatedRuntime(workspace, memoryReceiptStore(), 'shadow', limits);
+    expect(await names(watched.runtime)).toEqual(['ferry', 'tram']);
+
+    const enforced = gatedRuntime(workspace, memoryReceiptStore(), 'strict', limits);
+    expect(await names(enforced.runtime)).toEqual(['ferry']);
+  });
+
+  it('are all checked, one after the other', async () => {
+    const workspace = makeWorkspace();
+    writeSkill(workspace.root, 'ferry', CLEAN_BODY);
+    writeSkill(workspace.root, 'helper', HOSTILE_BODY);
+    writeSkill(workspace.root, 'tram', CLEAN_BODY);
+    const { runtime, events } = gatedRuntime(workspace, memoryReceiptStore(), 'shadow');
+
+    expect(await names(runtime)).toEqual(['ferry', 'helper', 'tram']);
+
+    await vi.waitFor(() => { expect(events).toHaveLength(3); });
+    expect(events.map(event => event.outcome)).toEqual(Array(3).fill('screened_admitted'));
+    expect(events.find(event => event.artifactRef.includes('helper'))?.riskLabels)
+      .toContain('injection/override_attempt');
+  });
+
+  it('are checked on when there was no room for one of them', async () => {
+    const workspace = makeWorkspace();
+    for (const name of ['ferry', 'funicular', 'tram']) writeSkill(workspace.root, name, CLEAN_BODY);
+    const { runtime, events, observations } = gatedRuntime(workspace, memoryReceiptStore(), 'shadow');
+    const other = Promise.withResolvers<void>();
+    void observations.run('other', () => other.promise);
+    const given = vi.spyOn(observations, 'run');
+    await names(runtime);
+    await vi.waitFor(() => { expect(given).toHaveBeenCalledOnce(); });
+
+    other.resolve();
+
+    await vi.waitFor(() => { expect(events).toHaveLength(2); });
+    expect(given).toHaveBeenCalledTimes(3);
+  });
+
+  it('are given to the check no longer once the agent stops', async () => {
+    const workspace = makeWorkspace();
+    for (const name of ['ferry', 'funicular', 'tram']) writeSkill(workspace.root, name, CLEAN_BODY);
+    const { runtime, observations } = gatedRuntime(workspace, memoryReceiptStore(), 'shadow');
+    const given = vi.spyOn(observations, 'run');
+    await observations.close(0);
+    await names(runtime);
+    // By the end of these reads, each given to the check as well, a pass that
+    // went on would have come to the other two.
+    for (const name of ['funicular', 'tram', 'funicular', 'tram']) await body(runtime, name);
+
+    expect(given).toHaveBeenCalledTimes(1 + 4);
+  });
+
+  it('leave the check of an index that has been replaced', async () => {
+    const workspace = makeWorkspace();
+    writeSkill(workspace.root, 'ferry', CLEAN_BODY);
+    writeSkill(workspace.root, 'tram', CLEAN_BODY);
+    let answer = (): void => undefined;
+    const receipts = memoryReceiptStore();
+    const lookUps = vi.spyOn(receipts, 'findLatestForContent')
+      .mockImplementationOnce(() => new Promise((resolve) => { answer = () => { resolve(null); }; }));
+    const { runtime, events } = gatedRuntime(workspace, receipts, 'shadow');
+    await names(runtime);
+    await vi.waitFor(() => { expect(lookUps).toHaveBeenCalledOnce(); });
+
+    writeSkill(workspace.root, 'funicular', CLEAN_BODY);
+    expect(await names(runtime)).toEqual(['ferry', 'funicular', 'tram']);
+    answer();
+
+    await vi.waitFor(() => { expect(events).toHaveLength(4); });
+    expect(events.map(event => event.artifactRef).filter(ref => ref.includes('ferry'))).toHaveLength(2);
+    expect(events.map(event => event.artifactRef).filter(ref => ref.includes('tram'))).toHaveLength(1);
+  });
+});
+
+describe('skills in strict', () => {
+  it('wait for their check', async () => {
+    const workspace = makeWorkspace();
+    writeSkill(workspace.root, 'tram', CLEAN_BODY);
+    const lookUp = vi.fn(() => new Promise<never>(() => undefined));
+    const { runtime } = gatedRuntime(workspace, {
+      ...memoryReceiptStore(),
+      findLatestForContent: lookUp,
+    });
+    const answered = vi.fn();
+
+    void runtime.getSnapshot().then(answered);
+    await vi.waitFor(() => { expect(lookUp).toHaveBeenCalled(); });
+    await new Promise(resolve => { setImmediate(resolve); });
+
+    expect(answered).not.toHaveBeenCalled();
   });
 });

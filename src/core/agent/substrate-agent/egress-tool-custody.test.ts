@@ -16,6 +16,7 @@ import { gateToolWithCapabilities, type CapabilityAccess } from '../../../system
 import { withCapabilityRequirement } from '../../../system/capabilities/requirements.js';
 import type { CapabilityToken } from '../../../system/capabilities/tokens.js';
 import { EgressDeliveryRecorder } from '../../cogsec/disclosure/index.js';
+import { createObservationQueue, type ObservationQueue } from '../../cogsec/observation-queue.js';
 import {
   egressContentSha256,
   type EgressDeliveryRecord,
@@ -123,6 +124,7 @@ function makeGuard(input: {
    * fold has happened yet.
    */
   lineage?: DisclosureLineage | undefined;
+  observations?: ObservationQueue;
 }) {
   const lineage = 'lineage' in input
     ? input.lineage
@@ -146,6 +148,7 @@ function makeGuard(input: {
       store: input.store.port,
       companionId: COMPANION_A,
       getCogSecMode: () => input.mode,
+      observations: input.observations,
       now: () => 1_800_000_000_000,
     }),
   });
@@ -311,6 +314,28 @@ describe('tool egress custody', () => {
     expect(executeSpy).not.toHaveBeenCalled();
     expect(store.rows[0]?.disposition).toBe('held');
     expect(store.rows[0]?.enforcementPosture).toBe('shadow');
+  });
+
+  it('runs a send in shadow although its record is never written', async () => {
+    const store = fakeStore();
+    store.port.record.mockReturnValue(new Promise<never>(() => undefined));
+    const guard = makeGuard({
+      proof: PROVEN,
+      mode: 'shadow',
+      store,
+      observations: createObservationQueue({ maxItems: 100, maxBytes: 1_000_000 }),
+    });
+    const { tool, executeSpy } = sendTool();
+
+    await gateToolWithCapabilities(tool, accessFor, () => guard).execute('tool-call-1', sendParams);
+
+    expect(executeSpy).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => {
+      expect(store.port.record).toHaveBeenCalledWith(expect.objectContaining({
+        disposition: 'released',
+        contentSha256: egressContentSha256(canonicalJsonString(sendParams, 'egress tool params')),
+      }));
+    });
   });
 
   it('observes a missing custody snapshot under shadow and enforces it otherwise', async () => {

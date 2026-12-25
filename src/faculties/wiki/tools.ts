@@ -70,9 +70,9 @@ export interface WikiToolDeps {
   worldNotes?: WorldNotesLibrary;
   /**
    * Content-addressed CogSec admission for wiki documents
-   * (psfn-framework-1fjvm.2). Wired, no document body, summary, or preview
-   * leaves this tool until its exact canonical bytes are admitted. Absent, the
-   * tool behaves exactly as before.
+   * (psfn-framework-1fjvm.2). Unless it only observes, no document body, summary,
+   * or preview leaves this tool until its exact canonical bytes are admitted.
+   * Absent, the tool behaves exactly as before.
    */
   admissionGate?: WikiAdmissionGate;
 }
@@ -272,17 +272,19 @@ export function createWikiTool(store: WikiStorePort, deps: WikiToolDeps): Substr
       toolCallId: string,
       params: WikiToolParams = {},
     ): Promise<AgentToolResult<{ isError?: boolean }>> => {
+      // `list` and `search` read every document once more, for the verdict alone.
+      const withholdingGate = admissionGate?.observesOnly ? undefined : admissionGate;
       let action: WikiAction = 'list';
       try {
         action = normalizeAction(params);
         switch (action) {
           case 'list': {
             const entries = store.list();
-            const documents = admissionGate
+            const documents = withholdingGate
               ? entries.map((entry) => {
                 const document = store.get(entry.id);
                 const admission = document
-                  ? admissionGate.status(document)
+                  ? withholdingGate.status(document)
                   : { state: 'unknown' as const, detail: 'document is unreadable' };
                 return admission.state === 'admitted'
                   ? entry
@@ -320,10 +322,10 @@ export function createWikiTool(store: WikiStorePort, deps: WikiToolDeps): Substr
               query: requireString(params.query, 'query'),
               ...(normalizeLimit(params.limit) ? { limit: normalizeLimit(params.limit) } : {}),
             });
-            const matches = admissionGate
+            const matches = withholdingGate
               ? found.matches.filter((match) => {
                 const document = store.get(match.id);
-                return document !== null && admissionGate.status(document).state === 'admitted';
+                return document !== null && withholdingGate.status(document).state === 'admitted';
               })
               : found.matches;
             return textResult(JSON.stringify({

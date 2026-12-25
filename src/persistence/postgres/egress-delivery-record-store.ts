@@ -24,8 +24,12 @@ import {
   type EgressDeliveryRecordOutcome,
   type EgressDeliveryRecordStorePort,
 } from '../../core/cogsec/disclosure/egress-delivery-record.js';
+import { createComponentLogger } from '../../shared/logger.js';
 import { createPostgresPool, ensurePostgresSchema, executeQuery, queryOne, queryRows } from '../postgres.js';
+import { runWithPostgresDeadline } from './deadline.js';
 import { POSTGRES_EGRESS_DELIVERY_RECORD_MIGRATIONS } from './migrations.js';
+
+const log = createComponentLogger('EgressDeliveryRecords');
 
 interface EgressDeliveryRecordRow extends QueryResultRow {
   record_json: unknown;
@@ -38,6 +42,9 @@ const SECONDS_PER_MINUTE = 60;
 const MILLISECONDS_PER_SECOND = 1000;
 const MILLISECONDS_PER_DAY =
   HOURS_PER_DAY * MINUTES_PER_HOUR * SECONDS_PER_MINUTE * MILLISECONDS_PER_SECOND;
+
+/** After this a clean-up gives its database connection back and leaves the rows to the next day. */
+const CLEAN_UP_MS = 30_000;
 
 /**
  * Retention is operator-owned only, and it is deliberately the SAME horizon as
@@ -102,10 +109,7 @@ export class PostgresEgressDeliveryRecordStore implements EgressDeliveryRecordSt
   async record(record: EgressDeliveryRecord): Promise<EgressDeliveryRecordOutcome> {
     const validated = validateEgressDeliveryRecord(record);
     const recordSha256 = egressDeliveryRecordContentDigest(validated);
-    // Prune BEFORE the insert so a failing retention sweep cannot surface as a
-    // failed write after the row is already committed, which would make a
-    // recorded egress read as unrecorded.
-    await this.pruneExpiredOncePerDay();
+    this.pruneExpiredOncePerDay();
     const inserted = await queryOne<EgressDeliveryRecordRow>(this.pool, `
       INSERT INTO egress_delivery_records (
         delivery_ref, generation_context_ref, turn_id, owner_kind, owner_companion_id,
@@ -196,10 +200,13 @@ export class PostgresEgressDeliveryRecordStore implements EgressDeliveryRecordSt
     return result.rowCount ?? 0;
   }
 
-  private async pruneExpiredOncePerDay(): Promise<void> {
+  /** Nobody waits for it, and a clean-up that fails must not make a written record look lost. */
+  private pruneExpiredOncePerDay(): void {
     const dayBucket = Math.floor(this.now() / MILLISECONDS_PER_DAY);
     if (this.lastPrunedDayBucket === dayBucket) return;
-    await this.pruneExpired();
+    void runWithPostgresDeadline(CLEAN_UP_MS, () => this.pruneExpired()).catch((error: unknown) => {
+      log.error('Clean-up of expired delivery records failed', { error });
+    });
   }
 
   async close(): Promise<void> {

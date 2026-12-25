@@ -185,6 +185,8 @@ Composition points:
   sink — prompt assembly, memory candidacy, the wiki tool, managed skill
   mutation, the identity tool, the contact tool, and the substrate agent's
   egress tool guard (`src/app/agent/core-runtime.ts#L470-L513`).
+  `src/app/agent/startup/cogsec-observation-wiring.ts` decides by the global mode
+  which of the records and checks around them a turn waits for (§8).
 
 ## 3. The IntakeEnvelope contract (layer 0)
 
@@ -681,6 +683,60 @@ flowchart TD
 - **Derived content** (`derived-content.ts`): subagent output and shard
   foldback are screened with every ingested parent snapshot retained in the
   same sink decision — summarization cannot launder a denied source.
+
+### Global shadow in the agent: the scan in line, the records beside
+
+The agent runs only the first layer. In the global `shadow` mode that scan stays
+in line, because it costs less than handing it over: about 0.1 ms for a chat
+message and 1 ms for 2,000 characters. Its labels travel with the text as in the
+other modes. What only records or observes runs beside the work
+(`src/app/agent/startup/cogsec-observation-wiring.ts`):
+
+- **Admission receipts** are issued with the scan and written after it.
+- **A chat message needs no contact look-up.** The trust level of its author only
+  relaxes what would be enforced, so in shadow nobody asks for it.
+- **Skills and wiki pages are used at once.** Their admission (is there a receipt
+  for these exact bytes, and if not, a scan) follows, one document after the
+  other. Whatever it finds, or if it fails, no skill and no page is hidden. The
+  context manifest names the hash of a page only if a receipt had been issued for
+  it when the page was picked for the context. A page that another process has
+  changed, the Garden for example, is admitted when the companion reads it, or at
+  the next start.
+- **Delivery records** of an egress, a denied one included, are written after the
+  decision. The decision itself does not change.
+- **Pictures**, those of a message as well as a look through the world camera, are
+  shown at once. The call that has the gateway check them (§5) runs beside. It
+  also leaves the bytes of an inline picture with the gateway for a minute: a
+  model request refers to them once the call has ended, and carries them itself
+  before that.
+- **A scan that breaks hides nothing.** The text goes on with a snapshot that
+  claims no check: state `released`, the true source tier, posture `shadow`, no
+  labels and no receipt. The error is logged
+  (`src/core/cogsec/intake/shadow-release.ts`).
+
+One queue per agent process carries these observations out, one after the other:
+the turns of an agent share a pool of three database connections, and the
+watching takes at most one of them. At most 500 observations with 64 MiB of
+content are open at a time. One beyond that is dropped (log line
+`CogSec observation dropped`), one that fails is not repeated
+(`CogSec observation failed`). One that has not ended after 30 seconds counts as
+failed too: its database statement is ended, and the observations behind it go
+on. A stopping agent waits one second for the open ones before it closes the
+stores. The mode is read when the process starts; a change of the policy takes a
+restart.
+
+What a turn still waits for in shadow:
+
+- the custody snapshot and the context manifest of its answer, because the turn
+  record is written right after them and says whether they exist. Each gets half
+  a second. What has no answer by then is not written later either: the log says
+  so, and the turn record names no manifest or carries
+  `custodySnapshotAbsence: write_failed`;
+- decisions, which are no observations: disclosure, approvals, capability gates,
+  memory candidacy (§9) and the hard trifecta tier (§7).
+
+In `boundary` and `strict` the agent has no such queue and waits for every
+verdict and every record.
 
 ## 9. Memory candidacy gating
 

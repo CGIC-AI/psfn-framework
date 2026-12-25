@@ -32,8 +32,12 @@ import {
   type CustodySnapshotRecordOutcome,
   type CustodySnapshotStorePort,
 } from '../../core/cogsec/disclosure/custody-snapshot.js';
+import { createComponentLogger } from '../../shared/logger.js';
 import { createPostgresPool, ensurePostgresSchema, executeQuery, queryOne } from '../postgres.js';
+import { runWithPostgresDeadline } from './deadline.js';
 import { POSTGRES_CUSTODY_SNAPSHOT_MIGRATIONS } from './migrations.js';
+
+const log = createComponentLogger('CustodySnapshots');
 
 interface CustodySnapshotRow extends QueryResultRow {
   snapshot_json: unknown;
@@ -51,6 +55,9 @@ const SECONDS_PER_MINUTE = 60;
 const MILLISECONDS_PER_SECOND = 1000;
 const MILLISECONDS_PER_DAY =
   HOURS_PER_DAY * MINUTES_PER_HOUR * SECONDS_PER_MINUTE * MILLISECONDS_PER_SECOND;
+
+/** After this a clean-up gives its database connection back and leaves the rows to the next day. */
+const CLEAN_UP_MS = 30_000;
 
 /**
  * The retention bound is operator-owned only. Booting a custody store without
@@ -118,10 +125,7 @@ export class PostgresCustodySnapshotStore implements CustodySnapshotStorePort {
   async record(snapshot: CustodySnapshot): Promise<CustodySnapshotRecordOutcome> {
     const validated = validateCustodySnapshot(snapshot);
     const contentSha256 = custodySnapshotContentDigest(validated);
-    // Prune BEFORE the insert: a failing retention sweep must not surface as a
-    // failed write after the row is already committed, which would leave the
-    // turn claiming no custody record while one exists.
-    await this.pruneExpiredOncePerDay();
+    this.pruneExpiredOncePerDay();
     const inserted = await queryOne<CustodySnapshotRow>(this.pool, `
       INSERT INTO custody_snapshots (
         generation_context_ref, turn_id, request_sha256, classification,
@@ -184,7 +188,7 @@ export class PostgresCustodySnapshotStore implements CustodySnapshotStorePort {
   ): Promise<ContextSourceManifestRecordOutcome> {
     const validated = validateContextSourceManifest(manifest);
     const contentSha256 = contextSourceManifestContentDigest(validated);
-    await this.pruneExpiredOncePerDay();
+    this.pruneExpiredOncePerDay();
     const inserted = await queryOne<ContextManifestRow>(this.pool, `
       INSERT INTO custody_context_manifests (
         generation_context_ref, turn_id, block_count, sourced_block_count,
@@ -255,13 +259,16 @@ export class PostgresCustodySnapshotStore implements CustodySnapshotStorePort {
 
   /**
    * Retention is a horizon, not a per-write sweep: pruning once per UTC day is
-   * enough to hold the bound and keeps the turn's hot path free of a delete on
-   * every write. The bucket is a unit conversion, not a tuning value.
+   * enough to hold the bound. The first write of a day only starts it: a turn
+   * waits for that write, and a failed clean-up must not make it look lost. The
+   * bucket is a unit conversion, not a tuning value.
    */
-  private async pruneExpiredOncePerDay(): Promise<void> {
+  private pruneExpiredOncePerDay(): void {
     const dayBucket = Math.floor(this.now() / MILLISECONDS_PER_DAY);
     if (this.lastPrunedDayBucket === dayBucket) return;
-    await this.pruneExpired();
+    void runWithPostgresDeadline(CLEAN_UP_MS, () => this.pruneExpired()).catch((error: unknown) => {
+      log.error('Clean-up of expired custody records failed', { error });
+    });
   }
 
   async close(): Promise<void> {

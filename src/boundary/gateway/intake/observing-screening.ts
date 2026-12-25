@@ -8,22 +8,13 @@
 
 import { randomUUID } from 'node:crypto';
 import type { ObservationQueue } from '../../../core/cogsec/observation-queue.js';
-import {
-  buildIntakeTextContentRef,
-  emptyL1ScanReport,
-  resolveIntakeCogSecVector,
-  resolveIntakeSourceRiskTier,
-  type IntakeScreeningInput,
-  type IntakeScreeningResult,
-  type IntakeScreeningService,
+import type {
+  IntakeScreeningInput,
+  IntakeScreeningResult,
+  IntakeScreeningService,
 } from '../../../core/cogsec/intake/screening.js';
-import { resolveCogSecSurfacePosture } from '../../../shared/contracts/cogsec-mode.js';
-import {
-  createIntakeEnvelope,
-  snapshotIntakeEnvelope,
-  transitionIntakeEnvelope,
-  type IntakeSourceClass,
-} from '../../../shared/contracts/intake-envelope.js';
+import { releaseUnchecked } from '../../../core/cogsec/intake/shadow-release.js';
+import type { IntakeSourceClass } from '../../../shared/contracts/intake-envelope.js';
 import type { IntakePolicyConfig } from '../../../system/config/intake-policy-config.js';
 import type { GatewayVisionIntakeScreener } from './compose-screening.js';
 
@@ -39,54 +30,8 @@ function releaseBeforeScreening(
   policy: IntakePolicyConfig,
   atMs: number,
 ): IntakeScreeningResult {
-  // An unknown surface is a wiring fault: it must fail the caller, not only a
-  // check nobody waits for.
-  if (input.surface) resolveCogSecSurfacePosture(policy.surfacePostures, input.surface);
-  let envelope = createIntakeEnvelope({
-    ...(input.envelopeId !== undefined ? { id: input.envelopeId } : {}),
-    sourceClass: input.sourceClass,
-    sourceRiskTier: resolveIntakeSourceRiskTier(policy, input).tier,
-    contentRef: buildIntakeTextContentRef(text, 'unpersisted'),
-    origin: input.origin,
-    atMs,
-  });
-  envelope = transitionIntakeEnvelope(envelope, {
-    to: 'screened',
-    actor: OBSERVER_ACTOR,
-    reason: RELEASE_REASON,
-    atMs,
-    decision: { action: 'pass', reason: RELEASE_REASON, decidedBy: 'policy', decidedAtMs: atMs },
-  });
-  envelope = transitionIntakeEnvelope(envelope, {
-    to: 'released',
-    actor: OBSERVER_ACTOR,
-    reason: RELEASE_REASON,
-    atMs,
-  });
   return {
-    envelope,
-    snapshot: snapshotIntakeEnvelope(envelope, input.subject ?? { kind: 'body' }, 'shadow'),
-    report: emptyL1ScanReport(text, input.scope),
-    action: 'pass',
-    mode: 'shadow',
-    globalMode: 'shadow',
-    cogsecVector: resolveIntakeCogSecVector(input),
-    observability: {
-      envelopeId: envelope.id,
-      sourceClass: envelope.sourceClass,
-      sourceRiskTier: envelope.sourceRiskTier,
-      state: envelope.state,
-      action: 'pass',
-      riskLabels: [],
-      scores: {},
-      priorVerdicts: {},
-      semanticTrace: {
-        l2: { status: 'not_run', reason: RELEASE_REASON },
-        l3: { status: 'not_run', reason: RELEASE_REASON },
-      },
-    },
-    effectiveText: text,
-    withheld: false,
+    ...releaseUnchecked(text, input, policy, { actor: OBSERVER_ACTOR, reason: RELEASE_REASON, atMs }),
     // Nothing has been scanned yet, so this release must never earn a receipt.
     postEscalation: 'pending',
     receiptAbsence: 'deep_screening_pending',

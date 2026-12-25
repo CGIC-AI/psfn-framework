@@ -1,9 +1,12 @@
 // The recorder seam (psfn-framework-ccgdz.6): posture comes from the existing
 // CogSec mode with no second switch, ownership binds one row to one companion,
-// and a failed write is reported rather than swallowed.
+// and a failed write is reported rather than swallowed. Where shadow only
+// observes, no egress waits for the write.
 
 import { describe, expect, it, vi } from 'vitest';
 
+import { logger } from '../../../shared/logger.js';
+import { createObservationQueue } from '../observation-queue.js';
 import { EgressDeliveryRecorder } from './egress-delivery-recorder.js';
 import { egressContentSha256, type EgressDeliveryRecord } from './egress-delivery-record.js';
 import type { CogSecMode } from '../../../shared/contracts/cogsec-mode.js';
@@ -132,5 +135,125 @@ describe('EgressDeliveryRecorder', () => {
     expect(result.written).toBe(false);
     expect(result.record).toBeNull();
     expect(store.port.record).not.toHaveBeenCalled();
+  });
+
+  describe('with an observation queue', () => {
+    const observations = () => createObservationQueue({ maxItems: 100, maxBytes: 1_000_000 });
+
+    it('lets a shadow egress go although the store never answers', async () => {
+      const store = fakeStore();
+      store.port.record.mockReturnValue(new Promise<never>(() => undefined));
+      const recorder = new EgressDeliveryRecorder({
+        store: store.port,
+        getCogSecMode: () => 'shadow',
+        observations: observations(),
+      });
+
+      const first = await recorder.record(baseRequest);
+      const second = await recorder.record({ ...baseRequest, attemptRef: 'discord-event-78' });
+
+      expect(first).toMatchObject({
+        written: true,
+        record: { turnId: TURN_ID, enforcementPosture: 'shadow', disposition: 'released' },
+      });
+      expect(second.written).toBe(true);
+      await vi.waitFor(() => { expect(store.port.record).toHaveBeenCalledWith(first.record); });
+    });
+
+    it('writes every shadow record it answered for, in order', async () => {
+      const store = fakeStore();
+      const queue = observations();
+      const recorder = new EgressDeliveryRecorder({
+        store: store.port,
+        getCogSecMode: () => 'shadow',
+        observations: queue,
+      });
+
+      const first = await recorder.record(baseRequest);
+      const second = await recorder.record({ ...baseRequest, attemptRef: 'discord-event-78' });
+      await queue.settled();
+
+      expect(store.rows).toEqual([first.record, second.record]);
+    });
+
+    it('lets a shadow egress go although the write fails', async () => {
+      const store = fakeStore();
+      store.port.record.mockRejectedValue(new Error('connection terminated'));
+      const queue = observations();
+      const recorder = new EgressDeliveryRecorder({
+        store: store.port,
+        getCogSecMode: () => 'shadow',
+        observations: queue,
+      });
+
+      const result = await recorder.record(baseRequest);
+      await queue.settled();
+
+      expect(result.written).toBe(true);
+    });
+
+    it.each([
+      ['has no room', 0, 'CogSec observation dropped'],
+      ['is written to a store that fails', 100, 'Egress delivery record write failed'],
+    ])('names the turn of a shadow record that %s', async (_what, maxItems, message) => {
+      const lines = vi.spyOn(logger, 'write');
+      const store = fakeStore();
+      store.port.record.mockRejectedValue(new Error('connection terminated'));
+      const queue = createObservationQueue({ maxItems, maxBytes: 1_000_000 });
+
+      await new EgressDeliveryRecorder({
+        store: store.port,
+        getCogSecMode: () => 'shadow',
+        observations: queue,
+      }).record(baseRequest);
+      await queue.settled();
+
+      const written = lines.mock.calls.map(([line]) => line);
+      lines.mockRestore();
+      expect(written).toEqual([
+        expect.objectContaining({ message: expect.stringContaining(message), turnId: TURN_ID }),
+      ]);
+    });
+
+    it('still reports a shadow record that cannot be built', async () => {
+      const store = fakeStore();
+      const queue = observations();
+      const recorder = new EgressDeliveryRecorder({
+        store: store.port,
+        getCogSecMode: () => 'shadow',
+        observations: queue,
+      });
+
+      const result = await recorder.record({
+        ...baseRequest,
+        disposition: 'held',
+        decisionAllowed: false,
+      });
+      await queue.settled();
+
+      expect(result).toEqual({ written: false, record: null });
+      expect(store.port.record).not.toHaveBeenCalled();
+    });
+
+    it.each(['boundary', 'strict'] as const)('waits for the write in %s', async (mode) => {
+      const store = fakeStore();
+      let fail = (_error: Error): void => undefined;
+      store.port.record.mockReturnValue(new Promise<never>((_resolve, reject) => { fail = reject; }));
+      const recorder = new EgressDeliveryRecorder({
+        store: store.port,
+        getCogSecMode: () => mode,
+        observations: observations(),
+      });
+      const answered = vi.fn();
+
+      const result = recorder.record(baseRequest);
+      void result.then(answered);
+      await vi.waitFor(() => { expect(store.port.record).toHaveBeenCalled(); });
+      await new Promise(resolve => { setImmediate(resolve); });
+      expect(answered).not.toHaveBeenCalled();
+
+      fail(new Error('connection terminated'));
+      expect((await result).written).toBe(false);
+    });
   });
 });

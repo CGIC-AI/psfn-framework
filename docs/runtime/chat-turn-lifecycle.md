@@ -280,6 +280,17 @@ stages:
    recorded reply and its pending fatigue spend
    (`turn-execution-runtime.ts#L1500-L1608`).
 
+In the global CogSec mode `shadow` hardly any stage waits for a part of the
+firewall that only observes. In line stays the agent's own scan of a message or a
+tool result, which takes about a millisecond for 2,000 characters; if it breaks,
+the error is logged and the text goes on. Beside the turn, in one queue per agent
+process, run the writes of admission receipts and delivery records, the admission
+of skills and wiki pages, and the gateway's check of pictures. Two writes the turn
+still waits for between stages 7 and 8, half a second each at most: its custody
+snapshot and its context manifest, because the TurnRecord that follows says
+whether they exist. In `boundary` and `strict` it waits for every verdict and
+every record ([cognitive-security.md](../security/cognitive-security.md), §8).
+
 ```mermaid
 flowchart TD
     M["Inbound SubstrateMessage"] --> ID["Turn identity (UUIDv7 / deterministic ICP)"]

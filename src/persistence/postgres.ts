@@ -1,6 +1,7 @@
 import { Pool, type PoolClient, type PoolConfig, type QueryResult, type QueryResultRow } from 'pg';
 import { isRecord } from '../shared/utils/types.js';
 import type { PostgresConnectionOptions } from './postgres/connection-options.js';
+import { installPostgresDeadline } from './postgres/deadline.js';
 import { acquireOwnedPostgresPool } from './postgres/pool-owner.js';
 import {
   assertPostgresRuntimeDdlAllowed,
@@ -115,6 +116,7 @@ function createRawPostgresPool(
   }
   const pool = new Pool(config);
   installBindParameterNulStripping(pool);
+  installPostgresDeadline(pool);
   return pool;
 }
 

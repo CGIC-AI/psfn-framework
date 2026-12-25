@@ -417,6 +417,8 @@ describe('PostgresEgressDeliveryRecordStore', () => {
         getCogSecMode: () => 'boundary',
         now: () => NOW_MS - (RETENTION_DAYS + 1) * MILLISECONDS_PER_DAY,
       });
+      // The first write of a day would start this beside itself.
+      await stores.deliveries.pruneExpired();
       await aged.record({
         surface: 'social_reply',
         disposition: 'released',

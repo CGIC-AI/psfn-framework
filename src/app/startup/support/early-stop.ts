@@ -36,6 +36,13 @@ export async function startProcess(importMain: () => Promise<{ start: () => void
   }
 }
 
+/** For a main.ts, which starts nothing by itself: run in place of its entry it would end with code 0. */
+export function refuseDirectStart(): void {
+  if (!process.argv[1]?.endsWith('/main.ts')) return;
+  console.error(`${process.argv[1]} starts nothing by itself, run the entry.ts beside it`);
+  process.exit(1);
+}
+
 /** For the real handlers, once they are in place. */
 export function releaseEarlyStop(): void {
   for (const signal of STOP_SIGNALS) process.off(signal, stopAtOnce);

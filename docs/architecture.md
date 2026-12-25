@@ -103,7 +103,8 @@ The split runtime is the only supported shape. Four process roles exist:
 
 Gateway, agent and operator are started through the small `entry.ts` beside
 their `main.ts`: it listens for a stop signal and only then loads the process,
-so a pod that is replaced in its first seconds ends at once.
+so a pod that is replaced in its first seconds ends at once. Such a `main.ts` run
+by itself exits with an error that names the `entry.ts`.
 
 The legacy monolith entrypoint `src/app/startup/index.ts` is disabled and
 exits fail-closed with an error directing operators to the split entrypoints.

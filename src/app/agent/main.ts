@@ -147,7 +147,7 @@ import {
   installSignalHandlers,
   registerProcessErrorHandlers,
 } from '../startup/support/signal-shutdown.js';
-import { FATAL_ERROR_MESSAGE } from '../startup/support/early-stop.js';
+import { FATAL_ERROR_MESSAGE, refuseDirectStart } from '../startup/support/early-stop.js';
 import { buildAgentControlPlane } from './control-plane.js';
 import type { AgentControlPlaneShutdownTargets } from './control-plane.js';
 import { createLLMProviderPort } from '../../core/agent/contracts.js';
@@ -2082,3 +2082,5 @@ export function start(): void {
     process.exit(1);
   });
 }
+
+refuseDirectStart();

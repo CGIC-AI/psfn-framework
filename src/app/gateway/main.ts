@@ -79,7 +79,7 @@ import {
   installSignalHandlers,
   registerProcessErrorHandlers,
 } from '../startup/support/signal-shutdown.js';
-import { FATAL_ERROR_MESSAGE } from '../startup/support/early-stop.js';
+import { FATAL_ERROR_MESSAGE, refuseDirectStart } from '../startup/support/early-stop.js';
 import { resolveGatewayApiSurfaceBindings, startOptionalGatewayApiServer } from './api-surface.js';
 import { listExternalChannelAdapters } from '../../channels/external/plugin.js';
 import {
@@ -1523,3 +1523,5 @@ export function start(): void {
     process.exit(1);
   });
 }
+
+refuseDirectStart();

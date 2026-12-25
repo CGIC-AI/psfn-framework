@@ -91,6 +91,13 @@ describe('a stop signal in the first moments of a process', { timeout: 60_000 },
     expect(runMain('')).toEqual({ status: 1, signal: null, stdout: ['loaded', 'started'], stderr: '' });
   });
 
+  it.each(PROCESSES)('refuses main.ts of the %s in place of its entry, instead of ending without a word', (name) => {
+    expect(run(resolve(`src/app/${name}/main.ts`), '')).toMatchObject({
+      status: 1,
+      stderr: expect.stringContaining('entry.ts'),
+    });
+  });
+
   it.each(PROCESSES)('loads nothing but the handler before it in the %s', (name) => {
     const entry = readFileSync(resolve(`src/app/${name}/entry.ts`), 'utf8');
     const helper = readFileSync(resolve('src/app/startup/support/early-stop.ts'), 'utf8');

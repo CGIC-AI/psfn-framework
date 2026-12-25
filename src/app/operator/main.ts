@@ -11,7 +11,7 @@ import {
   installSignalHandlers,
   registerProcessErrorHandlers,
 } from '../startup/support/signal-shutdown.js';
-import { FATAL_ERROR_MESSAGE } from '../startup/support/early-stop.js';
+import { FATAL_ERROR_MESSAGE, refuseDirectStart } from '../startup/support/early-stop.js';
 import { runShutdownSequence } from '../startup/support/shutdown-helpers.js';
 import { isExplicitTrue } from '../startup/support/env-parsing.js';
 import {
@@ -171,3 +171,5 @@ export function start(): void {
     process.exit(1);
   });
 }
+
+refuseDirectStart();

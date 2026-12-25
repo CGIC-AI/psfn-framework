@@ -7926,6 +7926,28 @@ describe('a reply that is taken for a doubt about the clock', () => {
     expect(response.metadata.diagnostics?.runtimeContradiction).toMatchObject({ retrySucceeded: true });
     expect(sessionManager.appendContextSystemNote).not.toHaveBeenCalled();
   });
+
+  it('stays whole on a page where she writes only the end of it again', async () => {
+    const prompts: string[] = [];
+    const sessionManager = fromAny<any, unknown>(makeMockSessionManager());
+    const agent = new SubstrateAgent(new EventBus(), makeScriptedModel([
+      { words: 'Are you sure you want to go out tonight?', calls: 'garden_ledger' },
+      { words: 'It will rain until ten.' },
+      { words: 'It will rain until ten.' },
+    ], prompts), sessionManager, 'test', makeConfig());
+    agent.registerTool(makeExtendedProbeTool('garden_ledger'), 'core');
+    runRealPrompt();
+    runRealPrompt();
+
+    const response = await agent.handleMessage(makeMessage({ routing: ON_A_PAGE }));
+
+    const reply = 'Are you sure you want to go out tonight?\n\nIt will rain until ten.';
+    expect(prompts).toHaveLength(3);
+    expect(prompts[2]).toContain(JSON.stringify(reply).slice(1, -1));
+    expect(response.content).toBe(reply);
+    expect(sessionManager.recordTurn.mock.calls[0][0].assistantMessage.content).toBe(reply);
+    expect(response.metadata.diagnostics?.runtimeContradiction).toMatchObject({ retrySucceeded: true });
+  });
 });
 
 describe('what she thinks in a turn', () => {
@@ -8001,7 +8023,7 @@ describe('what only she was told', () => {
       await vi.waitFor(() => { expect(written).toContain(words); });
     };
     const heard = (secret: string): boolean[] => prompts.map(prompt => prompt.includes(secret));
-    return { agent, sessionManager, note, speaking, heard };
+    return { agent, sessionManager, prompts, note, speaking, heard };
   }
 
   it.each(['withdrawn', 'client_disconnected'])('waits for its own conversation after a turn that was %s while it was prepared', async (reason) => {
@@ -8183,6 +8205,26 @@ describe('what only she was told', () => {
     expect(heard(NOTE).slice(1)).toContain(true);
     expect(heard(REPORT).slice(1)).toContain(true);
     expect(agent.completionNotices.peek('page:anna')).toEqual([]);
+  });
+
+  it('is not what she is asked to write again when her reply is taken for a doubt about the clock', async () => {
+    const noted = Promise.withResolvers<void>();
+    const reply = 'Are you sure you want to go out tonight?';
+    const { agent, note, speaking, prompts } = makeRooms([
+      { words: reply, until: noted.promise }, { words: 'I keep that to myself.' }, { words: reply },
+    ]);
+    runRealPrompt();
+    runRealPrompt();
+    const turn = agent.handleMessage(anna('anna-1'));
+    await speaking('tonight');
+    await note();
+    noted.resolve();
+
+    await expect(turn).resolves.toMatchObject({ content: reply });
+    expect(prompts).toHaveLength(3);
+    const [known, asked] = prompts[2]!.split('Runtime correction');
+    expect(known).toContain('I keep that to myself.');
+    expect(asked).toContain(`<reply>\\n${reply}\\n</reply>`);
   });
 
   it('is still known when her reply is taken for a doubt about the clock and asked for again', async () => {

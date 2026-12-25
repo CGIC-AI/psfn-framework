@@ -902,14 +902,16 @@ export async function invokeAgentForTurn(input: {
         turnSessionIdentity,
       ),
       exitActiveTurn: exitCorrection,
-      invokePrompt: () => runtime.agent.prompt(buildRuntimeDatetimeCorrectionNote()),
+      invokePrompt: () => runtime.agent.prompt(buildRuntimeDatetimeCorrectionNote(firstReply)),
       runWithVisionTurnTimeout,
     });
 
     mutableState.turnMessages = runtime.agent.state.messages.slice(mutableState.turnStartMessageIndex);
     turnUsage = runtime.accumulateTurnUsage(mutableState.turnMessages);
     responseModel = runtime.agent.state.model.id;
-    responseText = runtime.extractResponseText();
+    const correctedReply = runtime.extractResponseText();
+    // Where she writes only the end of it again, the words before it stand as well.
+    responseText = firstReply.trim().endsWith(correctedReply.trim()) ? firstReply : correctedReply;
 
     const retryContradictionDetection = detectRuntimeDatetimeContradiction(
       buildRuntimeDatetimeDetectionContext({

@@ -232,19 +232,22 @@ export function isDoubtAboutSomethingElse(input: {
 /**
  * The corrective note for a reply that disputes the clock. It continues the
  * turn, as the other corrections do: asked again from the start, the model
- * would not know what it has done, and would do it twice. The check can take
- * another doubt for one about the clock, so that reply may stay as it is.
+ * would not know what it has done, and would do it twice. The reply is quoted
+ * because it need not be the last thing she wrote: it can have several parts,
+ * and a private thought can follow it. The check can take another doubt for one
+ * about the clock, so the reply may stay as it is.
  */
-export function buildRuntimeDatetimeCorrectionNote(): SystemNoteMessage {
+export function buildRuntimeDatetimeCorrectionNote(reply: string): SystemNoteMessage {
   return {
     role: 'custom',
     type: 'systemNote',
     messageClass: MESSAGE_CLASSES.systemNote,
-    content: 'Runtime correction: your last reply seems to doubt the runtime\'s clock. '
+    content: 'Runtime correction: this reply of yours seems to doubt the runtime\'s clock:\n'
+      + `<reply>\n${reply}\n</reply>\n`
       + 'The runtime current_datetime block is authoritative for this turn: do not claim that the clock is '
-      + 'wrong, off, buggy, or doubtful. Write the reply again, answering from that block. It takes the place '
-      + 'of the last one, so do not mention this correction. If the last reply doubted something else, write '
-      + 'it again as it was. Tool calls that ran are done: do not repeat them.',
+      + 'wrong, off, buggy, or doubtful. Write the whole reply again, answering from that block. It takes the '
+      + 'place of that one, so do not mention this correction. If it doubted something else, write it again as '
+      + 'it was. Tool calls that ran are done: do not repeat them.',
     timestamp: Date.now(),
   };
 }

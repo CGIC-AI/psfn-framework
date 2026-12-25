@@ -343,7 +343,7 @@ describe('Sprint 8 chat hygiene regressions', () => {
       matchedSignals: ['clock_is_off', 'cannot_be_right', 'are_you_sure'],
     });
 
-    expect(buildRuntimeDatetimeCorrectionNote().content).toContain(
+    expect(buildRuntimeDatetimeCorrectionNote('The clock is off.').content).toContain(
       'The runtime current_datetime block is authoritative for this turn',
     );
     expect(buildRuntimeDatetimeContradictionSystemNote()).toContain(

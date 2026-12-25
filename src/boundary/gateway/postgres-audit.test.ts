@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   clearDiagnosticLogRingBufferForTests,
   getRecentDiagnosticLogRecords,
@@ -26,6 +26,31 @@ interface AuditRow {
 class FakeAuditPool {
   private rows: AuditRow[] = [];
   private nextId = 1;
+  /** What every session of its own was told, and whether it was closed in the end. */
+  readonly sessions: Array<{ statements: string[]; closed: boolean }> = [];
+
+  async connect() {
+    const session = { statements: [] as string[], closed: false };
+    this.sessions.push(session);
+    return {
+      on: () => undefined,
+      release: (close?: boolean) => { session.closed = close === true; },
+      /** Like the driver: gives a statement up after `query_timeout`. */
+      query: async (statement: { text: string; values?: unknown[]; query_timeout?: number }) => {
+        session.statements.push(statement.text);
+        const limit = Promise.withResolvers<never>();
+        const timer = setTimeout(
+          () => { limit.reject(new Error('Query read timeout')); },
+          statement.query_timeout ?? 2 ** 31 - 1,
+        );
+        try {
+          return await Promise.race([this.query(statement.text, statement.values), limit.promise]);
+        } finally {
+          clearTimeout(timer);
+        }
+      },
+    };
+  }
 
   seed(row: Omit<AuditRow, 'id'>): number {
     const id = this.nextId++;
@@ -35,6 +60,8 @@ class FakeAuditPool {
 
   async query<Row>(text: string, values: readonly unknown[] = []): Promise<QueryResult<Row>> {
     const normalized = text.replace(/\s+/g, ' ').trim();
+
+    if (normalized.startsWith('SET statement_timeout')) return { rows: [] };
 
     if (normalized.startsWith('INSERT INTO gateway_audit')) {
       const [timestamp, method, decision, paramsJson, durationMs, error] = values as [
@@ -165,6 +192,7 @@ function storeWithCleanUp(answer: () => Promise<unknown>) {
   return {
     store: createPostgresGatewayAuditStoreFromPool(pool as never, undefined, () => now),
     cleanUps,
+    sessions: pool.sessions,
     passTime: (ms: number) => { now += ms; },
   };
 }
@@ -183,6 +211,8 @@ function storeWithInsert(inserted: Promise<void>) {
 const nextTurnOfTheEventLoop = (): Promise<void> => new Promise(resolve => { setImmediate(resolve); });
 
 describe('postgres gateway audit adapter', () => {
+  afterEach(() => { vi.useRealTimers(); });
+
   it('accepts the tenant scope required by a restricted gateway connection', () => {
     const options = {
       schema: 'companion_default',
@@ -239,6 +269,7 @@ describe('postgres gateway audit adapter', () => {
     await expect(store.append({ method: 'fs.read', decision: 'ALLOW' })).resolves.toBe(1);
     await expect(store.recordSummary({ method: 'web.fetch', decision: 'ALLOW' })).resolves.toBe(2);
 
+    await nextTurnOfTheEventLoop();
     expect(cleanUps).toHaveBeenCalledOnce();
   });
 
@@ -251,6 +282,7 @@ describe('postgres gateway audit adapter', () => {
     await store.append({ method: 'fs.read', decision: 'ALLOW' });
     passTime(60_000);
     await store.append({ method: 'fs.read', decision: 'ALLOW' });
+    await nextTurnOfTheEventLoop();
     expect(cleanUps).toHaveBeenCalledOnce();
 
     end();
@@ -281,6 +313,49 @@ describe('postgres gateway audit adapter', () => {
       level: 'error',
       message: 'Gateway audit clean-up failed',
     }));
+  });
+
+  it('gives up on a clean-up that gets no answer, closes its connection and starts the next one', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    clearDiagnosticLogRingBufferForTests();
+    const { store, cleanUps, sessions, passTime } = storeWithCleanUp(() => new Promise(() => undefined));
+
+    await store.append({ method: 'fs.read', decision: 'ALLOW' });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(getRecentDiagnosticLogRecords()).toContainEqual(expect.objectContaining({
+      level: 'error',
+      message: 'Gateway audit clean-up failed',
+    }));
+    expect(sessions).toEqual([{
+      // The server has to give up as well: it does not notice that nobody listens any more.
+      statements: ['SET statement_timeout = 60000', 'DELETE FROM gateway_audit WHERE timestamp < $1'],
+      closed: true,
+    }]);
+
+    passTime(60_000);
+    await store.append({ method: 'fs.read', decision: 'ALLOW' });
+    await nextTurnOfTheEventLoop();
+    expect(cleanUps).toHaveBeenCalledTimes(2);
+  });
+
+  it('starts no clean-up while it stops and does not report one that the stop cuts off', async () => {
+    clearDiagnosticLogRingBufferForTests();
+    let cutOff = (): void => undefined;
+    const { store, cleanUps, passTime } = storeWithCleanUp(() => new Promise((_resolve, reject) => {
+      cutOff = () => { reject(new Error('Connection terminated')); };
+    }));
+    await store.append({ method: 'fs.read', decision: 'ALLOW' });
+    await nextTurnOfTheEventLoop();
+
+    await store.close(1);
+    cutOff();
+    await nextTurnOfTheEventLoop();
+    passTime(60_000);
+    await store.append({ method: 'fs.read', decision: 'ALLOW' });
+    await nextTurnOfTheEventLoop();
+
+    expect(cleanUps).toHaveBeenCalledOnce();
+    expect(getRecentDiagnosticLogRecords().filter(({ level }) => level === 'error')).toEqual([]);
   });
 
   it('waits at a stop for the rows that are still being written', async () => {

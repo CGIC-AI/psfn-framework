@@ -2,7 +2,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { createComponentLogger } from '../../shared/logger.js';
 import { toErrorMessage } from '../../shared/utils/errors.js';
 import { isRecord } from '../../shared/utils/types.js';
-import type { Pool } from 'pg';
+import type { Pool, QueryResult, QueryResultRow } from 'pg';
 import { createPostgresPool, ensurePostgresSchema, executeQuery, queryOne, queryRows } from '../../persistence/postgres.js';
 import { POSTGRES_AUDIT_MIGRATIONS } from '../../persistence/postgres/migrations.js';
 import type {
@@ -25,8 +25,16 @@ const DEFAULT_ROTATION_CONFIG: AuditRotationConfig = {
 
 const SIZE_PRUNE_BATCH = 100;
 
-/** How long rows past the rotation bounds may stay before calls start a clean-up. */
+/**
+ * How long rows past the rotation bounds may stay before calls start a clean-up,
+ * and the most that one of its statements may take.
+ */
 const CLEAN_UP_EVERY_MS = 60_000;
+
+type RunCleanUpStatement = <Row extends QueryResultRow>(
+  text: string,
+  values?: unknown[],
+) => Promise<QueryResult<Row>>;
 
 export interface PostgresGatewayAuditStoreOptions {
   pool?: Pool;
@@ -163,6 +171,7 @@ export class PostgresGatewayAuditStore implements GatewayAuditStorePort {
   private readonly openSummaries = new Set<Promise<number>>();
   private cleanUpRunning = false;
   private cleanUpStartedAtMs = Number.NEGATIVE_INFINITY;
+  private closing = false;
 
   constructor(
     private readonly pool: Pool,
@@ -193,12 +202,13 @@ export class PostgresGatewayAuditStore implements GatewayAuditStorePort {
 
   /** The clean-up reads the whole table: it runs beside the calls, and seldom. */
   private cleanUpBesideCalls(nowMs: number): void {
-    if (this.cleanUpRunning || nowMs - this.cleanUpStartedAtMs < CLEAN_UP_EVERY_MS) return;
+    if (this.closing || this.cleanUpRunning || nowMs - this.cleanUpStartedAtMs < CLEAN_UP_EVERY_MS) return;
     this.cleanUpRunning = true;
     this.cleanUpStartedAtMs = nowMs;
     void this.enforceRotation(nowMs)
       .catch((error: unknown) => {
-        log.error('Gateway audit clean-up failed', { error: toErrorMessage(error) });
+        // A stop cuts it off; the next gateway goes on where it ended.
+        if (!this.closing) log.error('Gateway audit clean-up failed', { error: toErrorMessage(error) });
       })
       .finally(() => { this.cleanUpRunning = false; });
   }
@@ -229,6 +239,7 @@ export class PostgresGatewayAuditStore implements GatewayAuditStorePort {
 
   /** For shutdown: waits at most `graceMs` for the summaries that are still being written. */
   async close(graceMs: number): Promise<void> {
+    this.closing = true;
     await Promise.race([
       Promise.allSettled(this.openSummaries),
       delay(graceMs, undefined, { ref: false }),
@@ -296,38 +307,55 @@ export class PostgresGatewayAuditStore implements GatewayAuditStorePort {
     return row ? Number(row.cnt) : 0;
   }
 
+  /**
+   * Has a session of its own, which it closes in the end: its time limits must
+   * not reach the next user of the connection. The server gives up a statement
+   * that waits for locked rows, the driver one whose server is gone. Without
+   * them such a statement would keep the connection, and every later clean-up
+   * from starting, for good.
+   */
   async enforceRotation(referenceTimeMs: number = this.now()): Promise<void> {
-    await executeQuery(
-      this.pool,
-      `DELETE FROM gateway_audit WHERE timestamp < $1`,
-      [referenceTimeMs - this.rotation.maxAgeMs],
-    );
-    await executeQuery(
-      this.pool,
-      `
-        DELETE FROM gateway_audit
-        WHERE id IN (
-          SELECT id
-          FROM gateway_audit
-          ORDER BY timestamp DESC, id DESC
-          OFFSET $1
-        )
-      `,
-      [this.rotation.maxCount],
-    );
-    await this.pruneBySize();
+    const client = await this.pool.connect();
+    // The statement that runs fails with a lost connection and reports it.
+    client.on('error', () => undefined);
+    const limit = { query_timeout: CLEAN_UP_EVERY_MS };
+    const run: RunCleanUpStatement = async (text, values = []) => {
+      if (this.closing) throw new Error('The gateway audit store is closing');
+      return await client.query({ ...limit, text, values });
+    };
+    try {
+      await run(`SET statement_timeout = ${CLEAN_UP_EVERY_MS}`);
+      await run(
+        `DELETE FROM gateway_audit WHERE timestamp < $1`,
+        [referenceTimeMs - this.rotation.maxAgeMs],
+      );
+      await run(
+        `
+          DELETE FROM gateway_audit
+          WHERE id IN (
+            SELECT id
+            FROM gateway_audit
+            ORDER BY timestamp DESC, id DESC
+            OFFSET $1
+          )
+        `,
+        [this.rotation.maxCount],
+      );
+      await this.pruneBySize(run);
+    } finally {
+      client.release(true);
+    }
   }
 
-  private async pruneBySize(): Promise<void> {
-    let currentSize = await this.getApproximatePayloadSizeBytes();
+  private async pruneBySize(run: RunCleanUpStatement): Promise<void> {
+    let currentSize = await this.getApproximatePayloadSizeBytes(run);
     while (currentSize > this.rotation.maxSizeBytes) {
-      const removableRows = (await this.countRows()) - 1;
+      const removableRows = (await this.countRows(run)) - 1;
       if (removableRows <= 0) {
         break;
       }
       const batchSize = Math.min(SIZE_PRUNE_BATCH, removableRows);
-      const result = await executeQuery(
-        this.pool,
+      const result = await run(
         `
           DELETE FROM gateway_audit
           WHERE id IN (
@@ -342,13 +370,12 @@ export class PostgresGatewayAuditStore implements GatewayAuditStorePort {
       if (result.rowCount === 0) {
         break;
       }
-      currentSize = await this.getApproximatePayloadSizeBytes();
+      currentSize = await this.getApproximatePayloadSizeBytes(run);
     }
   }
 
-  private async getApproximatePayloadSizeBytes(): Promise<number> {
-    const row = await queryOne<{ bytes: number | string }>(
-      this.pool,
+  private async getApproximatePayloadSizeBytes(run: RunCleanUpStatement): Promise<number> {
+    const { rows: [row] } = await run<{ bytes: number | string }>(
       `
         SELECT COALESCE(SUM(
           LENGTH(method) +
@@ -363,9 +390,8 @@ export class PostgresGatewayAuditStore implements GatewayAuditStorePort {
     return row ? Number(row.bytes) : 0;
   }
 
-  private async countRows(): Promise<number> {
-    const row = await queryOne<{ cnt: number | string }>(
-      this.pool,
+  private async countRows(run: RunCleanUpStatement): Promise<number> {
+    const { rows: [row] } = await run<{ cnt: number | string }>(
       `SELECT COUNT(*)::INTEGER AS cnt FROM gateway_audit`,
     );
     return row ? Number(row.cnt) : 0;

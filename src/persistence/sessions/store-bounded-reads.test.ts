@@ -37,6 +37,7 @@ interface BoundedReadFixture {
   records: TurnRecord[];
   store: SessionStore;
   fullReadPaths: () => string[];
+  searchedPaths: () => string[];
 }
 
 const dirs: string[] = [];
@@ -135,6 +136,7 @@ function createBoundedReadFixture(): BoundedReadFixture {
   const records = messageTurnIds.map((turnId, index) => buildTurnRecord(channelId, turnId, index + 1));
   const archivePort = createFilesystemSessionArchivePort();
   const readJournalFile = vi.spyOn(archivePort, 'readJournalFile');
+  const searchJournalFile = vi.spyOn(archivePort, 'readJournalMatchingEntriesBackward');
   const store = new SessionStore(dir, {
     integrityKeyring: keyring,
     sessionArchivePort: archivePort,
@@ -144,6 +146,7 @@ function createBoundedReadFixture(): BoundedReadFixture {
     },
   });
   readJournalFile.mockClear();
+  searchJournalFile.mockClear();
 
   return {
     dir,
@@ -154,6 +157,7 @@ function createBoundedReadFixture(): BoundedReadFixture {
     records,
     store,
     fullReadPaths: () => readJournalFile.mock.calls.map(([archive]) => archivePort.resolveArchivePath(archive)),
+    searchedPaths: () => searchJournalFile.mock.calls.map(([archive]) => archivePort.resolveArchivePath(archive)),
   };
 }
 
@@ -291,7 +295,7 @@ describe('SessionStore bounded logical-archive reads', () => {
     expect(fixture.fullReadPaths()).toEqual([]);
   });
 
-  it('reads all compaction summaries without replaying message-only segments', () => {
+  it('finds all compaction summaries without replaying or searching message-only segments', () => {
     const fixture = createBoundedReadFixture();
 
     expect(fixture.store.getCompactionSummaries(fixture.channelId)).toEqual([{
@@ -301,7 +305,8 @@ describe('SessionStore bounded logical-archive reads', () => {
       coveredUpTo: 4,
       createdAt: 5_000,
     }]);
-    expect(fixture.fullReadPaths()).toEqual([fixture.filePaths[1]]);
+    expect(fixture.fullReadPaths()).toEqual([]);
+    expect(fixture.searchedPaths()).toEqual([fixture.filePaths[1]]);
   });
 
   it('fills a tombstoned recent window from older segments without a full replay', () => {

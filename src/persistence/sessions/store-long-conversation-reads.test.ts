@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -7,6 +7,7 @@ import {
   type SessionIntegritySyncRequest,
 } from '../../boundary/gateway/client/session-integrity-runtime.js';
 import { buildCompactionSourceHashTag } from '../../core/session/compaction-audit.js';
+import { createCompactionBoundaryStore } from '../../core/session/manager/compaction-boundary-store.js';
 import type { CompactionSummary, JournalEntry, SessionEntry } from '../../core/session/types.js';
 import type { TurnID } from '../../shared/contracts/runtime.js';
 import type { SessionIntegrityFailureEvent } from '../../shared/contracts/session-integrity.js';
@@ -83,6 +84,10 @@ function signAll(entries: readonly JournalEntry[]): JournalEntry[] {
 
 function toText(lines: readonly string[]): string {
   return lines.length > 0 ? `${lines.join('\n')}\n` : '';
+}
+
+function readLines(filePath: string): string[] {
+  return readFileSync(filePath, 'utf8').split('\n').filter(line => line.length > 0);
 }
 
 /** A conversation whose last summary covers 100 lines and leaves the newest 30 open, however long it is. */
@@ -166,6 +171,53 @@ describe('reading a range of a long conversation', () => {
     });
 
     expect(store.getEntriesInRange(CHANNEL, 171, OPEN_END).at(-1)?.content).toBe('from elsewhere');
+  });
+});
+
+/** The reading steps of one message. */
+function readForMessage(store: SessionStore) {
+  const talk = createCompactionBoundaryStore(store);
+  return { recent: talk.getRecent(CHANNEL, 500), summaries: talk.getCompactionSummaries(CHANNEL) };
+}
+
+describe('reading a long conversation for one message', () => {
+  it('costs the same for 500 and for 5,000 lines after a start', () => {
+    const [short, long] = [500, 5_000].map((lineCount) => {
+      const { store, measure } = openCountingStore(writeLongTalk(lineCount));
+      const { result, cost } = measure(() => readForMessage(store));
+      expect(result.recent.map(entry => entry.id)).toEqual(
+        Array.from({ length: 30 }, (_, index) => lineCount - 29 + index).filter(id => id !== lineCount - 25),
+      );
+      expect(result.summaries.map(summary => summary.coveredUpTo)).toEqual([
+        Math.floor(lineCount / 4) - 20,
+        Math.floor(lineCount / 2) - 20,
+        lineCount - 30,
+      ]);
+      // The latest summary is offered as addressable only when the lines it covers were read and matched.
+      expect(result.summaries.at(-1)?.summary).toContain('within="latest_compaction_source"');
+      return cost;
+    });
+
+    expect(long).toEqual(short);
+    expect(long!.wholeFiles).toBe(0);
+    // One search for summaries, one for redactions.
+    expect(long!.scans).toBe(2);
+    // The 30 open lines, the 100 lines of the latest summary, the three summaries, and the line before each piece.
+    expect(long!.checks).toBeLessThanOrEqual(30 + 100 + 3 + 5);
+  });
+
+  it('checks only its own new lines for the next message', () => {
+    const { store, measure } = openCountingStore(writeLongTalk(5_000));
+    readForMessage(store);
+
+    for (let turn = 0; turn < 3; turn += 1) {
+      store.append({ channelId: CHANNEL, role: 'user', content: `question ${turn}`, timestamp: 9_000_000 + turn });
+      store.append({ channelId: CHANNEL, role: 'assistant', content: `answer ${turn}`, timestamp: 9_000_001 + turn });
+      const { result, cost } = measure(() => readForMessage(store));
+      expect(result.recent.at(-1)?.content).toBe(`answer ${turn}`);
+      expect(result.summaries).toHaveLength(3);
+      expect(cost).toEqual({ checks: 2, wholeFiles: 0, scans: 0 });
+    }
   });
 });
 
@@ -343,6 +395,19 @@ describe('bounded reads of a conversation against reading everything', () => {
     }
   });
 
+  it('reports a broken line also when only the summaries are read', () => {
+    const dir = writeLongTalk(200);
+    const filePath = join(dir, ROOT_FILE);
+    writeFileSync(filePath, toText(readLines(filePath).map((line, index) => (
+      index === 119 ? line.slice(0, -9) : line
+    ))), 'utf8');
+    const { store, incidents } = openCountingStore(dir);
+
+    expect(store.getCompactionSummaries(CHANNEL)).toEqual(readEverything([filePath]).summaries);
+    // It takes the line behind it down.
+    expect(incidents).toEqual([expect.objectContaining({ failedEntryCount: 1, firstFailedEntryId: 121 })]);
+  });
+
   // Lines copied together check out against each other, and so does what is written after them.
   it.each([
     [1, 'ends'], [2, 'ends'], [25, 'ends'],
@@ -383,5 +448,124 @@ describe('bounded reads of a conversation against reading everything', () => {
     expect(store.getCompactionSummaries(CHANNEL)).toEqual([
       expect.objectContaining({ id: 13, summary: 'summary', coveredUpTo: 8 }),
     ]);
+  });
+});
+
+// ── What is remembered between reads ──
+
+describe('what a store remembers of a conversation between reads', () => {
+  function openTwoStores() {
+    const dir = writeLongTalk(200);
+    const own = openCountingStore(dir);
+    const other = openCountingStore(dir);
+    readForMessage(own.store);
+    return { ...own, dir, other: other.store };
+  }
+
+  it('sees a line, a summary and a redaction of another process at the next read', async () => {
+    const { store, other } = openTwoStores();
+
+    other.append({ channelId: CHANNEL, role: 'user', content: 'from elsewhere', timestamp: 500_000 });
+    expect(readForMessage(store).recent.at(-1)?.content).toBe('from elsewhere');
+
+    other.insertCompaction(CHANNEL, 'summary from elsewhere', 180);
+    const afterSummary = readForMessage(store);
+    expect(afterSummary.summaries).toHaveLength(4);
+    expect(afterSummary.recent[0]?.id).toBe(181);
+
+    await other.redactTurn(CHANNEL, turnIdFor(190));
+    expect(readForMessage(store).recent.map(entry => entry.id)).not.toContain(190);
+    store.append({ channelId: CHANNEL, role: 'user', content: 'own line', timestamp: 500_001 });
+    expect(readForMessage(store).recent.map(entry => entry.id)).not.toContain(190);
+    await other.restoreTurn(CHANNEL, turnIdFor(190));
+    expect(readForMessage(store).recent.map(entry => entry.id)).toContain(190);
+  });
+
+  it('finds the first summary of a file that another process writes during the search', () => {
+    const dir = writeLongTalk(200);
+    const root = join(dir, ROOT_FILE);
+    const lines = readLines(root);
+    writeFileSync(root, toText(lines.slice(0, 190)), 'utf8');
+    writeFileSync(makeRolledFilePath(root, 2), toText(lines.slice(190)), 'utf8');
+    const other = openCountingStore(dir).store;
+    const { store } = openCountingStore(dir, () => {
+      other.insertCompaction(CHANNEL, 'summary from elsewhere', 180);
+    });
+
+    const summaries = store.getCompactionSummaries(CHANNEL);
+    expect(summaries.map(summary => summary.coveredUpTo)).toEqual([30, 80, 170, 180]);
+    expect(store.getCompactionSummaries(CHANNEL)).toEqual(summaries);
+  });
+
+  it('does not carry what it knows over lines of another process', async () => {
+    const { store, other } = openTwoStores();
+
+    await other.redactTurn(CHANNEL, turnIdFor(190));
+    other.insertCompaction(CHANNEL, 'summary from elsewhere', 180);
+    store.append({ channelId: CHANNEL, role: 'user', content: 'own line', timestamp: 500_000 });
+
+    const read = readForMessage(store);
+    expect(read.summaries).toHaveLength(4);
+    expect(read.recent[0]?.id).toBe(181);
+    expect(read.recent.map(entry => entry.id)).not.toContain(190);
+    expect(read.recent.at(-1)?.content).toBe('own line');
+    expect(store.isJournalTurnTombstoned(CHANNEL, turnIdFor(190))).toBe(true);
+  });
+
+  it('knows its own redaction and restore at once, also right after an own line', async () => {
+    const { store, dir } = openTwoStores();
+    const appendOwn = () => store.append({
+      channelId: CHANNEL, role: 'user', content: 'own line', timestamp: 500_000,
+    });
+    const isRedacted = () => store.isJournalTurnTombstoned(CHANNEL, turnIdFor(190));
+
+    appendOwn();
+    expect(isRedacted()).toBe(false);
+    await store.redactTurn(CHANNEL, turnIdFor(190));
+    expect(isRedacted()).toBe(true);
+    appendOwn();
+    expect(isRedacted()).toBe(true);
+    expect(readForMessage(store).recent.map(entry => entry.id)).not.toContain(190);
+
+    await store.restoreTurn(CHANNEL, turnIdFor(190));
+    expect(isRedacted()).toBe(false);
+    appendOwn();
+    expect(isRedacted()).toBe(false);
+    expect(readForMessage(openCountingStore(dir).store).recent.map(entry => entry.id)).toContain(190);
+  });
+
+  it('searches again after its own summary, and only for summaries', () => {
+    const { store, measure } = openTwoStores();
+
+    store.insertCompaction(CHANNEL, 'own summary', 185);
+    const { result, cost } = measure(() => readForMessage(store));
+    expect(result.summaries).toHaveLength(4);
+    expect(result.recent[0]?.id).toBe(186);
+    expect(cost).toMatchObject({ wholeFiles: 0, scans: 1 });
+  });
+
+  it('fences a summary that is changed by hand between two messages', () => {
+    const { store, dir, incidents } = openTwoStores();
+    store.append({ channelId: CHANNEL, role: 'user', content: 'own line', timestamp: 500_000 });
+    const filePath = join(dir, ROOT_FILE);
+    writeFileSync(filePath, toText(readLines(filePath).map(line => (
+      line.includes('summary up to 170') ? line.replace('summary up to 170', 'planted text up to 170') : line
+    ))), 'utf8');
+
+    const summaries = store.getCompactionSummaries(CHANNEL);
+    expect(summaries).toHaveLength(3);
+    expect(summaries[2]?.summary).toContain('<unverified_history>');
+    expect(summaries[2]?.summary).toContain('planted text');
+    expect(incidents).toEqual([expect.objectContaining({ failedEntryCount: 1, firstFailedEntryId: 175 })]);
+    expect(store.getCompactionSummaries(CHANNEL)).toEqual(summaries);
+  });
+
+  it('reads on when a half-written line stands at the end', () => {
+    const { store, dir } = openTwoStores();
+    appendFileSync(join(dir, ROOT_FILE), '{"type":"message","id":201,', 'utf8');
+
+    const read = readForMessage(store);
+    expect(read.recent.at(-1)?.id).toBe(200);
+    expect(read.summaries).toHaveLength(3);
   });
 });

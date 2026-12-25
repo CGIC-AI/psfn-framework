@@ -441,6 +441,27 @@ describe('session journal port', () => {
     }
   });
 
+  it('checks the first line of a file against the file before it when searching lines', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'psfn-session-journal-matching-'));
+    dirs.push(dir);
+    const port = createFilesystemSessionJournalPort();
+    const filePath = join(dir, 'journal.jsonl');
+    const summary = (id: number) => JSON.stringify({
+      ...buildCompactionJournalEntry(id, 'ch1', `summary ${id}`, id - 1, id),
+      _hmac: `hmac-${id}`,
+    });
+    writeFileSync(filePath, `${[summary(5), summary(6), '{broken', summary(7)].join('\n')}\n`, 'utf8');
+    const search = (previousFileHmac?: string) => port.readJournalMatchingEntriesBackward(filePath, {
+      limit: Number.MAX_SAFE_INTEGER,
+      matches: entry => entry.type === 'compaction',
+      ...(previousFileHmac === undefined ? {} : { previousFileHmac }),
+    }).matches.map(match => [match.entry.id, match.previousHmac]);
+
+    expect(search()).toEqual([[7, null], [6, 'hmac-5'], [5, null]]);
+    // The line behind the broken one stays without a predecessor.
+    expect(search('hmac-4')).toEqual([[7, null], [6, 'hmac-5'], [5, 'hmac-4']]);
+  });
+
   it('preserves exact UTF-8 rows across cooperative seek chunk boundaries', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'psfn-session-journal-utf8-seek-'));
     dirs.push(dir);

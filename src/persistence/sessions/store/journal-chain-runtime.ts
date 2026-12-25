@@ -288,7 +288,7 @@ export function loadJournalArchiveChain(
   return loadJournalArchiveChainAttempt(context, archives, 1);
 }
 
-function previousArchiveHmac(
+export function previousArchiveHmac(
   archivePort: SessionArchivePort,
   archives: readonly SessionArchiveHandle[],
   archiveIndex: number,

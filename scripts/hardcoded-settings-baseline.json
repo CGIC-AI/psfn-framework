@@ -10281,13 +10281,6 @@
     },
     {
       "file": "src/persistence/sessions/store/journal-runtime.ts",
-      "name": "SessionJournalRuntime.readCompactionSummariesFromChain.previousHmac.messageLimit",
-      "value": "1",
-      "form": "object-member",
-      "note": "Existing mutable policy candidate SessionJournalRuntime.readCompactionSummariesFromChain.previousHmac.messageLimit; explicitly baselined as named migration debt by psfn-framework-7qeo1.18 and not approved as immutable code ownership."
-    },
-    {
-      "file": "src/persistence/sessions/store/journal-runtime.ts",
       "name": "SessionJournalRuntime.readTurnTombstoneAuthorityFromChain.previousArchiveHmac.messageLimit",
       "value": "1",
       "form": "object-member",

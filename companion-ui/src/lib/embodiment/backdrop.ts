@@ -20,7 +20,7 @@ export interface Backdrop {
   dispose(): void;
 }
 
-export const SCREEN_VERTEX = /* glsl */`
+const SCREEN_VERTEX = /* glsl */`
 varying vec2 vAt;
 void main() {
   vAt = position.xy * 0.5 + 0.5;

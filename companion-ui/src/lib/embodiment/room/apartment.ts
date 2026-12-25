@@ -49,7 +49,7 @@ const MOODS: Readonly<Record<StageLight, Mood>> = {
     },
   },
   sunset: {
-    parts: { sky: [1.3, 1.08, 1.18], highSun: NONE, lowSun: [1.55, 0.95, 0.62], lamp: NONE, pendant: NONE },
+    parts: { sky: [1.55, 1.28, 1.36], highSun: NONE, lowSun: [1.45, 0.9, 0.6], lamp: NONE, pendant: NONE },
     outside: {
       zenith: [0.36, 0.38, 0.68], horizon: [1, 0.62, 0.44], sun: [0.45, 0.22, 0.08], cloud: [1, 0.68, 0.56],
       far: [0.8, 0.5, 0.5], near: [0.46, 0.31, 0.42], trees: [0.24, 0.18, 0.24], lit: [0.9, 0.6, 0.34],

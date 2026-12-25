@@ -2,7 +2,7 @@ import type { StageBackdrop, StageLight, StageLook } from './scene.js';
 
 /** The light that falls on her, as plain numbers. Colours are linear, directions lead from her to the lamp. */
 
-export type Rgb = readonly [number, number, number];
+type Rgb = readonly [number, number, number];
 
 interface Lamp {
   readonly from: Rgb;

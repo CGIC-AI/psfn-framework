@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { HER_VIEW_LINK } from '../lib/start-view.js';
 import { App } from './App.js';
 
 /** A microphone that is always allowed, and hears nothing by itself. */
@@ -235,5 +236,42 @@ describe('what the person lets her see', () => {
     await sharing();
     for (const step of steps) await press(step);
     expect(track.stop).toHaveBeenCalled();
+  });
+});
+
+describe('the view the app opens with', () => {
+  const herView = () => screen.getByRole('button', { name: 'Avatar' }).getAttribute('aria-pressed') === 'true';
+  const openAgain = async (address = '/companion-ui/') => {
+    cleanup();
+    window.history.replaceState(null, '', address);
+    await openPage();
+  };
+
+  it('is the one that was used last on this device', async () => {
+    await openPage();
+    expect(herView()).toBe(false);
+    await press('Avatar');
+    await openAgain();
+    expect(herView()).toBe(true);
+    await press('Thread');
+    await openAgain();
+    expect(herView()).toBe(false);
+  });
+
+  it('is hers when a link asks for it, once', async () => {
+    await openAgain(HER_VIEW_LINK);
+    expect(herView()).toBe(true);
+    expect(window.location.pathname + window.location.hash).toBe('/companion-ui/');
+    await openAgain();
+    expect(herView()).toBe(true);
+  });
+
+  it('is still known when somebody signs in again', async () => {
+    await openAgain(HER_VIEW_LINK);
+    await press('Open settings');
+    await press('Log out');
+    expect(herView()).toBe(false);
+    await openAgain();
+    expect(herView()).toBe(true);
   });
 });

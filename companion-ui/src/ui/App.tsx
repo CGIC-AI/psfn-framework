@@ -24,6 +24,7 @@ import { splitApprovals } from '../lib/approvals.js';
 import { deriveArtifactShelfState, readArtifactPreview } from '../lib/artifacts.js';
 import { FleetSessionClient } from '../lib/fleet-session.js';
 import { markConversation } from '../lib/fleet-session-renewal.js';
+import { readStartView, rememberView } from '../lib/start-view.js';
 import {
   getServiceWorkerUpdateReady,
   subscribeToServiceWorkerUpdates,
@@ -90,7 +91,7 @@ export function App({ onAccessSettled }: {
   const [overlay, setOverlay] = useState<OverlayDrawer>(null);
   const [activityFilter, setActivityFilter] = useState<ActivityFilter>('all');
   const [spriteAnimations, setSpriteAnimations] = useState(true);
-  const [activeView, setActiveView] = useState<CompanionView>('thread');
+  const [activeView, setActiveView] = useState<CompanionView>(readStartView);
   const [locationEnabled, setLocationEnabled] = useState(false);
   const [now, setNow] = useState(() => Date.now());
   const updateReady = useSyncExternalStore(
@@ -282,6 +283,13 @@ export function App({ onAccessSettled }: {
       store?.disconnect();
     };
   }, []);
+
+  // A link has done its work now. A reload follows what the person chooses from here on.
+  useEffect(() => { rememberView(activeView); }, []);
+  function chooseView(view: CompanionView) {
+    setActiveView(view);
+    rememberView(view);
+  }
 
   useEffect(() => {
     if (overlay === null) return undefined;
@@ -727,7 +735,7 @@ export function App({ onAccessSettled }: {
 
       <CompanionViewLayout
         activeView={activeView}
-        onViewChange={setActiveView}
+        onViewChange={chooseView}
         thread={(
           <>
             <ThreadView

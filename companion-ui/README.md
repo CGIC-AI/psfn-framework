@@ -190,6 +190,9 @@ double-tap a cheek, or hold the body for a hug; drag to look around her, pinch o
 scroll to come closer. The arrow, plus and minus keys do the same, and the
 gestures are buttons for a keyboard or a screen reader.
 
+The app starts in the view that was used last on the device. The address
+`/companion-ui/#avatar` opens it with her in sight.
+
 Two buttons lie over the picture. **Framing** shows her from the shoulders up, as a
 bust, down to the hips, down to the knees, or whole. **Room and light** has three
 choices:

@@ -1,5 +1,6 @@
 import { GATEWAY_RPC_FIRST_FRAME_TIMEOUT_MS } from './transport-admission.js';
 import {
+  GATEWAY_RPC_INBOUND_FRAMES,
   GATEWAY_RPC_OUTBOUND_BYTES,
   GATEWAY_RPC_OUTBOUND_FRAMES,
   GATEWAY_RPC_WIRE_OVERHEAD_BYTES,
@@ -20,6 +21,9 @@ const WEBSOCKET_MAX_PENDING_BYTES = ${GATEWAY_RPC_OUTBOUND_BYTES};
 const WEBSOCKET_MAX_PENDING_FRAMES = ${GATEWAY_RPC_OUTBOUND_FRAMES};
 const WEBSOCKET_WIRE_OVERHEAD_BYTES = ${GATEWAY_RPC_WIRE_OVERHEAD_BYTES};
 const WEBSOCKET_WRITE_TIMEOUT_MS = ${GATEWAY_RPC_FIRST_FRAME_TIMEOUT_MS};
+// The gateway closes a connection with too many open requests. The other half
+// is for requests it still works on although nobody waits for them any more.
+const REQUESTS_IN_FLIGHT = ${GATEWAY_RPC_INBOUND_FRAMES / 2};
 
 if (!parentPort) {
   throw new Error('Session integrity worker requires a parent port');
@@ -541,7 +545,10 @@ async function identifySessionIntegrityConnection(
   activeConnectionIdentified = true;
 }
 
-async function requestRpc(endpoint, method, params, id, timeoutMs, companionId, companionAuthToken) {
+// Sends the calls without waiting for one answer before the next request. The
+// answers come back in the order of the calls; what is not sent in time has none.
+async function requestRpcs(endpoint, method, calls, id, timeoutMs, companionId, companionAuthToken) {
+  const deadline = Date.now() + timeoutMs;
   const connection = await ensureConnection(endpoint);
   await identifySessionIntegrityConnection(
     connection,
@@ -550,7 +557,22 @@ async function requestRpc(endpoint, method, params, id, timeoutMs, companionId, 
     companionId,
     companionAuthToken,
   );
-  return await sendRpc(connection, method, params, id, timeoutMs);
+  const responses = [];
+  let next = 0;
+  const requestNext = async () => {
+    do {
+      const index = next;
+      next += 1;
+      try {
+        responses[index] = await sendRpc(connection, method, calls[index], id + ':' + index, timeoutMs);
+      } catch (error) {
+        next = calls.length;
+        throw error;
+      }
+    } while (next < calls.length && Date.now() < deadline);
+  };
+  await Promise.all(calls.slice(0, REQUESTS_IN_FLIGHT).map(requestNext));
+  return responses;
 }
 
 parentPort.on('message', async (job) => {
@@ -560,27 +582,27 @@ parentPort.on('message', async (job) => {
     socketPath,
     endpoint,
     method,
-    params,
+    calls,
     companionId,
     companionAuthToken,
     requestId,
     timeoutMs,
   } = job || {};
   const resolvedEndpoint = endpoint || (socketPath ? { kind: 'unix', socketPath } : null);
-  if (!stateBuffer || !replyPort || !resolvedEndpoint || !method) {
+  if (!stateBuffer || !replyPort || !resolvedEndpoint || !method || !calls) {
     return;
   }
   try {
-    const response = await requestRpc(
+    const responses = await requestRpcs(
       resolvedEndpoint,
       method,
-      params,
+      calls,
       requestId,
       timeoutMs,
       companionId,
       companionAuthToken,
     );
-    writeResponse(stateBuffer, replyPort, { ok: true, response });
+    writeResponse(stateBuffer, replyPort, { ok: true, responses });
   } catch (error) {
     const message = errorMessage(error);
     writeResponse(stateBuffer, replyPort, { ok: false, error: message });

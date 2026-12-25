@@ -41,6 +41,7 @@ interface JournalChainContext {
     // continuation tag, not the full boilerplate again (bead g59z).
     previousEntryUnverified?: boolean,
   ) => NormalizedJournalEntry;
+  verifyAhead: NonNullable<SessionIntegrityProvider['verifyAhead']>;
   warnAboutQuarantinedEntries: (
     channelId: string,
     archive: SessionArchiveHandle,
@@ -221,7 +222,11 @@ function loadJournalArchiveChainAttempt(
         result.entries.length,
       );
     }
-    for (const rawEntry of result.entries) {
+    let aheadUntil = 0;
+    for (const [index, rawEntry] of result.entries.entries()) {
+      if (index === aheadUntil) {
+        aheadUntil = context.verifyAhead(result.entries, index, previousHmacCandidates[0] ?? null);
+      }
       const normalized = context.normalizeEntry(rawEntry, previousHmacCandidates, runNoticeRendered);
       previousHmacCandidates = normalized.nextHmacCandidates;
       runNoticeRendered = normalized.verified

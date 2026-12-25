@@ -286,6 +286,9 @@ export class SessionJournalRuntime {
       archivePort: this.archivePort,
       normalizeEntry: (entry: JournalEntry, candidates: readonly (string | null)[], previousEntryUnverified?: boolean) =>
         this.verifyAndNormalizeEntry(entry, candidates, previousEntryUnverified),
+      verifyAhead: (lines: readonly JournalEntry[], from: number, previousHmac: string | null): number => (
+        this.integrityProvider?.verifyAhead?.(lines, from, previousHmac) ?? lines.length
+      ),
       warnAboutQuarantinedEntries: (
         channelId: string,
         archive: SessionArchiveHandle,

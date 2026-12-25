@@ -1,17 +1,21 @@
 import { spawn, type ChildProcess } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { JournalEntry } from '../../../core/session/types.js';
+import { createFilesystemSessionArchivePort } from '../../../persistence/journals/journal/port.js';
 import {
   buildSessionHmacKeyring,
   signJournalEntry,
   type SessionHmacKeyring,
 } from '../../../persistence/journals/journal-utils.js';
 import type { SessionIntegrityProvider } from '../../../persistence/sessions/store.js';
+import { SessionJournalRuntime } from '../../../persistence/sessions/store/journal-runtime.js';
+import type { SessionIntegrityFailureEvent } from '../../../shared/contracts/session-integrity.js';
 import { SESSION_INTEGRITY_VERIFY_CACHE_MAX_ENTRIES } from '../session-integrity-worker-source.js';
+import { GATEWAY_RPC_MAX_FRAME_BYTES } from '../transport-framing.js';
 import {
   GatewayClientSessionIntegrityRuntime,
   type SessionIntegritySyncRequest,
@@ -25,8 +29,9 @@ import {
  * chunk independently, corrupting a multibyte character split across chunks.
  *
  * The gateway side runs in a child process because `sign`/`verify` block this
- * thread in `Atomics.wait`. It uses the real NDJSON socket server and the real
- * `session.hmac.*` handlers; this side uses the real runtime and worker.
+ * thread in `Atomics.wait`. It uses the real NDJSON socket server, the real
+ * `session.hmac.*` handlers and the real limits of a connection; this side uses
+ * the real runtime and worker. A line may tell it to fail once.
  */
 const GATEWAY_CHILD_SOURCE = `
 (async () => {
@@ -34,19 +39,35 @@ const GATEWAY_CHILD_SOURCE = `
   const { createSocketServer } = await import(env.TRANSPORT_MODULE_URL);
   const { registerSessionHmacMethods } = await import(env.SESSION_HMAC_MODULE_URL);
   const { buildSessionHmacKeyring } = await import(env.JOURNAL_UTILS_MODULE_URL);
+  const { GatewayConnectionWork } = await import(env.CONNECTION_WORK_MODULE_URL);
+  const { GatewayRpcWorkBudget } = await import(env.WORK_BUDGET_MODULE_URL);
   const { JSONRPCClient, JSONRPCServer, JSONRPCServerAndClient } = await import('json-rpc-2.0');
   const sessionHmacKeyring = buildSessionHmacKeyring({ singleKey: env.SESSION_HMAC_TEST_KEY });
+  const budget = new GatewayRpcWorkBudget();
+  const failures = new Set([env.HANG_UP_ONCE, env.STAY_SILENT_ONCE]);
   const server = createSocketServer(env.GATEWAY_SOCKET_PATH, (conn) => {
     const target = new JSONRPCServerAndClient(
-      new JSONRPCServer(),
+      new JSONRPCServer({ errorListener: () => {} }),
       new JSONRPCClient((payload) => {
         conn.send(payload);
       }),
     );
     target.addMethod('gateway.client.identify', () => ({ ok: true }));
     registerSessionHmacMethods({ target, sessionHmacKeyring });
-    conn.onMessage((message) => {
-      void target.receiveAndSend(message);
+    const work = new GatewayConnectionWork(
+      budget,
+      (message) => target.receiveAndSend(message),
+      () => () => {},
+      () => conn.destroy(),
+    );
+    conn.on('close', () => work.close());
+    conn.onMessage((message, bytes) => {
+      const content = message.params?.entry?.content;
+      if (failures.delete(content)) {
+        if (content === env.HANG_UP_ONCE) conn.destroy();
+        return;
+      }
+      work.accept(message, bytes, 'request');
     });
   });
   server.once('listening', () => process.stdout.write('ready\\n'));
@@ -65,6 +86,8 @@ const SEVERAL_HUNDRED_KIB_CHARACTERS = 120_000;
 const BURST_SIGN_REQUESTS = 2_000;
 const SESSION_INTEGRITY_RPC_TIMEOUT_MS = 5_000;
 const TALK = 'api:whole-conversation';
+const HANG_UP_ONCE = 'hang up once';
+const STAY_SILENT_ONCE = 'stay silent once';
 
 function moduleUrl(relativePath: string): string {
   return new URL(relativePath, import.meta.url).href;
@@ -77,8 +100,12 @@ function startGatewayChild(socketPath: string): Promise<ChildProcess> {
       ...process.env,
       GATEWAY_SOCKET_PATH: socketPath,
       SESSION_HMAC_TEST_KEY: TEST_HMAC_KEY,
+      HANG_UP_ONCE,
+      STAY_SILENT_ONCE,
       TRANSPORT_MODULE_URL: moduleUrl('../transport.ts'),
       SESSION_HMAC_MODULE_URL: moduleUrl('../methods/session-hmac.ts'),
+      CONNECTION_WORK_MODULE_URL: moduleUrl('../server/connection-work.ts'),
+      WORK_BUDGET_MODULE_URL: moduleUrl('../server/work-budget.ts'),
       JOURNAL_UTILS_MODULE_URL: moduleUrl('../../../persistence/journals/journal-utils.ts'),
     },
     stdio: ['ignore', 'pipe', 'inherit'],
@@ -106,23 +133,35 @@ function largeEntry(id: number, padLength: number, characters: number): JournalE
 
 describe('GatewayClientSessionIntegrityRuntime over a real gateway socket', () => {
   let tempDir: string;
+  let socketPath: string;
   let child: ChildProcess | null = null;
   let runtime: GatewayClientSessionIntegrityRuntime;
   let keyring: SessionHmacKeyring;
+  const startedRuntimes: GatewayClientSessionIntegrityRuntime[] = [];
+
+  function startRuntime(rpcTimeoutMs = SESSION_INTEGRITY_RPC_TIMEOUT_MS): GatewayClientSessionIntegrityRuntime {
+    const started = new GatewayClientSessionIntegrityRuntime({
+      endpoint: { kind: 'unix', socketPath },
+      rpcTimeoutMs,
+    });
+    startedRuntimes.push(started);
+    return started;
+  }
 
   beforeAll(async () => {
     tempDir = mkdtempSync(join(tmpdir(), 'session-integrity-transport-'));
-    const socketPath = join(tempDir, 'gateway.sock');
+    socketPath = join(tempDir, 'gateway.sock');
     child = await startGatewayChild(socketPath);
     keyring = buildSessionHmacKeyring({ singleKey: TEST_HMAC_KEY })!;
-    runtime = new GatewayClientSessionIntegrityRuntime({
-      endpoint: { kind: 'unix', socketPath },
-      rpcTimeoutMs: SESSION_INTEGRITY_RPC_TIMEOUT_MS,
-    });
+    runtime = startRuntime();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
   });
 
   afterAll(() => {
-    runtime.destroy();
+    for (const started of startedRuntimes) started.destroy();
     child?.kill('SIGKILL');
     rmSync(tempDir, { recursive: true, force: true });
   });
@@ -164,6 +203,113 @@ describe('GatewayClientSessionIntegrityRuntime over a real gateway socket', () =
       expect(signed._hmac).toBe(signJournalEntry(entry, keyring, previousHmac)._hmac);
       previousHmac = signed._hmac ?? null;
     }
+  });
+
+  describe('loading a whole conversation', () => {
+    const FIRST_FILE_LINES = 200;
+
+    function signTalk(changes: ReadonlyMap<number, Record<string, unknown>> = new Map()): string[] {
+      let previousHmac: string | null = null;
+      return Array.from({ length: 300 }, (_, index) => {
+        const entry = {
+          type: 'message',
+          id: index + 1,
+          channelId: TALK,
+          role: 'user',
+          content: `line ${index}`,
+          timestamp: 1_000 + index,
+          ...changes.get(index),
+        } as JournalEntry;
+        const signed = signJournalEntry(entry, keyring, previousHmac);
+        previousHmac = signed._hmac ?? null;
+        return JSON.stringify(signed);
+      });
+    }
+
+    function load(lines: readonly string[], loading: GatewayClientSessionIntegrityRuntime, lookAhead = true) {
+      const files = [lines.slice(0, FIRST_FILE_LINES), lines.slice(FIRST_FILE_LINES)].map((part, index) => {
+        const file = join(tempDir, `talk-${index}.jsonl`);
+        writeFileSync(file, `${part.join('\n')}\n`, 'utf8');
+        return file;
+      });
+      const singleChecks = vi.spyOn(loading, 'requestSync');
+      const { sign, verify, verifyAhead } = loading.createProvider();
+      const incidents: SessionIntegrityFailureEvent[] = [];
+      const journals = new SessionJournalRuntime(
+        lookAhead && verifyAhead ? { sign, verify, verifyAhead } : { sign, verify },
+        createFilesystemSessionArchivePort(),
+        { recordIntegrityFailure: event => { incidents.push({ ...event, detectedAtMs: 0 }); } },
+      );
+      let talk: unknown;
+      try {
+        const { entries, lastHmac } = journals.loadChannelChain(files.map(file => journals.openArchive(TALK, file)));
+        talk = { contents: entries.map(entry => entry.content), lastHmac };
+      } catch (error) {
+        talk = error;
+      }
+      return { result: { talk, incidents }, singleChecks: singleChecks.mock.calls.length };
+    }
+
+    it('does not wait for every line', () => {
+      const { result, singleChecks } = load(signTalk(), startRuntime());
+
+      expect(result).toEqual({
+        talk: { contents: Array.from({ length: 300 }, (_, index) => `line ${index}`), lastHmac: expect.any(String) },
+        incidents: [],
+      });
+      expect(singleChecks).toBe(0);
+    });
+
+    it.each([0, 1, 127, 128, 199, 200, 299])('fences and reports a changed line %i as single checks do', (index) => {
+      const lines = signTalk();
+      lines[index] = lines[index]!.replace(`line ${index}`, 'another text');
+
+      const { result, singleChecks } = load(lines, startRuntime());
+
+      expect(result).toEqual(load(lines, startRuntime(), false).result);
+      expect(result.incidents).toMatchObject([{ firstFailedEntryId: index + 1 }]);
+      // Only a check of its own may condemn a line.
+      expect(singleChecks).toBe(1);
+    });
+
+    it.each([0, 127, 128, 199, 200, 299])('treats a broken line %i as single checks do', (index) => {
+      const lines = signTalk();
+      lines[index] = lines[index]!.slice(0, 40);
+
+      expect(load(lines, startRuntime()).result).toEqual(load(lines, startRuntime(), false).result);
+    });
+
+    it('fails on a line that the gateway refuses as single checks do', () => {
+      const lines = signTalk(new Map([[150, { surprise: true }]]));
+
+      const { result } = load(lines, startRuntime());
+
+      expect(result.talk).toBeInstanceOf(Error);
+      expect(result).toEqual(load(lines, startRuntime(), false).result);
+    });
+
+    it.each([
+      { gateway: 'hangs up', content: HANG_UP_ONCE },
+      { gateway: 'does not answer', content: STAY_SILENT_ONCE },
+    ])('goes on line by line when the gateway $gateway', ({ content }) => {
+      const lines = signTalk(new Map([[150, { content }]]));
+
+      const { result, singleChecks } = load(lines, startRuntime(1_000));
+
+      expect(result).toEqual(load(lines, startRuntime(), false).result);
+      expect(result.incidents).toEqual([]);
+      expect(singleChecks).toBeGreaterThan(0);
+      expect(singleChecks).toBeLessThan(FIRST_FILE_LINES);
+    });
+
+    it('leaves a line that is too long to go with others to its own check', () => {
+      const content = 'x'.repeat(GATEWAY_RPC_MAX_FRAME_BYTES / 4);
+
+      const { result, singleChecks } = load(signTalk(new Map([[150, { content }]])), startRuntime());
+
+      expect(result.incidents).toEqual([]);
+      expect(singleChecks).toBe(1);
+    });
   });
 });
 

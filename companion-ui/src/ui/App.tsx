@@ -378,7 +378,7 @@ export function App({ onAccessSettled }: {
       interruptedLiveUserRef.current = null;
       return;
     }
-    if (!shouldInterruptForMicrophoneSpeech({
+    if (liveUser.waits || !shouldInterruptForMicrophoneSpeech({
       captureActive: browserMic.state.phase === 'active',
       companionTalking,
       liveUserId: liveUser.id,

@@ -1,0 +1,174 @@
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { App } from './App.js';
+
+/** A microphone that is always allowed, and hears nothing by itself. */
+vi.mock('../lib/audio/browser-microphone.js', async (original) => {
+  const actual = await original<typeof import('../lib/audio/browser-microphone.js')>();
+  return {
+    ...actual,
+    browserMicrophoneSupported: () => true,
+    BrowserMicrophoneCapture: class extends actual.BrowserMicrophoneCapture {
+      constructor(...[relay, options]: ConstructorParameters<typeof actual.BrowserMicrophoneCapture>) {
+        super(relay, { ...options, openMicrophone: async () => ({ activate: () => undefined, close: async () => undefined }) });
+      }
+    },
+  };
+});
+
+const CANOPY = '11111111-1111-4111-8111-111111111111';
+const MAPLE = '22222222-2222-4222-8222-222222222222';
+const PARTNER = 'a'.repeat(64);
+const pathOf = (companionId: string) => `/companion-ui/companions/${companionId}/ws`;
+
+/** The gateway's end of one connection. */
+class GatewaySocket extends EventTarget {
+  readyState = 0;
+  bufferedAmount = 0;
+  readonly frames: Array<Record<string, unknown>> = [];
+
+  constructor(readonly url: string) {
+    super();
+    sockets.push(this);
+    queueMicrotask(() => {
+      this.readyState = 1;
+      this.dispatchEvent(new Event('open'));
+    });
+  }
+
+  send(raw: unknown): void {
+    if (typeof raw !== 'string') return;
+    const frame = JSON.parse(raw) as Record<string, unknown>;
+    this.frames.push(frame);
+    if (frame.type === 'session.configure') {
+      this.receive({
+        type: 'session.ready', device: { id: 'browser', label: 'Browser' }, telemetryScopes: ['status', 'approvals'],
+        capabilities: ['text', 'touch', 'audio_input', 'speech_to_text', 'audio_output', 'vision', 'avatar'],
+        eventCapabilities: frame.eventCapabilities,
+      });
+    } else if (frame.type === 'audio.start') this.receive({ type: 'audio.ready', requestId: frame.requestId });
+    else if (frame.type === 'audio.stop') this.receive({ type: 'audio.stopped', requestId: frame.requestId });
+  }
+
+  close(): void {
+    this.readyState = 3;
+    this.dispatchEvent(new Event('close'));
+  }
+
+  receive(frame: Record<string, unknown>): void {
+    this.dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ schemaVersion: 1, ...frame }) }));
+  }
+
+  /** Everything that arrives before the page draws again. */
+  async events(...events: ReadonlyArray<Record<string, unknown>>): Promise<void> {
+    await act(async () => { for (const event of events) this.receive({ type: 'event', event }); });
+  }
+
+  sent(name: string): unknown[] {
+    return this.frames.filter(frame => frame.type === name || frame.resource === name);
+  }
+}
+
+/** Plays every clip until it is stopped. */
+class EndlessAudioContext {
+  readonly destination = {};
+  async resume(): Promise<void> {}
+  async close(): Promise<void> {}
+  async decodeAudioData() { return this.createBuffer(1, 9_600, 48_000); }
+  createBuffer(_channels: number, length: number, sampleRate: number) {
+    return { sampleRate, length, getChannelData: () => new Float32Array(length), copyToChannel: () => undefined };
+  }
+
+  createBufferSource() {
+    const source = { buffer: null, onended: null as (() => void) | null, connect: () => undefined, start: () => undefined, stop: () => source.onended?.() };
+    return source;
+  }
+}
+
+const said = (content: string) => ({ type: 'message', data: { role: 'user', content, final: true } });
+const heard = (content: string) => ({ type: 'message', data: { role: 'user', content, live: true } });
+const BEGINS = { type: 'text', data: 'audio-init' };
+const SENTENCE = [{ type: 'audio', data: 'AQID' }, { type: 'text', data: 'audio-end' }];
+
+let sockets: GatewaySocket[] = [];
+let person: string | null = PARTNER;
+const track = { stop: vi.fn(), addEventListener: () => undefined };
+
+beforeEach(() => {
+  sockets = [];
+  person = PARTNER;
+  track.stop.mockReset();
+  localStorage.clear();
+  window.history.replaceState(null, '', '/companion-ui/');
+  const answers: Record<string, () => unknown> = {
+    'session/status': () => (person === null ? { schemaVersion: 1, state: 'signed_out' } : {
+      schemaVersion: 1, state: 'signed_in', displayStateBinding: person, websocketPath: pathOf(CANOPY),
+      human: { provider: 'discord', label: 'Partner', role: 'owner' },
+    }),
+    'session/csrf': () => ({ csrfToken: 'c'.repeat(43) }),
+    'session/refresh': () => ({
+      csrfToken: 'c'.repeat(43), principalStatus: 'active',
+      idleExpiresAt: new Date(Date.now() + 3_600_000).toISOString(), absoluteExpiresAt: new Date(Date.now() + 7_200_000).toISOString(),
+    }),
+    companions: () => ({
+      schemaVersion: 1,
+      companions: [[CANOPY, 'Canopy'], [MAPLE, 'Maple']].map(([companionId, displayName]) => ({
+        companionId, displayName, websocketPath: pathOf(companionId!),
+      })),
+    }),
+    approvals: () => ({ schemaVersion: 1, approvals: [] }),
+  };
+  vi.stubGlobal('fetch', async (url: string) => {
+    const name = String(url).split('/v1/fleet-auth/')[1] ?? '';
+    if (name === 'logout') return new Response(null, { status: 204 });
+    const answer = answers[name];
+    return answer ? Response.json(answer(), { headers: { 'Cache-Control': 'no-store' } }) : new Response(null, { status: 404 });
+  });
+  vi.stubGlobal('WebSocket', GatewaySocket);
+  vi.stubGlobal('AudioContext', EndlessAudioContext);
+  vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener: () => undefined, removeEventListener: () => undefined }));
+  Object.defineProperty(navigator, 'locks', { configurable: true, value: {
+    request: async (_name: string, _options: unknown, run: () => unknown) => await run(),
+    query: async () => ({ held: [] }),
+  } });
+  Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: {
+    getUserMedia: async () => ({ getTracks: () => [track], getVideoTracks: () => [track] }),
+  } });
+  vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
+});
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+const press = async (name: string) => { await act(async () => { fireEvent.click(screen.getByRole('button', { name })); }); };
+
+async function openPage(): Promise<GatewaySocket> {
+  render(<App />);
+  await waitFor(() => { expect(screen.getByLabelText('Connection ready')).toBeTruthy(); });
+  return sockets.at(-1)!;
+}
+
+describe('speaking with her', () => {
+  async function talking(): Promise<GatewaySocket> {
+    const gateway = await openPage();
+    await press('Avatar');
+    await press('Start hands-free voice');
+    await act(async () => { gateway.receive({ type: 'audio.turn.started', requestId: gateway.frames.find(frame => frame.type === 'audio.start')!.requestId }); });
+    await gateway.events(said('What is the weather today?'));
+    return gateway;
+  }
+
+  it.each([
+    ['', async (gateway: GatewaySocket) => { await gateway.events(heard('And what about tomorrow')); await gateway.events(BEGINS); }],
+    [' in the same moment', async (gateway: GatewaySocket) => { await gateway.events(heard('And what about tomorrow'), BEGINS); }],
+  ])('gives her answer when the next question came before her voice%s, and stops for a later word', async (_, begin) => {
+    const gateway = await talking();
+    await begin(gateway);
+    await gateway.events(...SENTENCE);
+    expect(gateway.sent('audio.interrupt')).toEqual([]);
+    await gateway.events(heard('Wait'));
+    expect(gateway.sent('audio.interrupt')).toHaveLength(1);
+  });
+});

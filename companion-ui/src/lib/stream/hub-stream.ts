@@ -68,6 +68,8 @@ export interface HubStreamMessage {
   reply?: 'pending' | 'missing';
   /** Live words of hers in answer to something said aloud. */
   spoken?: boolean;
+  /** Live words of the person that were there when she began to speak. She answers them next, and they do not stop her. */
+  waits?: boolean;
 }
 
 /** Her voice is not kept: it is some 200 MB an hour, and what plays it has its own state. */
@@ -937,7 +939,11 @@ function applyInboundMessage(
       // the caption channel; only the exact bracket signals touch playback.
       const signal = classifyPlaybackSignal(message);
       if (!signal) return base;
-      return { ...base, voicePlayback: reduceVoicePlayback(base.voicePlayback, signal, at) };
+      return {
+        ...base,
+        voicePlayback: reduceVoicePlayback(base.voicePlayback, signal, at),
+        liveUser: signal.kind === 'init' && base.liveUser ? { ...base.liveUser, waits: true } : base.liveUser,
+      };
     }
     case 'action':
       // Either stops in-flight speech. A pause says nothing about the turn: she may be thinking already

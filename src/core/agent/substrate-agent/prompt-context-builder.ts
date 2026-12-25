@@ -11,6 +11,7 @@ import type { SubstrateMessage, ResponseStyle } from '../../../shared/contracts/
 import type { TrustLevel } from '../../../system/trust/types.js';
 import type { CoreSubstrateConfig } from '../../../system/config/runtime-config-contracts.js';
 import type { InternalState, MetacognitiveFlag } from '../../../shared/contracts/self-model-contracts.js';
+import type { AvatarMotions } from '../../embodiment/avatar-motions.js';
 import type { EmotionAppraisalEntry } from '../../emotion/appraisal.js';
 import { resolveCompanionChatAudience, type ConversationScope } from '../../session/conversation-scope.js';
 import type { ContactStorePort } from '../../contacts/contact-store-port.js';
@@ -78,6 +79,7 @@ export interface PromptContextBuilderDeps {
   getWorldPlaneMap: () => WorldPlaneMapReader | null;
   /** The companion's own notes on each world (2nsfo), when the wiki is wired. */
   getWorldNotes: () => WorldNotesReader | null;
+  getAvatarMotions: () => AvatarMotions | null;
   resolveSituatedFallbackPlaceIdForTurn: (message: SubstrateMessage) => string | undefined;
   getActiveConcernProvider: () => ActiveConcernContextProvider | null;
   getBehavioralPatternProvider: () => BehavioralPatternContextProvider | null;
@@ -276,6 +278,7 @@ export class PromptContextBuilder {
     const situatedFallbackPlaceId = this.deps.resolveSituatedFallbackPlaceIdForTurn(message);
     const worldPlaneMap = this.deps.getWorldPlaneMap();
     const worldNotes = this.deps.getWorldNotes();
+    const avatarMotions = this.deps.getAvatarMotions();
     // Co-presence (W5a): resolved against the SAME place resolution the
     // situated block performs — turn place first, then the dual-presence
     // fallback (deliberate virtual move, session/default twin, or a
@@ -331,6 +334,7 @@ export class PromptContextBuilder {
       emanationTracker: this.deps.situatedEmanationTracker,
       ...(worldPlaneMap ? { worldPlaneMap } : {}),
       ...(worldNotes ? { worldNotes } : {}),
+      ...(avatarMotions ? { avatarMotions } : {}),
       ...(situatedFallbackPlaceId ? { situatedFallbackPlaceId } : {}),
       ...(reactionSurface ? { reactionSurface } : {}),
     });

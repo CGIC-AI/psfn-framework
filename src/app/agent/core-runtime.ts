@@ -816,6 +816,7 @@ export async function buildAgentCoreRuntime(options: AgentCoreRuntimeOptions): P
   agentLoop.setCapabilityRuntime(capabilityRuntime);
   agentLoop.registerTool(createMcpTool({ gateway }), 'core');
   const avatarMotions = new AvatarMotions(pathSnapshot.companionDataDir);
+  agentLoop.avatarMotions = avatarMotions;
   agentLoop.registerTool(createEmbodyTool({
     body: new CompanionBody(eventBus),
     motions: avatarMotions,

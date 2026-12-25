@@ -121,6 +121,7 @@ import { createTurnId } from '../turns/id.js';
 import { EmotionState, type VADVector } from '../emotion/state.js';
 import type { EmotionObserver } from '../emotion/observer.js';
 import { EmotionAppraisal } from '../emotion/appraisal.js';
+import type { AvatarMotions } from '../embodiment/avatar-motions.js';
 import type { SocialDesireFeltSignalWriter } from '../intention/social-desire-felt-signal.js';
 import type { ActiveConcernContextProvider } from '../intention/concern-store-port.js';
 import type { PendingFollowUpContextProvider } from '../intention/pending-follow-ups.js';
@@ -470,6 +471,8 @@ export class SubstrateAgent {
   // E8.3: supplemental wiki RAG — null until the pgvector projection is wired.
   wikiRetrieval: WikiRetrievalPort | null = null;
   scratchpadProvider: ScratchpadProvider | null = null;
+  /** The motions of her avatar, for turns whose screen shows her. Null until her body is wired. */
+  avatarMotions: AvatarMotions | null = null;
   /**
    * Social-desire felt-signal writer (psfn-framework-hrmrq.85), assigned by
    * composition when the social-desire lane is enabled. The post-turn
@@ -991,6 +994,7 @@ export class SubstrateAgent {
       situatedEmanationTracker: this.situatedEmanationTracker,
       getWorldPlaneMap: () => this.worldPlaneMap,
       getWorldNotes: () => this.worldNotes,
+      getAvatarMotions: () => this.avatarMotions,
       resolveSituatedFallbackPlaceIdForTurn: (message) => this.resolveSituatedFallbackPlaceIdForTurn(message),
       getActiveConcernProvider: () => this.activeConcernProvider,
       getBehavioralPatternProvider: () => this.behavioralPatternProvider,

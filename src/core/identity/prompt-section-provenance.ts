@@ -36,6 +36,7 @@ export const PROMPT_SECTION_SCOPE_REGISTRY: Record<
   companion_persona_adaptation: { producer: 'substrate-agent.runtime-context', scopeClass: 'global', volatility: 'volatile' },
   runtime_charge_budget: { producer: 'runtime-context.charge-budget', scopeClass: 'global', volatility: 'volatile' },
   runtime_satellite_endpoint: { producer: 'runtime-context.satellite-endpoint', scopeClass: 'global', volatility: 'volatile' },
+  runtime_body_on_screen: { producer: 'runtime-context.body-on-screen', scopeClass: 'global', volatility: 'volatile' },
   runtime_current_datetime: { producer: 'runtime-context.current-datetime', scopeClass: 'global', volatility: 'volatile' },
   current_datetime: { producer: 'runtime-context.current-datetime', scopeClass: 'global', volatility: 'volatile' },
   scratchpad_context: { producer: 'substrate-agent.scratchpad', scopeClass: 'global', volatility: 'volatile' },

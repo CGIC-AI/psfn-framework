@@ -32,6 +32,7 @@ import type { ContactTrackingGate } from '../../contacts/tracking-gate.js';
 import { normalizeIdentity } from '../../contacts/store/identity-utils.js';
 import type { ScratchpadProvider } from '../contracts.js';
 import type { SessionEntry } from '../../session/types.js';
+import { EMBODY_TOOL_NAME } from '../../session/body-movement.js';
 import type { TurnChannelBondInput } from '../../session/channel-bond.js';
 import type { SessionActorKind } from '../../session/turn-provenance.js';
 import {
@@ -47,6 +48,7 @@ import {
   type ActiveConcernRuntimeData,
 } from '../../intention/concerns.js';
 import type { BehavioralPatternContextProvider } from '../../intention/patterns.js';
+import type { AvatarMotions } from '../../embodiment/avatar-motions.js';
 import { buildEmotionalAffectPromptVariables } from '../../emotion/persona-adaptation.js';
 import type { MetacognitiveFlag } from '../../self-model/metacognition.js';
 import {
@@ -102,6 +104,7 @@ import {
 } from './runtime-context-sections/notes-and-skills.js';
 import { buildSelfPresentationPromptVariables } from './runtime-context-sections/self-presentation.js';
 import { buildSatelliteEndpointContextBlock } from './runtime-context-sections/satellite.js';
+import { buildBodyOnScreenContextBlock } from './runtime-context-sections/body-on-screen.js';
 import { buildReactionSurfaceContextBlock } from './runtime-context-sections/reaction-surface.js';
 import type { ResolvedReactionSurface } from '../../../shared/contracts/reaction-surface.js';
 import {
@@ -494,6 +497,8 @@ export function buildRuntimeContext(input: {
   worldPlaneMap?: WorldPlaneMapReader;
   /** The companion's own notes on each world (2nsfo); world-plane turns only. */
   worldNotes?: WorldNotesReader;
+  /** The motions of her avatar; read only on turns whose screen shows her. */
+  avatarMotions?: Pick<AvatarMotions, 'list'>;
   /**
    * Dual-presence situated fallback for this turn (vinz.29), resolved once by
    * the agent so the rendered block, the co-presence read, and the presence
@@ -545,6 +550,15 @@ export function buildRuntimeContext(input: {
   const satelliteEndpointContext = buildSatelliteEndpointContextBlock(input.message);
   if (satelliteEndpointContext) {
     sections.push(satelliteEndpointContext);
+  }
+  const bodyOnScreenContext = buildBodyOnScreenContextBlock({
+    message: input.message,
+    canEmbody: input.coreToolNames.has(EMBODY_TOOL_NAME)
+      || input.extendedTools.some(tool => tool.name === EMBODY_TOOL_NAME),
+    ...(input.avatarMotions ? { avatarMotions: input.avatarMotions } : {}),
+  });
+  if (bodyOnScreenContext) {
+    sections.push(bodyOnScreenContext);
   }
   // Curated reaction surface (jp36.3.1.2): advertises the emoji the companion
   // may react with and what each one signals. Absent on channels with no

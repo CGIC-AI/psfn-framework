@@ -1,5 +1,5 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { fromAny } from '@total-typescript/shoehorn';
+import { fromAny, fromPartial } from '@total-typescript/shoehorn';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
@@ -33,6 +33,8 @@ import type { ChannelPromptDock } from '../../channels/backplane/types.js';
 import { agentLoopWithScheduler } from './scheduled-agent-loop.js';
 import { isTurnId } from '../turns/id.js';
 import { EmotionState } from '../emotion/state.js';
+import { CompanionBody } from '../embodiment/body.js';
+import { createEmbodyTool } from '../embodiment/embody-tool.js';
 import { parseSessionEmotionState } from '../emotion/session-metadata.js';
 import { MESSAGE_CLASSES } from './message-classes.js';
 import {
@@ -2820,6 +2822,36 @@ describe('SubstrateAgent.handleMessage', () => {
       ?.find((candidate: { id: string }) => candidate.id === 'runtime_situated_presence');
     expect(section?.content).toContain('Here: Shared Living Room (virtual place)');
     expect(section?.content).toContain('Shared mindspace: Shared Living Room (virtual twin of Living Room)');
+  });
+
+  it('tells her how a page shows her and which motions of her avatar she can call', async () => {
+    const sessionManager = fromAny(makeMockSessionManager());
+    const agent = new SubstrateAgent(new EventBus(), makeMockLLMProvider(), sessionManager, 'test', makeConfig());
+    agent.registerTool(fromAny(createEmbodyTool({
+      body: new CompanionBody(new EventBus()), motions: { list: () => [] }, screens: async () => [],
+    })), 'core');
+    agent.avatarMotions = fromPartial({
+      list: () => [{ id: 'slow-dance', kind: 'gesture', gesture: 'celebrate', loop: true, sha256: 'a'.repeat(64), bytes: 1 }],
+    });
+
+    await agent.handleMessage(makeMessage({
+      id: 'msg-seen',
+      routing: {
+        source: 'companion-ui',
+        companionUiPage: {
+          heard: false, seen: true,
+          screen: { form: 'tablet', shot: 'full', backdrop: 'apartment', light: 'night', figure: 'own' },
+        },
+      },
+    }));
+
+    const record = sessionManager.recordTurn.mock.calls[0]?.[0];
+    const section = record?.observability?.snapshot?.promptContext?.runtimeContextSections
+      ?.find((candidate: { id: string }) => candidate.id === 'runtime_body_on_screen');
+    expect(section?.content).toContain("Your body is on a screen right now: the Participant's tablet.");
+    expect(section?.content).toContain('In the picture: all of you, down to your feet.');
+    expect(section?.content).toContain('Motions that go on while you hold them: slow-dance.');
+    expect(section?.scopeProvenance?.producer).toBe('runtime-context.body-on-screen');
   });
 
   it('uses canonical contact key for continuity indexing and context lookup', async () => {

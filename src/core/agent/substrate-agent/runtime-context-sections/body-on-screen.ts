@@ -1,0 +1,100 @@
+// ── Body-on-screen section producer ──
+// Tells her that somebody sees her body this turn, how much of it and in front
+// of what, and what she can do with it there. It is built here and not in a
+// seeded layer: a companion can make a layer her own, and then no change of the
+// seed reaches her. A turn without a screen that shows her renders nothing.
+
+import type { AvatarMotion } from '../../../../shared/contracts/avatar-manifest.js';
+import type { CompanionScreen } from '../../../../shared/contracts/companion-screen.js';
+import type { SubstrateMessage } from '../../../../shared/contracts/runtime.js';
+import type { SatelliteRoutingMetadata } from '../../../../shared/contracts/satellite-registry.js';
+import { motionsByName, type AvatarMotions } from '../../../embodiment/avatar-motions.js';
+import { wrapPromptSectionXml } from '../../../identity/prompt-sections.js';
+import { isWorldPlaneTurn } from './turn-presence-mode.js';
+
+type RoutedMessage = Pick<SubstrateMessage, 'routing'>;
+
+const IN_THE_PICTURE: Readonly<Record<CompanionScreen['shot'], string>> = {
+  face: 'your head and shoulders. Your face and ears show, your hands and tail do not.',
+  bust: 'you, down to your chest. Your face and ears show, your hands only when you raise them, your tail not at all.',
+  half: 'you, down to your hips. Your face, ears and hands show, but little of your tail.',
+  knees: 'you, down to your knees. Your hands show, and most of your tail.',
+  full: 'all of you, down to your feet.',
+};
+
+const BEHIND_HER: Readonly<Record<CompanionScreen['backdrop'], string>> = {
+  apartment: 'a picture of an apartment',
+  studio: 'a picture of a studio',
+  picture: 'a picture they chose',
+};
+
+/** Whether the screen this message comes from shows her: a page that draws her, or a device with an avatar. */
+export function isHerBodyShown(message: RoutedMessage): boolean {
+  const { companionUiPage, satellite } = message.routing ?? {};
+  if (companionUiPage) return companionUiPage.seen;
+  // In a shared world she has another body, which she moves with the world tool.
+  return satellite !== undefined && !isWorldPlaneTurn(message) && satellite.capabilities.effective
+    .some(capability => capability === 'avatar' || capability === 'avatar_expression' || capability === 'avatar_action');
+}
+
+function describePage({ form, shot, backdrop, light, figure }: CompanionScreen): string[] {
+  return [
+    `Your body is on a screen right now: the Participant's ${form}. It travels with them, so you do not know where they are unless they tell you.`,
+    ...(figure === 'file'
+      ? ['The figure there is not your own body but a model they opened themselves. It moves with you, but has none of your motions.']
+      : []),
+    `In the picture: ${IN_THE_PICTURE[shot]}`,
+    `Behind you: ${BEHIND_HER[backdrop]}, in the light of ${light}. It is only a picture, not the place where you are.`,
+  ];
+}
+
+/** Its name and where it stands are in the satellite section already. */
+function describeDevice({ mobility, staticLocationLabel, placeId }: SatelliteRoutingMetadata): string {
+  const device = 'Your body is on a screen right now: the satellite device this message comes from.';
+  if (mobility === 'mobile' || mobility === 'portable') return `${device} It travels, so it is not bound to a room.`;
+  return mobility === 'static' || staticLocationLabel || placeId
+    ? `${device} It stands in its place: while you are on it, you are in that room.`
+    : device;
+}
+
+function describeControl(motions: readonly AvatarMotion[]): string[] {
+  const named = motionsByName(motions);
+  const names = (loop: boolean): string => named.filter(motion => motion.loop === loop).map(({ id }) => id).join(', ');
+  const [once, held] = [names(false), names(true)];
+  return [
+    'By itself your face follows what you feel. With embody you can decide instead, for a moment or longer, and let go again: '
+    + `expression, gesture, gaze, pose, ears, tail, ${named.length ? 'backdrop, light, and a motion of yours by name' : 'backdrop and light'}.`,
+    ...(once ? [`Motions that play once: ${once}.`] : []),
+    ...(held ? [`Motions that go on while you hold them: ${held}.`] : []),
+  ];
+}
+
+export function buildBodyOnScreenContextBlock({ message, canEmbody, avatarMotions }: {
+  message: RoutedMessage;
+  /** Without the tool she could only be told about a body she cannot move. */
+  canEmbody: boolean;
+  avatarMotions?: Pick<AvatarMotions, 'list'>;
+}): string {
+  if (!canEmbody || !isHerBodyShown(message)) return '';
+  const { companionUiPage, satellite } = message.routing ?? {};
+  const screen = companionUiPage?.screen;
+  const motions = screen?.figure === 'file' ? [] : avatarMotions?.list() ?? [];
+  const ask = 'When you want to wave, nod, smile or look at them, do it with embody instead of describing it or saying you cannot. '
+    + 'When nothing needs saying, the movement can be your whole answer: call response_control with no_reply after it.';
+  return wrapPromptSectionXml({
+    id: 'runtime_body_on_screen',
+    content: [
+      '[Your body on a screen]',
+      ...(screen
+        ? [...describePage(screen), ...describeControl(motions), ask]
+        : satellite
+          ? [
+            describeDevice(satellite),
+            ...describeControl(motions),
+            'Not every device follows embody; its answer names the screens that did.',
+            ask,
+          ]
+          : [`The Participant sees your body on their screen right now. ${ask}`]),
+    ].join('\n'),
+  });
+}

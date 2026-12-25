@@ -1693,7 +1693,7 @@ describe('runtime subject identity', () => {
     ['a message from anywhere else', undefined, ['embody'], false, false],
     ['a page that shows her while she cannot move', { heard: false, seen: true }, ['selfie_create'], false, false],
   ] as const)('tells her whether she is seen and heard on %s', (_label, companionUiPage, tools, seen, heard) => {
-    const rendered = (responseStyle: 'concise' | 'expressive') => renderPromptOwnedRuntimeLayers({
+    const input = {
       message: makeMessage({
         channelId: 'companion-ui:thread', channelType: 'api',
         routing: { source: 'companion-ui', ...(companionUiPage ? { companionUiPage } : {}) },
@@ -1701,7 +1701,6 @@ describe('runtime subject identity', () => {
       resolvedUserName: 'Alex',
       trustLevel: 'trusted',
       channelType: 'api',
-      responseStyle,
       modelId: 'test-model',
       contextWindow: 4096,
       capabilityTier: 'nursery',
@@ -1709,13 +1708,16 @@ describe('runtime subject identity', () => {
       extendedTools: [],
       coreToolNames: new Set<string>(tools),
       config: {},
-    });
-    for (const style of ['concise', 'expressive'] as const) {
-      const prompt = rendered(style);
-      expect(prompt.includes('<body_on_screen>The Participant sees your body on their screen right now.')).toBe(seen);
-      expect(prompt.includes('the movement can be your whole answer: call response_control with no_reply')).toBe(seen);
-      expect(prompt.includes('<voice_delivery>')).toBe(heard);
+    } as const;
+    for (const responseStyle of ['concise', 'expressive'] as const) {
+      const { rendered, variables } = buildRuntimePromptOutputs({ ...input, responseStyle });
+      expect(rendered.includes('<voice_delivery>')).toBe(heard);
+      // Code tells her, because a layer can become her own. Such a layer may still ask for the macro.
+      expect(rendered).not.toContain('your body on their screen');
+      expect(variables.runtime_body_seen).toBe(String(seen));
     }
+    const context = buildRuntimeContext({ ...input, formatTopEmotions: () => '' });
+    expect(context.includes('The Participant sees your body on their screen right now.')).toBe(seen);
   });
 
   it('surfaces attention counts for pending whispers and active concerns through prompt-owned layers', () => {

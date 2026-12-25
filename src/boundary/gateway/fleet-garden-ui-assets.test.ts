@@ -76,6 +76,21 @@ describe('fleet Garden bundle assets', () => {
     await readFile(join(build, 'index.html'));
   });
 
+  it.each([
+    ['light.webp', 'image/webp'],
+    ['room.glb', 'model/gltf-binary'],
+  ])('names the type of %s, which a browser may not guess', async (name, type) => {
+    const build = await mkdtemp(join(tmpdir(), 'fleet-garden-ui-'));
+    mkdirSync(join(build, '_app', 'immutable'), { recursive: true });
+    writeFileSync(join(build, 'index.html'), '<!doctype html>');
+    writeFileSync(join(build, '_app', 'immutable', name), 'bytes');
+    const asset = new CapturedResponse();
+    new FleetGardenUiAssets(build).serveAsset(`/fleet/_app/immutable/${name}`, request(), asset as unknown as ServerResponse);
+    await completed(asset);
+    expect(asset.status).toBe(200);
+    expect(asset.headers['Content-Type']).toBe(type);
+  });
+
   it('rejects paths outside the immutable bundle root', async () => {
     const build = await mkdtemp(join(tmpdir(), 'fleet-garden-ui-'));
     writeFileSync(join(build, 'index.html'), '<!doctype html>');

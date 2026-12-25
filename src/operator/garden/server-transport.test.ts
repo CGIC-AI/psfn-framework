@@ -140,6 +140,22 @@ describe('AdminServerTransport Garden assets', () => {
     expect(captured.headers['Content-Encoding']).toBeUndefined();
   });
 
+  it.each([
+    ['light.webp', 'image/webp'],
+    ['room.glb', 'model/gltf-binary'],
+  ])('names the type of %s', async (name, type) => {
+    const harness = createHarness();
+    rootsToDelete.push(harness.buildDir);
+    writeFileSync(join(harness.buildDir, 'build', '_app', 'immutable', name), 'bytes');
+    const { response, done } = createResponseCapture();
+
+    harness.transport.serveGardenBuildAsset(`/_app/immutable/${name}`, makeRequest(), response);
+
+    const captured = await done;
+    expect(captured.status).toBe(200);
+    expect(captured.headers['Content-Type']).toBe(type);
+  });
+
   it('keeps the daily cache policy for non-immutable assets', async () => {
     const harness = createHarness();
     rootsToDelete.push(harness.buildDir);

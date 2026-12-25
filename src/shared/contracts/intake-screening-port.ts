@@ -130,6 +130,8 @@ export interface IntakeScreeningTimingContext {
   requestId?: string;
   channelId?: string;
   channelType?: string;
+  /** The turn does not wait for this check; its duration is not part of the turn's. */
+  besideTurn?: boolean;
 }
 
 export interface IntakeScreeningTimingEvent extends IntakeScreeningTimingContext {

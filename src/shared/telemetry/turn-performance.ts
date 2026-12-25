@@ -52,6 +52,8 @@ export interface TurnLatencyWaterfallStageView {
   label: string;
   status: TurnPerformanceStageStatus;
   durationMs: number | null;
+  /** The stage ran beside the turn: nobody waited for its duration. */
+  besideTurn?: boolean;
 }
 
 export interface TurnLatencyWaterfall {
@@ -62,6 +64,7 @@ export interface TurnLatencyWaterfall {
   channelId?: string;
   channelType?: string;
   observedAtMs: number;
+  /** From the first to the last stage of the turn, without what ran beside it. */
   totalObservedMs: number;
   stages: TurnLatencyWaterfallStageView[];
 }
@@ -95,6 +98,8 @@ export interface TurnPerformanceEvent {
   traceId: string;
   stage: TurnPerformanceStage;
   stageStatus?: TurnPerformanceStageStatus;
+  /** The stage ran beside the turn: nobody waited for it. */
+  besideTurn?: boolean;
   monotonicAtMs: number;
   timestampMs: number;
   turnId?: string;
@@ -242,6 +247,7 @@ const TURN_PERFORMANCE_EVENT_KEYS = new Set<keyof TurnPerformanceEvent>([
   'traceId',
   'stage',
   'stageStatus',
+  'besideTurn',
   'monotonicAtMs',
   'timestampMs',
   'turnId',
@@ -396,7 +402,7 @@ export function parseTurnPerformanceEvent(value: unknown): TurnPerformanceEvent 
       throw new Error('Turn performance event backgroundSessionIdHash must be a SHA-256 hex digest');
     }
   }
-  for (const key of ['toolUse', 'backgroundContention'] as const) {
+  for (const key of ['besideTurn', 'toolUse', 'backgroundContention'] as const) {
     if (value[key] !== undefined && typeof value[key] !== 'boolean') {
       throw new Error(`Turn performance event ${key} must be a boolean`);
     }
@@ -681,13 +687,17 @@ function lastEventString(
 
 function projectWaterfall(timeline: TurnTimeline): TurnLatencyWaterfall {
   const events = Object.values(timeline.stages);
-  const observedAtMs = Math.max(...events.map(event => event.timestampMs));
-  const firstObservedAtMs = Math.min(...events.map(event => (
+  // Empty for a message of which only a check beside it was seen; its length is 0.
+  const turnEvents = events.filter(event => !event.besideTurn);
+  const observedAtMs = Math.max(
+    ...(turnEvents.length > 0 ? turnEvents : events).map(event => event.timestampMs),
+  );
+  const firstObservedAtMs = Math.min(...turnEvents.map(event => (
     event.stageStatus !== 'not_run' && isNonNegativeDuration(event.durationMs)
       ? event.monotonicAtMs - event.durationMs
       : event.monotonicAtMs
   )));
-  const lastObservedAtMs = Math.max(...events.map(event => event.monotonicAtMs));
+  const lastObservedAtMs = Math.max(...turnEvents.map(event => event.monotonicAtMs));
   const turnId = lastEventString(events, 'turnId');
   const requestId = lastEventString(events, 'requestId');
   return {
@@ -716,6 +726,7 @@ function projectWaterfall(timeline: TurnTimeline): TurnLatencyWaterfall {
         durationMs: durations.length > 0
           ? durations.reduce((total, durationMs) => total + durationMs, 0)
           : null,
+        ...(stageEvents.some(event => event.besideTurn) ? { besideTurn: true } : {}),
       };
     }),
   };

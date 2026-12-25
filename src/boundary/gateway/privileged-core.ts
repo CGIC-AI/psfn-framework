@@ -506,6 +506,7 @@ export async function buildGatewayPrivilegedCore(
         stage,
         stageStatus: event.status,
         ...(event.durationMs !== undefined ? { durationMs: event.durationMs } : {}),
+        ...(event.besideTurn ? { besideTurn: true } : {}),
       }).catch((error: unknown) => {
         input.logger.error('Failed to emit intake screening timing telemetry', {
           traceId: event.traceId,

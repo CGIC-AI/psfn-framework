@@ -1252,6 +1252,10 @@ export function createIntakeScreeningService(
     }
     const atMs = input.atMs ?? now();
     const timedInput: IntakeScreeningInput = { ...input, atMs };
+    const besideTurn: IntakeScreeningInput = {
+      ...timedInput,
+      ...(input.timing ? { timing: { ...input.timing, besideTurn: true } } : {}),
+    };
     const adjusted = resolveTier(input);
     const priorSignals = input.priorSignals ?? [];
     const prior = collectSignalContribution(report, scorerOutcome, priorSignals, adjusted);
@@ -1274,7 +1278,7 @@ export function createIntakeScreeningService(
       ...(input.envelopeId !== undefined ? { envelopeId: input.envelopeId } : {}),
       priorContribution: prior,
       ...(input.artifactPaths ? { artifactPaths: input.artifactPaths } : {}),
-      emitTiming: (stage, status, durationMs) => emitTiming(timedInput, stage, status, durationMs),
+      emitTiming: (stage, status, durationMs) => emitTiming(besideTurn, stage, status, durationMs),
       atMs,
     }).then((decision): IntakePostEscalationEvent => {
       const final = decision.kind === 'final' ? decision.result : undefined;

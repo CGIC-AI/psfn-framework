@@ -113,7 +113,12 @@ export function createObservingIntakeScreeningService(options: {
         ...released,
         observation: observations.run(
           input.sourceClass,
-          () => underlying.screen(text, { ...input, envelopeId, atMs }),
+          () => underlying.screen(text, {
+            ...input,
+            envelopeId,
+            atMs,
+            ...(input.timing ? { timing: { ...input.timing, besideTurn: true } } : {}),
+          }),
           contentRef.sizeBytes,
         ),
       };

@@ -201,6 +201,48 @@ describe('intake screening service (htm9.2)', () => {
     expect(JSON.stringify(postEscalations[0])).not.toContain(HOSTILE_TEXT);
   });
 
+  it('times the deep layers as beside the turn when the message has passed already', async () => {
+    const onTiming = vi.fn();
+    const service = createIntakeScreeningService({
+      policy: makePolicy('strict'),
+      l1: createIntakeL1Scanner({ rulesPath: RULES_PATH, reloadCheckIntervalMs: -1 }),
+      escalation: {
+        escalate: async (request) => {
+          request.emitTiming?.('l2', 'observed', 40);
+          return { kind: 'skipped', reason: 'nothing to look into' };
+        },
+      },
+      actor: 'test:intake-screening',
+      onTiming,
+    });
+
+    await service.screen(CLEAN_TEXT, {
+      sourceClass: 'public_contact',
+      origin: { ref: 'discord:room-9:message-13' },
+      scope: 'context',
+      sourceChannelId: 'room-9',
+      sourceMessageId: 'message-13',
+      surface: { channelClass: 'group_chat' },
+      timing: { traceId: 'message-13' },
+    });
+
+    expect(onTiming.mock.calls.map(([event]) => event)).toEqual([
+      {
+        traceId: 'message-13',
+        stage: 'local_screening',
+        status: 'observed',
+        durationMs: expect.any(Number),
+      },
+      {
+        traceId: 'message-13',
+        stage: 'l2',
+        status: 'observed',
+        durationMs: 40,
+        besideTurn: true,
+      },
+    ]);
+  });
+
   it('surfaces a durable post-escalation observer failure through fail-closed telemetry', async () => {
     const onFailClosed = vi.fn();
     const service = createIntakeScreeningService({

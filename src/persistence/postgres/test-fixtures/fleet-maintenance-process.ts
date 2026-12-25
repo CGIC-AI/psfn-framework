@@ -104,7 +104,12 @@ process.on('message', (raw) => {
                 phase: `${command.phase}:stage-complete`,
                 checkpointRef: null,
               });
-              return { outcome: disposition === 'yield' ? 'yield' as const : 'complete' as const };
+              // The fencing token is the store's own record of the service order.
+              const checkpoint = await coordinator.readCheckpoint();
+              return {
+                outcome: disposition === 'yield' ? 'yield' as const : 'complete' as const,
+                fencingToken: checkpoint?.fencingToken ?? null,
+              };
             },
           });
           break;

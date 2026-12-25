@@ -44,7 +44,9 @@ const RESERVATION_COLUMNS = `
 `;
 
 const FATIGUE_LEASE_LOCK_SEED = 1;
-const FATIGUE_LEASE_POOL_MAX = 8;
+const FATIGUE_LEASE_LANE = "icp-fatigue-lease";
+/** Turns of one companion that may hold a lease, and with it a connection, while the model answers. */
+const FATIGUE_LEASE_POOL_MAX = 2;
 const FATIGUE_LEASE_ACQUIRE_TIMEOUT_MS = 5_000;
 
 function requireNonNegativeFinite(value: number, field: string): number {
@@ -158,6 +160,7 @@ export class PostgresIcpFatigueRegulationReservationStore implements IcpFatigueR
       applicationName: "companion-icp-fatigue-regulation-lease",
       allowExitOnIdle: true,
       connectionTimeoutMillis: FATIGUE_LEASE_ACQUIRE_TIMEOUT_MS,
+      lane: FATIGUE_LEASE_LANE,
       max: FATIGUE_LEASE_POOL_MAX,
       schema: SHARED_SCHEMA_NAME,
     });

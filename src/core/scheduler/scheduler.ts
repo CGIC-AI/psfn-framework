@@ -335,6 +335,18 @@ export class Scheduler {
     }
   }
 
+  /**
+   * Keep the companion protected while `handler` runs. A task that mostly finds
+   * nothing to do asks first and protects only what it then does; a task that is
+   * registered with `availability` is protected for its whole run.
+   */
+  async runProtected(
+    state: ScheduledTaskAvailability,
+    handler: () => void | Promise<void>,
+  ): Promise<void> {
+    await (this.runProtectedTask ? this.runProtectedTask(state, handler) : handler());
+  }
+
   /** Task ids whose budget-failed handler is still settling. */
   listOverdueTaskIds(): string[] {
     return [...this.overdueAttempts.keys()];
@@ -730,10 +742,8 @@ export class Scheduler {
       }
     };
     const invoke = (): Promise<void> => startNow(() => handler({ signal: controller.signal }));
-    const protectedRun = entry.availability ? this.runProtectedTask : undefined;
-    const availability = entry.availability;
-    const attempt = protectedRun && availability
-      ? startNow(() => protectedRun(availability, invoke))
+    const attempt = entry.availability
+      ? this.runProtected(entry.availability, invoke)
       : invoke();
     const settled = attempt.then(
       () => ({ ok: true as const }),

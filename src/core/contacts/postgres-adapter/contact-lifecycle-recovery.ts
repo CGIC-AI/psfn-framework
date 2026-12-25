@@ -11,7 +11,7 @@ import type {
 import { parseContactAuthorityLifecycleResult } from '../../../shared/contracts/contact-authority-lifecycle.js';
 import { isRfc4122Uuid } from '../../../shared/utils/types.js';
 import { timingSafeStringEqual } from '../../../shared/utils/secret-compare.js';
-import { withPostgresClient } from './connection.js';
+import { queryOne, withPostgresClient } from './connection.js';
 import {
   contactIdentityVerificationDigest,
 } from './contact-lifecycle-snapshot.js';
@@ -23,6 +23,14 @@ import {
 } from './contact-lifecycle-ledger-state.js';
 import { ContactLifecycleLedgerDeniedError } from './contact-lifecycle-ledger-operations.js';
 import type { PostgresContactOperationMap, PostgresContactStoreClass } from './operation-map.js';
+
+/** What the recovery worker may take now. */
+const DUE_FOR_RECOVERY = `
+  restore_state = 'live'
+  AND phase IN ('gateway_prepare_pending', 'contact_commit_pending', 'gateway_finalize_pending')
+  AND next_attempt_at <= clock_timestamp()
+  AND (lease_expires_at IS NULL OR lease_expires_at <= clock_timestamp())
+`;
 
 interface ResultHealthRow {
   intent_id: string;
@@ -232,15 +240,19 @@ const postgresContactLifecycleRecoveryOperations: PostgresContactOperationMap = 
     const owner = leaseOwner(input.leaseOwner);
     const limit = recoveryLimit(input.limit);
     const leaseMs = recoveryLeaseMs(input.leaseMs);
+    // The worker asks every few seconds and hardly ever finds anything, so the
+    // usual answer costs one statement and only a claim opens a transaction.
+    const due = await queryOne(
+      this.pool,
+      `SELECT 1 FROM contact_lifecycle_intents WHERE ${DUE_FOR_RECOVERY} LIMIT 1`,
+    );
+    if (!due) return [];
     return await withPostgresClient(this.pool, async (client) => {
       const claimed = await client.query<ContactLifecycleIntentRow>(`
         WITH candidates AS (
           SELECT intent_id
           FROM contact_lifecycle_intents
-          WHERE restore_state = 'live'
-            AND phase IN ('gateway_prepare_pending', 'contact_commit_pending', 'gateway_finalize_pending')
-            AND next_attempt_at <= clock_timestamp()
-            AND (lease_expires_at IS NULL OR lease_expires_at <= clock_timestamp())
+          WHERE ${DUE_FOR_RECOVERY}
           ORDER BY next_attempt_at, created_at, intent_id
           FOR UPDATE SKIP LOCKED
           LIMIT $1

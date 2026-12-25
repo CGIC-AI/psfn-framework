@@ -11,9 +11,6 @@ import {
 import { EventBus } from '../../shared/event-bus.js';
 import { Scheduler } from '../scheduler/scheduler.js';
 import { POSTGRES_COMPANION_AVAILABILITY_MIGRATIONS } from '../../persistence/postgres/migrations.js';
-import { BackgroundWorkSupervisor } from './background-work/supervisor.js';
-import type { BackgroundWorkStorePort } from './background-work/store-port.js';
-import type { ClaimedBackgroundWorkJob } from './background-work/types.js';
 import {
   registerGatewayMessageHandlers,
   type GatewayMessageAgentLoop,
@@ -80,6 +77,62 @@ function deferred(): { promise: Promise<void>; resolve: () => void } {
   let resolve!: () => void;
   const promise = new Promise<void>(settle => { resolve = settle; });
   return { promise, resolve };
+}
+
+/** The real Discord ingress of the agent in front of `runtime`, with a stand-in turn. */
+function connectDiscord(
+  runtime: CompanionAvailabilityRuntime,
+  turn: Partial<Pick<GatewayMessageAgentLoop, 'handleMessage' | 'observeMessage'>>,
+) {
+  let onDiscordMessage: ((message: SubstrateMessage) => void | Promise<void>) | undefined;
+  const gateway: GatewayMessageGateway = {
+    onHandleMessage: () => {},
+    onDiscordMessage: handler => { onDiscordMessage = handler; },
+    discordSend: async () => {},
+    discordSendMedia: async () => {},
+    onCompanionMessage: () => {},
+    companionSend: async channelId => ({
+      channelId,
+      messageId: 'unused-companion-reply',
+      deliveredTo: [],
+      skippedOffline: [],
+    }),
+    companionSendInitiation: async input => ({
+      channelId: input.channelId,
+      messageId: 'unused-companion-initiation',
+      deliveredTo: [],
+      skippedOffline: [],
+      permitOutcome: 'consumed',
+    }),
+    companionConsumeInitiationPermit: async () => ({ outcome: 'consumed' }),
+    companionReportFailure: async () => undefined,
+    onCompanionDeliveryFailure: () => {},
+  };
+  const agentLoop: GatewayMessageAgentLoop = {
+    handleMessage: async () => { throw new Error('reply path is not used'); },
+    observeMessage: async () => { throw new Error('observation path is not used'); },
+    waitForIdle: async () => {},
+    findRecordedIcpInitiation: async () => null,
+    findIcpDeliveryObservation: async () => null,
+    findRecordedCompanionSourceMessage: async () => null,
+    recordIcpDeliveryObservation: async () => {},
+    ...turn,
+  };
+  const log = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+  registerGatewayMessageHandlers({
+    eventBus: new EventBus(),
+    gateway,
+    agentLoop,
+    shardManager: { delegateSatelliteSession: async () => { throw new Error('unused'); } },
+    safeguardAuditTrail: { append: vi.fn() },
+    satelliteRouting: createNoopSatelliteRoutingPort(),
+    config: { companionId: '11111111-1111-4111-8111-111111111111' } as SubstrateConfig,
+    log,
+    trackSessionActivity: vi.fn(),
+    protectedMessageQueue: runtime,
+  });
+  if (!onDiscordMessage) throw new Error('Expected a Discord message handler');
+  return { onDiscordMessage, log };
 }
 
 describe('CompanionAvailabilityRuntime', () => {
@@ -280,63 +333,17 @@ describe('CompanionAvailabilityRuntime', () => {
         drainRetryDelayMs: TEST_DRAIN_RETRY_DELAY_MS,
       });
       await runtime.initialize();
-      let onDiscordMessage: ((message: SubstrateMessage) => void | Promise<void>) | undefined;
-      const gateway: GatewayMessageGateway = {
-        onHandleMessage: () => {},
-        onDiscordMessage: handler => { onDiscordMessage = handler; },
-        discordSend: async () => {},
-        discordSendMedia: async () => {},
-        onCompanionMessage: () => {},
-        companionSend: async channelId => ({
-          channelId,
-          messageId: 'unused-companion-reply',
-          deliveredTo: [],
-          skippedOffline: [],
-        }),
-        companionSendInitiation: async input => ({
-          channelId: input.channelId,
-          messageId: 'unused-companion-initiation',
-          deliveredTo: [],
-          skippedOffline: [],
-          permitOutcome: 'consumed',
-        }),
-        companionConsumeInitiationPermit: async () => ({ outcome: 'consumed' }),
-        companionReportFailure: async () => undefined,
-        onCompanionDeliveryFailure: () => {},
-      };
       const observeMessage = vi.fn()
         .mockRejectedValueOnce(new Error('live observation failure'))
         .mockRejectedValueOnce(new Error('protected observation failure'))
         .mockResolvedValueOnce(undefined);
-      const agentLoop: GatewayMessageAgentLoop = {
-        handleMessage: async () => { throw new Error('reply path is not used'); },
-        observeMessage,
-        waitForIdle: async () => {},
-        findRecordedIcpInitiation: async () => null,
-        findIcpDeliveryObservation: async () => null,
-        findRecordedCompanionSourceMessage: async () => null,
-        recordIcpDeliveryObservation: async () => {},
-      };
-      const log = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
-      registerGatewayMessageHandlers({
-        eventBus: new EventBus(),
-        gateway,
-        agentLoop,
-        shardManager: { delegateSatelliteSession: async () => { throw new Error('unused'); } },
-        safeguardAuditTrail: { append: vi.fn() },
-        satelliteRouting: createNoopSatelliteRoutingPort(),
-        config: { companionId: '11111111-1111-4111-8111-111111111111' } as SubstrateConfig,
-        log,
-        trackSessionActivity: vi.fn(),
-        protectedMessageQueue: runtime,
-      });
-      expect(onDiscordMessage).toBeDefined();
+      const { onDiscordMessage, log } = connectDiscord(runtime, { observeMessage });
       const liveMessage = {
         ...message('live-observation'),
         routing: { source: 'discord' as const, responseMode: 'observe' as const },
       };
 
-      await expect(onDiscordMessage!(liveMessage)).resolves.toBeUndefined();
+      await expect(onDiscordMessage(liveMessage)).resolves.toBeUndefined();
       expect(store.queued).toEqual([]);
       expect(log.error).toHaveBeenCalledWith('Error handling message', {
         channelId: 'discord-room',
@@ -349,7 +356,7 @@ describe('CompanionAvailabilityRuntime', () => {
         ...message('protected-observation'),
         routing: { source: 'discord' as const, responseMode: 'observe' as const },
       };
-      await onDiscordMessage!(protectedMessage);
+      await onDiscordMessage(protectedMessage);
       await lease.release();
       await runtime.waitForDrain();
 
@@ -516,63 +523,64 @@ describe('CompanionAvailabilityRuntime', () => {
     expect(order).toEqual(['begin:do_not_disturb', 'handler', 'end:do_not_disturb']);
   });
 
-  it('keeps DND for a detached durable claim until its executor settles', async () => {
+  it('keeps messages waiting during a reflection and answers them in order afterwards', async () => {
+    const store = new MemoryAvailabilityStore();
+    const statuses: string[] = [];
     const availability = new CompanionAvailabilityRuntime({
-      store: new MemoryAvailabilityStore(),
-      project: async () => 'applied',
+      store,
+      project: async ({ state }) => {
+        statuses.push(state);
+        return 'applied';
+      },
       queueReadBatchSize: 20,
       drainRetryDelayMs: TEST_DRAIN_RETRY_DELAY_MS,
     });
     await availability.initialize();
-    const executorStarted = deferred();
-    const executorFinished = deferred();
-    let claimed = false;
-    const claimedJob = {
-      jobId: 'job-1',
-      logicalSessionId: 'session-1',
-      kind: 'memory_extraction',
-    } as unknown as ClaimedBackgroundWorkJob;
-    const store = {
-      recoverExpired: vi.fn(async () => ({ recoveredCount: 0, terminalJobs: [] })),
-      purgeTerminal: vi.fn(async () => []),
-      claimNext: vi.fn(async () => {
-        if (claimed) return null;
-        claimed = true;
-        return claimedJob;
-      }),
-      requeuePreBoundaryClaims: vi.fn(async () => []),
-    } as unknown as BackgroundWorkStorePort;
-    const supervisor = new BackgroundWorkSupervisor({
-      store,
-      eventBus: new EventBus(),
-      executor: async () => {},
-      maxConcurrentSessions: 1,
-      leaseDurationMs: 300_000,
-      retryBaseDelayMs: 1_000,
-      retryMaxDelayMs: 300_000,
-      shutdownTimeoutMs: 5_000,
-      terminalRetentionMs: 604_800_000,
-      cleanupIntervalMs: 3_600_000,
-      welfare: { deferThreshold: 8, ageThresholdMs: 300_000, reserveSlots: 1, maxDefers: 16 },
+    const answered: string[] = [];
+    const { onDiscordMessage } = connectDiscord(availability, {
+      handleMessage: async ({ id, channelId }) => {
+        answered.push(id);
+        return {
+          channelId,
+          content: `answer to ${id}`,
+          metadata: { model: 'test', inputTokens: 0, outputTokens: 0, durationMs: 1 },
+        };
+      },
     });
-    const execution = supervisor as unknown as {
-      executeClaim: (...args: unknown[]) => Promise<void>;
-    };
-    execution.executeClaim = vi.fn(async () => {
-      executorStarted.resolve();
-      await executorFinished.promise;
+    const scheduler = new Scheduler(new EventBus(), {
+      tickIntervalMs: 100,
+      heartbeatIntervalMs: 500,
+    }, {
+      runProtectedTask: (state, handler) => availability.run(state, handler),
     });
-    supervisor.setExecutionScope(handler => availability.run('do_not_disturb', handler));
+    const reflectionStarted = deferred();
+    const reflectionFinished = deferred();
+    scheduler.register({
+      id: 'reflection',
+      name: 'Reflection',
+      type: 'every',
+      intervalMs: 1_000,
+      availability: 'do_not_disturb',
+      handler: async () => {
+        reflectionStarted.resolve();
+        await reflectionFinished.promise;
+      },
+      state: 'idle',
+    });
 
-    const claimPass = supervisor.tick();
-    await executorStarted.promise;
-    await claimPass;
-    expect(availability.snapshot().state).toBe('do_not_disturb');
+    const reflection = scheduler.tick();
+    await reflectionStarted.promise;
+    await onDiscordMessage(message('first'));
+    await onDiscordMessage(message('second'));
+    expect(answered).toEqual([]);
+    expect(store.queued.map(entry => entry.message.id)).toEqual(['first', 'second']);
 
-    executorFinished.resolve();
-    await supervisor.waitForIdle();
-    expect(availability.snapshot().state).toBe('available');
-    await supervisor.stop();
+    reflectionFinished.resolve();
+    await reflection;
+    await availability.waitForDrain();
+    expect(answered).toEqual(['first', 'second']);
+    expect(store.queued).toEqual([]);
+    expect(statuses).toEqual(['available', 'do_not_disturb', 'available']);
     await availability.stop();
   });
 

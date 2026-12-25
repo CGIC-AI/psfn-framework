@@ -981,9 +981,6 @@ async function composeCompanionRuntime(
   });
   const promptState = createPromptStatePort({ layers: promptStore, registry: promptRegistry });
 
-  agentLoop.setBackgroundWorkExecutionScope(
-    handler => companionAvailability.run('do_not_disturb', handler),
-  );
   writeStartupSessionMetadata(
     sessionManager,
     pathSnapshot.companionDataDir,

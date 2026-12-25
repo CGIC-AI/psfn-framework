@@ -368,6 +368,7 @@ export async function runAutoCompaction(params: CompactionParams): Promise<Compa
 
   let tokensAfter = totalTokens;
   let sawRetry = false as boolean;
+  let refused = false as boolean;
   let lastRetryAttempt = 1;
   const retryMaxRetries = 2;
   const retryMaxAttempts = retryMaxRetries + 1;
@@ -409,7 +410,10 @@ export async function runAutoCompaction(params: CompactionParams): Promise<Compa
     ]);
     const lastCompacted = toCompact[toCompact.length - 1];
     const coveredUpTo = lastCompacted?.id ?? -1;
-    await params.assertEffectAllowed?.();
+    await params.assertEffectAllowed?.().catch((error: unknown) => {
+      refused = true;
+      throw error;
+    });
     params.store.insertCompaction(params.channelId, compactionSummary, coveredUpTo);
     const keepTokens = countMessageTokens(
       entriesToMessages(toKeep, params.channelVisibility, false),
@@ -463,7 +467,8 @@ export async function runAutoCompaction(params: CompactionParams): Promise<Compa
         attempt: lastRetryAttempt,
       });
     }
-    log.error('Auto-compaction failed, using full context', { error: String(err) });
+    // A claim that yields to a live turn has not failed; its owner runs it again.
+    if (!refused) log.error('Auto-compaction failed, using full context', { error: String(err) });
     if (params.throwOnFailure === true) throw err;
     return { recent: params.recent, compacted: false };
   } finally {

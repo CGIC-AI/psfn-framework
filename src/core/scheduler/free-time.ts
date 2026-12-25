@@ -781,9 +781,7 @@ function makeLaneHandler(
     ? resolveActiveTimezone()
     : options.restWindow.timeZone;
 
-  const handle = async ({ signal }: ScheduledTaskRun, isPreemptedRetry: boolean) => {
-    const nowMs = now();
-
+  const hasFreeTime = async (nowMs: number, isPreemptedRetry: boolean): Promise<boolean> => {
     // Daily block counter resets on local-day rollover.
     const dayKey = localDateKey(nowMs, dayKeyTimeZone);
     if (state.blocksTodayKey !== dayKey) {
@@ -795,7 +793,7 @@ function makeLaneHandler(
       for (const triggerLane of ['quiet_hours', 'idle'] as const) {
         if (await options.opportunityPolicy.isSilenced({ lane: triggerLane, nowMs })) {
           log.debug('Free-time opportunity suppressed until its next scheduled window', { lane });
-          return;
+          return false;
         }
       }
     }
@@ -838,8 +836,15 @@ function makeLaneHandler(
 
     if (!gate.open) {
       log.debug('Free-time block skipped', { lane, reason: gate.reason });
-      return;
     }
+    return gate.open;
+  };
+
+  const spendFreeTime = async (
+    nowMs: number,
+    signal: AbortSignal,
+    isPreemptedRetry: boolean,
+  ): Promise<void> => {
     let reserved = false;
     const beforePrompt = async (): Promise<void> => {
       if (reserved) return;
@@ -1095,11 +1100,18 @@ function makeLaneHandler(
       });
     }
   };
-  const guarded = (isPreemptedRetry: boolean) => async (run: ScheduledTaskRun) => {
+
+  const guarded = (isPreemptedRetry: boolean) => async ({ signal }: ScheduledTaskRun) => {
     if (state.inProgress) return;
     state.inProgress = true;
     try {
-      await handle(run, isPreemptedRetry);
+      const nowMs = now();
+      // Nearly every check finds none, and a message must not wait for the question.
+      if (!await hasFreeTime(nowMs, isPreemptedRetry)) return;
+      await options.scheduler.runProtected(
+        'idle',
+        () => spendFreeTime(nowMs, signal, isPreemptedRetry),
+      );
     } finally {
       state.inProgress = false;
     }
@@ -1153,7 +1165,6 @@ export function registerFreeTimeTasks(options: FreeTimeRuntimeOptions): void {
       name: FREE_TIME_QUIET_HOURS_TASK_NAME,
       type: 'every',
       intervalMs,
-      availability: 'idle',
       handler: laneHandlers.taskHandler,
       eligibility: { requiredTokens: ['memory.write'] },
       state: 'idle',
@@ -1169,7 +1180,6 @@ export function registerFreeTimeTasks(options: FreeTimeRuntimeOptions): void {
       name: FREE_TIME_IDLE_TASK_NAME,
       type: 'every',
       intervalMs,
-      availability: 'idle',
       handler: laneHandlers.taskHandler,
       eligibility: { requiredTokens: ['memory.write'] },
       state: 'idle',

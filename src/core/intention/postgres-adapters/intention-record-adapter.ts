@@ -165,29 +165,23 @@ export class PostgresBehavioralPatternTracker implements BehavioralPatternStoreP
       : responseContent;
     const id = normalizeRequiredText(this.idFactory(), 'id', 128);
 
-    const client = await this.pool.connect();
-    let row: BehavioralPatternRow | undefined;
-    try {
-      await options.crossEffectBoundary?.();
-      const result = await client.query<BehavioralPatternRow>(
-        `
-          INSERT INTO behavioral_pattern_events (
-            id, contact_id, source_message_id, strategy, response_excerpt, created_at
-          ) VALUES (
-            $1, $2, $3, $4, $5, $6
-          )
-          ON CONFLICT (contact_id, source_message_id, strategy)
-          DO UPDATE SET response_excerpt = EXCLUDED.response_excerpt
-          RETURNING
-            id, contact_id, source_message_id, strategy, response_excerpt, created_at,
-            outcome_score, outcome_observed_at, outcome_source_message_id, promoted_at, promoted_memory_id
-        `,
-        [id, contactId, sourceMessageId, strategy, responseExcerpt, createdAt],
-      );
-      row = result.rows.at(0);
-    } finally {
-      client.release();
-    }
+    await options.crossEffectBoundary?.();
+    const row = await queryOne<BehavioralPatternRow>(
+      this.pool,
+      `
+        INSERT INTO behavioral_pattern_events (
+          id, contact_id, source_message_id, strategy, response_excerpt, created_at
+        ) VALUES (
+          $1, $2, $3, $4, $5, $6
+        )
+        ON CONFLICT (contact_id, source_message_id, strategy)
+        DO UPDATE SET response_excerpt = EXCLUDED.response_excerpt
+        RETURNING
+          id, contact_id, source_message_id, strategy, response_excerpt, created_at,
+          outcome_score, outcome_observed_at, outcome_source_message_id, promoted_at, promoted_memory_id
+      `,
+      [id, contactId, sourceMessageId, strategy, responseExcerpt, createdAt],
+    );
     if (!row) {
       throw new Error('Behavioral pattern event is missing after upsert');
     }

@@ -136,12 +136,14 @@ describe('full callable catalog schema token cost', () => {
       // always queues: -123 bytes / -23 tokens before, -140 bytes / -29 tokens after.
       // embody took on ears, tail, motion, backdrop, light and holds of up to an
       // hour: +836 bytes / +205 tokens before, +981 bytes / +243 tokens after.
+      // Its guidance asks for words and movement in one message:
+      // +130 bytes / +28 tokens after.
       beforeTokens: 18_899,
-      afterTokens: 23_049,
-      deltaTokens: 4_150,
+      afterTokens: 23_077,
+      deltaTokens: 4_178,
       beforeBytes: 88_320,
-      afterBytes: 104_685,
-      providerSchemaHash: '03f8af7ce4fdf2e11ceedad18b592e2d0f14e0bc386da323f8ec7ac9106103f1',
+      afterBytes: 104_815,
+      providerSchemaHash: '375411499889d3cecfe49f1bbf91c786cba406d3d962abec7d4b55fdb5e4c9bd',
       parameterSchemaHash: '0f40b0b7a9c3d3a4403b58631fc6b03f59693f680e80d74adb8b75e292681a35',
     });
 

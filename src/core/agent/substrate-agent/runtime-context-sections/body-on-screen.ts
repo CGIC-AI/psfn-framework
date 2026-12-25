@@ -28,8 +28,11 @@ const BEHIND_HER: Readonly<Record<CompanionScreen['backdrop'], string>> = {
   picture: 'a picture they chose',
 };
 
+/** A call that comes first costs a second start of the model before anybody hears or reads a word. */
 const useEmbody = (wishes: string): string =>
-  `When you want to ${wishes}, do it with embody instead of describing it or saying you cannot.`;
+  `When you want to ${wishes}, do it with embody instead of describing it or saying you cannot. `
+  + 'When you also speak, say it and do it in one message: first all of your words, then the call. '
+  + 'They get your words while you write them, and wait in silence for a call that comes first.';
 const MOVE_FREELY = `${useEmbody('wave, nod, smile or look at them')} `
   + 'When nothing needs saying, the movement can be your whole answer: call response_control with no_reply after it.';
 

@@ -183,11 +183,18 @@ is only called `gesture-<gesture>`, such as `gesture-wave`.
 
 The result says how many screens that can show it were connected, and never
 claims that anyone looked. It says nothing else about them, because they can
-belong to other people than the one she is talking to. A movement can be her
-whole answer: she then ends the turn with `response_control`, and the page shows
-the movement and no message. She is told so only where everything she can do
-shows, so not with a model from a file or in a still picture. What she did stays
-in the conversation, so that a turn later she still knows that she waved, or that
+belong to other people than the one she is talking to.
+
+She is asked to speak and move in one message, her words first. Whoever is with
+her then hears or reads them while she writes, and the movement follows. Such a
+message is her whole answer: the turn ends there and asks the model for nothing
+more. It goes on when a movement was refused, when she used another tool as well,
+and when she moved without a word.
+
+A movement can also be her whole answer: she then ends the turn with
+`response_control`, and the page shows the movement and no message. She is told
+so only where everything she can do shows, so not with a model from a file or in
+a still picture. What she did stays in the conversation, so that a turn later she still knows that she waved, or that
 she answered with a nod and no words. Her memory, her nightly review and the
 summaries of past episodes read it too, marked `[body movement]`: a sentence like
 "I waved to you" is then true for them and not an invention. After six movements

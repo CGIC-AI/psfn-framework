@@ -1,7 +1,8 @@
 import { describe, expect, expectTypeOf, it, vi } from 'vitest';
 import { fromAny, fromPartial } from '@total-typescript/shoehorn';
 import type { AssistantMessage, ToolCall, ToolResultMessage } from '@earendil-works/pi-ai';
-import type { AgentMessage } from '../../boundary/pi-agent/index.js';
+import type { AgentMessage, AgentTool } from '../../boundary/pi-agent/index.js';
+import { textResult, textResultWithError } from '../tools/results.js';
 import type { AgentLoopErrorEvent, ScheduledAgentEvent } from './agent-loop-events.js';
 import { convertToLlm } from './messages.js';
 import { agentLoopWithScheduler, resolveStreamResult } from './scheduled-agent-loop.js';
@@ -226,6 +227,76 @@ describe('scheduled-agent-loop stream result contract', () => {
       }),
     ]);
     expect(events.at(-1)).toMatchObject({ type: 'agent_end' });
+  });
+
+  describe('what she says while she moves', () => {
+    const MOVES = { type: 'toolCall', id: 'call-wave', name: 'embody', arguments: { gesture: 'wave' } };
+    const LOOKS_UP = { type: 'toolCall', id: 'call-web', name: 'web', arguments: {} };
+    const ANSWER = makeAssistantMessage('The next answer.');
+
+    const writes = (text: string, ...calls: object[]) =>
+      ({ ...makeAssistantMessage(text), content: [{ type: 'text', text }, ...calls], stopReason: 'toolUse' });
+
+    const tool = (name: string, result: object) => fromAny<AgentTool<any>, unknown>({
+      name, label: name, description: name, parameters: { type: 'object', properties: {} }, execute: async () => result,
+    });
+
+    /** How many times the model is asked when this is the first thing it writes. */
+    async function countModelCalls(first: object, { refused = false, meanwhile = [] as object[] } = {}): Promise<number> {
+      const writing = [first, ANSWER];
+      const streamFn = vi.fn(async () => {
+        const message = writing.shift();
+        return {
+          async *[Symbol.asyncIterator]() {
+            yield { type: 'start', partial: message };
+            yield { type: 'done', message };
+          },
+          result: message,
+        };
+      });
+      const queued = [[], meanwhile];
+      const stream = agentLoopWithScheduler(
+        [fromAny({ role: 'user', content: [{ type: 'text', text: 'hello' }] })],
+        fromAny({
+          systemPrompt: 'system prompt',
+          messages: [],
+          tools: [
+            tool('embody', refused ? textResultWithError('You have moved a lot just now.', true) : textResult('You show joy.')),
+            tool('web', textResult('17 degrees')),
+          ],
+        }),
+        fromAny({ ...makeLoopConfig(), getSteeringMessages: async () => queued.shift() ?? [] }),
+        new AbortController().signal,
+        fromAny(streamFn),
+        { maxParallelToolCalls: 1 },
+      );
+      for await (const _event of stream) {
+        // consume stream
+      }
+      return streamFn.mock.calls.length;
+    }
+
+    it('is her whole answer', async () => {
+      await expect(countModelCalls(writes('Good morning!', MOVES))).resolves.toBe(1);
+      await expect(countModelCalls(writes('Good morning!', MOVES, { ...MOVES, id: 'call-nod' }))).resolves.toBe(1);
+    });
+
+    it.each([
+      ['she has only moved', writes('', MOVES)],
+      ['she has written a sign and no word', writes('…', MOVES)],
+      ['she looks something up as well', writes('Let me see.', MOVES, LOOKS_UP)],
+    ])('goes on when %s', async (_case, first) => {
+      await expect(countModelCalls(first)).resolves.toBe(2);
+    });
+
+    it('goes on when the movement was refused, so that she learns why', async () => {
+      await expect(countModelCalls(writes('Look!', MOVES), { refused: true })).resolves.toBe(2);
+    });
+
+    it('goes on for a message that came in meanwhile', async () => {
+      const meanwhile = [{ role: 'user', content: [{ type: 'text', text: 'and one more thing' }] }];
+      await expect(countModelCalls(writes('Good morning!', MOVES), { meanwhile })).resolves.toBe(2);
+    });
   });
 
   it('uses done-event message when response.result is absent', async () => {

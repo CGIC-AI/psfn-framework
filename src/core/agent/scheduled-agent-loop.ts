@@ -14,6 +14,7 @@ import {
   ParentTurnContinuationFuse,
 } from './turn-limits.js';
 import { RESPONSE_CONTROL_TOOL_NAME } from '../../shared/agent-response-disposition.js';
+import { EMBODY_TOOL_NAME } from '../session/body-movement.js';
 import { isRecord } from '../../shared/utils/types.js';
 
 type LiveToolAgentContext = AgentContext & {
@@ -151,6 +152,15 @@ function isIntentionalNoReplyResult(result: ToolResultMessage): boolean {
     && result.details.noReply === true;
 }
 
+/**
+ * Words that came with nothing but movements of her body. A movement brings back nothing that needs another step, and
+ * her tool tells her so. One that was refused does: she then learns why.
+ */
+function isAnswerWithMovements(message: AssistantMessage, toolResults: readonly ToolResultMessage[]): boolean {
+  return toolResults.every(result => result.toolName === EMBODY_TOOL_NAME && result.isError !== true)
+    && message.content.some(content => content.type === 'text' && /[\p{L}\p{N}]/u.test(content.text));
+}
+
 async function runLoop(
   currentContext: LiveToolAgentContext,
   newMessages: AgentMessage[],
@@ -266,6 +276,8 @@ async function runLoop(
           stream.end(newMessages);
           return;
         }
+
+        if (isAnswerWithMovements(message, toolResults)) hasMoreToolCalls = false;
 
         if (steeringAfterTools && steeringAfterTools.length > 0) {
           pendingMessages = steeringAfterTools;

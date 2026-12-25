@@ -104,6 +104,12 @@ describe('extractWholeReplyText', () => {
     expect(replyIn([user, wrote('Of course.', 1), result, wrote('')])).toBe('Of course.');
   });
 
+  it('is what she said with a gesture when the turn ends there', () => {
+    const whisper = { role: 'custom', type: 'internalWhisper', content: 'a reminder' };
+    expect(replyIn([user, wrote('An older reply.', 1), result, user, wrote('Good morning!', 1), result])).toBe('Good morning!');
+    expect(replyIn([user, wrote('Good morning!', 1), result, whisper, wrote('Noted.')], 3)).toBe('Good morning!');
+  });
+
   it('leaves out a message that a note corrected or a notice replaced', () => {
     const note = { role: 'custom', type: 'systemNote', content: 'You wrote a tool call as text.' };
     expect(replyIn([user, wrote('embody(wave)'), note, wrote('', 1), result, wrote('There.')])).toBe('There.');

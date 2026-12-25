@@ -52,7 +52,9 @@ function block(routing: Routing, { motions = [] as readonly AvatarMotion[], canE
   return buildBodyOnScreenContextBlock({ message: { routing }, canEmbody, avatarMotions: { list: () => motions } });
 }
 
-const ASK = 'When you want to wave, nod, smile or look at them, do it with embody instead of describing it or saying you cannot. '
+const TOGETHER = 'When you also speak, say it and do it in one message: first all of your words, then the call. '
+  + 'They get your words while you write them, and wait in silence for a call that comes first.';
+const ASK = `When you want to wave, nod, smile or look at them, do it with embody instead of describing it or saying you cannot. ${TOGETHER} `
   + 'When nothing needs saying, the movement can be your whole answer: call response_control with no_reply after it.';
 
 describe('what she reads about her body on a screen', () => {
@@ -119,7 +121,7 @@ describe('what she reads about her body on a screen', () => {
     expect(said).toContain('\nThe figure there is not your own body but a model they opened themselves. Its face, eyes and head may follow you, but it has none of your motions.\n');
     expect(said).toContain([
       'and let go again: expression, gaze, the gestures nod and head_shake, backdrop and light.',
-      'When you want to nod, smile or look at them, do it with embody instead of describing it or saying you cannot.',
+      `When you want to nod, smile or look at them, do it with embody instead of describing it or saying you cannot. ${TOGETHER}`,
       '</runtime_body_on_screen>',
     ].join('\n'));
     expect(block(onPage())).not.toContain('model');
@@ -133,7 +135,7 @@ describe('what she reads about her body on a screen', () => {
     expect(said).toContain(`\nThe Participant asked for a still picture: only ${changes}, the backdrop and the light change there.\n`);
     expect(said).toContain([
       `and let go again: ${words}, backdrop and light.`,
-      'When you want to smile, do it with embody instead of describing it or saying you cannot.',
+      `When you want to smile, do it with embody instead of describing it or saying you cannot. ${TOGETHER}`,
       '</runtime_body_on_screen>',
     ].join('\n'));
     expect(block(onPage({ figure }))).not.toContain('still picture');

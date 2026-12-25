@@ -426,10 +426,11 @@ describe('Her voice on one Companion UI socket', () => {
       const { events, session } = socketOn(service(voice));
       const turn = session.beginTurn();
       turn.write('One moment, I will look that up. ');
+      expect(turn.heard).toBe(false);
       await settle();
-      expect([session.begun, session.speaking, session.audible]).toEqual([true, true, true]);
+      expect([turn.heard, session.speaking, session.audible]).toEqual([true, true, true]);
       await vi.advanceTimersByTimeAsync(500);
-      expect([session.begun, session.speaking, session.audible]).toEqual([true, false, false]);
+      expect([turn.heard, session.speaking, session.audible]).toEqual([true, false, false]);
       session.hold();
       turn.answer(reply('One moment, I will look that up. It will be sunny tomorrow.'));
       await vi.advanceTimersByTimeAsync(5_000);
@@ -437,7 +438,7 @@ describe('Her voice on one Companion UI socket', () => {
       session.release();
       await vi.advanceTimersByTimeAsync(5_000);
       expect(clips(events)).toHaveLength(2);
-      expect(session.begun).toBe(false);
+      expect(session.speaking).toBe(false);
     });
 
     it.each([

@@ -709,14 +709,14 @@ within the first second of a new spoken turn that she has not begun to answer wa
 for the turn before it, and does not end the new one.
 
 **When somebody speaks before she does.** What the recogniser shows while somebody
-talks is a guess. It may grow and still be taken back, as after a cough. As long as
-nobody hears her it only keeps her from beginning, for 10 seconds after the last guess at
-most. When the words are complete, it depends on when somebody began to say them:
+talks is a guess. It may grow and still be taken back, as after a cough. While there is
+one she does not begin to speak, for 10 seconds after the last one at most. What becomes
+of the answer she is working on depends on when somebody began to talk:
 
-- Within 2.5 seconds of a spoken turn, they mean that it was not over. She lets go of
-  the answer, also where the page shows its first words, and answers once, after the
-  rest. An answer that was already complete is still read, and so is what she has to say
-  to an earlier message.
+- Within 2.5 seconds of a spoken turn, that turn was not over. She lets go of the answer
+  at the first guess, also where the page shows its first words, and answers once, after
+  the rest. Where nothing follows the guess, she is asked again. An answer that was
+  already complete is still read, and so is what she has to say to an earlier message.
 - Later somebody has waited for the answer. She gives it to its end, and answers the
   new words after it.
 

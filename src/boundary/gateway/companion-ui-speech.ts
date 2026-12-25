@@ -72,6 +72,8 @@ interface Voice {
 
 /** One turn of a socket, as its reply comes in. */
 export interface CompanionUiSpokenTurn {
+  /** Whether anybody has heard some of this reply. */
+  readonly heard: boolean;
   /** Words of the reply, as they are written. */
   readonly write: (text: string) => void;
   /** The turn's authorised result, which has the last word on what she says. */
@@ -229,7 +231,7 @@ export class CompanionUiSpeechSession {
   }
 
   /** Whether she is in the middle of saying something. She may be silent for a while, as when a tool works. */
-  get begun(): boolean {
+  private get begun(): boolean {
     return this.voice !== null && this.voice.playedAt > 0 && !this.voice.over;
   }
 
@@ -284,6 +286,7 @@ export class CompanionUiSpeechSession {
       });
     };
     const spoken: CompanionUiSpokenTurn = {
+      get heard() { return begun?.heard ?? false; },
       write: text => { hand(current => { current.write(text); }); },
       answer: result => { hand(current => { current.answer(result); }); },
       end: () => { if (waiting.length > 0) hand(current => { current.end(); }); },
@@ -305,6 +308,7 @@ export class CompanionUiSpeechSession {
     /** Whoever starts to listen in the middle hears the reply from its beginning, once it is complete. */
     let follows = this.wanted;
     return {
+      get heard() { return (voice?.playedAt ?? 0) > 0; },
       write: text => {
         if (!current() || !follows) return;
         if (!this.wanted || (voice && voice !== this.voice)) {

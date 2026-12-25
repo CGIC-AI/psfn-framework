@@ -75,6 +75,16 @@ describe('What the speech provider hears last', () => {
     expect(speech.release).toHaveBeenCalledOnce();
   });
 
+  it('gives back after ten seconds the question she let go of for it', async () => {
+    void heard.onUtterance('Will it rain?');
+    heard.onPartial('Hm');
+    await vi.advanceTimersByTimeAsync(9_000);
+    expect(dispatchAction).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(dispatchAction).toHaveBeenCalledOnce();
+    expect(JSON.parse(Buffer.from(dispatchAction.mock.calls[0]![0]).toString())).toMatchObject({ body: { transcript: 'Will it rain?' } });
+  });
+
   it('does not call off the answer that goes on after the page is gone', async () => {
     dispatchAction.mockImplementationOnce(async () => await new Promise(() => undefined));
     void heard.onUtterance('Will it rain?');

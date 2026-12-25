@@ -3,7 +3,7 @@ import type { MemoryStorePort } from '../memory-store-port.js';
 import type { PurrMemory } from '../types.js';
 import { BiographicalClaimValidationError } from './claim-kinds.js';
 import { admitBiographicalCandidate } from './conflict-policy.js';
-import { resolveLiveBiographicalMemorySource } from './memory-source.js';
+import { readLiveBiographicalMemories } from './memory-source.js';
 import { parsePortableStableCandidate } from './stable-candidate.js';
 import type { BiographicalProfileStorePort } from './store-port.js';
 import type { BiographicalClaimWriteInput } from './store-port.js';
@@ -76,18 +76,14 @@ export async function discoverLiveBiographicalMemoryEvidence(input: {
   /** Governed contexts this target may draw evidence from; absent = subject-scoped. */
   readonly evidenceScope?: BiographyEvidenceScope;
 }): Promise<LiveBiographicalMemoryEvidence[]> {
-  const result: LiveBiographicalMemoryEvidence[] = [];
-  for (const memoryId of [...new Set(input.memoryIds.map(id => id.trim()).filter(Boolean))]) {
-    const [memory, classification, source] = await Promise.all([
-      input.memoryStore.getById(memoryId),
-      input.memoryStore.getMemorySubjectClassification(memoryId),
-      resolveLiveBiographicalMemorySource({ memoryStore: input.memoryStore, memoryId }),
-    ]);
-    if (!memory || !source || !exactSubjectMatch(input.subject, classification)) continue;
-    if (!withinEvidenceScope(source, input.evidenceScope)) continue;
-    result.push({ memory, source });
-  }
-  return result;
+  const memoryIds = [...new Set(input.memoryIds.map(id => id.trim()).filter(Boolean))];
+  const live = await readLiveBiographicalMemories(input.memoryStore, memoryIds);
+  return memoryIds.flatMap(memoryId => {
+    const found = live.get(memoryId);
+    if (!found || !exactSubjectMatch(input.subject, found.classification)) return [];
+    if (!withinEvidenceScope(found.source, input.evidenceScope)) return [];
+    return [{ memory: found.memory, source: found.source }];
+  });
 }
 
 function candidateRecords(responseContent: string): unknown[] | undefined {
@@ -219,26 +215,21 @@ export async function resolveLiveBiographicalCandidates(input: {
       withheld.push({ candidateIndex, reason: 'source_mismatch' });
       continue;
     }
-    const currentSources: BiographicalClaimSource[] = [];
-    let drifted = false;
-    for (const memoryId of ids) {
-      const current = await discoverLiveBiographicalMemoryEvidence({
-        memoryStore: input.memoryStore,
-        memoryIds: [memoryId],
-        subject: input.subject,
-        ...(input.evidenceScope ? { evidenceScope: input.evidenceScope } : {}),
-      });
-      const exact = current[0];
-      const discovered = availableById.get(memoryId);
-      if (!exact || !discovered || exact.source.evidenceDigest !== discovered.source.evidenceDigest
-        || exact.source.subjectEvidenceDigest !== discovered.source.subjectEvidenceDigest
-        || exact.source.revision !== discovered.source.revision) {
-        drifted = true;
-        break;
-      }
-      currentSources.push(exact.source);
-    }
-    if (drifted) {
+    const current = await discoverLiveBiographicalMemoryEvidence({
+      memoryStore: input.memoryStore,
+      memoryIds: ids,
+      subject: input.subject,
+      ...(input.evidenceScope ? { evidenceScope: input.evidenceScope } : {}),
+    });
+    const currentSources = current.flatMap(({ memory, source }) => {
+      const discovered = availableById.get(memory.id)?.source;
+      return source.evidenceDigest === discovered?.evidenceDigest
+        && source.subjectEvidenceDigest === discovered.subjectEvidenceDigest
+        && source.revision === discovered.revision
+        ? [source]
+        : [];
+    });
+    if (currentSources.length !== ids.length) {
       withheld.push({ candidateIndex, reason: 'source_drift' });
       continue;
     }

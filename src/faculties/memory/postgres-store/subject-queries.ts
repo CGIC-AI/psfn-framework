@@ -457,13 +457,14 @@ async function queryAuthorizedEmbeddingAnn(
   };
 }
 
-export async function getMemorySubjectClassification(
+/** Classifications of these memories by id, in one statement; an unclassified memory is absent. */
+export async function getMemorySubjectClassifications(
   pool: Pool,
-  memoryId: string,
-): Promise<MemorySubjectClassification | undefined> {
-  const normalizedId = memoryId.trim();
-  if (!normalizedId) return undefined;
-  const rows = await pool.query<ClassificationRow>(`
+  memoryIds: readonly string[],
+): Promise<Map<string, MemorySubjectClassification>> {
+  const normalizedIds = [...new Set(memoryIds.map(id => id.trim()).filter(Boolean))];
+  if (normalizedIds.length === 0) return new Map();
+  const { rows } = await pool.query<ClassificationRow>(`
     SELECT classification.memory_id, classification.subject_class, classification.status,
            classification.classifier_version, classification.memory_revision,
            classification.evidence_digest, classification.evidence_json,
@@ -475,12 +476,10 @@ export async function getMemorySubjectClassification(
     FROM l2_memory_subject_classifications classification
     LEFT JOIN l2_memory_subject_contacts subject_contact
       ON subject_contact.memory_id = classification.memory_id
-    WHERE classification.memory_id = $1
+    WHERE classification.memory_id = ANY($1::text[])
     GROUP BY classification.memory_id
-  `, [normalizedId]);
-  const row = rows.rows.at(0);
-  if (!row) return undefined;
-  return parseMemorySubjectClassification({
+  `, [normalizedIds]);
+  return new Map(rows.map(row => [row.memory_id, parseMemorySubjectClassification({
     memoryId: row.memory_id,
     subjectClass: row.subject_class,
     status: row.status,
@@ -494,5 +493,5 @@ export async function getMemorySubjectClassification(
     reasonClass: row.reason_class,
     classifiedAt: Number(row.classified_at),
     updatedAt: Number(row.updated_at),
-  });
+  })]));
 }

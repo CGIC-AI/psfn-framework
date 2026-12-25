@@ -97,7 +97,7 @@ import {
 } from './postgres-store/embedding-index.js';
 import {
   MEMORY_SUBJECT_SELECT_COLUMNS,
-  getMemorySubjectClassification as loadMemorySubjectClassification,
+  getMemorySubjectClassifications as loadMemorySubjectClassifications,
   queryAuthorizedMemorySubjects as runAuthorizedMemorySubjectQuery,
 } from './postgres-store/subject-queries.js';
 import { queryAuthorizedMemorySubjectAdmin as runAuthorizedMemorySubjectAdmin } from './postgres-store/subject-admin-queries.js';
@@ -742,11 +742,19 @@ class PostgresMemoryStore implements PostgresMemoryStorePort {
   async getMemorySubjectClassification(
     memoryId: string,
   ): Promise<MemorySubjectClassification | undefined> {
+    return (await this.getMemorySubjectClassifications([memoryId])).get(memoryId.trim());
+  }
+
+  async getMemorySubjectClassifications(
+    memoryIds: readonly string[],
+  ): Promise<ReadonlyMap<string, MemorySubjectClassification>> {
     if (this.transactionContext.getStore()) {
       throw new Error('Memory subject classification reads are unavailable inside a memory-store transaction');
     }
+    // Nothing asked, nothing to wait for.
+    if (memoryIds.length === 0) return new Map();
     await this.persistChain;
-    return await loadMemorySubjectClassification(this.pool, memoryId);
+    return await loadMemorySubjectClassifications(this.pool, memoryIds);
   }
 
   async mutateAuthorizedMemorySubjects(input: MemorySubjectAuthorizedMutation): Promise<number> {

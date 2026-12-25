@@ -336,7 +336,7 @@ describe('InMemoryBiographicalProfileStore — exact digest-bound grants', () =>
     const lowered = await s.getClaim(claim.id);
     expect(lowered?.effectiveSensitivity).toBe('public');
     expect(lowered?.appliedGrantId).toBe(grant.id);
-    expect(await s.listGrantsForClaim(claim.id)).toHaveLength(1);
+    expect(await s.listGrants([claim.claimDigest])).toHaveLength(1);
   });
 
   it('a grant bound to the wrong digest does not lower the claim (fail closed)', async () => {
@@ -363,7 +363,7 @@ describe('InMemoryBiographicalProfileStore — exact digest-bound grants', () =>
     expect(unchanged?.effectiveSensitivity).toBe('intimate');
     expect(unchanged?.appliedGrantId).toBeUndefined();
     // No grants match the claim's digests.
-    expect(await s.listGrantsForClaim(claim.id)).toHaveLength(0);
+    expect(await s.listGrants([claim.claimDigest])).toHaveLength(0);
   });
 
   it('revoking a grant reverts the effective sensitivity to the automatic floor', async () => {

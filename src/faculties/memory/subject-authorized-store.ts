@@ -213,6 +213,35 @@ async function listAllAuthorized(
   }
 }
 
+/**
+ * The authorized subset of these ids in the caller's order; misses are silently
+ * absent. Each bounded batch routes through the same hard-WHERE authorization
+ * primitive as getById, so a memory the caller is not authorized for is
+ * excluded identically — batching never widens access. A batch query failure
+ * propagates (no fallback to raw/unauthorized reads): fail closed.
+ */
+async function getAuthorizedByIds(
+  store: MemoryStorePort,
+  context: MemorySubjectAccessContext,
+  ids: readonly string[],
+): Promise<PurrMemory[]> {
+  const auth = authorization(context, 'detail');
+  if (!auth) return [];
+  const normalized = [...new Set(ids.map(id => id.trim()).filter(Boolean))];
+  const authorizedById = new Map<string, PurrMemory>();
+  for (let start = 0; start < normalized.length; start += MEMORY_SUBJECT_DETAILS_BATCH_MAX) {
+    const page = await store.queryAuthorizedMemorySubjects({
+      authorization: auth,
+      selector: {
+        kind: 'details_batch',
+        memoryIds: normalized.slice(start, start + MEMORY_SUBJECT_DETAILS_BATCH_MAX),
+      },
+    });
+    for (const memory of page.memories) authorizedById.set(memory.id, memory);
+  }
+  return normalized.flatMap(id => authorizedById.get(id) ?? []);
+}
+
 function emptyPrivacySummary(): MemoryAdminPrivacySummary {
   return {
     activeMemoryCount: 0,
@@ -340,6 +369,7 @@ export const MEMORY_STORE_METHOD_POLICY: Record<keyof MemoryStorePort, SubjectPr
   softDeleteAuthorizedMemorySubject: 'authorized',
   undoAuthorizedMemorySubjectDelete: 'authorized',
   getMemorySubjectClassification: 'authorized',
+  getMemorySubjectClassifications: 'authorized',
   backfillMemorySubjectClassifications: 'authorized',
   // --- pass-through-safe: exposes no contact-subject rows ---
   // Process-local monotonic counters (retrieval-cache / salience-decay
@@ -536,35 +566,7 @@ export function createSubjectAuthorizedMemoryStore(
         };
       }
       if (property === 'getByIds') {
-        return async (ids: readonly string[]) => {
-          const auth = authorization(currentContext(), 'detail');
-          if (!auth) return [];
-          const normalized = [...new Set(
-            ids.map(id => id.trim()).filter(Boolean),
-          )];
-          if (normalized.length === 0) return [];
-          // Resolve the authorized subset in bounded batches. Each batch routes
-          // through the same hard-WHERE authorization primitive as getById, so a
-          // memory the caller is not authorized for is excluded identically —
-          // batching never widens access. A batch query failure propagates (no
-          // fallback to raw/unauthorized reads): fail closed.
-          const authorizedById = new Map<string, PurrMemory>();
-          for (let start = 0; start < normalized.length; start += MEMORY_SUBJECT_DETAILS_BATCH_MAX) {
-            const chunk = normalized.slice(start, start + MEMORY_SUBJECT_DETAILS_BATCH_MAX);
-            const page = await target.queryAuthorizedMemorySubjects({
-              authorization: auth,
-              selector: { kind: 'details_batch', memoryIds: chunk },
-            });
-            for (const memory of page.memories) authorizedById.set(memory.id, memory);
-          }
-          // Preserve the caller's requested order; misses are silently absent.
-          const result: PurrMemory[] = [];
-          for (const id of normalized) {
-            const memory = authorizedById.get(id);
-            if (memory) result.push(memory);
-          }
-          return result;
-        };
+        return async (ids: readonly string[]) => await getAuthorizedByIds(target, currentContext(), ids);
       }
       if (property === 'getAllActiveMemories') {
         return async (limit = 10_000) => (await listAllAuthorized(target, currentContext())).slice(0, limit);
@@ -946,6 +948,12 @@ export function createSubjectAuthorizedMemoryStore(
           return selected.total === 1
             ? await target.getMemorySubjectClassification(memoryId)
             : undefined;
+        };
+      }
+      if (property === 'getMemorySubjectClassifications') {
+        return async (memoryIds: readonly string[]) => {
+          const visible = await getAuthorizedByIds(target, currentContext(), memoryIds);
+          return await target.getMemorySubjectClassifications(visible.map(memory => memory.id));
         };
       }
       if (property === 'backfillMemorySubjectClassifications') {

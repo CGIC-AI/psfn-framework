@@ -679,6 +679,10 @@ interface MemoryStorePortBackend extends ScratchpadProvider {
   softDeleteAuthorizedMemorySubject(input: MemorySubjectAuthorizedDelete): Awaitable<MemoryDeleteVersion | null>;
   undoAuthorizedMemorySubjectDelete(input: MemorySubjectAuthorizedRestore): Awaitable<MemoryDeleteVersion | null>;
   getMemorySubjectClassification(memoryId: string): Awaitable<MemorySubjectClassification | undefined>;
+  /** Batch counterpart to {@link getMemorySubjectClassification}; misses are absent, never disclosed. */
+  getMemorySubjectClassifications(
+    memoryIds: readonly string[],
+  ): Awaitable<ReadonlyMap<string, MemorySubjectClassification>>;
   backfillMemorySubjectClassifications(options?: MemorySubjectBackfillOptions): Awaitable<MemorySubjectBackfillResult>;
 }
 
@@ -788,6 +792,10 @@ export interface MemoryStorePort extends ScratchpadProvider {
   softDeleteAuthorizedMemorySubject(input: MemorySubjectAuthorizedDelete): Promise<MemoryDeleteVersion | null>;
   undoAuthorizedMemorySubjectDelete(input: MemorySubjectAuthorizedRestore): Promise<MemoryDeleteVersion | null>;
   getMemorySubjectClassification(memoryId: string): Promise<MemorySubjectClassification | undefined>;
+  /** Batch counterpart to {@link getMemorySubjectClassification}; misses are absent, never disclosed. */
+  getMemorySubjectClassifications(
+    memoryIds: readonly string[],
+  ): Promise<ReadonlyMap<string, MemorySubjectClassification>>;
   backfillMemorySubjectClassifications(options?: MemorySubjectBackfillOptions): Promise<MemorySubjectBackfillResult>;
 }
 
@@ -933,6 +941,7 @@ export function createMemoryStorePort(store: MemoryStorePortBackend): MemoryStor
     softDeleteAuthorizedMemorySubject: async input => await store.softDeleteAuthorizedMemorySubject(input),
     undoAuthorizedMemorySubjectDelete: async input => await store.undoAuthorizedMemorySubjectDelete(input),
     getMemorySubjectClassification: async memoryId => await store.getMemorySubjectClassification(memoryId),
+    getMemorySubjectClassifications: async memoryIds => await store.getMemorySubjectClassifications(memoryIds),
     backfillMemorySubjectClassifications: async options => (
       await store.backfillMemorySubjectClassifications(options)
     ),

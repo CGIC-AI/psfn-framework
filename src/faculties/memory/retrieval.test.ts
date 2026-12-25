@@ -64,12 +64,10 @@ function makeMockStore(memories: Array<PurrMemory & { similarity: number }>): Me
     recordMemoryAccess: vi.fn(async ({ memoryIds }: MemoryAccess) => memoryIds.length),
     getRecentContactShape: vi.fn().mockReturnValue(undefined),
     getById: vi.fn().mockImplementation((id: string) => memories.find(memory => memory.id === id)),
-    getMemorySubjectClassification: vi.fn().mockImplementation((id: string) => {
-      const memory = memories.find(candidate => candidate.id === id);
-      return memory
-        ? classifyMemorySubject(memory, { memoryRevision: 1 })
-        : undefined;
-    }),
+    getMemorySubjectClassifications: vi.fn(async (ids: readonly string[]) => new Map(
+      memories.filter(memory => ids.includes(memory.id))
+        .map(memory => [memory.id, classifyMemorySubject(memory, { memoryRevision: 1 })]),
+    )),
     getMemoriesByContact: vi.fn().mockReturnValue([]),
     getMemoriesByChannel: vi.fn().mockReturnValue([]),
     aggregateAuthorizedMemorySubjects: vi.fn(async () => ({ kind: 'memories', memories: [], total: 0 })),
@@ -588,15 +586,11 @@ describe('MemoryRetriever active memory context', () => {
     (store.getById as ReturnType<typeof vi.fn>).mockImplementation((id: string) => (
       id === source.id ? source : undefined
     ));
-    (store.getMemorySubjectClassification as ReturnType<typeof vi.fn>)
-      .mockImplementation((id: string) => (
-        id === source.id
-          ? classifyMemorySubject(source, {
-              memoryRevision: 1,
-              validSubjectContactIds: new Set(['contact-1']),
-            })
-          : undefined
-      ));
+    (store.getMemorySubjectClassifications as ReturnType<typeof vi.fn>)
+      .mockResolvedValue(new Map([[source.id, classifyMemorySubject(source, {
+        memoryRevision: 1,
+        validSubjectContactIds: new Set(['contact-1']),
+      })]]));
     const shape = {
       schemaVersion: 1 as const,
       contactId: 'contact-1',
@@ -2800,15 +2794,11 @@ describe('MemoryRetriever basic behavior', () => {
     (store.getById as ReturnType<typeof vi.fn>).mockImplementation((id: string) => (
       id === source.id ? source : undefined
     ));
-    (store.getMemorySubjectClassification as ReturnType<typeof vi.fn>)
-      .mockImplementation((id: string) => (
-        id === source.id
-          ? classifyMemorySubject(source, {
-              memoryRevision: 1,
-              validSubjectContactIds: new Set(['contact-1']),
-            })
-          : undefined
-      ));
+    (store.getMemorySubjectClassifications as ReturnType<typeof vi.fn>)
+      .mockResolvedValue(new Map([[source.id, classifyMemorySubject(source, {
+        memoryRevision: 1,
+        validSubjectContactIds: new Set(['contact-1']),
+      })]]));
     (store.getRecentContactShape as ReturnType<typeof vi.fn>).mockReturnValue({
       schemaVersion: 1,
       contactId: 'contact-1',
@@ -2870,15 +2860,11 @@ describe('MemoryRetriever basic behavior', () => {
     (store.getById as ReturnType<typeof vi.fn>).mockImplementation((id: string) => (
       id === deniedSource.id ? deniedSource : undefined
     ));
-    (store.getMemorySubjectClassification as ReturnType<typeof vi.fn>)
-      .mockImplementation((id: string) => (
-        id === deniedSource.id
-          ? classifyMemorySubject(deniedSource, {
-              memoryRevision: 1,
-              validSubjectContactIds: new Set(['contact-1']),
-            })
-          : undefined
-      ));
+    (store.getMemorySubjectClassifications as ReturnType<typeof vi.fn>)
+      .mockResolvedValue(new Map([[deniedSource.id, classifyMemorySubject(deniedSource, {
+        memoryRevision: 1,
+        validSubjectContactIds: new Set(['contact-1']),
+      })]]));
     const embedding = makeMockEmbedding();
     const eventBus = makeMockEventBus();
     const retriever = new MemoryRetriever(store, embedding, { retrievalLimit: 20 }, eventBus);

@@ -151,8 +151,12 @@ class LiveSources implements BiographicalSourceRevalidator {
   }
 
   async revalidate(
-    sources: readonly BiographicalClaimSource[],
-  ): Promise<SourceRevalidationOutcome> {
+    sourceSets: readonly (readonly BiographicalClaimSource[])[],
+  ): Promise<SourceRevalidationOutcome[]> {
+    return sourceSets.map(sources => this.outcome(sources));
+  }
+
+  private outcome(sources: readonly BiographicalClaimSource[]): SourceRevalidationOutcome {
     const currentSources: BiographicalClaimSource[] = [];
     for (const item of sources) {
       const current = this.live.get(item.ref);
@@ -477,7 +481,7 @@ describe('cross-channel biographical conformance — recognition and non-disclos
       expect(withheldReasons(drifted, fx.published.id)).toEqual(['source-drift']);
       // Drift is durably queued for audited rebuild rather than silently lost.
       expect(await fx.store.listRebuilds({
-        claimId: fx.published.id,
+        claimIds: [fx.published.id],
         status: 'pending',
         limit: 10,
       })).not.toHaveLength(0);

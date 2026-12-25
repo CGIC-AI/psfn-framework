@@ -498,6 +498,11 @@ export class InMemoryMemoryStore {
     return classifyInMemorySubject(this, memoryId);
   }
 
+  async getMemorySubjectClassifications(memoryIds: readonly string[]) {
+    const classifications = await Promise.all(memoryIds.map(async id => await classifyInMemorySubject(this, id.trim())));
+    return new Map(classifications.flatMap(found => found ? [[found.memoryId, found] as const] : []));
+  }
+
   getStats(): MemoryStoreStats {
     const memories = this.getAllActiveMemories();
     const byType: Record<string, number> = {};

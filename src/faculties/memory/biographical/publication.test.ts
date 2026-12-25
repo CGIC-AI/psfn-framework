@@ -184,7 +184,7 @@ describe('revokeCompanionPublicationChoice — immediate restriction', () => {
       store: s,
       choice: { claimId: claim.id, reason: 'publish', now: NOW },
     })).rejects.toThrow('only a companion-self claim may be published');
-    expect(await s.listGrantsForClaim(claim.id)).toEqual([]);
+    expect(await s.listGrants([claim.claimDigest])).toEqual([]);
     expect((await s.getClaim(claim.id))?.portabilityScope).toBe('origin_only');
   });
 

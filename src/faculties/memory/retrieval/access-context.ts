@@ -116,11 +116,11 @@ export async function resolveRecentContactShapeAccess(input: {
     };
   }
 
-  const sourceClassifications = await Promise.all(
-    sourceMemories.map(memory => input.memoryStore.getMemorySubjectClassification(memory.id)),
+  const sourceClassifications = await input.memoryStore.getMemorySubjectClassifications(
+    sourceMemories.map(memory => memory.id),
   );
-  const mismatchedSubjectIds = sourceMemories.flatMap((memory, index) => {
-    const classification = sourceClassifications[index];
+  const mismatchedSubjectIds = sourceMemories.flatMap(memory => {
+    const classification = sourceClassifications.get(memory.id);
     return classification?.status === 'current'
       && classification.subjectClass === 'single_contact'
       && classification.subjectContactIds.length === 1

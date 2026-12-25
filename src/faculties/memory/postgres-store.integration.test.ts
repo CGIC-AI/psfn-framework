@@ -865,6 +865,19 @@ describe('postgres memory store integration', () => {
     });
   }, INTEGRATION_TIMEOUT_MS);
 
+  it('answers a list of classifications after the writes before it and never inside a transaction', async () => {
+    await withMemoryDatabase(async (pool) => {
+      const store = await createPostgresMemoryStoreFromPool(pool, 4);
+      const pending = store.insertMemory(makeMemory({ id: 'on-its-way' }), DEFAULT_EMBEDDING);
+      expect([...(await store.getMemorySubjectClassifications(['on-its-way', 'missing'])).keys()])
+        .toEqual(['on-its-way']);
+      await pending;
+      await expect(store.runInTransaction(
+        async () => await store.getMemorySubjectClassifications(['on-its-way']),
+      )).rejects.toThrow('unavailable inside a memory-store transaction');
+    });
+  }, INTEGRATION_TIMEOUT_MS);
+
   it('rolls back the memory row when classification persistence fails', async () => {
     await withMemoryDatabase(async (pool) => {
       // This test intentionally mutates the live schema. Let the factory's

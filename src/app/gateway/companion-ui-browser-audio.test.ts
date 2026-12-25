@@ -124,8 +124,8 @@ describe('A signed-in browser with a microphone', () => {
 
   /** Lets this much time go by at once for the gateway. */
   function later(ms: number): void {
-    const now = Date.now;
-    vi.spyOn(Date, 'now').mockImplementation(() => now() + ms);
+    const from = Date.now() + ms - performance.now();
+    vi.spyOn(Date, 'now').mockImplementation(() => Math.round(from + performance.now()));
   }
 
   function turnsEnded(socket: SurfaceSocket): number {
@@ -519,25 +519,89 @@ describe('A signed-in browser with a microphone', () => {
       expect(sounds(socket)).not.toContain('pause-audio');
     });
 
-    it('stops the answer they hear and not the one to what they said before it', async () => {
-      const thinking = new Map<string, () => void>();
-      surface.agent(COMPANION_ONE).respond = async ({ message }) => {
-        await new Promise<void>(resolve => { thinking.set(message.content, resolve); });
-        return message.content === 'Are you there?' ? 'Yes, I am still with you.' : LONG;
+    describe.each([
+      ['she is working on', false],
+      ['she has answered in writing already', true],
+    ])('while there is a second question that %s', (_, answered) => {
+      it.each<[string, (gateway: { socket: SurfaceSocket; microphone: SyntheticMicrophone }) => void, string[]]>([
+        ['a cough', ({ microphone }) => { microphone.guess('Hm'); microphone.guess(''); }, []],
+        ['a word', ({ microphone }) => { microphone.guess('Okay'); microphone.hear('Okay.'); }, ['Good.']],
+        ['a word that was recognised at once', ({ microphone }) => { microphone.hear('Okay.'); }, ['Good.']],
+        ['the Stop button', ({ socket }) => { socket.sendRaw({ schemaVersion: 1, type: 'audio.interrupt', requestId: 'microphone' }); }, []],
+      ])('%s ends the answer they hear, and that one is read all the same', async (__, interrupt, then) => {
+        const thinking = new Map<string, () => void>();
+        const answers = new Map([['Tell me your dream.', LONG], ['Are you there?', 'Yes, I am still with you.'], ['Okay.', 'Good.']]);
+        surface.agent(COMPANION_ONE).respond = async ({ message }) => {
+          if (message.content !== 'Okay.') await new Promise<void>(resolve => { thinking.set(message.content, resolve); });
+          return answers.get(message.content)!;
+        };
+        voice.state.speechDelayMs = text => (text.startsWith('You were') ? 60_000 : 0);
+        const { socket, microphone } = await openConversation();
+        microphone.hear('Tell me your dream.');
+        await eventually(() => expect(thinking.size).toBe(1));
+        later(3_000);
+        microphone.guess('Are you');
+        microphone.hear('Are you there?');
+        await history(socket);
+        later(3_000);
+        thinking.get('Tell me your dream.')!();
+        await eventually(() => expect(thinking.size).toBe(2));
+        if (answered) {
+          thinking.get('Are you there?')!();
+          await eventually(() => expect(turnsEnded(socket)).toBe(2));
+        }
+        // They hear the first two sentences, and the third is being made.
+        await eventually(() => expect(voice.spoken).toHaveLength(3));
+        interrupt({ socket, microphone });
+        await eventually(() => expect(sounds(socket)).toContain('pause-audio'));
+        thinking.get('Are you there?')!();
+        await eventually(() => expect(turnsEnded(socket)).toBe(2 + then.length));
+        await eventually(() => expect(voice.spoken.slice(-1 - then.length)).toEqual(['Yes, I am still with you.', ...then]));
+        await eventually(() => expect(voice.abandoned).toEqual(['You were rowing it, of course.']));
+        expect(sounds(socket).match(/pause-audio/gu)).toHaveLength(1);
+        await expect(history(socket)).resolves.toEqual([
+          'Tell me your dream.', LONG, 'Are you there?', 'Yes, I am still with you.', ...then.flatMap(words => ['Okay.', words]),
+        ]);
+      });
+    });
+
+    it('hears the whole answer after the words that somebody began before her first sound', async () => {
+      const ready = Promise.withResolvers<void>();
+      voice.state.speechDelayMs = () => 150;
+      surface.agent(COMPANION_ONE).respond = async ({ message, stream }) => {
+        if (message.content !== 'Tell me your dream.') return 'Yes, I am still with you.';
+        await stream(LONG);
+        await ready.promise;
+        return LONG;
       };
       const { socket, microphone } = await openConversation();
       microphone.hear('Tell me your dream.');
-      await eventually(() => expect(thinking.size).toBe(1));
+      await eventually(() => expect(sounds(socket)).toBe('audio-init'));
       later(3_000);
+      microphone.guess('Are');
+      microphone.guess('Are you');
+      await new Promise(resolve => setTimeout(resolve, 300));
+      expect(sounds(socket)).toBe('audio-init');
       microphone.hear('Are you there?');
-      thinking.get('Tell me your dream.')!();
-      await eventually(() => expect(thinking.size).toBe(2));
-      await eventually(() => expect(sounds(socket)).toContain('audio-init'));
-      socket.sendRaw({ schemaVersion: 1, type: 'audio.interrupt', requestId: 'microphone' });
-      await eventually(() => expect(sounds(socket)).toContain('pause-audio'));
-      thinking.get('Are you there?')!();
-      await eventually(() => expect(turnsEnded(socket)).toBe(2));
-      await eventually(() => expect(voice.spoken.at(-1)).toBe('Yes, I am still with you.'));
+      ready.resolve();
+      await eventually(() => expect(voice.spoken).toHaveLength(4));
+      expect(voice.spoken).toEqual([...LONG.split(/(?<=\.) /u), 'Yes, I am still with you.']);
+      expect(sounds(socket)).not.toContain('pause-audio');
+    });
+
+    it('stops the reply to a typed message by talking over it, in writing as well', async () => {
+      surface.agent(COMPANION_ONE).respond = async ({ signal, stream }) => {
+        await stream(`${LONG} And then`);
+        await new Promise<void>(resolve => { signal.addEventListener('abort', () => resolve(), { once: true }); });
+        throw new Error('interrupted');
+      };
+      const { socket, microphone } = await openConversation();
+      const typed = socket.send('companion.interact', 'conversation.interact', { content: 'Tell me your dream.' });
+      await eventually(() => expect(sounds(socket)).toContain('audio-end'));
+      microphone.guess('Wait');
+      await expect(socket.result(typed)).resolves.toMatchObject({ ok: false, error: { code: 'cancelled' } });
+      expect(sounds(socket)).toContain('pause-audio');
+      await expect(history(socket)).resolves.toEqual(['Tell me your dream.', `${LONG} And then —`]);
     });
 
     it('stops her with one short word that was recognised at once, and what she had said stays', async () => {

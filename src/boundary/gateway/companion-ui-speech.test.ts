@@ -245,7 +245,7 @@ describe('Her voice on one Companion UI socket', () => {
       const next = session.queueTurn();
       next.write('And yes, I am still here. ');
       await settle();
-      expect(session.sounding).toBe(true);
+      expect(session.audible).toBe(true);
       expect(voice.asked).toEqual(['Here is what I found for you.']);
       // Half a second of sound: the first answer has been heard by now.
       await vi.advanceTimersByTimeAsync(500);
@@ -257,7 +257,7 @@ describe('Her voice on one Companion UI socket', () => {
       expect(voice.asked.slice(2)).toEqual(['What else?']);
       expect(clips(events)).toHaveLength(3);
       expect(events).not.toContainEqual(PAUSE);
-      expect(session.sounding).toBe(false);
+      expect(session.speaking).toBe(false);
     });
 
     it.each([
@@ -346,18 +346,27 @@ describe('Her voice on one Companion UI socket', () => {
       expect(events).not.toContainEqual(PAUSE);
     });
 
-    it('does not begin again with an answer that was ended while she wrote it, and reads the second one', async () => {
+    it.each([
+      ['page', (session: Session) => { session.skip(); }, 0],
+      ['words of the person', (session: Session) => { expect(session.interrupt()).toBe(true); }, 1],
+    ])('does not begin again with an answer that the %s ended while she wrote it, and reads the second one', async (_, end, stopped) => {
       const { session } = socketOn(service(voice));
-      const first = session.beginTurn();
-      const second = session.queueTurn();
+      const stopFirst = vi.fn();
+      const stopSecond = vi.fn();
+      const first = session.beginTurn(stopFirst);
+      const second = session.queueTurn(stopSecond);
+      expect(session.interrupt()).toBe(false);
       first.write('Here is what I found for you. ');
       await settle();
-      session.skip();
+      end(session);
       first.write('It will be sunny tomorrow. ');
       first.answer(reply('Here is what I found for you. It will be sunny tomorrow.'));
       second.answer(reply('And yes, I am still here.'));
       await vi.advanceTimersByTimeAsync(5_000);
       expect(voice.asked).toEqual(['Here is what I found for you.', 'And yes, I am still here.']);
+      expect(session.interrupt()).toBe(false);
+      expect(stopFirst).toHaveBeenCalledTimes(stopped);
+      expect(stopSecond).not.toHaveBeenCalled();
     });
 
     it('reads the first answer also where nothing came of the second', async () => {
@@ -402,7 +411,7 @@ describe('Her voice on one Companion UI socket', () => {
       turn.end();
       await vi.advanceTimersByTimeAsync(5_000);
       expect(events).toEqual([]);
-      expect(session.sounding).toBe(false);
+      expect(session.speaking).toBe(false);
       session.release();
       // Somebody who goes on at once holds her again, before she has begun.
       session.hold();
@@ -418,9 +427,9 @@ describe('Her voice on one Companion UI socket', () => {
       const turn = session.beginTurn();
       turn.write('One moment, I will look that up. ');
       await settle();
-      expect([session.begun, session.sounding]).toEqual([true, true]);
+      expect([session.begun, session.speaking, session.audible]).toEqual([true, true, true]);
       await vi.advanceTimersByTimeAsync(500);
-      expect([session.begun, session.sounding]).toEqual([true, false]);
+      expect([session.begun, session.speaking, session.audible]).toEqual([true, false, false]);
       session.hold();
       turn.answer(reply('One moment, I will look that up. It will be sunny tomorrow.'));
       await vi.advanceTimersByTimeAsync(5_000);
@@ -431,14 +440,24 @@ describe('Her voice on one Companion UI socket', () => {
       expect(session.begun).toBe(false);
     });
 
-    it('goes on with what the page has begun to play: whether that stops is for the page to say', async () => {
+    it.each([
+      ['first', 0],
+      ['second', 1],
+    ])('keeps the %s sentence, which was being made when they began, until they are done', async (which, before) => {
+      const made = Promise.withResolvers<void>();
+      voice.take = async text => { if (text.includes(which)) await made.promise; };
       const { events, session } = socketOn(service(voice));
       session.beginTurn().answer(reply(FOUR));
-      await settle();
-      expect(session.sounding).toBe(true);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect([session.speaking, session.audible]).toEqual([before > 0, false]);
       session.hold();
+      made.resolve();
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(clips(events)).toHaveLength(before);
+      session.release();
       await vi.advanceTimersByTimeAsync(5_000);
       expect(clips(events)).toHaveLength(4);
+      expect(events).not.toContainEqual(PAUSE);
     });
 
     it('never begins where it was stopped meanwhile, or where the page is gone', async () => {

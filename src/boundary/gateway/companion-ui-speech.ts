@@ -60,8 +60,10 @@ interface Voice {
   changed: () => void;
   /** The browser has something to stop. */
   sent: boolean;
-  /** When the browser has played what it has; never, while a clip is on its way. */
-  audibleUntil: number;
+  /** When the browser has played the sentences it has. Zero before the first one: nobody has heard her yet. */
+  playedAt: number;
+  /** The next sentence is on its way: a silence before it is a pause in what she says. */
+  coming: boolean;
   /** She has said all of it, as far as the gateway can tell, or will not say the rest. */
   over: boolean;
   /** Settles when that is so. */
@@ -196,15 +198,16 @@ export class GatewayCompanionUiSpeech {
  * one file per sentence, and nothing else. She begins while the reply is still
  * being written, with the same words the page shows by then. Whatever is newer
  * replaces what she is saying: a stop, the next turn, a page that no longer
- * listens. Only words that were said before she began wait for her to finish.
+ * listens. Only words that were said before anybody heard her wait for her to
+ * finish.
  */
 export class CompanionUiSpeechSession {
   private wanted = false;
   /** Changes with every stop, and with every turn that replaces what she had to say. What is older is not spoken. */
   private turn = 0;
   private voice: Voice | null = null;
-  /** The reply she is reading, or has read last. */
-  private reading: CompanionUiSpokenTurn | null = null;
+  /** The reply she is reading, or has read last, and what ends its turn. */
+  private reading: Readonly<{ spoken: CompanionUiSpokenTurn; stopTurn: () => void }> | null = null;
   /** Settles when no reply waits for the ones before it. */
   private queue: Promise<void> = Promise.resolve();
   /** There while somebody else is talking. */
@@ -216,13 +219,18 @@ export class CompanionUiSpeechSession {
   ) {}
 
   /** Whether she can be heard at this moment. */
-  get sounding(): boolean {
-    return this.begun && Date.now() < this.voice!.audibleUntil;
+  get audible(): boolean {
+    return this.begun && Date.now() < this.voice!.playedAt;
+  }
+
+  /** Whether she is speaking. The pause before her next sentence belongs to it. */
+  get speaking(): boolean {
+    return this.audible || (this.begun && this.voice!.coming);
   }
 
   /** Whether she is in the middle of saying something. She may be silent for a while, as when a tool works. */
   get begun(): boolean {
-    return this.voice !== null && this.voice.sent && !this.voice.over;
+    return this.voice !== null && this.voice.playedAt > 0 && !this.voice.over;
   }
 
   /** Whether the page asked to hear her. It may change its mind while she thinks, or speaks. */
@@ -244,10 +252,10 @@ export class CompanionUiSpeechSession {
     this.talking = null;
   }
 
-  /** A turn of this socket begins. */
-  beginTurn(): CompanionUiSpokenTurn {
+  /** A turn of this socket begins. `stopTurn` ends it where {@link interrupt} meets its reply. */
+  beginTurn(stopTurn?: () => void): CompanionUiSpokenTurn {
     this.stop();
-    return this.queueTurn();
+    return this.queueTurn(stopTurn);
   }
 
   /**
@@ -255,7 +263,7 @@ export class CompanionUiSpeechSession {
    * its place with its first word, behind all she has to say by then: before
    * that she may be thinking about another one, which is read as well.
    */
-  queueTurn(): CompanionUiSpokenTurn {
+  queueTurn(stopTurn: () => void = () => undefined): CompanionUiSpokenTurn {
     const { turn } = this;
     let begun: CompanionUiSpokenTurn | null = null;
     let dropped = false;
@@ -271,7 +279,7 @@ export class CompanionUiSpeechSession {
       this.queue = this.queue.then(() => this.voice?.ended).then(() => {
         if (dropped || turn !== this.turn) return;
         begun = this.currentTurn();
-        this.reading = spoken;
+        this.reading = { spoken, stopTurn };
         for (const next of waiting) next(begun);
       });
     };
@@ -348,7 +356,18 @@ export class CompanionUiSpeechSession {
 
   /** Ends the reply she is reading. One that waits behind it is still read. */
   skip(): void {
-    this.reading?.drop();
+    this.reading?.spoken.drop();
+  }
+
+  /**
+   * Somebody stops her: the reply they hear, or were told to expect, ends, and
+   * its turn with it if she is still writing. False where there is none.
+   */
+  interrupt(): boolean {
+    if (!this.voice?.sent || this.voice.over) return false;
+    this.skip();
+    this.reading?.stopTurn();
+    return true;
   }
 
   private silence(): void {
@@ -362,7 +381,7 @@ export class CompanionUiSpeechSession {
   private begin(): Voice {
     const voice: Voice = {
       controller: new AbortController(), sentences: [], complete: false, changed: () => undefined,
-      sent: false, audibleUntil: 0, over: false, ended: Promise.resolve(),
+      sent: false, playedAt: 0, coming: false, over: false, ended: Promise.resolve(),
     };
     this.voice = voice;
     voice.ended = this.speak(voice).then(() => { voice.over = true; });
@@ -399,6 +418,11 @@ export class CompanionUiSpeechSession {
     return voice.sentences[index];
   }
 
+  /** While somebody else talks she does not begin, nor go on after a silence. */
+  private async untilTheyAreDone(voice: Voice): Promise<void> {
+    while (this.talking && Date.now() >= voice.playedAt) await unlessStopped(this.talking.promise, voice.controller.signal);
+  }
+
   private async speak(voice: Voice): Promise<void> {
     const { signal } = voice.controller;
     /** When the browser will have played each clip, as far as the gateway can tell. */
@@ -409,21 +433,23 @@ export class CompanionUiSpeechSession {
       for (let index = 0; ; index += 1) {
         const sentence = await this.sentence(voice, index);
         if (sentence === undefined) {
-          await until(heard.at(-1) ?? 0, signal);
+          await until(voice.playedAt, signal);
           return;
         }
-        while (this.talking && Date.now() >= voice.audibleUntil) await unlessStopped(this.talking.promise, signal);
-        voice.audibleUntil = Infinity;
+        await this.untilTheyAreDone(voice);
+        voice.coming = true;
         await this.send({ type: 'text', data: 'audio-init' }, voice);
         await until(heard[index - CLIPS_AHEAD - 1] ?? 0, signal);
         const clip = await this.makeClip(connector, sentence, signal);
+        await this.untilTheyAreDone(voice);
         await this.socket.refresh();
         for (let offset = 0; offset < clip.file.byteLength; offset += CHUNK_BYTES) {
           await this.send({ type: 'audio', data: clip.file.toString('base64', offset, offset + CHUNK_BYTES) }, voice);
         }
         await this.send({ type: 'text', data: 'audio-end' }, voice);
-        voice.audibleUntil = Math.max(heard.at(-1) ?? 0, Date.now()) + clip.durationMs;
-        heard.push(voice.audibleUntil);
+        voice.playedAt = Math.max(voice.playedAt, Date.now()) + clip.durationMs;
+        voice.coming = false;
+        heard.push(voice.playedAt);
       }
     } catch (error) {
       if (signal.aborted) return;

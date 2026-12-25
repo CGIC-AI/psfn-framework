@@ -1,11 +1,11 @@
 import { act, renderHook, waitFor } from '@testing-library/react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CompanionGatewayClient } from '../lib/api/gateway-client.js';
 import type { SatelliteHubWebSocketLike } from '../lib/api/client.js';
 import { BrowserMicrophoneCapture, type BrowserMicrophoneOpener } from '../lib/audio/browser-microphone.js';
 import { HubStreamStore } from '../lib/stream/hub-stream.js';
-import { shouldInterruptForMicrophoneSpeech, useBrowserMicrophone } from './use-browser-microphone.js';
+import { useBrowserMicrophone } from './use-browser-microphone.js';
 import { useVoicePlayback } from './use-voice-playback.js';
 
 class FakeSocket implements SatelliteHubWebSocketLike {
@@ -119,24 +119,6 @@ function useFullDuplexClient(
     createWakeLock: () => wakeLock,
   });
   const playback = useVoicePlayback(stream.voicePlayback, store);
-  const lastInterruptedLiveUserId = useRef<string | null>(null);
-
-  useEffect(() => {
-    const liveUserId = stream.liveUser?.id ?? null;
-    if (!liveUserId) {
-      lastInterruptedLiveUserId.current = null;
-      return;
-    }
-    if (!shouldInterruptForMicrophoneSpeech({
-      captureActive: microphone.state.phase === 'active',
-      companionTalking: playback.active,
-      liveUserId,
-      lastInterruptedLiveUserId: lastInterruptedLiveUserId.current,
-    })) return;
-    lastInterruptedLiveUserId.current = liveUserId;
-    store.interrupt();
-  }, [microphone.state.phase, playback.active, store, stream.liveUser]);
-
   return { microphone, playback, stream };
 }
 
@@ -146,7 +128,7 @@ afterEach(() => {
 });
 
 describe('Companion full-duplex voice conformance', () => {
-  it('negotiates both directions and barges into active streamed playback from hands-free speech', async () => {
+  it('negotiates both directions, and stops streamed playback for hands-free speech when the gateway says so', async () => {
     vi.stubGlobal('AudioContext', FakeAudioContext);
     const socket = new FakeSocket();
     const client = new CompanionGatewayClient({
@@ -239,11 +221,7 @@ describe('Companion full-duplex voice conformance', () => {
         event: { type: 'message', data: { role: 'user', content: 'hello', live: true } },
       });
     });
-    await waitFor(() => expect(jsonFrames(socket)).toContainEqual({
-      schemaVersion: 1,
-      type: 'audio.interrupt',
-      requestId: 'audio-request-1',
-    }));
+    expect(result.current.playback.active).toBe(true);
 
     await act(async () => {
       socket.message({

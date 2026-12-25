@@ -288,6 +288,8 @@ export class SurfaceAgent {
           await this.eventBus.emit('agent.stream.delta', {
             channelId: message.channelId, text, originStage: 'agent.turn.prompt',
           });
+          // A model writes on later. What comes at once is sent as one piece.
+          await new Promise(resolve => { setImmediate(resolve); });
         },
       });
       if (controller.signal.aborted) throw new Error('turn aborted');

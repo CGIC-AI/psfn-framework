@@ -283,15 +283,18 @@ export class CompanionUiAudioSocketSession {
     }
   }
 
-  /** The page stops her. That never waits for a permission. */
+  /**
+   * Somebody presses Stop. That ends the answer they hear, or else the one they
+   * wait for, and never waits for a permission.
+   */
   private async interrupt(): Promise<void> {
     const { running } = this;
-    if (running && !running.written && Date.now() - running.startedAt < STOP_ARRIVES_WITHIN_MS) {
-      // What she still says is the answer before this one.
-      if (this.options.speech?.sounding) this.options.speech.skip();
-      return;
+    if (!this.options.speech?.interrupt() && running) {
+      if (!running.written && Date.now() - running.startedAt < STOP_ARRIVES_WITHIN_MS) return;
+      this.callOff(running, 'client_disconnected');
     }
-    this.stopTurn('client_disconnected');
+    // What they heard was the answer before the one she is working on.
+    if (running && !running.said.over) return;
     await this.options.refreshAuthority();
     this.options.send({
       schemaVersion: 1,
@@ -300,26 +303,26 @@ export class CompanionUiAudioSocketSession {
     });
   }
 
-  private stopTurn(reason: TurnCallOffReason): void {
-    const { running } = this;
-    // An earlier answer may wait for them to finish. That one is still read.
-    if (reason === 'withdrawn') running?.aloud?.drop();
-    else this.options.speech?.stop();
-    if (!running || running.said.over) return;
-    running.said.over = reason;
-    this.options.interactions.interrupt(running.interactionId, reason);
+  private callOff(turn: SpokenTurn, reason: TurnCallOffReason): void {
+    turn.aloud?.drop();
+    if (turn.said.over) return;
+    turn.said.over = reason;
+    this.options.interactions.interrupt(turn.interactionId, reason);
   }
 
   /**
-   * Somebody is talking, or seems to be. She does not begin to speak before
-   * they are done. It is a guess, which may grow and still be taken back, so
-   * it does not touch the answer.
+   * Somebody is talking, or seems to be. That ends the answer they hear at this
+   * moment. While she reads it she may be working on the next question already,
+   * which nobody took back: that one is still answered. What nobody hears it
+   * does not touch, because it is a guess, which may grow and still be taken
+   * back: she only does not begin to speak before they are done.
    */
   private hears(words: string): void {
     if (!words) {
       this.hearsNothing();
       return;
     }
+    if (this.options.speech?.audible) this.options.speech.interrupt();
     clearTimeout(this.hearing?.forgotten);
     const { since = Date.now() } = this.hearing ?? {};
     const forgotten = setTimeout(() => { this.forgetGuess(); }, WORDS_FOLLOW_WITHIN_MS).unref();
@@ -344,21 +347,18 @@ export class CompanionUiAudioSocketSession {
    * Right after a turn they mean that the turn had not ended: she lets go of
    * the answer nobody has heard, and answers everything at once after the
    * rest. After that somebody has waited for the answer: she gives it first.
-   * While she speaks, the page stops her with the first words it is shown. A
-   * short "Stop!" is recognised at once, without any words before it, and does
-   * it here. Where she has begun and is silent, as while a tool works, she goes
-   * on after these words.
+   * While she speaks they stop her, as a guess did already where there was one
+   * before these words. Where she has begun and is silent, as while a tool
+   * works, she goes on after them.
    */
   private giveWay(since: number): void {
     const { latest, running } = this;
-    if (this.options.speech?.sounding) {
-      this.stopTurn('client_disconnected');
-      return;
+    const { speech } = this.options;
+    if (speech?.speaking) speech.interrupt();
+    else if (!speech?.begun && latest && !latest.over && since - latest.saidAt < GOES_ON_WITHIN_MS) {
+      if (running?.said === latest) this.callOff(running, 'withdrawn');
+      latest.over = 'withdrawn';
     }
-    if (this.options.speech?.begun) return;
-    if (!latest || latest.over || since - latest.saidAt >= GOES_ON_WITHIN_MS) return;
-    if (running?.said === latest) this.stopTurn('withdrawn');
-    latest.over = 'withdrawn';
   }
 
   private async deliver(requestId: string, transcript: string, said: Utterance): Promise<void> {
@@ -396,7 +396,7 @@ export class CompanionUiAudioSocketSession {
       resource: 'conversation.audio',
       body: { transcript: this.owed.join(' ') },
     }));
-    const aloud = this.options.speech?.queueTurn();
+    const aloud = this.options.speech?.queueTurn(() => { this.callOff(turn, 'client_disconnected'); });
     const turn: SpokenTurn = { said, interactionId, startedAt: Date.now(), aloud, written: '' };
     this.running = turn;
     // Her words are on the page while she writes them. It lets go of them where the turn ends without an answer.

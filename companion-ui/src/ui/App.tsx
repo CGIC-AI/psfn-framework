@@ -65,10 +65,7 @@ import { ThreadView } from './thread-view.js';
 import { describeScreen, FIRST_SCENE, isBright, type StageFraming } from '../lib/embodiment/scene.js';
 import type { ActivityFilter, OverlayDrawer } from './types.js';
 import { useFleetRouting } from './use-fleet-routing.js';
-import {
-  shouldInterruptForMicrophoneSpeech,
-  useBrowserMicrophone,
-} from './use-browser-microphone.js';
+import { useBrowserMicrophone } from './use-browser-microphone.js';
 import { useVoicePlayback } from './use-voice-playback.js';
 import { useZ02Link } from './use-z02-link.js';
 import { WishlistDrawer } from './wishlist-drawer.js';
@@ -118,7 +115,6 @@ export function App({ onAccessSettled }: {
   const sightForRef = useRef<{ person: string | null; companionId: string | null } | null>(null);
   const glancedAtRef = useRef(0);
   const sight = useSight(streamState.connection === 'ready', () => { storeRef.current?.showViews([]); });
-  const interruptedLiveUserRef = useRef<string | null>(null);
   /** While somebody speaks she looks every few seconds, so that the last look is close to their last word. */
   const lookWhileSpeaking = useCallback((pcm: Uint8Array) => {
     if (Date.now() - glancedAtRef.current < GLANCE_MS || !isLoud(pcm)) return;
@@ -362,30 +358,10 @@ export function App({ onAccessSettled }: {
   const spriteState = deriveSpriteState(streamState, traces, browserMic.state.phase === 'active', connecting);
   const microphoneNotice = ['requesting', 'active', 'error'].includes(browserMic.state.phase) ? browserMic.state.detail : null;
   const latestToolActivity = streamState.toolActivity.at(-1) ?? null;
-  const latestTrace = traces.at(-1);
-  // Until she is heard, no word stops her here: only the gateway knows whether somebody just coughed.
-  const companionTalking = voicePlayback.active
-    || (latestTrace?.operationClass === 'relay_tts' && latestTrace.status === 'active');
   const voiceStopActive = voicePlayback.active;
   const generationStopActive = Boolean(streamState.session?.capabilities?.control?.includes('interrupt'))
     && (Boolean(streamState.liveAssistant)
       || (z02Link.state.phase === 'linked' && streamState.phase === 'responding'));
-
-  useEffect(() => {
-    const liveUser = streamState.liveUser;
-    if (!liveUser) {
-      interruptedLiveUserRef.current = null;
-      return;
-    }
-    if (liveUser.waits || !shouldInterruptForMicrophoneSpeech({
-      captureActive: browserMic.state.phase === 'active',
-      companionTalking,
-      liveUserId: liveUser.id,
-      lastInterruptedLiveUserId: interruptedLiveUserRef.current,
-    })) return;
-    interruptedLiveUserRef.current = liveUser.id;
-    storeRef.current?.interrupt();
-  }, [browserMic.state.phase, companionTalking, streamState.liveUser]);
 
   async function refreshAuthority(connectWhenAllowed: boolean) {
     let authorityEpoch = authorityEpochRef.current + 1;

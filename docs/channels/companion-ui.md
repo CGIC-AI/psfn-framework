@@ -559,8 +559,9 @@ echoes live (`live: true`) and final user/assistant messages as `message`
 events. A live message of hers holds the words she has just written, to be added to
 the ones before; it is taken back when the turn ends without a final one. Completed utterances are screened through the intake screening
 service (`screenAudioTranscript`, origin ref `companion-ui-audio:...`) before
-being dispatched as a `conversation.audio` action; `audio.interrupt` cancels
-the active interaction and emits an `interrupt` action event. `audio.stop` ends
+being dispatched as a `conversation.audio` action; `audio.interrupt` ends the
+answer that can be heard, or else the one she is working on, and emits an
+`interrupt` action event unless she goes on with another one. `audio.stop` ends
 listening and nothing else: what was said is still answered. If words were being
 said, they come as a live message with role `user` before `audio.stopped`.
 
@@ -693,21 +694,24 @@ between asterisks are stressed ones and are read with their sentence. Where it i
 clear which they are, they are read. A very long reply is read up to the last whole
 sentence that fits.
 
-**What stops her.** The next typed message or touch, `conversation.interrupt`,
-`audio.interrupt`, words that somebody finishes while she speaks, a `session.configure`
-without `speech.v1`, lost authority and the end of the socket. The request at the
-provider is cancelled, and a page that was told of her voice gets
-`{"type":"action","data":"pause-audio"}` once. `audio.stop` does not stop her. The
-app itself falls silent and sends `audio.interrupt` as soon as words are
-recognised while she speaks. Noise without words does not stop her. An
-`audio.interrupt` within the first second of a new spoken turn that she has not begun
-to answer was meant for the turn before it. It ends what she still says of that one, and
-nothing else.
+**What stops her.** The next typed message or touch, the Stop button of the app
+(`conversation.interrupt` or `audio.interrupt`), words that are recognised while she can
+be heard, a `session.configure` without `speech.v1`, lost authority and the end of the
+socket. The request at the provider is cancelled, and a page that was told of her voice
+gets `{"type":"action","data":"pause-audio"}` once. `audio.stop` does not stop her, and
+neither does noise without words. The gateway decides which words do, because it knows
+what the page has of her voice: the app sends nothing for them.
+
+Words and the Stop button end the answer that can be heard, in writing as well if she is
+still writing it. By then she may be working on the next question, or have its answer
+ready. Nobody has taken that one back, so she gives it afterwards. An `audio.interrupt`
+within the first second of a new spoken turn that she has not begun to answer was meant
+for the turn before it, and does not end the new one.
 
 **When somebody speaks before she does.** What the recogniser shows while somebody
-talks is a guess. It may grow and still be taken back, as after a cough. It only keeps
-her from beginning, for 10 seconds after the last guess at most. When the words are
-complete, it depends on when somebody began to say them:
+talks is a guess. It may grow and still be taken back, as after a cough. As long as
+nobody hears her it only keeps her from beginning, for 10 seconds after the last guess at
+most. When the words are complete, it depends on when somebody began to say them:
 
 - Within 2.5 seconds of a spoken turn, they mean that it was not over. She lets go of
   the answer, also where the page shows its first words, and answers once, after the
@@ -717,7 +721,9 @@ complete, it depends on when somebody began to say them:
   new words after it.
 
 The same holds in the middle of a reply where she is silent, as while a tool works. She
-does not go on while somebody talks, and answers what they said after the reply.
+does not go on while somebody talks, and answers what they said after the reply. In the
+short pause before her next sentence she waits for them as well, and complete words stop
+her there.
 
 **What stays of a turn that was cut short.** Everything that was said, also when the
 page is loaded again, and what she had written when she was stopped, with a dash where

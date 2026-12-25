@@ -761,11 +761,11 @@ export class CompanionUiWebSocketAdapter {
         assertResourceNegotiated(frame.resource, readyCapabilities);
         failure.dispatching = true;
         // In the order the frames came: what follows may be the turn that replaces this one.
-        if (frame.resource === 'conversation.interrupt') speech?.stop();
+        if (frame.resource === 'conversation.interrupt') speech?.skip();
         const isTurn = companionUiPromptContent(frame) !== undefined;
         // A shard answers in writing only, and is shown nothing.
         const inPerson = isTurn && frame.resource !== 'shards.interact';
-        const aloud = inPerson ? speech?.beginTurn() : undefined;
+        const aloud = inPerson ? speech?.beginTurn(() => { interactions.interrupt(frame.requestId); }) : undefined;
         failure.aloud = aloud;
         const deltas = CompanionUiReplyDeltaStream.forFrame({
           negotiated: configured.replyDeltas,

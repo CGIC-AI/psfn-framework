@@ -66,8 +66,6 @@ export interface HubStreamMessage {
   channelId?: string;
   /** A message whose reply this connection will not carry: still being written, or none is coming. */
   reply?: 'pending' | 'missing';
-  /** Live words of the person that were there when she began to speak. She answers them next, and they do not stop her. */
-  waits?: boolean;
 }
 
 /** Her voice is not kept: it is some 200 MB an hour, and what plays it has its own state. */
@@ -940,7 +938,6 @@ function applyInboundMessage(
       return {
         ...base,
         voicePlayback: reduceVoicePlayback(base.voicePlayback, signal, at),
-        liveUser: signal.kind === 'init' && base.liveUser ? { ...base.liveUser, waits: true } : base.liveUser,
       };
     }
     case 'action':

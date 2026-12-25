@@ -87,8 +87,7 @@ class EndlessAudioContext {
 
 const said = (content: string) => ({ type: 'message', data: { role: 'user', content, final: true } });
 const heard = (content: string) => ({ type: 'message', data: { role: 'user', content, live: true } });
-const BEGINS = { type: 'text', data: 'audio-init' };
-const SENTENCE = [{ type: 'audio', data: 'AQID' }, { type: 'text', data: 'audio-end' }];
+const SENTENCE = [{ type: 'text', data: 'audio-init' }, { type: 'audio', data: 'AQID' }, { type: 'text', data: 'audio-end' }];
 
 let sockets: GatewaySocket[] = [];
 let person: string | null = PARTNER;
@@ -170,15 +169,20 @@ describe('speaking with her', () => {
     return gateway;
   }
 
-  it.each([
-    ['', async (gateway: GatewaySocket) => { await gateway.events(heard('And what about tomorrow')); await gateway.events(BEGINS); }],
-    [' in the same moment', async (gateway: GatewaySocket) => { await gateway.events(heard('And what about tomorrow'), BEGINS); }],
-  ])('gives her answer when the next question came before her voice%s, and stops for a later word', async (_, begin) => {
+  it('leaves it to the gateway which words stop her, and falls silent when it says so', async () => {
     const gateway = await talking();
-    await begin(gateway);
+    const speaks = () => screen.queryByRole('button', { name: 'Stop Canopy speaking' }) !== null;
+    await gateway.events(heard('And what about tomorrow'));
     await gateway.events(...SENTENCE);
+    expect(speaks()).toBe(true);
+    await gateway.events(heard('And what about tomorrow evening'));
+    expect(speaks()).toBe(true);
+    await gateway.events(heard('Wait'), { type: 'action', data: 'pause-audio' });
+    expect(speaks()).toBe(false);
     expect(gateway.sent('audio.interrupt')).toEqual([]);
-    await gateway.events(heard('Wait'));
+    await gateway.events(...SENTENCE);
+    await press('Stop Canopy speaking');
+    expect(speaks()).toBe(false);
     expect(gateway.sent('audio.interrupt')).toHaveLength(1);
   });
 

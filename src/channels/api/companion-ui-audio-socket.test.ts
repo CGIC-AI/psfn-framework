@@ -8,7 +8,7 @@ import { CompanionUiInteractions } from './companion-ui-interactions.js';
 // What a whole gateway does with spoken turns is in app/gateway/companion-ui-browser-audio.test.ts.
 describe('What the speech provider hears last', () => {
   const sent: unknown[] = [];
-  const speech = { sounding: false, hold: vi.fn(), release: vi.fn(), stop: vi.fn(), queueTurn: vi.fn() };
+  const speech = { hold: vi.fn(), release: vi.fn(), queueTurn: vi.fn() };
   let heard: CompanionUiAudioIngressCallbacks;
   let session: CompanionUiAudioSocketSession;
   const dispatchAction = vi.fn(async (_body: Uint8Array, _signal: AbortSignal): Promise<unknown> => ({ content: '' }));

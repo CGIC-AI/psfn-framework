@@ -14,18 +14,6 @@ export type BrowserMicrophoneState = Readonly<{
   wakeLockHeld: boolean;
 }>;
 
-export function shouldInterruptForMicrophoneSpeech(input: {
-  readonly captureActive: boolean;
-  readonly companionTalking: boolean;
-  readonly liveUserId: string | null;
-  readonly lastInterruptedLiveUserId: string | null;
-}): boolean {
-  return input.captureActive
-    && input.companionTalking
-    && input.liveUserId !== null
-    && input.liveUserId !== input.lastInterruptedLiveUserId;
-}
-
 interface CaptureLike {
   startFromUserGesture(): Promise<void>;
   hold(): boolean;

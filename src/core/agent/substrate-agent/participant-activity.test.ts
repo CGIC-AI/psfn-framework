@@ -32,7 +32,14 @@ function contact(overrides: Partial<Contact>): Contact {
 
 describe('resolveParticipantActivityProfilesForTurn', () => {
   it('projects only a human contact timestamp for the bounded group roster', async () => {
-    const alice = contact({ timezone: 'America/Chicago' });
+    const seen = { firstSeen: '2026-01-01T00:00:00.000Z', lastSeen: '2026-07-01T00:00:00.000Z' };
+    const alice = contact({
+      timezone: 'America/Chicago',
+      conversationChannels: [
+        { channel: 'discord', channelId: '200000000000000002', privacyLevel: 'private', ...seen },
+        { channel: 'discord', channelId: 'discord-room-1', privacyLevel: 'invite_only', ...seen },
+      ],
+    });
     const peer = contact({
       id: 'contact-peer',
       displayName: 'Peer',
@@ -68,7 +75,7 @@ describe('resolveParticipantActivityProfilesForTurn', () => {
       lastDirectInteractionAtMs: 1_751_370_300_000,
     }]);
     expect(getPrivateRelationshipActivity).toHaveBeenCalledTimes(1);
-    expect(getPrivateRelationshipActivity).toHaveBeenCalledWith(alice.id);
+    expect(getPrivateRelationshipActivity).toHaveBeenCalledWith(alice.id, ['200000000000000002']);
   });
 
   it('prioritizes the current author when the stored roster is already full', async () => {

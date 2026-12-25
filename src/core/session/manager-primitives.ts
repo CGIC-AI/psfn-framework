@@ -478,6 +478,8 @@ export function collectRecentEntriesWithinHistorySpan(params: {
   channelId: string;
   estimatedCount: number;
   maxHistorySpanMs: number;
+  /** Ends the search as soon as it found more than this budget will let through. */
+  tokenBudget?: number;
   nowMs?: number;
 }): SpanBoundRecentEntries {
   const normalizedSpanMs = Math.max(1, Math.floor(params.maxHistorySpanMs));
@@ -495,6 +497,8 @@ export function collectRecentEntriesWithinHistorySpan(params: {
       recent.length < limit
       || recent.length === previousFetchedCount
       || (typeof oldestVisibleTimestamp === 'number' && oldestVisibleTimestamp <= cutoffTimestamp)
+      || (params.tokenBudget !== undefined
+        && trimRecentEntriesToTokenBudget(inRange, params.tokenBudget).length < inRange.length)
     ) {
       const storeWindowMaxEntryId = recent.reduce<number | undefined>(
         (maxId, entry) => (maxId === undefined || entry.id > maxId ? entry.id : maxId),

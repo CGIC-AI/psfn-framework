@@ -7,8 +7,10 @@ import {
   type ForeignSessionReadReason,
 } from './foreign-session-read-audit.js';
 import type { MemoryScopeQuery } from '../../../faculties/memory/types.js';
+import type { OwnConversation } from '../../../shared/contracts/own-conversation.js';
 import type { SessionEntry } from '../types.js';
 import type { ConversationScope, ConversationScopeSpeaker } from '../conversation-scope.js';
+import type { OwnConversationTurn } from '../own-conversation.js';
 import type {
   AutoCompactionBetweenTurnsParams,
   AutoCompactionRecentEntriesCaptureParams,
@@ -74,6 +76,8 @@ type ResolveConversationScopeInput = Omit<
   'channelId'
 >;
 
+type ResolveOwnConversationInput = Pick<OwnConversationTurn, 'scope' | 'bond'>;
+
 type CapturedAutoCompactionParams = Omit<AutoCompactionBetweenTurnsParams, 'channelId'>;
 
 type CapturedAutoCompactionRecentEntriesParams = Omit<
@@ -108,8 +112,10 @@ export interface CapturedSessionReadOperations {
   getRecentConversationSpeakers: () => ConversationScopeSpeaker[];
   getPrivateRelationshipActivity: (
     continuityUserId: string,
+    privateChannelIds: readonly string[],
   ) => PrivateRelationshipActivitySummary | null;
   resolveConversationScope: (input: ResolveConversationScopeInput) => ConversationScope;
+  resolveOwnConversation: (input: ResolveOwnConversationInput) => Promise<OwnConversation | undefined>;
   reconcileSessionChannelFromDisk: (
   ) => ReturnType<SessionManagerTypeSurface['reconcileSessionChannelFromDisk']>;
 }
@@ -340,14 +346,21 @@ export class CapturedSessionReads {
 
   getPrivateRelationshipActivity(
     continuityUserId: string,
+    privateChannelIds: readonly string[],
   ): PrivateRelationshipActivitySummary | null {
     this.assertScope('CapturedSessionReads.getPrivateRelationshipActivity');
-    return this.operations.getPrivateRelationshipActivity(continuityUserId);
+    return this.operations.getPrivateRelationshipActivity(continuityUserId, privateChannelIds);
   }
 
   resolveConversationScope(input: ResolveConversationScopeInput): ConversationScope {
     this.assertScope('CapturedSessionReads.resolveConversationScope');
     return this.operations.resolveConversationScope(input);
+  }
+
+  /** The person's private channels that are one conversation with this turn (own-conversation.ts). */
+  resolveOwnConversation(input: ResolveOwnConversationInput): Promise<OwnConversation | undefined> {
+    this.assertScope('CapturedSessionReads.resolveOwnConversation');
+    return this.operations.resolveOwnConversation(input);
   }
 
   reconcileSessionChannelFromDisk(

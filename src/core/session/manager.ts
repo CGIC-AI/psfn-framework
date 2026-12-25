@@ -115,6 +115,8 @@ import type {
 import { AutoCompactionLane } from './manager/auto-compaction-lane.js';
 import type { TurnSessionContextSnapshot } from '../turns/snapshot.js';
 import type { ActiveTemporalFrameConfig } from './active-temporal-frame.js';
+import type { BondedChannelReads } from './channel-bond.js';
+import { OwnConversationResolver } from './own-conversation.js';
 import {
   buildToolObservationMetadata,
   normalizeToolObservation,
@@ -286,6 +288,8 @@ export class SessionManager implements SessionManagerTypeSurface {
   private transcriptSearch: TranscriptSearchPort;
   private deliveryProjectionStore: SessionStore;
   private compactionBoundaryStore: SessionStore;
+  private readonly bondedChannelReads: BondedChannelReads;
+  private readonly ownConversationResolver: OwnConversationResolver;
   private config: SubstrateConfig;
   private eventBus: EventBus | null;
   private promptRegistry: PromptRegistryStatePort | null;
@@ -339,6 +343,16 @@ export class SessionManager implements SessionManagerTypeSurface {
     this.transcriptSearch = transcriptSearch ?? store;
     this.deliveryProjectionStore = createIcpDeliveryProjectionStore(store);
     this.compactionBoundaryStore = createCompactionBoundaryStore(this.deliveryProjectionStore);
+    this.bondedChannelReads = {
+      ownChannels: store,
+      rooms: this.compactionBoundaryStore,
+      resolveCurrentSessionId: channelId => this.resolveStoredSessionId(channelId),
+    };
+    this.ownConversationResolver = new OwnConversationResolver({
+      store,
+      listSessionRoutes: () => this.listSessionRoutes(),
+      resolveRoomContentWindow: channelId => this.resolveRoomContentWindow(channelId),
+    });
     this.config = config;
     this.eventBus = eventBus ?? null;
     this.promptRegistry = promptRegistry ?? null;
@@ -632,7 +646,7 @@ export class SessionManager implements SessionManagerTypeSurface {
       getRecentConversationSpeakers: () => (
         this.scanRecentConversationSpeakers(logicalSessionId)
       ),
-      getPrivateRelationshipActivity: (continuityUserId) => {
+      getPrivateRelationshipActivity: (continuityUserId, privateChannelIds) => {
         const normalizedContinuityUserId = continuityUserId.trim();
         if (!normalizedContinuityUserId) return null;
         const latestPrivateActivity = this.crossChannelContinuity
@@ -645,13 +659,17 @@ export class SessionManager implements SessionManagerTypeSurface {
             && Number.isSafeInteger(activity.lastTimestamp)
             && activity.lastTimestamp >= 0
           ));
-        return latestPrivateActivity
-          ? { lastDirectInteractionAtMs: latestPrivateActivity.lastTimestamp }
-          : null;
+        // The list holds the person's last lines anywhere: a long talk in rooms pushes the private ones out.
+        const lastDirectInteractionAtMs = latestPrivateActivity?.lastTimestamp
+          ?? Math.max(0, ...privateChannelIds
+            .filter(channelId => channelId !== sourceChannelId)
+            .map(channelId => this.store.getStoredConversation(this.resolveStoredSessionId(channelId)).lastMessageAt));
+        return lastDirectInteractionAtMs > 0 ? { lastDirectInteractionAtMs } : null;
       },
       resolveConversationScope: (input) => (
         this.resolveConversationScopeForResolvedChannel(logicalSessionId, input)
       ),
+      resolveOwnConversation: (input) => this.ownConversationResolver.resolve({ ...owner, ...input }),
       reconcileSessionChannelFromDisk: async () => (
         await this.store.reloadChannelFromDisk(logicalSessionId)
       ),
@@ -1707,7 +1725,15 @@ export class SessionManager implements SessionManagerTypeSurface {
       ...(input.excludeSessionEntryId !== undefined
         ? { excludeSessionEntryId: input.excludeSessionEntryId }
         : {}),
-      ...(input.channelBond ? { channelBond: input.channelBond } : {}),
+      ...(input.channelBond
+        ? {
+          channelBond: {
+            input: input.channelBond,
+            ...(input.ownConversation ? { ownConversation: input.ownConversation } : {}),
+            reads: this.bondedChannelReads,
+          },
+        }
+        : {}),
     });
   }
 
@@ -1724,7 +1750,6 @@ export class SessionManager implements SessionManagerTypeSurface {
     turnBudgetCharacteristics?: ContextBudgetTurnCharacteristics,
     conversationScope?: ConversationScope,
     excludeSessionEntryId?: number,
-    channelBond?: import('./channel-bond.js').TurnChannelBondInput,
   ): Promise<LLMContext> {
     this.assertMutableSessionReadAllowed('SessionManager.buildContext');
     const resolvedChannelId = this.resolveSessionChannelId(channelId);
@@ -1742,7 +1767,6 @@ export class SessionManager implements SessionManagerTypeSurface {
       turnBudgetCharacteristics,
       conversationScope,
       excludeSessionEntryId,
-      channelBond,
     );
   }
 
@@ -1760,7 +1784,6 @@ export class SessionManager implements SessionManagerTypeSurface {
     turnBudgetCharacteristics?: ContextBudgetTurnCharacteristics,
     conversationScope?: ConversationScope,
     excludeSessionEntryId?: number,
-    channelBond?: import('./channel-bond.js').TurnChannelBondInput,
   ): Promise<LLMContext> {
     if (conversationScope && conversationScope.channelId !== resolvedChannelId) {
       throw new Error(
@@ -1790,7 +1813,6 @@ export class SessionManager implements SessionManagerTypeSurface {
         turnBudgetCharacteristics,
         llmProvider,
         ...(excludeSessionEntryId !== undefined ? { excludeSessionEntryId } : {}),
-        ...(channelBond ? { channelBond } : {}),
         },
       );
     const coreMemoryBlock = this.coreMemoryProvider

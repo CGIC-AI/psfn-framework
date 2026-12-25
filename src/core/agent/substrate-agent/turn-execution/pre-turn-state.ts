@@ -545,7 +545,7 @@ export async function prepareTurnIdentityState(input: {
     if (reflectionScopeHint) {
       throw new Error('Authenticated chat ConversationScope conflicts with reflection scope');
     }
-    if (input.conversationScope.channelId !== message.channelId) {
+    if (input.conversationScope.channelId !== turnSessionIdentity.logicalSessionId) {
       throw new Error('Authenticated chat ConversationScope channel does not match the turn');
     }
     if (input.conversationScope.kind !== 'dm'
@@ -602,6 +602,13 @@ export async function prepareTurnIdentityState(input: {
     conversationScope = capConversationScopeToCeiling(conversationScope, viewerCeiling);
   }
 
+  const ownConversation = authorContext.channelBond
+    ? await sessionReads.resolveOwnConversation({
+      scope: conversationScope,
+      bond: authorContext.channelBond,
+    })
+    : undefined;
+
   const requesterProvenance = resolveRequesterProvenance(authorContext, message);
   let requestAudience: RequestAudience | undefined;
   if (
@@ -626,6 +633,7 @@ export async function prepareTurnIdentityState(input: {
 
   const viewerRequestContext: Partial<CorrelationMetadata> = {
     viewerTrustLevel: authorContext.trustLevel,
+    ...(ownConversation ? { ownConversation } : {}),
     // Requester provenance is orthogonal to trust level: self-directed/system
     // turns carry trustLevel 'primary' for scoping but have no human in the loop.
     // Human-in-the-loop effector gates (world.control Gate 2) read THIS, not trust.
@@ -809,6 +817,7 @@ export async function computePreTurnState(input: {
     observability,
   } = input;
   const perceptionCue = input.perceptionCue ?? null;
+  const { ownConversation } = input.viewerRequestContext;
 
   const memoryProvider = runtime.memoryProvider;
   const activeMemorySurface = requireTurnActiveMemorySurface(memoryProvider);
@@ -844,7 +853,7 @@ export async function computePreTurnState(input: {
       // Channel bonding is a 1:1 continuity surface:
       // a group room never joins a bond, so a group scope drops the opt-in.
       ...(authorContext.channelBond && conversationScope.kind !== 'group'
-        ? { channelBond: authorContext.channelBond }
+        ? { channelBond: authorContext.channelBond, ...(ownConversation ? { ownConversation } : {}) }
         : {}),
     })
   );

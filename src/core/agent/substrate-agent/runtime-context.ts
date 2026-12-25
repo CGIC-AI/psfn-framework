@@ -1140,7 +1140,12 @@ export async function resolveAuthorContext(input: {
         identity.channel === currentIdentity.channel
         && identity.userId === currentIdentity.userId
       ))
-        ? { currentIdentity, bondedIdentities, trustLevel: contact.trustLevel }
+        ? {
+          currentIdentity,
+          bondedIdentities,
+          conversationChannelIds: (contact.conversationChannels ?? []).map(({ channelId }) => channelId),
+          trustLevel: contact.trustLevel,
+        }
         : undefined;
     return {
       trustLevel: contact.trustLevel,

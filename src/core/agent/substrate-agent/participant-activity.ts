@@ -15,6 +15,7 @@ const log = createComponentLogger('ParticipantActivity');
 export interface PrivateRelationshipActivityReader {
   getPrivateRelationshipActivity(
     canonicalContactId: string,
+    privateChannelIds: readonly string[],
   ): PrivateRelationshipActivitySummary | null;
 }
 
@@ -53,7 +54,12 @@ export async function resolveParticipantActivityProfilesForTurn(input: {
       );
       if (!contact || contact.isMachineIntelligence === true) continue;
 
-      const activity = input.activityReader.getPrivateRelationshipActivity(contact.id);
+      const activity = input.activityReader.getPrivateRelationshipActivity(
+        contact.id,
+        (contact.conversationChannels ?? [])
+          .filter(channel => channel.privacyLevel === 'private')
+          .map(channel => channel.channelId),
+      );
       if (!activity) continue;
       profiles.push({
         user_id: speaker.authorId,

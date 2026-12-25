@@ -2020,11 +2020,31 @@ describe('SessionManager', () => {
       sourceChannelId: currentRoom,
     });
     sessionReads.run(() => {
-      const activity = sessionReads.getPrivateRelationshipActivity(contactId);
+      const activity = sessionReads.getPrivateRelationshipActivity(contactId, []);
       expect(activity).toEqual({ lastDirectInteractionAtMs: 3_000 });
       expect(Object.keys(activity ?? {})).toEqual(['lastDirectInteractionAtMs']);
-      expect(sessionReads.getPrivateRelationshipActivity('unknown-contact')).toBeNull();
-      expect(sessionReads.getPrivateRelationshipActivity('  ')).toBeNull();
+      expect(sessionReads.getPrivateRelationshipActivity('unknown-contact', [])).toBeNull();
+      expect(sessionReads.getPrivateRelationshipActivity('  ', [])).toBeNull();
+    });
+  });
+
+  it('knows when somebody last spoke in private however much they said in rooms since', () => {
+    const mgr = new SessionManager(store, makeConfig());
+    wireTestContinuity(mgr, new UserContinuityStore(join(dir, 'relationship-activity')));
+    const contactId = 'contact-alice';
+    const room = 'discord:room';
+    mgr.recordUserMessage('discord:dm', 'a private word', 'alice', 'Alice', true, contactId);
+    const spokeAt = store.getRecent('discord:dm', 1)[0]!.timestamp;
+    for (let line = 1; line <= 25; line += 1) {
+      mgr.recordUserMessage(room, `room line ${line}`, 'alice', 'Alice', false, contactId);
+    }
+
+    const sessionReads = mgr.createCapturedSessionReads({ logicalSessionId: room, sourceChannelId: room });
+    sessionReads.run(() => {
+      expect(sessionReads.getPrivateRelationshipActivity(contactId, ['discord:never-used', 'discord:dm']))
+        .toEqual({ lastDirectInteractionAtMs: spokeAt });
+      // Neither the room itself nor a channel nobody spoke in is a private talk elsewhere.
+      expect(sessionReads.getPrivateRelationshipActivity(contactId, [room, 'discord:never-used'])).toBeNull();
     });
   });
 

@@ -196,17 +196,24 @@ test('key owner stops a reply that is being written and is answered again over t
   await page.getByRole('button', { name: 'Stop generating' }).click();
   await expect.poll(() => wire.turn(message).failures).toEqual(['cancelled']);
   const deltasUntilStop = wire.turn(message).deltas.length;
-  await expect(log).not.toContainText(`Streamed reply ${probe}`);
+  // What she had written by then stays, and shows that she was interrupted.
+  const brokenOff = log.getByText(new RegExp(`^Streamed reply ${probe} begins,.* —$`, 'u'));
+  await expect(brokenOff).toHaveCount(1);
 
   // One thread answers one message at a time: a stopped turn that went on would finish before this reply.
   const next = `Browser message after the stop ${probe}.`;
   await say(page, next);
   await expect.poll(() => wire.turn(next).replies.length, { timeout: 30_000 }).toBe(1);
   await expect(log.getByText(wire.turn(next).replies[0]!.content, { exact: true }).last()).toBeVisible();
-  await expect(log).not.toContainText(`Streamed reply ${probe}`);
+  await expect(brokenOff).toHaveCount(1);
   expect(wire.turn(message)).toMatchObject({ replies: [], failures: ['cancelled'] });
   expect(wire.turn(message).deltas).toHaveLength(deltasUntilStop);
   expect(wire.sockets).toBe(1);
+
+  // A reload reads the thread from the server, where the same words stand.
+  await page.reload();
+  await expect(log.getByText(message, { exact: true })).toBeVisible({ timeout: 30_000 });
+  await expect(brokenOff).toHaveCount(1);
 });
 
 test('a reload in the middle of a reply does not lose it', async ({ page }) => {

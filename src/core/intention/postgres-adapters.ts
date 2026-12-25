@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import type { Pool } from 'pg';
+import { ensureIntentionSchema } from '../../persistence/postgres/intention-schema.js';
 import { createBehavioralPatternStorePort } from './behavioral-pattern-store-port.js';
 import { createConcernStorePort } from './concern-store-port.js';
 import { createPendingFollowUpStorePort } from './pending-follow-up-store-port.js';
 import { PostgresPendingFollowUpStore } from './postgres-adapters/appraisal-trace-adapter.js';
 import { PostgresActiveConcernStore } from './postgres-adapters/concerns-adapter.js';
-import { createIntentionPostgresPool, ensureIntentionPostgresSchema } from './postgres-adapters/connection.js';
+import { createIntentionPostgresPool } from './postgres-adapters/connection.js';
 import { PostgresBehavioralPatternTracker } from './postgres-adapters/intention-record-adapter.js';
 import { PostgresWeightedThoughtStore } from './postgres-adapters/weighted-thoughts-adapter.js';
 import { createWeightedThoughtStorePort } from './weighted-thought-store-port.js';
@@ -87,7 +88,7 @@ export async function createPostgresIntentionPorts(
     schema: options.schema,
     role: options.role,
   });
-  await ensureIntentionPostgresSchema(pool);
+  await ensureIntentionSchema(pool);
   const state = createPostgresIntentionRuntimeState(pool, options);
   await Promise.all([
     state.concernBackend.hydrateCache(),

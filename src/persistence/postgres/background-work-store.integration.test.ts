@@ -32,6 +32,7 @@ import {
 } from '../../test-support/postgres-test-harness.js';
 import { recordStatements } from '../../test-support/recorded-statements.js';
 import { PostgresBackgroundWorkStore } from './background-work-store.js';
+import { ensureIntentionSchema } from './intention-schema.js';
 import { PostgresPoolOwner, runWithPostgresPoolOwner } from './pool-owner.js';
 import { PostgresTurnRecordEligibilityFence } from './turn-record-eligibility-fence.js';
 import { SessionStore } from '../sessions/store.js';
@@ -62,7 +63,6 @@ import { createTestPostgresIntentionPorts } from '../../test-support/postgres-in
 import { createAutomatedConcernRuntime } from '../../core/intention/concern-candidates.js';
 import type { DurableConcernCandidateReviewSnapshot } from '../../core/intention/concern-candidate-review-snapshot.js';
 import { AdminSessionDataService } from '../../operator/garden/services/session-service.js';
-import { ensureIntentionPostgresSchema } from '../../core/intention/postgres-adapters/connection.js';
 import { PostgresActiveConcernStore } from '../../core/intention/postgres-adapters/concerns-adapter.js';
 import { createConcernStorePort } from '../../core/intention/concern-store-port.js';
 
@@ -3377,7 +3377,7 @@ describe('PostgresBackgroundWorkStore', () => {
       schema: 'companion_a',
       max: 4,
     });
-    await ensureIntentionPostgresSchema(pool);
+    await ensureIntentionSchema(pool);
     let idCounter = 0;
     const concernStore = createConcernStorePort(new PostgresActiveConcernStore(
       pool,
@@ -3444,7 +3444,7 @@ describe('PostgresBackgroundWorkStore', () => {
       schema: 'companion_a',
       max: 4,
     });
-    await ensureIntentionPostgresSchema(pool);
+    await ensureIntentionSchema(pool);
     let idCounter = 0;
     const concernStore = createConcernStorePort(new PostgresActiveConcernStore(
       pool,

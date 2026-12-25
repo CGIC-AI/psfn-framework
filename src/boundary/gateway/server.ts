@@ -450,6 +450,11 @@ export class GatewayServer {
     return this.rpcMethods.subscribeApiStream(requestId, listener, companionId);
   }
 
+  /** Keeps the end of what the model writes for one API turn from its agent until `mayFinish` settles. */
+  holdAnswers(requestId: string, mayFinish: () => Promise<void>): () => void {
+    return this.rpcMethods.holdAnswers(requestId, mayFinish);
+  }
+
   /**
    * Companion relay approval surface (w9hj.1): decisions from the Satellite
    * Hub resolve through the SAME approval boundary / confirmation queue as

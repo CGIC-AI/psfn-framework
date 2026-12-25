@@ -52,7 +52,7 @@ export class GatewayApiRuntime implements ApiServerRuntime {
   constructor(
     private readonly gateway: Pick<
       GatewayServer,
-      'requestAgent' | 'requestCompanionAgent' | 'subscribeApiStream'
+      'requestAgent' | 'requestCompanionAgent' | 'subscribeApiStream' | 'holdAnswers'
     > & Partial<Pick<
       GatewayServer,
       'requestSharedSatelliteChatCompletion' | 'cancelSharedSatelliteChatCompletion' | 'isApiReady'
@@ -229,6 +229,7 @@ export class GatewayApiRuntime implements ApiServerRuntime {
 
     if (input.signal) {
       if (input.signal.aborted) {
+        unsubscribe();
         await cancel();
         return {
           ok: false,
@@ -243,6 +244,7 @@ export class GatewayApiRuntime implements ApiServerRuntime {
       }
     }
 
+    const letGo = input.mayFinish ? this.gateway.holdAnswers(requestId, input.mayFinish) : () => {};
     try {
       const result = await requestAgent<ApiChatCompletionRpcResult>('api.chat.completion', {
         requestId,
@@ -273,6 +275,7 @@ export class GatewayApiRuntime implements ApiServerRuntime {
       if (input.signal) {
         input.signal.removeEventListener('abort', onAbort);
       }
+      letGo();
       unsubscribe();
     }
   }

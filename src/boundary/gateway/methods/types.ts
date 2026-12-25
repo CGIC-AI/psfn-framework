@@ -200,6 +200,8 @@ export interface GatewayMethodRuntime {
   notifyRequester(method: string, params: unknown): void;
   /** Whether that connection does not read what it was sent: whoever can join messages waits. */
   requesterCongested(): boolean;
+  /** Settles when a turn may get the end of what the model writes: whoever it answers may still be talking. */
+  mayFinish(requestId: string): Promise<void>;
   listPendingConfirmations(): ConfirmationQueueEntry[];
   listConfirmationHistory(): ConfirmationQueueHistoryEntry[];
   resolveConfirmation(params: ConfirmationResolveParams): Promise<ConfirmationResolveResult>;

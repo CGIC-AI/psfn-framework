@@ -11,7 +11,9 @@ describe('What the speech provider hears last', () => {
   const speech = { hold: vi.fn(), release: vi.fn(), queueTurn: vi.fn() };
   let heard: CompanionUiAudioIngressCallbacks;
   let session: CompanionUiAudioSocketSession;
-  const dispatchAction = vi.fn(async (_body: Uint8Array, _signal: AbortSignal): Promise<unknown> => ({ content: '' }));
+  const dispatchAction = vi.fn(async (
+    _body: Uint8Array, _signal: AbortSignal, _onText: (text: string) => void, _mayFinish: () => Promise<void>,
+  ): Promise<unknown> => ({ content: '' }));
 
   beforeEach(async () => {
     vi.useFakeTimers();
@@ -75,14 +77,52 @@ describe('What the speech provider hears last', () => {
     expect(speech.release).toHaveBeenCalledOnce();
   });
 
-  it('gives back after ten seconds the question she let go of for it', async () => {
-    void heard.onUtterance('Will it rain?');
-    heard.onPartial('Hm');
-    await vi.advanceTimersByTimeAsync(9_000);
-    expect(dispatchAction).not.toHaveBeenCalled();
-    await vi.advanceTimersByTimeAsync(1_000);
-    expect(dispatchAction).toHaveBeenCalledOnce();
-    expect(JSON.parse(Buffer.from(dispatchAction.mock.calls[0]![0]).toString())).toMatchObject({ body: { transcript: 'Will it rain?' } });
+  describe('and the end of an answer that the model has written at once', () => {
+    let finished = 0;
+    beforeEach(() => {
+      finished = 0;
+      dispatchAction.mockImplementation(async (_body, _signal, _onText, mayFinish) => {
+        await mayFinish();
+        finished += 1;
+        return { content: '' };
+      });
+    });
+    afterEach(() => { dispatchAction.mockReset(); });
+
+    const finishedAfter = async (ms: number): Promise<number> => {
+      await vi.advanceTimersByTimeAsync(ms);
+      return finished;
+    };
+
+    it('comes at once while nobody talks', async () => {
+      void heard.onUtterance('Will it rain?');
+      expect(await finishedAfter(0)).toBe(1);
+    });
+
+    it('waits until a guess is taken back', async () => {
+      void heard.onUtterance('Will it rain?');
+      heard.onPartial('Hm');
+      expect(await finishedAfter(9_000)).toBe(0);
+      heard.onPartial('');
+      expect(await finishedAfter(0)).toBe(1);
+    });
+
+    it('waits for ten seconds at most where nobody takes the guess back', async () => {
+      void heard.onUtterance('Will it rain?');
+      heard.onPartial('Hm');
+      expect(await finishedAfter(9_000)).toBe(0);
+      expect(await finishedAfter(1_000)).toBe(1);
+    });
+
+    it('comes after half a minute although somebody goes on and on', async () => {
+      void heard.onUtterance('I went out');
+      for (let guess = 1; guess <= 6; guess += 1) {
+        heard.onPartial(`and then ${guess}`);
+        expect(await finishedAfter(5_000)).toBe(0);
+      }
+      heard.onPartial('and then home');
+      expect(await finishedAfter(0)).toBe(1);
+    });
   });
 
   it('does not call off the answer that goes on after the page is gone', async () => {

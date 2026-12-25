@@ -233,7 +233,10 @@ describe('A signed-in browser with a microphone', () => {
     expect(JSON.stringify(second.socket.frames)).not.toContain('Reply to');
   });
 
-  it('finishes the reply to speech when its connection is lost, and has it on the next one', async () => {
+  it.each([
+    ['while nobody talks', ''],
+    ['while somebody seems to go on', 'And'],
+  ])('finishes the reply to speech when its connection is lost %s, and has it on the next one', async (_, guess) => {
     let finish!: () => void;
     surface.agent(COMPANION_ONE).respond = async ({ message }) => {
       await new Promise<void>(resolve => { finish = resolve; });
@@ -242,6 +245,7 @@ describe('A signed-in browser with a microphone', () => {
     const { socket, microphone, token } = await openMicrophone(PERSON_ONE);
     microphone.hear('tell me a story');
     await eventually(() => expect(surface.agent(COMPANION_ONE).turns).toHaveLength(1));
+    microphone.guess(guess);
     await socket.close();
     await eventually(() => expect(microphone.cancelled).toBe(true));
 
@@ -281,8 +285,10 @@ describe('A signed-in browser with a microphone', () => {
       microphone.hear('I moved the meeting.');
       await eventually(() => expect(answers.size).toBe(1));
       microphone.guess('And I');
-      // Not only when the words are complete: by then she may have answered.
-      await eventually(() => expect(turnsEnded(socket)).toBe(1));
+      // She may have written all of it before they are done. Until then she can still let go of it.
+      await answer('I moved the meeting.');
+      await history(socket);
+      expect(turnsEnded(socket)).toBe(0);
       microphone.guess('And I told');
       microphone.hear('And I told everybody.');
       await answer('And I told everybody.');
@@ -319,7 +325,7 @@ describe('A signed-in browser with a microphone', () => {
       ['a guess had grown before it was taken back', ({ microphone }) => { microphone.guess('Hm yeah'); microphone.guess(''); }],
       ['the microphone went off after a cough', ({ socket }) => { socket.sendRaw({ schemaVersion: 1, type: 'audio.stop', requestId: 'microphone' }); }],
       ['the speech provider failed after a cough', ({ microphone }) => { microphone.fail(); }],
-    ])('still answers when %s', (_, nothingFollows) => {
+    ])('answers the question once when %s', (_, nothingFollows) => {
       it.each([
         ['had been asked', 1],
         ['had not been asked yet', 0],
@@ -328,33 +334,45 @@ describe('A signed-in browser with a microphone', () => {
         microphone.hear('Good night.');
         await eventually(() => expect(answers.size).toBeGreaterThanOrEqual(asked));
         microphone.guess('Hm');
-        await eventually(() => expect(turnsEnded(socket)).toBe(1));
-        nothingFollows({ socket, microphone });
-        await eventually(() => expect(agent().turns).toHaveLength(1 + asked));
         await answer('Good night.');
-        await eventually(() => expect(turnsEnded(socket)).toBe(2));
-        expect(new Set(agent().turns.map(({ content }) => content))).toEqual(new Set(['Good night.']));
+        await history(socket);
+        expect(turnsEnded(socket)).toBe(0);
+        nothingFollows({ socket, microphone });
+        await eventually(() => expect(turnsEnded(socket)).toBe(1));
+        expect(agent().turns).toHaveLength(1);
         expect(spoken(socket).filter(line => (line as { live?: true }).live === undefined)).toEqual([
           { role: 'user', content: 'Good night.', final: true },
           { role: 'assistant', content: 'Reply to: Good night.', final: true },
         ]);
+        await expect(history(socket)).resolves.toEqual(['Good night.', 'Reply to: Good night.']);
       });
     });
 
-    it('lets go of an answer for a cough only right after the turn, however often somebody coughs', async () => {
+    it('waits with the end of an answer only for words that may belong to the question', async () => {
       const { socket, microphone } = await openMicrophone(PERSON_ONE);
       microphone.hear('Good night.');
       await eventually(() => expect(answers.size).toBe(1));
-      later(2_000);
-      microphone.guess('Hm');
-      microphone.guess('');
-      await eventually(() => expect(agent().turns).toHaveLength(2));
-      later(1_000);
+      later(3_000);
       microphone.guess('Ahem');
       await socket.next(frame => JSON.stringify(frame).includes('Ahem'));
       await answer('Good night.');
-      await eventually(() => expect(turnsEnded(socket)).toBe(2));
+      await eventually(() => expect(turnsEnded(socket)).toBe(1));
       expect(spoken(socket)).toContainEqual({ role: 'assistant', content: 'Reply to: Good night.', final: true });
+    });
+
+    it('does not come back to an answer that somebody stopped while they coughed', async () => {
+      const { socket, microphone } = await openMicrophone(PERSON_ONE);
+      microphone.hear('Tell me a long story.');
+      await eventually(() => expect(answers.size).toBe(1));
+      later(1_500);
+      microphone.guess('Hm');
+      socket.sendRaw({ schemaVersion: 1, type: 'audio.interrupt', requestId: 'microphone' });
+      await eventually(() => expect(turnsEnded(socket)).toBe(1));
+      microphone.guess('');
+      await expect(history(socket)).resolves.toEqual(['Tell me a long story.']);
+      expect(turnsEnded(socket)).toBe(1);
+      expect(agent().turns).toHaveLength(1);
+      expect(spoken(socket)).toContain('interrupt');
     });
 
     it('knows it from the last words as well, when there was only a guess before them or nothing at all', async () => {
@@ -445,18 +463,16 @@ describe('A signed-in browser with a microphone', () => {
       microphone.guess('And I told');
       await socket.next(frame => JSON.stringify(frame).includes('And I told'));
       checked();
-      await eventually(() => expect(turnsEnded(socket)).toBe(1));
+      await eventually(() => expect(answers.size).toBe(1));
       // The page let go of the words that are being said when it took the ones before them.
       expect(spoken(socket).slice(-2)).toEqual([
         { role: 'user', content: 'I moved the meeting.', final: true },
         { role: 'user', content: 'And I told', live: true },
       ]);
       microphone.hear('And I told everybody.');
-      await answer('I moved the meeting. And I told everybody.');
+      await answer('And I told everybody.');
       await eventually(() => expect(turnsEnded(socket)).toBe(2));
-      expect(spoken(socket).at(-1)).toEqual({
-        role: 'assistant', content: 'Reply to: I moved the meeting. And I told everybody.', final: true,
-      });
+      expect(spoken(socket).at(-1)).toEqual({ role: 'assistant', content: 'Reply to: And I told everybody.', final: true });
     });
 
     it('does not take a stop for the new answer that was on its way for the old one', async () => {
@@ -502,7 +518,10 @@ describe('A signed-in browser with a microphone', () => {
     const sounds = (socket: SurfaceSocket): string => spoken(socket)
       .filter(data => data === 'audio-init' || data === 'audio-end' || data === 'pause-audio').join(' ');
 
-    it('is not talked over: she begins when they are done, or when it was nothing', async () => {
+    it.each([
+      ['right after their question', 1_000],
+      ['later', 3_000],
+    ])('is not talked over %s: she begins when they are done, or when it was nothing', async (_, after) => {
       let think = (): void => undefined;
       surface.agent(COMPANION_ONE).respond = async () => {
         await new Promise<void>(resolve => { think = resolve; });
@@ -511,28 +530,31 @@ describe('A signed-in browser with a microphone', () => {
       const { socket, microphone } = await openConversation();
       microphone.hear('Good night.');
       await eventually(() => expect(surface.agent(COMPANION_ONE).turns).toHaveLength(1));
-      later(3_000);
+      later(after);
       microphone.guess('Hm');
       await history(socket);
       think();
-      await eventually(() => expect(turnsEnded(socket)).toBe(1));
       await new Promise(resolve => setTimeout(resolve, 100));
       expect(sounds(socket)).toBe('');
       microphone.guess('');
       await eventually(() => expect(sounds(socket)).toBe('audio-init audio-end'));
+      expect(voice.spoken).toEqual(['Good night to you too!']);
+      expect(surface.agent(COMPANION_ONE).turns).toHaveLength(1);
     });
 
     it('hears one answer to a sentence with a pause in it, however long the rest of it takes', async () => {
       const { socket, microphone } = await openConversation();
       microphone.hear('Should I take');
       microphone.guess('the');
-      await eventually(() => expect(turnsEnded(socket)).toBe(1));
+      await eventually(() => expect(surface.agent(COMPANION_ONE).turns).toHaveLength(1));
       await new Promise(resolve => setTimeout(resolve, 100));
       microphone.guess('the dog out');
       microphone.hear('the dog out for a walk?');
       await eventually(() => expect(sounds(socket)).toBe('audio-init audio-end'));
-      expect(voice.spoken).toEqual(['Reply to: Should I take the dog out for a walk?']);
-      await expect(history(socket)).resolves.toHaveLength(2);
+      expect(voice.spoken).toEqual(['Reply to: the dog out for a walk?']);
+      await expect(history(socket)).resolves.toEqual([
+        'Should I take', 'the dog out for a walk?', 'Reply to: the dog out for a walk?',
+      ]);
     });
 
     it('hears an answer that was complete before they went on, and then the one to what they went on to say', async () => {

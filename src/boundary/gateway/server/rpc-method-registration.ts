@@ -41,6 +41,7 @@ export class GatewayConnectionRpcMethods {
     Set<(text: string, companionId?: string) => void>
   >();
   private readonly apiStreamCompanionTargets = new Map<string, CompanionId>();
+  private readonly heldAnswers = new Map<string, () => Promise<void>>();
 
   constructor(
     private readonly ports: Pick<
@@ -100,6 +101,11 @@ export class GatewayConnectionRpcMethods {
         this.apiStreamCompanionTargets.delete(requestId);
       }
     };
+  }
+
+  holdAnswers(requestId: string, mayFinish: () => Promise<void>): () => void {
+    this.heldAnswers.set(requestId, mayFinish);
+    return () => { this.heldAnswers.delete(requestId); };
   }
 
   private dispatchApiStreamDelta(
@@ -203,6 +209,7 @@ export class GatewayConnectionRpcMethods {
         : {}),
       notifyRequester: (method, params) => this.ports.connectionRouter.notifyRequestingConnection(conn, method, params),
       requesterCongested: () => conn.congested,
+      mayFinish: async requestId => { await this.heldAnswers.get(requestId)?.(); },
       listPendingConfirmations: () => this.ports.approvalBoundary.listPendingConfirmations(),
       listConfirmationHistory: () => this.ports.approvalBoundary.listConfirmationHistory(),
       resolveConfirmation: (params) => {

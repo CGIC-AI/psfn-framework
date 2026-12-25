@@ -45,6 +45,7 @@ function createHarness(options: {
       complete: vi.fn(),
     },
     notifyRequester: vi.fn(),
+    mayFinish: async () => undefined,
     nextStreamRequestId: () => 'gateway-request-1',
     authenticatedCompanionId: () => undefined,
     llmRequestCancellation: new GatewayLLMRequestCancellation(),

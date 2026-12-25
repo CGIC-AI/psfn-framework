@@ -608,6 +608,7 @@ export class CompanionUiWebSocketAdapter {
       signal?: AbortSignal,
       onReplyDelta?: (text: string) => void,
       views: readonly CompanionView[] = [],
+      mayFinish?: () => Promise<void>,
     ): Promise<unknown> => {
       assertOpen();
       const seen = readyCapabilities.includes(COMPANION_EMBODIMENT_CAPABILITY);
@@ -624,6 +625,7 @@ export class CompanionUiWebSocketAdapter {
         },
         ...(signal ? { signal } : {}),
         ...(onReplyDelta ? { onReplyDelta } : {}),
+        ...(mayFinish ? { mayFinish } : {}),
       });
     };
     const refreshAuthority = async (): Promise<void> => {
@@ -656,7 +658,9 @@ export class CompanionUiWebSocketAdapter {
         refreshAuthority,
         attachment: () => attachment,
         reserveRequestId,
-        dispatchAction: (body, signal, onReplyDelta) => dispatchAction(body, signal, onReplyDelta, shown),
+        dispatchAction: (body, signal, onReplyDelta, mayFinish) => (
+          dispatchAction(body, signal, onReplyDelta, shown, mayFinish)
+        ),
         screenTranscript: this.config.screenAudioTranscript!,
         interactions,
         ...(speech ? { speech } : {}),

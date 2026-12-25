@@ -355,6 +355,8 @@ export interface ApiRuntimeChatRequest {
   /** See `ApiChatCompletionRpcParams.fleetGardenContact`. */
   fleetGardenContact?: FleetGardenContactBinding;
   onDelta?: (text: string, companionId?: string) => void;
+  /** Settles when she may finish her answer: the end of what the model writes for this turn waits for it. */
+  mayFinish?: () => Promise<void>;
   signal?: AbortSignal;
 }
 

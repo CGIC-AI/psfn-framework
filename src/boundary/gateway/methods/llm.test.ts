@@ -124,6 +124,7 @@ function createHarness(options: {
     sessionHmacKeyring: { activeVersion: 'v1', keys: { v1: 'test' } },
     notifyRequester: vi.fn(),
     requesterCongested: vi.fn(() => false),
+    mayFinish: vi.fn(async () => undefined),
     listPendingConfirmations: () => [],
     listConfirmationHistory: () => [],
     resolveConfirmation: vi.fn(async () => ({
@@ -160,6 +161,7 @@ function createHarness(options: {
     modelDiscovery,
     notifyRequester: runtime.notifyRequester,
     requesterCongested: runtime.requesterCongested,
+    mayFinish: runtime.mayFinish,
     mcpInvocationAuthority,
   };
 }
@@ -545,6 +547,35 @@ describe('registerLLMMethods', () => {
       await expect(harness.invoke('llm.chat', ask)).rejects.toThrow('the provider hung up');
 
       expect(harness.notifyRequester.mock.calls).toEqual([['llm.chunk', { requestId: 'request-1', text: 'One mom' }]]);
+    });
+  });
+
+  describe('the end of an answer while somebody seems to go on with the question', () => {
+    const ask = { model: 'mock-model', provider: 'openrouter', messages: [{ role: 'user', content: 'Will it rain?' }], systemPrompt: '' };
+
+    it('waits with its tool calls until the turn may finish, and no other turn waits with it', async () => {
+      const harness = createHarness();
+      const quiet = Promise.withResolvers<void>();
+      harness.mayFinish.mockImplementation(async (requestId: string) => { if (requestId === 'spoken') await quiet.promise; });
+      const answered = vi.fn();
+      const answer = harness.invoke('llm.chat', { ...ask, requestId: 'spoken' }).then(answered);
+      await harness.invoke('llm.chat', { ...ask, requestId: 'typed' });
+      await new Promise(resolve => setImmediate(resolve));
+      expect(harness.stream).toHaveBeenCalledTimes(2);
+      expect(answered).not.toHaveBeenCalled();
+      quiet.resolve();
+      await answer;
+      expect(answered).toHaveBeenCalledWith(expect.objectContaining({ requestId: 'spoken' }));
+    });
+
+    it('is given up at once when the agent cancels it', async () => {
+      const harness = createHarness();
+      harness.mayFinish.mockReturnValue(new Promise(() => undefined));
+      const cancellationId = '11111111-1111-4111-8111-111111111111';
+      const answer = harness.invoke('llm.chat', { ...ask, requestId: 'spoken', cancellationId });
+      await vi.waitFor(() => { expect(harness.mayFinish).toHaveBeenCalled(); });
+      await expect(harness.invoke('llm.cancel', { cancellationId })).resolves.toEqual({ cancelled: true });
+      await expect(answer).rejects.toThrow('cancelled by its owning connection');
     });
   });
 

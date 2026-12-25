@@ -135,6 +135,7 @@ export interface StartOptionalGatewayApiServerOptions extends GatewayApiSurfaceB
     | 'requestAgent'
     | 'isApiReady'
     | 'subscribeApiStream'
+    | 'holdAnswers'
     | 'requestAgentVoiceStream'
     | 'invalidateIcpAutonomyForCompanion'
     | 'isIcpAutonomyConfigured'

@@ -227,13 +227,15 @@ export class SurfaceAgent {
   private readonly running = new Map<string, AbortController>();
   private clock = Date.now();
 
-  constructor(readonly companionId: CompanionId, options: {
+  constructor(readonly companionId: CompanionId, private readonly options: {
     dataDir: string;
     verifier: ReturnType<typeof createRequestCapabilityVerifier>;
     satelliteRegistry: ReturnType<typeof parseSatelliteRegistryConfig>;
     contactIds: ReadonlySet<string>;
     shardDirectory?: ShardDirectoryPort;
     onStreamDelta: (requestId: string, text: string) => void;
+    /** What the end of a model's answer waits for at the gateway. */
+    mayFinish: (requestId: string) => Promise<void>;
   }) {
     this.sessions = new SessionManager(new SessionStore(options.dataDir), fromAny({
       primaryModel: 'test-model',
@@ -292,6 +294,9 @@ export class SurfaceAgent {
           await new Promise(resolve => { setImmediate(resolve); });
         },
       });
+      if (!controller.signal.aborted) {
+        await Promise.race([this.options.mayFinish(message.id), once(controller.signal, 'abort')]);
+      }
       if (controller.signal.aborted) throw new Error('turn aborted');
       const response = {
         content,
@@ -519,6 +524,7 @@ export async function startCompanionUiSurface(options: CompanionUiSurfaceOptions
   });
 
   const streams = new Map<string, (text: string) => void>();
+  const heldAnswers = new Map<string, () => Promise<void>>();
   const contactIds = new Set([PERSON_ONE.contactId, PERSON_TWO.contactId]);
   const agents = new Map([COMPANION_ONE, COMPANION_TWO].map(companionId => [companionId, new SurfaceAgent(companionId, {
     dataDir: mkdtempSync(join(dataDir, 'agent-')),
@@ -526,6 +532,7 @@ export async function startCompanionUiSurface(options: CompanionUiSurfaceOptions
     satelliteRegistry,
     contactIds,
     onStreamDelta: (requestId, text) => streams.get(requestId)?.(text),
+    mayFinish: async requestId => { await heldAnswers.get(requestId)?.(); },
     ...(options.shardDirectory ? { shardDirectory: options.shardDirectory(companionId) } : {}),
   })]));
 
@@ -620,6 +627,10 @@ export async function startCompanionUiSurface(options: CompanionUiSurfaceOptions
       subscribeApiStream: (requestId: string, onDelta: (text: string) => void) => {
         streams.set(requestId, onDelta);
         return () => streams.delete(requestId);
+      },
+      holdAnswers: (requestId: string, mayFinish: () => Promise<void>) => {
+        heldAnswers.set(requestId, mayFinish);
+        return () => heldAnswers.delete(requestId);
       },
       getFleetConnectionSnapshot: () => ({ generatedAt: 1, connections: [] }),
       listOperatorConfirmations: () => ({ pending: [] }),

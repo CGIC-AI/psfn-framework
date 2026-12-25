@@ -277,6 +277,40 @@ describe.each(['unix', 'wss'] as const)('%s Gateway per-connection RPC flow cont
     } finally { await app.close(); }
   });
 
+  it('keeps the end of a held answer, and tells the agent first where its turn was cancelled meanwhile', async () => {
+    const app = await harness(kind, async () => [[1]]);
+    try {
+      const peer = await app.open();
+      await peer.ready();
+      app.stream.mockImplementation(async (_context, { onText }: { onText(text: string): void }) => {
+        onText('It will rain.');
+        return { content: 'It will rain.', toolCalls: [], model: 'mock-model', inputTokens: 1, outputTokens: 1, stopReason: 'stop' };
+      });
+      const quiet = Promise.withResolvers<void>();
+      const letGo = app.server.holdAnswers('spoken', () => quiet.promise);
+      const ask = (id: number, requestId: string): void => peer.write(JSON.stringify({ jsonrpc: '2.0', id, method: 'llm.chat', params: {
+        requestId, messages: [{ role: 'user', content: 'Will it rain?' }], systemPrompt: 'system', stream: true,
+      } }) + '\n');
+      const answered = (id: number): number => peer.frames.findIndex(frame => frame.id === id && 'result' in frame);
+      ask(2, 'spoken');
+      ask(3, 'typed');
+      await waitFor(() => answered(3) >= 0);
+      expect(peer.frames).toContainEqual(expect.objectContaining({ params: { requestId: 'spoken', text: 'It will rain.' } }));
+      expect(answered(2)).toBe(-1);
+
+      void app.server.requestCompanionAgent(A, 'api.chat.cancel', { requestId: 'spoken', withdrawn: true }).catch(() => undefined);
+      quiet.resolve();
+      await waitFor(() => answered(2) >= 0);
+      const cancelled = peer.frames.findIndex(({ method }) => method === 'api.chat.cancel');
+      expect(cancelled).toBeGreaterThan(-1);
+      expect(cancelled).toBeLessThan(answered(2));
+
+      letGo();
+      ask(4, 'spoken');
+      await waitFor(() => answered(4) >= 0);
+    } finally { await app.close(); }
+  });
+
   it('routes a reverse response while all request workers are blocked and drops queued notifications on close', async () => {
     let release!: () => void;
     const blocked = new Promise<void>(resolve => { release = resolve; });

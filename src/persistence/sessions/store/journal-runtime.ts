@@ -470,9 +470,17 @@ export class SessionJournalRuntime {
     archives: readonly SessionArchiveHandle[],
     startId: number,
     endId: number,
+    newestId: number,
     tombstones: ReadonlySet<string> = new Set(),
   ): SessionEntry[] {
-    return readEntriesInRangeFromJournalArchiveChain(this.chainContext(), archives, startId, endId, tombstones);
+    return readEntriesInRangeFromJournalArchiveChain(
+      this.chainContext(),
+      archives,
+      startId,
+      endId,
+      newestId,
+      tombstones,
+    );
   }
 
   readTurnTombstoneAuthorityFromChain(

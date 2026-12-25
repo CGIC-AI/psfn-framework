@@ -289,16 +289,57 @@ export function loadJournalArchiveChain(
 }
 
 function previousArchiveHmac(
-  context: JournalChainContext,
+  archivePort: SessionArchivePort,
   archives: readonly SessionArchiveHandle[],
   archiveIndex: number,
 ): string | null {
   if (archiveIndex <= 0) return null;
-  const tail = context.archivePort.readJournalTailEntries(archives[archiveIndex - 1]!, {
+  const tail = archivePort.readJournalTailEntries(archives[archiveIndex - 1]!, {
     messageLimit: 1,
     includeBoundaryEntry: false,
   });
   return tail.entries.at(-1)?._hmac ?? null;
+}
+
+/**
+ * The messages from `startId` to the end of the conversation, read from there
+ * back to the line before the range. Every line has to pass its check and to
+ * have the id before that of the next one: old lines copied behind newer ones
+ * pass among themselves, and only their ids show that lines are missing between.
+ * Null when anything is out of order, and only reading everything helps.
+ */
+function readNewestEntries(
+  context: JournalChainContext,
+  archives: readonly SessionArchiveHandle[],
+  startId: number,
+  newestId: number,
+): SessionEntry[] | null {
+  const beforeFingerprint = fingerprintJournalArchiveChain(context.archivePort, archives);
+  const messages: SessionEntry[] = [];
+  const lastIdToRead = Math.min(startId - 1, newestId);
+  let expectedId = newestId;
+  for (let archiveIndex = archives.length - 1; archiveIndex >= 0 && expectedId >= lastIdToRead; archiveIndex -= 1) {
+    const archive = archives[archiveIndex]!;
+    const { entries, quarantined } = context.archivePort.readJournalTailEntries(archive, {
+      messageLimit: newestId - lastIdToRead + 1,
+      includeBoundaryEntry: true,
+    });
+    for (let index = entries.length - 1; index >= 0 && expectedId >= lastIdToRead; index -= 1) {
+      const entry = entries[index]!;
+      const previousHmac = index > 0
+        ? entries[index - 1]!._hmac ?? null
+        : previousArchiveHmac(context.archivePort, archives, archiveIndex);
+      if (entry.id !== expectedId || !context.normalizeEntry(entry, [previousHmac]).verified) return null;
+      const message = journalToSessionEntry(entry);
+      if (message && message.id >= startId) messages.push(message);
+      expectedId -= 1;
+    }
+    if (quarantined.length > 0) {
+      context.warnAboutQuarantinedEntries(archive.channelId, archive, quarantined.length, entries.length);
+    }
+  }
+  if (beforeFingerprint !== fingerprintJournalArchiveChain(context.archivePort, archives)) return null;
+  return messages.reverse();
 }
 
 function readEntriesInRangeFromJournalArchiveChainAttempt(
@@ -331,7 +372,7 @@ function readEntriesInRangeFromJournalArchiveChainAttempt(
     }
     const normalized = context.normalizeEntry(
       first,
-      [previousArchiveHmac(context, archives, archiveIndex)],
+      [previousArchiveHmac(context.archivePort, archives, archiveIndex)],
     );
     const probe: FirstEntryProbe = normalized.verified
       ? { state: 'trusted', entry: first }
@@ -385,7 +426,7 @@ function readEntriesInRangeFromJournalArchiveChainAttempt(
   const messages: SessionEntry[] = [];
   let verificationFailed = false;
   for (let archiveIndex = candidateIndex; archiveIndex >= 0; archiveIndex -= 1) {
-    const previousHmac = previousArchiveHmac(context, archives, archiveIndex);
+    const previousHmac = previousArchiveHmac(context.archivePort, archives, archiveIndex);
     const archive = archives[archiveIndex]!;
     const window = context.archivePort.readJournalEntriesBefore(archive, {
       beforeId: endId + 1,
@@ -470,13 +511,17 @@ function readEntriesInRangeFromJournalArchiveChainAttempt(
   return applyTurnTombstones(messages, tombstones);
 }
 
+/** `newestId` is the newest line that the unsigned channel index knows. */
 export function readEntriesInRangeFromJournalArchiveChain(
   context: JournalChainContext,
   archives: readonly SessionArchiveHandle[],
   startId: number,
   endId: number,
+  newestId: number,
   tombstones: ReadonlySet<string> = new Set(),
 ): SessionEntry[] {
+  const newest = endId > newestId ? readNewestEntries(context, archives, startId, newestId) : null;
+  if (newest) return applyTurnTombstones(newest, tombstones);
   return readEntriesInRangeFromJournalArchiveChainAttempt(
     context,
     archives,

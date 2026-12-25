@@ -458,6 +458,7 @@ export class SessionCursorOperations {
       resolved.filePaths.map(filePath => this.context.journalRuntime.openArchive(resolved.channelId, filePath)),
       normalizedStart,
       normalizedEnd,
+      normalizeOptionalNonNegativeNumber(indexEntry.maxId) ?? normalizedEnd,
       tombstones,
     );
   }

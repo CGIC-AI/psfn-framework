@@ -1475,6 +1475,8 @@ export class SessionStore implements TranscriptSearchPort {
         }
         markRewritten();
 
+        // The cache has dropped the lines of the turn; only the files bring them back.
+        if (action === 'restore') cache.fullyLoaded = false;
         const full = cache.fullyLoaded ? cache : this.ensureChannelFullyLoaded(channelId);
         if (full) {
           full.entries = this.applyTurnTombstonesToEntries(full.entries, full.turnTombstones);

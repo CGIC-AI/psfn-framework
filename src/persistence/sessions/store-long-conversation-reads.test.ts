@@ -586,11 +586,12 @@ describe('what a store remembers of a conversation between reads', () => {
   });
 
   it('knows its own redaction and restore at once, also right after an own line', async () => {
-    const { store, dir } = openTwoStores();
+    const { store } = openTwoStores();
     const appendOwn = () => store.append({
       channelId: CHANNEL, role: 'user', content: 'own line', timestamp: 500_000,
     });
     const isRedacted = () => store.isJournalTurnTombstoned(CHANNEL, turnIdFor(190));
+    const readIds = () => readForMessage(store).recent.map(entry => entry.id);
 
     appendOwn();
     expect(isRedacted()).toBe(false);
@@ -598,13 +599,14 @@ describe('what a store remembers of a conversation between reads', () => {
     expect(isRedacted()).toBe(true);
     appendOwn();
     expect(isRedacted()).toBe(true);
-    expect(readForMessage(store).recent.map(entry => entry.id)).not.toContain(190);
+    expect(readIds()).not.toContain(190);
 
     await store.restoreTurn(CHANNEL, turnIdFor(190));
     expect(isRedacted()).toBe(false);
+    expect(readIds()).toContain(190);
     appendOwn();
     expect(isRedacted()).toBe(false);
-    expect(readForMessage(openCountingStore(dir).store).recent.map(entry => entry.id)).toContain(190);
+    expect(readIds()).toContain(190);
   });
 
   it('searches again after its own summary, and only for summaries', () => {

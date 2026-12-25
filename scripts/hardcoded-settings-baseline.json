@@ -2068,6 +2068,12 @@
       "note": "Reviewed after the full AST child-traversal fix for psfn-framework-aicg6.32; existing call-site policy is acknowledged migration debt, not silently accepted as immutable code ownership."
     },
     {
+      "file": "src/boundary/gateway/server/connection-work.ts",
+      "name": "LIMITS",
+      "value": "{ request: { frames: GATEWAY_RPC_INBOUND_FRAMES, bytes: GATEWAY_RPC_INBOUND_BYTES, workers: GATEWAY_RPC_REQUEST_CONCURRENCY, }, // Cancellations, and the replies to reverse RPC, which may be what a busy // handler waits for. control: { frames: GATEWAY_RPC_OUTBOUND_FRAMES, bytes: GATEWAY_RPC_CONTROL_BYTES, workers: 1 }, // Short news that nobody answers, such as the pieces of a reply. Each is // handled as it comes, never behind four slow requests. notice: { frames: GATEWAY_RPC_OUTBOUND_FRAMES, bytes: GATEWAY_RPC_CONTROL_BYTES, workers: GATEWAY_RPC_OUTBOUND_FRAMES, }, }",
+      "note": "Denial-of-service guard: only names, for each kind of frame, which of the code-owned bounds of the gateway connection apply to it."
+    },
+    {
       "file": "src/boundary/gateway/server/work-budget.ts",
       "name": "GatewayRpcWorkBudget.retainedBytes",
       "value": "0",

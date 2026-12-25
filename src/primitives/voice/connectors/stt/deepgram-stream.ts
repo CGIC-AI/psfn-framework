@@ -207,6 +207,8 @@ export class DeepgramStreamingSttConnector implements StreamingSttConnector {
     let ended = false;
     let cancelled = false;
     let guessed = false;
+    /** Words are final, and their utterance has not ended. */
+    let unfinished = false;
     let lastLoggedDropped = 0;
     const maybeLogQueueMetrics = (reason: string) => {
       const metrics = queue.snapshot();
@@ -236,11 +238,20 @@ export class DeepgramStreamingSttConnector implements StreamingSttConnector {
       const chunk = mapDeepgramMessage(payload);
       if (!chunk) return;
       const isFinal = chunk.type === 'final';
-      if (!chunk.text && !(isFinal && guessed)) return;
-
-      guessed = !isFinal;
-      // What was heard before may turn out not to be words.
-      queue.push(chunk.text ? chunk : { type: 'partial', text: '' });
+      if (chunk.text) {
+        guessed = !isFinal;
+        if (isFinal) unfinished = !chunk.utteranceFinal;
+        queue.push(chunk);
+      } else if (isFinal) {
+        // What was heard before may turn out not to be words.
+        if (guessed) queue.push({ type: 'partial', text: '' });
+        guessed = false;
+        // The end of what was said may come without words of its own.
+        if (unfinished && chunk.utteranceFinal) {
+          unfinished = false;
+          queue.push(chunk);
+        }
+      }
       maybeLogQueueMetrics('push');
     });
 

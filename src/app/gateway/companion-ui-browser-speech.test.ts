@@ -278,9 +278,10 @@ describe('A browser that hears her', () => {
     const { socket } = await open(PERSON_ONE, 'speech.v1');
     const turn = socket.send('companion.interact', 'conversation.interact', { content: 'Tell me.' });
     socket.socket.pause();
-    await eventually(() => expect(provider.spoken).toHaveLength(1));
+    // The next one is ready by the time the page has the first.
+    await eventually(() => expect(provider.spoken).toHaveLength(2));
     await new Promise(resolve => setTimeout(resolve, 300));
-    expect(provider.spoken).toHaveLength(1);
+    expect(provider.spoken).toHaveLength(2);
 
     if (then === 'is stopped there') {
       socket.send('companion.interact', 'conversation.interrupt', { interactionId: turn });

@@ -69,6 +69,33 @@ describe('GatewayCompanionUiAudioIngress', () => {
     await session.cancel('test complete');
   });
 
+  it('answers what was said also where the end of it has no words, and nothing where nothing was said', async () => {
+    const harness = createSttHarness();
+    const partial = vi.fn();
+    const utterance = vi.fn(async () => undefined);
+    const ingress = new GatewayCompanionUiAudioIngress({
+      createConnector: () => harness.connector,
+      maxFrameBytes: 32,
+      maxPendingUtterances: 2,
+      maxTranscriptBytes: 128,
+    });
+    const session = await ingress.start({
+      companionId: '11111111-1111-4111-8111-111111111111',
+      onPartial: partial,
+      onUtterance: utterance,
+      onProviderError: vi.fn(),
+      onError: vi.fn(),
+    });
+    harness.emit({ type: 'final', text: 'good morning' });
+    harness.emit({ type: 'final', text: '', utteranceFinal: true });
+    await vi.waitFor(() => expect(utterance.mock.calls).toEqual([['good morning']]));
+    harness.emit({ type: 'final', text: '', utteranceFinal: true });
+    harness.emit({ type: 'partial', text: 'and' });
+    await vi.waitFor(() => expect(partial).toHaveBeenLastCalledWith('and'));
+    expect(utterance).toHaveBeenCalledOnce();
+    await session.cancel('test complete');
+  });
+
   it('rejects malformed or oversized PCM before it reaches STT', async () => {
     const harness = createSttHarness();
     const ingress = new GatewayCompanionUiAudioIngress({

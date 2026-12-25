@@ -1,6 +1,6 @@
 import type { TouchInteraction } from '../touch-interactions.js';
 import type { DeviceLocationSample } from '../geolocation.js';
-import { MAX_UNANSWERED_PCM_CHUNKS, PcmAudioNotUnderstoodError, type PcmAudioStreamPort } from './pcm-audio.js';
+import { MAX_UNANSWERED_PCM_CHUNKS, PcmAudioNotUnderstoodError, type PcmAudioStream, type PcmAudioStreamPort } from './pcm-audio.js';
 import type { HubToClientMessage } from '../protocol/events.js';
 import {
   COMPANION_APPROVALS_V2_CAPABILITY,
@@ -10,6 +10,7 @@ import {
   COMPANION_UI_THREAD_HISTORY_CAPABILITY,
 } from '../../../../src/shared/contracts/companion-relay.js';
 import {
+  companionUiAudioStreamAfter,
   encodeCompanionUiAudioChunk,
   parseCompanionUiAudioServerFrame,
   type CompanionUiAudioServerFrame,
@@ -60,15 +61,15 @@ const VIEWS_MAX_BUFFERED_BYTES = 262_144;
 /** Follows a hand on the picture closely enough, and is sparing with the 4,096 requests that the gateway takes on one socket. */
 const SCREEN_PAUSE_MS = 400;
 
-interface Deferred {
-  readonly promise: Promise<void>;
-  resolve(): void;
+interface Deferred<T = void> {
+  readonly promise: Promise<T>;
+  resolve(value: T): void;
   reject(error: Error): void;
 }
 
 interface ActiveAudioStream {
   readonly requestId: string;
-  readonly started: Deferred;
+  readonly started: Deferred<PcmAudioStream>;
   phase: 'starting' | 'ready' | 'stopping' | 'failed';
   nextSequence: number;
   nextAckSequence: number;
@@ -128,7 +129,7 @@ type Listener = (event: SatelliteHubClientEventMap[keyof SatelliteHubClientEvent
  */
 export class CompanionGatewayClient {
   readonly pcmAudio: PcmAudioStreamPort = Object.freeze({
-    start: () => this.startPcmAudioStream(),
+    start: (former?: string) => this.startPcmAudioStream(former),
     write: (pcm: Uint8Array) => this.sendPcmAudio(pcm),
     stop: () => this.stopPcmAudioStream(),
   });
@@ -411,7 +412,7 @@ export class CompanionGatewayClient {
     this.emitInbound({ type: 'message', data: { role: 'user', content, final: true } });
   }
 
-  private startPcmAudioStream(): Promise<void> {
+  private startPcmAudioStream(former?: string): Promise<PcmAudioStream> {
     const socket = this.socket;
     if (!this.ready || !socket || socket.readyState !== SOCKET_OPEN) {
       throw this.emitLocalError('Companion gateway is not ready for audio', true);
@@ -422,14 +423,15 @@ export class CompanionGatewayClient {
     if (this.activeAudio && this.activeAudio.phase !== 'failed') {
       // Off and on again: the last words of the first stream are still being written down.
       const { stopped } = this.activeAudio;
-      if (stopped) return stopped.promise.catch(() => undefined).then(() => this.startPcmAudioStream());
+      if (stopped) return stopped.promise.catch(() => undefined).then(() => this.startPcmAudioStream(former));
       throw this.emitLocalError('Companion audio stream is already active', true);
     }
-    const requestId = this.requestIdFactory();
+    const ownId = this.requestIdFactory();
+    const requestId = former === undefined ? ownId : companionUiAudioStreamAfter(ownId, former);
     if (!validCompanionRequestId(requestId) || this.pending.has(requestId)) {
       throw this.emitLocalError('Companion audio request identifier is invalid', true);
     }
-    const started = createDeferred();
+    const started = createDeferred<PcmAudioStream>();
     const audio: ActiveAudioStream = {
       requestId,
       started,
@@ -842,7 +844,7 @@ export class CompanionGatewayClient {
       }
       audio.phase = 'ready';
       this.audioStreams.add(audio.requestId);
-      audio.started.resolve();
+      audio.started.resolve({ id: audio.requestId, ...(frame.taken === undefined ? {} : { taken: frame.taken }) });
       return false;
     }
     if (frame.type === 'audio.failed') {
@@ -1097,10 +1099,10 @@ export class CompanionGatewayClient {
   }
 }
 
-function createDeferred(): Deferred {
-  let resolve!: () => void;
+function createDeferred<T = void>(): Deferred<T> {
+  let resolve!: (value: T) => void;
   let reject!: (error: Error) => void;
-  const promise = new Promise<void>((resolvePromise, rejectPromise) => {
+  const promise = new Promise<T>((resolvePromise, rejectPromise) => {
     resolve = resolvePromise;
     reject = rejectPromise;
   });

@@ -91,11 +91,13 @@ const SENTENCE = [{ type: 'text', data: 'audio-init' }, { type: 'audio', data: '
 
 let sockets: GatewaySocket[] = [];
 let person: string | null = PARTNER;
+let companions: ReadonlyArray<readonly [string, string]> = [];
 const track = { stop: vi.fn(), addEventListener: () => undefined };
 
 beforeEach(() => {
   sockets = [];
   person = PARTNER;
+  companions = [[CANOPY, 'Canopy'], [MAPLE, 'Maple']];
   track.stop.mockReset();
   localStorage.clear();
   window.history.replaceState(null, '', '/companion-ui/');
@@ -111,8 +113,8 @@ beforeEach(() => {
     }),
     companions: () => ({
       schemaVersion: 1,
-      companions: [[CANOPY, 'Canopy'], [MAPLE, 'Maple']].map(([companionId, displayName]) => ({
-        companionId, displayName, websocketPath: pathOf(companionId!),
+      companions: companions.map(([companionId, displayName]) => ({
+        companionId, displayName, websocketPath: pathOf(companionId),
       })),
     }),
     approvals: () => ({ schemaVersion: 1, approvals: [] }),
@@ -186,6 +188,16 @@ describe('speaking with her', () => {
     expect(gateway.sent('audio.interrupt')).toHaveLength(1);
   });
 
+  it('does not say that she speaks while her answer waits for somebody to finish', async () => {
+    const gateway = await talking();
+    await gateway.events(heard('And what about'), SENTENCE[0]!);
+    expect(screen.queryByText('Speaking')).toBeNull();
+    // She can be stopped before the first sound.
+    expect(screen.getByRole('button', { name: 'Stop Canopy speaking' })).toBeTruthy();
+    await gateway.events(heard(''));
+    expect(screen.getByText('Speaking')).toBeTruthy();
+  });
+
   it('leaves the reply to a typed message to its end when somebody makes a sound, and to the Stop button', async () => {
     const gateway = await listening();
     await press('Write a message');
@@ -226,6 +238,22 @@ describe('what the person lets her see', () => {
     person = next;
     await online(true);
     await waitFor(() => { expect(track.stop).toHaveBeenCalled(); });
+  });
+
+  it('ends, and the microphone with it, when the person may no longer talk to any companion', async () => {
+    await sharing();
+    await press('Start hands-free voice');
+    expect(sockets.at(-1)!.sent('audio.start')).toHaveLength(1);
+    await online(false);
+    expect(track.stop).not.toHaveBeenCalled();
+    companions = [];
+    await online(true);
+    await waitFor(() => { expect(track.stop).toHaveBeenCalled(); });
+    companions = [[CANOPY, 'Canopy']];
+    await online(false);
+    await online(true);
+    await connected();
+    expect(sockets.at(-1)!.sent('audio.start')).toEqual([]);
   });
 
   it.each([

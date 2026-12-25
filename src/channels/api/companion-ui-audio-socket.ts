@@ -6,6 +6,7 @@ import type {
 import type { CompanionUiAttachmentSnapshot } from '../../shared/contracts/browser-session-attachment.js';
 import type { TurnCallOffReason } from '../../shared/contracts/turn-call-off.js';
 import {
+  companionUiAudioStreamName,
   parseCompanionUiAudioChunk,
   parseCompanionUiAudioControlFrame,
   type CompanionUiAudioControlFrame,
@@ -15,7 +16,11 @@ import { markBrokenOff } from '../../shared/utils/broken-off.js';
 import { toError, toErrorMessage } from '../../shared/utils/errors.js';
 import type { CompanionId } from '../../shared/routing/companion-id.js';
 import { isObjectRecord as isRecord } from '../../shared/utils/types.js';
-import { CompanionUiInteractionCancelledError } from './companion-ui-action-failure.js';
+import {
+  classifyCompanionUiActionFailure,
+  companionUiActionFailureFrame,
+  CompanionUiInteractionCancelledError,
+} from './companion-ui-action-failure.js';
 import type { CompanionUiInteractions } from './companion-ui-interactions.js';
 import { CompanionUiReplyDeltaStream } from './companion-ui-reply-deltas.js';
 import type { CompanionUiSpeechSession, CompanionUiSpokenTurn } from '../../boundary/gateway/companion-ui-speech.js';
@@ -46,6 +51,7 @@ interface ActiveAudioStream {
 
 /** Something that was said and that she is to answer. */
 interface Utterance {
+  readonly text: string;
   readonly saidAt: number;
   /** Nobody waits for an answer to it any more. */
   over?: TurnCallOffReason;
@@ -96,6 +102,8 @@ export interface CompanionUiAudioSocketOptions {
   readonly interactions: CompanionUiInteractions;
   /** Her voice on the surrounding socket, where she has one. */
   readonly speech?: CompanionUiSpeechSession;
+  /** The other sockets of this conversation, also those that closed a short time ago. */
+  readonly others: () => readonly CompanionUiAudioSocketSession[];
   readonly terminateSocket: (reason: string) => void;
 }
 
@@ -126,19 +134,32 @@ function reportCancellationFailure(error: unknown): void {
  * only audio framing, backpressure, turn boundaries, and teardown.
  */
 export class CompanionUiAudioSocketSession {
+  /** Counts the streams that were asked for on any socket: of two for the same page, the later is where it is. */
+  private static asked = 0;
   private closed = false;
   private startingRequestId: string | null = null;
   private active: ActiveAudioStream | null = null;
   /** The last stream, if it failed: its page may still send what it recorded before it heard of that. */
   private failed: string | null = null;
-  /** The streams of this socket. The last words of one are answered after its microphone went off. */
-  private readonly streams = new Set<string>();
+  /**
+   * The streams of this socket by name, and how many chunks each had received when its last utterance was
+   * complete. The last words of one are answered after its microphone went off.
+   */
+  private readonly streams = new Map<string, number>();
+  /** The streams of lost connections that streams of this socket go on with, and when each of those was asked for. */
+  private readonly followed = new Map<string, number>();
+  /** What was said and has not become a message yet, in order. */
+  private readonly waiting: Utterance[] = [];
   /** Spoken turns run one after another, whichever of the streams they came from. */
   private turns: Promise<void> = Promise.resolve();
   private running: SpokenTurn | null = null;
+  /** True while words are on their way to her. Only the end of their turn tells whether they have reached her. */
+  private telling = false;
+  /** Where the page of this socket goes on, and with which stream. */
+  private successor: { readonly socket: CompanionUiAudioSocketSession; readonly requestId: string } | null = null;
   private latest: Utterance | null = null;
   /** What was said and has not reached her, because its turn was over before. The next one begins with it. */
-  private owed: string[] = [];
+  private readonly owed: string[] = [];
   private hearing: Hearing | null = null;
 
   constructor(private readonly options: CompanionUiAudioSocketOptions) {}
@@ -179,7 +200,7 @@ export class CompanionUiAudioSocketSession {
       await this.start(control.requestId);
       return true;
     }
-    if (!this.streams.has(control.requestId)) throw new Error('audio stream mismatch');
+    if (!this.streams.has(companionUiAudioStreamName(control.requestId).name)) throw new Error('audio stream mismatch');
     if (control.type === 'audio.interrupt') {
       await this.interrupt();
       return true;
@@ -211,6 +232,44 @@ export class CompanionUiAudioSocketSession {
     this.hearing?.changed.resolve();
   }
 
+  /** True for a socket that has listened. */
+  get hasListened(): boolean {
+    return this.streams.size > 0;
+  }
+
+  /**
+   * Goes on in `requestId` with a stream of a lost connection: with what waits for a turn, and with the sound that
+   * the page sends once more. Returns how much of it the page is to leave out.
+   */
+  private takeOver(former: string, requestId: string, asked: number): number | undefined {
+    this.followed.set(former, asked);
+    let taken: number | undefined;
+    for (const other of this.options.others()) {
+      if (!other.streams.has(former) && !other.followed.has(former)) continue;
+      taken ??= other.streams.get(former);
+      // A connection can be lost without a word, so the other one may still be at work. It begins no other turn.
+      other.close('audio stream goes on elsewhere');
+      other.successor = { socket: this, requestId };
+      other.handOver();
+    }
+    return taken;
+  }
+
+  /** Whatever has not reached her belongs to the socket where the page goes on, also what is known only later. */
+  private handOver(): void {
+    if (!this.successor) return;
+    const { socket, requestId } = this.successor;
+    // Words on their way to her are not said twice.
+    if (!this.telling) socket.owed.push(...this.owed.splice(0));
+    for (const said of this.waiting.splice(0)) {
+      socket.waiting.push(said);
+      void socket.queueTurn(requestId);
+    }
+    socket.waiting.sort((one, two) => one.saidAt - two.saidAt);
+    // That one may have been lost as well by now.
+    socket.handOver();
+  }
+
   /** Stops listening. A reply already being written goes on, as it does for a typed message. */
   close(reason: string): void {
     if (this.closed) return;
@@ -227,8 +286,11 @@ export class CompanionUiAudioSocketSession {
       throw new Error('audio stream denied');
     }
     this.options.reserveRequestId(requestId);
+    const { name, former } = companionUiAudioStreamName(requestId);
     this.startingRequestId = requestId;
     this.failed = null;
+    CompanionUiAudioSocketSession.asked += 1;
+    const { asked } = CompanionUiAudioSocketSession;
     const state: { failure: Error | null } = { failure: null };
     const isCurrent = () => !this.closed && this.startingRequestId === requestId;
     try {
@@ -244,17 +306,15 @@ export class CompanionUiAudioSocketSession {
         },
         onUtterance: text => {
           if (this.closed) return this.turns;
-          const said: Utterance = { saidAt: Date.now() };
+          const said: Utterance = { text, saidAt: Date.now() };
           this.giveWay(this.hearing?.since ?? said.saidAt);
           this.hearsNothing();
           this.latest = said;
           // Its turn begins later. Until then this line tells the page that the stream did not end in silence.
           if (this.active?.stopping) this.sendConversation('user', text, { live: true });
-          this.turns = this.turns.then(() => this.deliver(requestId, text, said)).catch(error => {
-            log.warn('Companion UI spoken turn failed', { error: toErrorMessage(error) });
-            this.failSocket();
-          });
-          return this.turns;
+          if (this.active?.requestId === requestId) this.streams.set(name, this.active.nextSequence);
+          this.waiting.push(said);
+          return this.queueTurn(requestId);
         },
         onProviderError: error => {
           if (this.active?.requestId === requestId) {
@@ -279,6 +339,10 @@ export class CompanionUiAudioSocketSession {
         if (isCurrent() && state.failure) this.reportFailure(requestId, state.failure);
         return;
       }
+      if (former !== undefined && this.options.others().some(other => (other.followed.get(former) ?? 0) > asked)) {
+        await session.cancel('audio stream goes on elsewhere').catch(reportCancellationFailure);
+        throw new Error('audio stream goes on elsewhere');
+      }
       this.active = {
         requestId,
         session,
@@ -287,8 +351,11 @@ export class CompanionUiAudioSocketSession {
         writeChain: Promise.resolve(),
         stopping: false,
       };
-      this.streams.add(requestId);
-      this.options.send({ schemaVersion: 1, type: 'audio.ready', requestId });
+      this.streams.set(name, 0);
+      const taken = former === undefined ? undefined : this.takeOver(former, requestId, asked);
+      this.options.send({
+        schemaVersion: 1, type: 'audio.ready', requestId, ...(taken === undefined ? {} : { taken }),
+      });
     } finally {
       if (this.startingRequestId === requestId) this.startingRequestId = null;
     }
@@ -387,34 +454,96 @@ export class CompanionUiAudioSocketSession {
     latest.over = 'withdrawn';
   }
 
-  private async deliver(requestId: string, transcript: string, said: Utterance): Promise<void> {
-    const isOpen = (): boolean => !this.closed;
-    if (!isOpen()) return;
-    const interactionId = randomUUID();
-    await this.options.refreshAuthority();
-    const attachment = this.options.attachment();
-    const words = await this.options.screenTranscript({
-      companionId: this.options.companionId,
-      ...(attachment ? { attachment } : {}),
-      requestId: interactionId,
-      transcript,
+  /** One more turn, about the first utterance that waits by then. */
+  private queueTurn(requestId: string): Promise<void> {
+    this.turns = this.turns.then(() => this.deliver(requestId)).catch(error => {
+      log.warn('Companion UI spoken turn refused', { error: toErrorMessage(error) });
+      this.failSocket();
     });
+    return this.turns;
+  }
+
+  private async deliver(requestId: string): Promise<void> {
+    const isOpen = (): boolean => !this.closed;
+    const [said] = this.waiting;
+    if (!isOpen() || !said) return;
+    const interactionId = randomUUID();
+    let words: string;
+    // A session that was renewed ends this connection and not the person's access. The words wait for the next
+    // one, which has to prove its own.
+    await this.options.refreshAuthority();
     if (!isOpen()) return;
+    this.options.reserveRequestId(interactionId);
+    try {
+      const attachment = this.options.attachment();
+      words = await this.options.screenTranscript({
+        companionId: this.options.companionId,
+        ...(attachment ? { attachment } : {}),
+        requestId: interactionId,
+        transcript: said.text,
+      });
+    } catch (error) {
+      // What is refused here would be refused again on the next connection, and end that one too.
+      if (isOpen()) this.noLongerWaits(said);
+      throw error;
+    }
+    // The check takes a while, and the page is not to show words that go on waiting for a page that comes back.
+    if (isOpen()) await this.options.refreshAuthority();
+    if (!isOpen()) return;
+    this.noLongerWaits(said);
+    this.telling = true;
     this.owed.push(words);
+    const told = this.owed.length;
     this.options.send({ schemaVersion: 1, type: 'audio.turn.started', requestId });
     this.sendConversation('user', words, { final: true });
     // The page takes these for the ones it was showing. Somebody may be saying the next ones by now.
     if (this.hearing) this.sendConversation('user', this.hearing.words, { live: true });
     try {
-      if (!said.over) await this.answer(interactionId, said);
+      const heard = !said.over && await this.answer(interactionId, said);
+      // The words that were to be answered together with these have gone on without them.
+      if (!heard && said.over === 'withdrawn' && this.successor) {
+        this.owed.splice(told - 1, 1);
+        this.waiting.unshift({ text: said.text, saidAt: said.saidAt });
+      }
+    } catch (error) {
+      // Whoever may not talk to her is not listened to either. Any other failure ends this turn and nothing else.
+      if (classifyCompanionUiActionFailure(error, true) === 'denied') {
+        // She has not heard these words. Where only the session was renewed, they wait like any others. A refusal
+        // of the words themselves would come again on the next connection, and end that one too.
+        this.owed.splice(told - 1, 1);
+        if (!await this.hasAuthority()) this.waiting.unshift(said);
+        throw error;
+      }
+      log.error('Companion UI spoken turn failed', { requestId: interactionId, error: toErrorMessage(error) });
+      // Like a written message without an answer: it stays on the page, and is never sent again by itself.
+      this.owed.splice(0, told);
+      if (isOpen()) this.options.send(companionUiActionFailureFrame(interactionId, 'internal_error'));
     } finally {
       this.running = null;
+      this.telling = false;
       if (isOpen()) this.options.send({ schemaVersion: 1, type: 'audio.turn.ended', requestId });
+      this.handOver();
     }
   }
 
-  private async answer(interactionId: string, said: Utterance): Promise<void> {
-    this.options.reserveRequestId(interactionId);
+  private noLongerWaits(said: Utterance): void {
+    const place = this.waiting.indexOf(said);
+    if (place >= 0) this.waiting.splice(place, 1);
+  }
+
+  /** False also for a connection that has ended: it proves nothing about the next one. */
+  private async hasAuthority(): Promise<boolean> {
+    try {
+      await this.options.refreshAuthority();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** Returns whether what was said has reached her. */
+  private async answer(interactionId: string, said: Utterance): Promise<boolean> {
+    const told = this.owed.length;
     const body = Buffer.from(JSON.stringify({
       schemaVersion: 1,
       requestId: interactionId,
@@ -440,20 +569,25 @@ export class CompanionUiAudioSocketSession {
         }, () => this.mayFinish(said)),
       );
       shown.close();
-      this.owed = [];
+      this.owed.splice(0, told);
       // She remembers this answer as given. It is read, and nothing takes it back.
       if (this.latest === said) this.latest = null;
       const content = responseContent(result);
       // Also where a stop came too late: she remembers it as said.
       if (content && !this.closed) this.sendConversation('assistant', content, { final: true });
       aloud?.answer(result);
+      return true;
     } catch (error) {
       if (!said.over) throw error;
-      if (!(error instanceof CompanionUiInteractionCancelledError) || error.reachedHer) this.owed = [];
+      const reachedHer = error instanceof CompanionUiInteractionCancelledError
+        ? error.reachedHer
+        : classifyCompanionUiActionFailure(error, true) !== 'denied';
+      if (reachedHer) this.owed.splice(0, told);
       // What somebody has read stays where it is when they stop her, and she remembers it like this.
       if (said.over !== 'withdrawn' && turn.written && !this.closed) {
         this.sendConversation('assistant', markBrokenOff(turn.written), { final: true });
       }
+      return reachedHer;
     } finally {
       aloud?.end();
     }

@@ -74,7 +74,22 @@ else named "Wyoming" in the codebase is retired or leftover, not a setup path.
   (`src/channels/api/companion-ui-audio-socket.ts`) and hears replies there,
   sentence by sentence (`src/boundary/gateway/companion-ui-speech.ts`), with the
   configured STT and TTS providers. See
-  [companion-ui.md](./companion-ui.md#speaking-with-her).
+  [companion-ui.md](./companion-ui.md#speaking-with-her). When its connection is
+  renewed or lost, what was being said is sent again on the next one, and complete
+  words that waited behind another answer are answered there. An utterance is answered
+  once: the gateway tells the page which sound is in messages already, and the page
+  leaves that out. A duplicated action is worse than words that must be said again, so
+  these limits all lose words and repeat none. Of a sentence or an interruption longer
+  than twelve seconds only the end is sent again, so that the page keeps no longer
+  recording of a person. The beginning of a sentence is lost where the provider had
+  completed the words before it only after it had begun, and the connection ended in
+  the middle of it. Nothing that was sent is sent again where the gateway does not know
+  the stream: it is older than this rule, it has started since, or the page came back
+  more than two minutes after the gateway had seen the connection end; complete words
+  that waited there are lost too, unless that gateway still has the old connection
+  open and answers them itself. Words that screening refused are not tried again. Words
+  whose connection lost its access wait for the next one of the same person, as after a
+  renewed session.
 - **Satellite Hub**: the endpoint and embodiment runtime under
   `apps/satellite-hub` with two voice transports — an ESPHome Native API
   fallback (Python hub) and a custom realtime websocket hub (TypeScript) — both
@@ -225,7 +240,8 @@ error, and so are 20 seconds without that close.
 ### Where a turn ends
 
 Every STT connector marks the end of what a person said with `utteranceFinal`.
-Deepgram and Pipecat decide that themselves. For `elevenlabs` and `speech_server` the gateway
+Deepgram and Pipecat decide that themselves. Where Deepgram ends an utterance with an empty
+result, the words before it are answered then. For `elevenlabs` and `speech_server` the gateway
 finds the turns (`stt/speech-turn-detector.ts`):
 
 - Speech is sound that stands out from the quietest level of the last seconds,

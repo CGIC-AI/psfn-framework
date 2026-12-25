@@ -9,7 +9,7 @@ import type {
   SatelliteHubThreadHistoryEvent,
   SpeechWanted,
 } from '../api/client.js';
-import type { PcmAudioStreamPort } from '../api/pcm-audio.js';
+import type { PcmAudioStream, PcmAudioStreamPort } from '../api/pcm-audio.js';
 import type {
   ApprovalAttribution,
   ApprovalGrantMode,
@@ -489,8 +489,8 @@ export class HubStreamStore {
     this.client.interrupt();
   }
 
-  startPcmAudioStream(): Promise<void> {
-    return this.pcmAudio().start();
+  startPcmAudioStream(former?: string): Promise<PcmAudioStream> {
+    return this.pcmAudio().start(former);
   }
 
   sendPcmAudio(pcm: Uint8Array): Promise<void> {

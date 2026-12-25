@@ -830,7 +830,7 @@ describe('hub stream store control + artifact wiring', () => {
 
 class FakeHubClient implements HubStreamClientLike {
   readonly pcmAudio = {
-    start: () => Promise.resolve(),
+    start: () => Promise.resolve({ id: 'mic' }),
     write: (_pcm: Uint8Array) => Promise.resolve(),
     stop: () => Promise.resolve(),
   };

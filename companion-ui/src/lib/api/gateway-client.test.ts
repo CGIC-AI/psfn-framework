@@ -590,6 +590,44 @@ describe('a turn without words', () => {
     store.destroy();
   });
 
+  it('is one that failed as well: the page says so, and listens on', async () => {
+    const socket = new FakeSocket();
+    const client = await connectClient(socket, ['mic-1']);
+    const store = new HubStreamStore(client);
+    await microphoneOn(client, socket, 'mic-1');
+    socket.message(audioFrame('audio.turn.started', 'mic-1'));
+    socket.message(said('user', 'hello'));
+    socket.message({ schemaVersion: 1, type: 'event', event: { type: 'message', data: { role: 'assistant', content: 'Well', live: true } } });
+    socket.message({ schemaVersion: 1, type: 'result', requestId: 'made-by-the-gateway', ok: false, error: { code: 'internal_error' } });
+    socket.message(audioFrame('audio.turn.ended', 'mic-1'));
+    await flushAsyncMessage();
+    expect(store.snapshot()).toMatchObject({
+      connection: 'ready', phase: 'listening', liveAssistant: null,
+      failure: { recoverable: true, message: 'Companion action failed on the server' },
+    });
+    expect(words(store)).toEqual(['hello']);
+    expect(socket.closeCalls).toEqual([]);
+    store.destroy();
+  });
+
+  it.each([
+    ['a gateway that knows it', { taken: 7 }],
+    ['one that does not, as an older one', {}],
+  ])('names the stream that it goes on with to %s, and says what is taken of it', async (_, answer) => {
+    const socket = new FakeSocket();
+    const client = await connectClient(socket, ['mic-2']);
+    const starting = client.pcmAudio.start('mic-1:after:mic-0');
+    const id = 'mic-2:after:mic-1';
+    expect(JSON.parse(String(socket.sent.at(-1)))).toEqual({ schemaVersion: 1, type: 'audio.start', requestId: id });
+    socket.message({ ...audioFrame('audio.ready', id), ...answer });
+    await expect(starting).resolves.toEqual({ id, ...answer });
+    // What waited on the lost connection is answered here.
+    socket.message(audioFrame('audio.turn.started', id));
+    socket.message(audioFrame('audio.turn.ended', id));
+    await flushAsyncMessage();
+    expect(socket.closeCalls).toEqual([]);
+  });
+
   it('is only one that had none', async () => {
     const socket = new FakeSocket();
     const client = await connectClient(socket, ['mic-1', 'touch-1']);

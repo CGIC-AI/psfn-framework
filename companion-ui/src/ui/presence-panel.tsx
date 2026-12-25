@@ -15,19 +15,22 @@ import '../styles/presence-panel.css';
 export type Presence = 'signed_out' | 'apart' | 'connecting' | 'speaking' | 'thinking' | 'listening' | 'here';
 
 /** A reading of signals the app already has; it keeps no state of its own. */
-export function presenceOf({ access, connecting, hearing, speaking, stream }: {
+export function presenceOf({ access, connecting, hearing, speaking, playing, stream }: {
   access: AccessState['state'];
   connecting: boolean;
   /** The microphone is on. */
   hearing: boolean;
-  /** Her voice can be heard. */
+  /** Her voice can be heard, or is about to be. */
   speaking: boolean;
-  stream: Pick<HubStreamState, 'connection' | 'liveAssistant' | 'phase'>;
+  /** It can be heard at this moment. */
+  playing: boolean;
+  stream: Pick<HubStreamState, 'connection' | 'liveAssistant' | 'liveUser' | 'phase'>;
 }): Presence {
   if (access === 'signed_out') return 'signed_out';
   if (access === 'loading' || connecting || stream.connection === 'connecting' || stream.connection === 'connected') return 'connecting';
   if (access === 'offline' || stream.connection !== 'ready') return 'apart';
-  if (speaking || stream.liveAssistant) return 'speaking';
+  // What she has not said yet waits until nobody else talks.
+  if (playing || ((speaking || stream.liveAssistant) && !stream.liveUser)) return 'speaking';
   if (stream.phase === 'responding') return 'thinking';
   return hearing ? 'listening' : 'here';
 }

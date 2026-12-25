@@ -22,6 +22,7 @@ import {
 } from '../lib/fleet-approval-routing.js';
 import { splitApprovals } from '../lib/approvals.js';
 import { deriveArtifactShelfState, readArtifactPreview } from '../lib/artifacts.js';
+import type { PcmAudioStream } from '../lib/api/pcm-audio.js';
 import { FleetSessionClient } from '../lib/fleet-session.js';
 import { markConversation } from '../lib/fleet-session-renewal.js';
 import {
@@ -64,7 +65,7 @@ import {
 import { ThreadView } from './thread-view.js';
 import { describeScreen, FIRST_SCENE, isBright, type StageFraming } from '../lib/embodiment/scene.js';
 import type { ActivityFilter, OverlayDrawer } from './types.js';
-import { useFleetRouting } from './use-fleet-routing.js';
+import { NoCompanionError, useFleetRouting } from './use-fleet-routing.js';
 import { useBrowserMicrophone } from './use-browser-microphone.js';
 import { useVoicePlayback } from './use-voice-playback.js';
 import { useZ02Link } from './use-z02-link.js';
@@ -124,11 +125,12 @@ export function App({ onAccessSettled }: {
     storeRef.current?.showViews(views);
   }, [sight.views]);
   const browserAudioRelay = useMemo(() => ({
-    async start(): Promise<void> {
+    async start(former?: string): Promise<PcmAudioStream> {
       const store = storeRef.current;
       if (!store) throw new Error('Companion is not connected');
-      await store.startPcmAudioStream();
+      const stream = await store.startPcmAudioStream(former);
       browserMicStoreRef.current = store;
+      return stream;
     },
     write(pcm: Uint8Array): Promise<void> {
       const store = browserMicStoreRef.current;
@@ -205,6 +207,7 @@ export function App({ onAccessSettled }: {
     connecting,
     hearing: browserMic.state.phase === 'active',
     speaking: voicePlayback.active,
+    playing: voicePlayback.playing,
     stream: streamState,
   });
   const [bodyShown, setBodyShown] = useState(false);
@@ -399,6 +402,11 @@ export function App({ onAccessSettled }: {
       }
     } catch (error) {
       if (authorityEpoch !== authorityEpochRef.current) return;
+      if (error instanceof NoCompanionError) {
+        // Nothing waits, and nothing that was heard is kept, for somebody who has lost access.
+        void browserMic.stop();
+        sight.stop();
+      }
       const message = error instanceof Error ? error.message : 'Cluster session status failed';
       // Trying again from offline must not close what the person has opened since.
       if (access.state !== 'offline' || displayStateBindingRef.current !== null) goOffline(message);
@@ -532,19 +540,8 @@ export function App({ onAccessSettled }: {
   useEffect(() => { markConversation(conversationHere); }, [conversationHere]);
 
   async function renewSession(): Promise<boolean> {
-    const session = fleetSessionRef.current;
-    const store = storeRef.current;
-    if (!session || !await session.renewalDue(conversing(streamState))) return false;
-    // Somebody may have begun to speak, and no word of it is known yet. Listening ends first, and shows whether there was one.
-    const paused = await browserMic.pause();
-    let renewed = false;
-    try {
-      renewed = await session.renewIfDue(conversing(store?.snapshot() ?? streamState));
-    } finally {
-      // After a renewal the next connection goes on listening, and after a loss too.
-      if (paused && !renewed && storeRef.current === store && store?.snapshot().connection === 'ready') void browserMic.resume();
-    }
-    return renewed;
+    // Somebody may have begun to speak, and no word of it is known yet. The next connection hears it again.
+    return await fleetSessionRef.current?.renewIfDue(conversing(storeRef.current?.snapshot() ?? streamState)) ?? false;
   }
 
   /** Badge and touch belong to one connection. A microphone may wait for the next one of the same person. */

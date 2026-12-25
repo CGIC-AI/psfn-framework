@@ -1,5 +1,5 @@
 import workletModuleUrl from './pcm16-capture-worklet.ts?worker&url';
-import { MAX_UNANSWERED_PCM_CHUNKS, PcmAudioNotUnderstoodError, type PcmAudioStreamPort } from '../api/pcm-audio.js';
+import { MAX_UNANSWERED_PCM_CHUNKS, PcmAudioNotUnderstoodError, type PcmAudioStream, type PcmAudioStreamPort } from '../api/pcm-audio.js';
 import {
   COMPANION_PCM_CHUNK_BYTES,
   COMPANION_PCM_SAMPLE_RATE_HZ,
@@ -8,8 +8,12 @@ import {
 
 /** Fifteen seconds of speech may wait while the page or the line is busy: a slow line needs that for two pictures. */
 const MAX_QUEUED_PCM_CHUNKS = 750;
-/** The last two seconds heard without a stream are sent on the next one: a renewal takes about one, and no words. */
-const HELD_PCM_CHUNKS = 100;
+/**
+ * Twelve seconds of sound outlive their connection and are sent on the next one, but for what the gateway has
+ * already understood: what was sent last, and what was heard meanwhile. That leaves room above for whoever goes on
+ * talking while the line catches up.
+ */
+const KEPT_PCM_CHUNKS = 600;
 
 interface MicrophoneTrackLike {
   addEventListener(type: 'ended', listener: () => void): void;
@@ -71,6 +75,15 @@ export class BrowserMicrophoneCapture {
   private opened: OpenBrowserMicrophone | null = null;
   private relayStarted = false;
   private readonly queued: Uint8Array[] = [];
+  /** The last of what this stream was sent. What was not understood of it is gone with the connection, unless it is sent again. */
+  private readonly sent: Uint8Array[] = [];
+  /** So many of the first in the queue are sent for the second time, and never again. */
+  private repeated = 0;
+  /** The last stream that was ready, and how many chunks it was sent. */
+  private stream: string | undefined;
+  private written = 0;
+  /** While its connection is lost: which of its chunks the queue begins with. */
+  private position = 0;
   private unanswered = 0;
   /** Counts the connections it has lost. */
   private holds = 0;
@@ -99,7 +112,7 @@ export class BrowserMicrophoneCapture {
         failed: error => this.fail(error),
       });
       this.opened = opened;
-      await this.relay.start();
+      this.goesOnWith(await this.relay.start());
       this.relayStarted = true;
       if (this.phase !== 'starting') {
         await this.teardown();
@@ -125,38 +138,43 @@ export class BrowserMicrophoneCapture {
     }
   }
 
+  private goesOnWith(stream: PcmAudioStream): void {
+    this.stream = stream.id;
+    this.written = 0;
+  }
+
   /** The connection is gone, or about to go. True when a microphone is on that now waits for the next one. */
   hold(): boolean {
     this.holds += 1;
     if (this.phase === 'active') {
       this.phase = 'held';
       this.relayStarted = false;
+      this.position = this.written - this.sent.length;
+      this.repeated += this.sent.length;
+      this.queued.unshift(...this.sent.splice(0));
+      this.keepTheLast();
     }
     return this.phase === 'held';
   }
 
-  /**
-   * Like `hold`, while the connection is still there: what was said so far is written down first.
-   * False when no microphone is on, or none waits any more once that is done.
-   */
-  async pause(): Promise<boolean> {
-    if (!this.isActive()) return false;
-    this.hold();
-    const { holds } = this;
-    try {
-      await this.relay.stop();
-    } catch (error) {
-      if (this.holds === holds) this.fail(microphoneError(error));
-    }
-    return this.phase === 'held' && this.holds === holds;
+  private keepTheLast(): void {
+    this.forget(this.queued.length - KEPT_PCM_CHUNKS);
+  }
+
+  /** Drops so many of the first in the queue. */
+  private forget(chunks: number): void {
+    const forgotten = this.queued.splice(0, Math.max(0, chunks)).length;
+    this.position += forgotten;
+    this.repeated = Math.max(0, this.repeated - forgotten);
   }
 
   /** Goes on with a new stream. False when nothing was held, or its connection is gone too. */
   async resume(): Promise<boolean> {
     if (this.phase !== 'held') return false;
     const { holds } = this;
+    let stream: PcmAudioStream;
     try {
-      await this.relay.start();
+      stream = await this.relay.start(this.stream);
     } catch (error) {
       if (this.holds !== holds) return false;
       throw error;
@@ -166,6 +184,10 @@ export class BrowserMicrophoneCapture {
       await this.relay.stop();
       return false;
     }
+    // An action that is done twice is worse than words that have to be said again: what may be answered already is not
+    // sent, and an older gateway, or one that has started since, cannot tell.
+    this.forget((stream.taken ?? this.written) - this.position);
+    this.goesOnWith(stream);
     this.relayStarted = true;
     this.phase = 'active';
     this.unanswered = 0;
@@ -179,12 +201,12 @@ export class BrowserMicrophoneCapture {
       this.fail(new Error('Browser microphone produced a malformed PCM chunk'));
       return;
     }
-    if (this.phase === 'held' && this.queued.length >= HELD_PCM_CHUNKS) this.queued.shift();
     if (this.queued.length >= MAX_QUEUED_PCM_CHUNKS) {
       this.fail(new Error('Browser microphone relay backlog was exceeded'));
       return;
     }
     this.queued.push(chunk.slice());
+    if (this.phase === 'held') this.keepTheLast();
     this.pump();
   }
 
@@ -194,6 +216,10 @@ export class BrowserMicrophoneCapture {
     while (this.phase === 'active' && this.unanswered < MAX_UNANSWERED_PCM_CHUNKS) {
       const chunk = this.queued.shift();
       if (!chunk) return;
+      if (this.repeated > 0) this.repeated -= 1;
+      else this.sent.push(chunk);
+      if (this.sent.length > KEPT_PCM_CHUNKS) this.sent.shift();
+      this.written += 1;
       this.unanswered += 1;
       void (async () => this.relay.write(chunk))().then(() => {
         if (this.holds !== holds) return;
@@ -219,7 +245,10 @@ export class BrowserMicrophoneCapture {
     this.opened = null;
     this.relayStarted = false;
     this.queued.length = 0;
+    this.sent.length = 0;
+    this.repeated = 0;
     this.unanswered = 0;
+    this.stream = undefined;
     await Promise.all([
       relayStarted ? this.relay.stop() : undefined,
       opened?.close().catch(() => undefined),

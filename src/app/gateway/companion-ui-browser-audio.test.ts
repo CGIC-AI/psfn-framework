@@ -5,6 +5,7 @@ import type {
 } from '../../primitives/voice/connectors/stt/types.js';
 import { companionUiThreadChannelId } from '../../shared/contracts/browser-session-attachment.js';
 import { encodeCompanionUiAudioChunk } from '../../shared/contracts/companion-ui-audio.js';
+import { GatewayCompanionUiActionBroker } from '../../boundary/gateway/companion-ui-action-broker.js';
 import { testShadowIntakeScreening } from '../../test-support/intake-screening.js';
 import {
   COMPANION_ONE,
@@ -65,10 +66,15 @@ const microphones: SyntheticMicrophone[] = [];
 /** What the provider does to a microphone that goes off, or that wants to start. */
 const lastWords = { held: false };
 const refusal: { error: Error | null } = { error: null };
+/** The provider takes this long to open the next stream. */
+let opening: Promise<void> | null = null;
 const connector: StreamingSttConnector = {
   id: 'synthetic',
   startStream: async () => {
     if (refusal.error) throw refusal.error;
+    const wait = opening;
+    opening = null;
+    await wait;
     const microphone = new SyntheticMicrophone();
     microphones.push(microphone);
     return {
@@ -92,6 +98,7 @@ describe('A signed-in browser with a microphone', () => {
     microphones.length = 0;
     lastWords.held = false;
     refusal.error = null;
+    opening = null;
     surface = await startCompanionUiSurface();
     surface.authority.grant(PERSON_ONE, COMPANION_ONE, 'owner');
     surface.authority.grant(PERSON_TWO, COMPANION_ONE, 'member');
@@ -102,12 +109,12 @@ describe('A signed-in browser with a microphone', () => {
     await surface.close();
   });
 
-  async function openMicrophone(person: SurfacePerson, token = surface.authority.signIn(person)) {
+  async function openMicrophone(person: SurfacePerson, token = surface.authority.signIn(person), requestId = 'microphone') {
     const socket = await surface.openBrowser(COMPANION_ONE, token);
     await socket.configure('reply.deltas.v1', 'thread.history.v1');
-    socket.sendRaw({ schemaVersion: 1, type: 'audio.start', requestId: 'microphone' });
-    await socket.next(frame => frame.type === 'audio.ready');
-    return { socket, microphone: microphones.at(-1)!, token };
+    socket.sendRaw({ schemaVersion: 1, type: 'audio.start', requestId });
+    const { taken } = await socket.next(frame => frame.type === 'audio.ready');
+    return { socket, microphone: microphones.at(-1)!, token, taken };
   }
 
   function spoken(socket: SurfaceSocket): unknown[] {
@@ -374,6 +381,28 @@ describe('A signed-in browser with a microphone', () => {
       await expect(history(socket)).resolves.toEqual([
         'Good night.', 'Reply to: Good night.', 'What time is it?', 'Reply to: What time is it?',
       ]);
+    });
+
+    it.each([
+      ['another window of the same person', async (token: string) => await surface.openBrowser(COMPANION_ONE, token), true],
+      ['the page of somebody else', async () => await surface.openBrowser(COMPANION_ONE, surface.authority.signIn(PERSON_TWO)), false],
+    ])('knows what is written in %s', async (_, open, sameConversation) => {
+      const { socket, microphone, token } = await openMicrophone(PERSON_ONE);
+      const window = await open(token);
+      await window.configure('reply.deltas.v1');
+      microphone.hear('Good night.');
+      await eventually(() => expect(answers.size).toBe(1));
+      microphone.guess('And the news of today');
+      await answer('Good night.');
+      await history(socket);
+      expect(turnsEnded(socket)).toBe(0);
+      window.send('companion.interact', 'conversation.interact', { content: 'What time is it?' });
+      if (sameConversation) await eventually(() => expect(turnsEnded(socket)).toBe(1));
+      else {
+        await answer('What time is it?');
+        await history(socket);
+        expect(turnsEnded(socket)).toBe(0);
+      }
     });
 
     it('does not come back to an answer that somebody stopped while they coughed', async () => {
@@ -831,6 +860,35 @@ describe('A signed-in browser with a microphone', () => {
     expect(JSON.stringify(socket.frames)).not.toContain('error-event');
   });
 
+  it('goes on listening after a turn that failed, says so, and does not tell her those words again', async () => {
+    surface.agent(COMPANION_ONE).respond = async ({ message, stream }) => {
+      if (message.content !== 'tell me a story') return `Reply to: ${message.content}`;
+      await stream('Once upon');
+      throw new Error('the model is gone');
+    };
+    const { socket, microphone } = await openMicrophone(PERSON_ONE);
+    microphone.hear('tell me a story');
+    await socket.next(frame => frame.type === 'audio.turn.ended');
+    expect(socket.frames.filter(frame => frame.type === 'result')).toEqual([
+      { schemaVersion: 1, type: 'result', requestId: expect.any(String), ok: false, error: { code: 'internal_error' } },
+    ]);
+    expect(JSON.stringify(socket.frames)).not.toContain('the model is gone');
+    microphone.hear('are you there');
+    await eventually(() => expect(spoken(socket).at(-1)).toMatchObject({ content: 'Reply to: are you there' }));
+    expect(surface.agent(COMPANION_ONE).turns.map(({ content }) => content)).toEqual(['tell me a story', 'are you there']);
+    expect(microphones).toHaveLength(1);
+  });
+
+  it('closes when access ends while she answers', async () => {
+    surface.agent(COMPANION_ONE).respond = async () => { surface.authority.signOut(token); throw new Error('the model is gone'); };
+    const { socket, microphone, token } = await openMicrophone(PERSON_ONE);
+    microphone.hear('tell me a story');
+    await eventually(() => expect(turnsEnded(socket)).toBe(1));
+    microphone.hear('are you there');
+    await expect(socket.closed).resolves.toMatchObject({ code: 4403 });
+    expect(surface.agent(COMPANION_ONE).turns).toHaveLength(1);
+  });
+
   it('says that the last words were lost when that is only known after the microphone went off', async () => {
     lastWords.held = true;
     const { socket, microphone } = await openMicrophone(PERSON_ONE);
@@ -902,6 +960,302 @@ describe('A signed-in browser with a microphone', () => {
     await page.configure('thread.history.v1');
     await eventually(async () => {
       await expect(history(page)).resolves.toEqual(['tell me a story', 'Reply to: tell me a story']);
+    });
+  });
+
+  describe('when the connection is lost while words wait behind an answer', () => {
+    const agent = () => surface.agent(COMPANION_ONE);
+    const asked = () => agent().turns.map(({ content }) => content);
+    const next = 'next:after:microphone';
+    let finish: () => void;
+
+    beforeEach(() => {
+      agent().respond = async ({ message }) => {
+        if (message.content === 'Look up the trains.') await new Promise<void>(resolve => { finish = resolve; });
+        return `Reply to: ${message.content}`;
+      };
+    });
+
+    const sound = async (socket: SurfaceSocket, from: number, to: number): Promise<void> => {
+      for (let sequence = from; sequence < to; sequence += 1) {
+        socket.socket.send(encodeCompanionUiAudioChunk(sequence, Uint8Array.of(1, 0)));
+      }
+      await socket.next(frame => frame.type === 'audio.ack' && frame.sequence === to - 1);
+    };
+
+    /** She is at work on the first words, the second ones wait, and somebody has begun to say the third. */
+    async function threeThings() {
+      const page = await openMicrophone(PERSON_ONE);
+      await sound(page.socket, 0, 3);
+      page.microphone.hear('Look up the trains.');
+      await eventually(() => expect(asked()).toHaveLength(1));
+      later(5_000);
+      await sound(page.socket, 3, 7);
+      page.microphone.hear('And book a table.');
+      page.microphone.guess('For');
+      await page.socket.next(frame => JSON.stringify(frame).includes('"For"'));
+      await sound(page.socket, 7, 9);
+      expect(turnsEnded(page.socket)).toBe(0);
+      return page;
+    }
+
+    it.each([
+      ['says no goodbye', async () => undefined],
+      ['is closed', async ({ socket, microphone }: Awaited<ReturnType<typeof threeThings>>) => {
+        await socket.close();
+        await eventually(() => expect(microphone.cancelled).toBe(true));
+      }],
+    ])('answers them once on the next one, where the one before %s', async (_, lose) => {
+      const before = await threeThings();
+      await lose(before);
+      const after = await openMicrophone(PERSON_ONE, before.token, next);
+      // The page sends the rest of the sound again, and not what waits here already.
+      expect(after.taken).toBe(7);
+      finish();
+      await after.socket.next(frame => frame.type === 'audio.turn.ended' && frame.requestId === next);
+      expect(before.microphone.cancelled).toBe(true);
+      after.microphone.hear('For two.');
+      before.microphone.hear('For two.');
+      await eventually(() => expect(turnsEnded(after.socket)).toBe(2));
+      expect(asked()).toEqual(['Look up the trains.', 'And book a table.', 'For two.']);
+      expect(spoken(after.socket).filter(event => (event as { final?: boolean }).final)).toEqual([
+        { role: 'user', content: 'And book a table.', final: true },
+        { role: 'assistant', content: 'Reply to: And book a table.', final: true },
+        { role: 'user', content: 'For two.', final: true },
+        { role: 'assistant', content: 'Reply to: For two.', final: true },
+      ]);
+      await expect(history(after.socket)).resolves.toEqual([
+        'Look up the trains.', 'Reply to: Look up the trains.', 'And book a table.', 'Reply to: And book a table.',
+        'For two.', 'Reply to: For two.',
+      ]);
+    });
+
+    it('answers words on the next one that were complete only after the session was renewed', async () => {
+      const before = await openMicrophone(PERSON_ONE);
+      await sound(before.socket, 0, 5);
+      const renewed = surface.authority.signIn(PERSON_ONE);
+      surface.authority.signOut(before.token);
+      before.microphone.hear('Book a table.');
+      await expect(before.socket.closed).resolves.toMatchObject({ code: 4403 });
+      expect(asked()).toEqual([]);
+      const after = await openMicrophone(PERSON_ONE, renewed, next);
+      expect(after.taken).toBe(5);
+      await after.socket.next(frame => frame.type === 'audio.turn.ended');
+      expect(asked()).toEqual(['Book a table.']);
+    });
+
+    it('answers words on the next one whose turn came only after the session was renewed', async () => {
+      const before = await threeThings();
+      const renewed = surface.authority.signIn(PERSON_ONE);
+      surface.authority.signOut(before.token);
+      finish();
+      await expect(before.socket.closed).resolves.toMatchObject({ code: 4403 });
+      const after = await openMicrophone(PERSON_ONE, renewed, next);
+      expect(after.taken).toBe(7);
+      await after.socket.next(frame => frame.type === 'audio.turn.ended');
+      expect(asked()).toEqual(['Look up the trains.', 'And book a table.']);
+    });
+
+    /** Holds the check of the next words that are complete, until it is let go. */
+    function holdScreening(): { begun: Promise<void>; release: () => void } {
+      const intake = testShadowIntakeScreening();
+      const screen = intake.screen.bind(intake);
+      const begun = Promise.withResolvers<void>();
+      const released = Promise.withResolvers<void>();
+      vi.spyOn(intake, 'screen').mockImplementationOnce(async (...input) => {
+        begun.resolve();
+        await released.promise;
+        return await screen(...input);
+      });
+      return { begun: begun.promise, release: released.resolve };
+    }
+
+    it('answers words on the next one that were refused because the session was renewed while they were checked', async () => {
+      const before = await openMicrophone(PERSON_ONE);
+      await sound(before.socket, 0, 5);
+      const screening = holdScreening();
+      before.microphone.hear('Book a table.');
+      await screening.begun;
+      const renewed = surface.authority.signIn(PERSON_ONE);
+      surface.authority.signOut(before.token);
+      screening.release();
+      await expect(before.socket.closed).resolves.toMatchObject({ code: 4403 });
+      expect(asked()).toEqual([]);
+      // The page would keep a line that it has seen here, and show it twice.
+      expect(spoken(before.socket)).not.toContainEqual(expect.objectContaining({ role: 'user', final: true }));
+      const after = await openMicrophone(PERSON_ONE, renewed, next);
+      expect(after.taken).toBe(5);
+      await after.socket.next(frame => frame.type === 'audio.turn.ended');
+      after.microphone.hear('For two.');
+      await eventually(() => expect(turnsEnded(after.socket)).toBe(2));
+      expect(asked()).toEqual(['Book a table.', 'For two.']);
+    });
+
+    /** Holds the next turn on its way to her, before anybody has looked at who asks for it. */
+    function holdTurn(): { begun: Promise<void>; release: () => void } {
+      const { execute } = GatewayCompanionUiActionBroker.prototype;
+      const begun = Promise.withResolvers<void>();
+      const released = Promise.withResolvers<void>();
+      vi.spyOn(GatewayCompanionUiActionBroker.prototype, 'execute').mockImplementationOnce(async function held(
+        this: GatewayCompanionUiActionBroker, input,
+      ) {
+        begun.resolve();
+        await released.promise;
+        return await execute.call(this, input);
+      });
+      return { begun: begun.promise, release: released.resolve };
+    }
+
+    it('answers them also where the page went on before they were refused', async () => {
+      const before = await openMicrophone(PERSON_ONE);
+      await sound(before.socket, 0, 5);
+      const renewed = surface.authority.signIn(PERSON_ONE);
+      const turn = holdTurn();
+      before.microphone.hear('Book a table.');
+      await turn.begun;
+      surface.authority.signOut(before.token);
+      const after = await openMicrophone(PERSON_ONE, renewed, next);
+      after.microphone.hear('For two.');
+      await after.socket.next(frame => frame.type === 'audio.turn.ended');
+      turn.release();
+      // Nothing waits for the lost connection, so they may come after what was said since.
+      await eventually(() => expect(asked()).toEqual(['For two.', 'Book a table.']));
+    });
+
+    it.each(['lost', 'renewed'])('answers both halves of a sentence whose first one had not reached her on the %s connection', async how => {
+      const before = await openMicrophone(PERSON_ONE);
+      const renewed = surface.authority.signIn(PERSON_ONE);
+      const turn = holdTurn();
+      before.microphone.hear('I moved the meeting.');
+      await turn.begun;
+      before.microphone.hear('And I told everybody.');
+      await history(before.socket);
+      if (how === 'lost') await before.socket.close();
+      else surface.authority.signOut(before.token);
+      const after = await openMicrophone(PERSON_ONE, how === 'lost' ? before.token : renewed, next);
+      await after.socket.next(frame => frame.type === 'audio.turn.ended');
+      turn.release();
+      await eventually(() => expect(asked()).toEqual(['And I told everybody.', 'I moved the meeting.']));
+    });
+
+    it('answers on the next one also while the turn of the lost one never ends', async () => {
+      const before = await openMicrophone(PERSON_ONE);
+      const never = Promise.withResolvers<void>();
+      const executed = vi.spyOn(GatewayCompanionUiActionBroker.prototype, 'execute').mockImplementationOnce(async () => {
+        await never.promise;
+      });
+      before.microphone.hear('Look up the trains.');
+      await eventually(() => expect(executed).toHaveBeenCalled());
+      await before.socket.close();
+      const after = await openMicrophone(PERSON_ONE, before.token, next);
+      after.microphone.hear('Are you there?');
+      await after.socket.next(frame => frame.type === 'audio.turn.ended');
+      expect(asked()).toEqual(['Are you there?']);
+      never.resolve();
+    });
+
+    it('keeps words for the next one where the connection has had as many requests as it may', async () => {
+      const before = await openMicrophone(PERSON_ONE);
+      for (let request = 0; request < 4_094; request += 1) {
+        before.socket.sendRaw({ schemaVersion: 1, type: 'session.sight', views: [] });
+      }
+      await sound(before.socket, 0, 1);
+      before.microphone.hear('Book a table.');
+      await expect(before.socket.closed).resolves.toMatchObject({ code: 4403 });
+      const after = await openMicrophone(PERSON_ONE, before.token, next);
+      await after.socket.next(frame => frame.type === 'audio.turn.ended');
+      expect(asked()).toEqual(['Book a table.']);
+    });
+
+    it('stays with the newest connection when an older one is ready only after it', async () => {
+      const before = await openMicrophone(PERSON_ONE);
+      await sound(before.socket, 0, 7);
+      const slow = Promise.withResolvers<void>();
+      opening = slow.promise;
+      const second = await surface.openBrowser(COMPANION_ONE, before.token);
+      await second.configure();
+      second.sendRaw({ schemaVersion: 1, type: 'audio.start', requestId: next });
+      await eventually(() => expect(opening).toBeNull());
+      const third = await openMicrophone(PERSON_ONE, before.token, 'third:after:microphone');
+      expect(third.taken).toBe(0);
+      slow.resolve();
+      await expect(second.closed).resolves.toMatchObject({ code: 4403 });
+      expect(microphones.at(-1)!.cancelled).toBe(true);
+      await sound(third.socket, 0, 2);
+      third.microphone.hear('Book a table.');
+      await third.socket.next(frame => frame.type === 'audio.turn.ended');
+      expect(asked()).toEqual(['Book a table.']);
+    });
+
+    it('knows words whose turn had begun when the page could no longer hear of it', async () => {
+      const before = await openMicrophone(PERSON_ONE);
+      await sound(before.socket, 0, 3);
+      before.microphone.hear('Look up the trains.');
+      await eventually(() => expect(asked()).toHaveLength(1));
+      const after = await openMicrophone(PERSON_ONE, before.token, next);
+      expect(after.taken).toBe(3);
+      finish();
+      await eventually(async () => {
+        await expect(history(after.socket)).resolves.toEqual(['Look up the trains.', 'Reply to: Look up the trains.']);
+      });
+      expect(asked()).toEqual(['Look up the trains.']);
+    });
+
+    it('does not lose them to a page that never heard that it could go on', async () => {
+      const before = await threeThings();
+      const screening = holdScreening();
+      const second = await openMicrophone(PERSON_ONE, before.token, next);
+      expect(second.taken).toBe(7);
+      finish();
+      await screening.begun;
+      // Its answer was lost, so the page still goes on with the first one.
+      const third = await openMicrophone(PERSON_ONE, before.token, 'third:after:microphone');
+      expect(third.taken).toBe(7);
+      screening.release();
+      await third.socket.next(frame => frame.type === 'audio.turn.ended');
+      expect(asked()).toEqual(['Look up the trains.', 'And book a table.']);
+      expect(second.socket.frames.some(frame => frame.type === 'audio.turn.started')).toBe(false);
+    });
+
+    it('answers them once and in order when the page went on twice before the answer in front of them ended', async () => {
+      const before = await threeThings();
+      await openMicrophone(PERSON_ONE, before.token, next);
+      const third = await openMicrophone(PERSON_ONE, before.token, 'third:after:next');
+      third.microphone.hear('For two.');
+      await history(third.socket);
+      finish();
+      await eventually(async () => {
+        await expect(history(third.socket)).resolves.toEqual([
+          'Look up the trains.', 'Reply to: Look up the trains.', 'And book a table.', 'Reply to: And book a table.',
+          'For two.', 'Reply to: For two.',
+        ]);
+      });
+      expect(asked()).toEqual(['Look up the trains.', 'And book a table.', 'For two.']);
+    });
+
+    it('gives them to nobody else, and says that it does not know the stream', async () => {
+      const before = await threeThings();
+      const other = await openMicrophone(PERSON_TWO, undefined, next);
+      expect(other.taken).toBeUndefined();
+      const unknown = await openMicrophone(PERSON_ONE, before.token, 'next:after:something');
+      expect(unknown.taken).toBeUndefined();
+      expect(before.microphone.cancelled).toBe(false);
+      before.microphone.guess('');
+      finish();
+      await eventually(() => expect(turnsEnded(before.socket)).toBe(2));
+      expect(asked()).toEqual(['Look up the trains.', 'And book a table.']);
+      expect(turnsEnded(other.socket) + turnsEnded(unknown.socket)).toBe(0);
+    });
+
+    it('leaves the stream of another window alone, as the one of an older page that names none', async () => {
+      const before = await threeThings();
+      const other = await openMicrophone(PERSON_ONE, before.token, 'another');
+      expect(other.taken).toBeUndefined();
+      before.microphone.guess('');
+      finish();
+      await eventually(() => expect(turnsEnded(before.socket)).toBe(2));
+      expect(asked()).toEqual(['Look up the trains.', 'And book a table.']);
+      expect(before.microphone.cancelled).toBe(false);
     });
   });
 

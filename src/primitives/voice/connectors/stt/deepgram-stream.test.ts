@@ -159,6 +159,34 @@ describe('DeepgramStreamingSttConnector', () => {
     ]);
   });
 
+  it('ends the utterance also where its last result has no words', async () => {
+    const socket = new FakeWebSocket();
+    const connector = new DeepgramStreamingSttConnector({
+      apiKey: 'test-key',
+      webSocketFactory: () => {
+        queueMicrotask(() => { socket.readyState = 1; socket.emit('open'); });
+        return socket;
+      },
+      finalizeTimeoutMs: 5,
+    });
+    const session = await connector.startStream({ sampleRateHz: 16_000, channels: 1, encoding: 'pcm_s16le' });
+    const transcripts = collectAsync(session.transcripts);
+    const results: [transcript: string, isFinal: boolean, speechFinal: boolean][] = [
+      ['', true, true], ['good morning', true, false], ['hm', false, false], ['', true, true], ['', true, true],
+      ['good night', true, true], ['', true, true],
+    ];
+    for (const [transcript, isFinal, speechFinal] of results) {
+      socket.emit('message', { data: JSON.stringify({
+        type: 'Results', is_final: isFinal, speech_final: speechFinal, channel: { alternatives: [{ transcript }] },
+      }) });
+    }
+    await session.endInput();
+    expect((await transcripts).map(({ type, text, utteranceFinal }) => [type, text, utteranceFinal])).toEqual([
+      ['final', 'good morning', undefined], ['partial', 'hm', undefined], ['partial', '', undefined], ['final', '', true],
+      ['final', 'good night', true],
+    ]);
+  });
+
   it('fails the transcript stream when socket closes unexpectedly', async () => {
     const socket = new FakeWebSocket();
 

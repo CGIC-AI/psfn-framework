@@ -118,11 +118,10 @@ export class GatewayCompanionUiAudioIngress implements CompanionUiAudioIngressPo
         callbacks.onPartial(combinedText(text));
         return;
       }
-      if (!text) return;
-      if (finalSegments.at(-1) !== text) finalSegments.push(text);
+      if (text && finalSegments.at(-1) !== text) finalSegments.push(text);
       if (chunk.utteranceFinal) {
         flushFinalSegments();
-      } else {
+      } else if (text) {
         callbacks.onPartial(combinedText());
       }
     };

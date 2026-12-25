@@ -10,8 +10,9 @@ const UNBACKED_GENERATED_IMAGE_FILENAME = new RegExp(
   String.raw`(?<![A-Za-z0-9_/\\:=?&#@.-])${GENERATED_IMAGE_HASH_FILENAME_BODY}(?![A-Za-z0-9_/\\.-])`,
   'iu',
 );
+// Begins at the first `![` in front of a `]` only: the next ones would read the same line again.
 const UNBACKED_GENERATED_IMAGE_MARKDOWN_REMOVAL = new RegExp(
-  String.raw`[\t ]?!\[[^\n\]]*\]\(${GENERATED_IMAGE_HASH_FILENAME_BODY}\)`,
+  String.raw`[\t ]?(?<!!\[[^\n\]]*?)!\[[^\n\]]*\]\(${GENERATED_IMAGE_HASH_FILENAME_BODY}\)`,
   'giu',
 );
 const UNBACKED_GENERATED_IMAGE_FILENAME_REMOVAL = new RegExp(

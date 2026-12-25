@@ -8,6 +8,7 @@ import type { CogSecMode, IntakeEnforcementPosture } from '../../../shared/contr
 import type { IntakeQuarantineStore } from '../../../core/cogsec/intake/quarantine-store.js';
 import {
   createObservationQueue,
+  OBSERVATION_SHUTDOWN_GRACE_MS,
   type ObservationQueue,
 } from '../../../core/cogsec/observation-queue.js';
 import type { IntakeSourceClass } from '../../../shared/contracts/intake-envelope.js';
@@ -41,8 +42,6 @@ import {
  * as the largest single request the gateway takes from it.
  */
 const MAX_OBSERVED_BYTES = GATEWAY_RPC_MAX_FRAME_BYTES;
-/** How long a stopping gateway waits for checks that only watch. */
-const OBSERVATION_SHUTDOWN_GRACE_MS = 1_000;
 
 type BaseCompositionInput = Parameters<typeof composeGatewayIntakeScreening>[0];
 type QuarantineExpiredEvent = Parameters<

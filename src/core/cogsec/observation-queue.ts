@@ -10,6 +10,9 @@ import { toErrorMessage } from '../../shared/utils/errors.js';
 
 const log = createComponentLogger('CogSecObservation');
 
+/** How long a stopping process waits for work that only watches. */
+export const OBSERVATION_SHUTDOWN_GRACE_MS = 1_000;
+
 export interface ObservationQueueOptions<Purpose extends string = string> {
   /** Waiting and running observations together; one more is dropped and logged. */
   maxItems: number;

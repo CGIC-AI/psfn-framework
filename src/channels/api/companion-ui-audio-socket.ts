@@ -14,6 +14,7 @@ import { toError, toErrorMessage } from '../../shared/utils/errors.js';
 import type { CompanionId } from '../../shared/routing/companion-id.js';
 import { isObjectRecord as isRecord } from '../../shared/utils/types.js';
 import type { CompanionUiInteractions } from './companion-ui-interactions.js';
+import { CompanionUiReplyDeltaStream } from './companion-ui-reply-deltas.js';
 import type { CompanionUiSpeechSession } from '../../boundary/gateway/companion-ui-speech.js';
 
 const log = createComponentLogger('CompanionUiAudioSocket');
@@ -296,13 +297,21 @@ export class CompanionUiAudioSocketSession {
     const turn = { interactionId: actionRequestId, saidAt, interrupted: false };
     this.turn = turn;
     const aloud = this.options.speech?.beginTurn();
+    // Her words are on the page while she writes them. It lets go of them where the turn ends without an answer.
+    const written = new CompanionUiReplyDeltaStream(actionRequestId, ({ text }) => {
+      if (isOpen() && !turn.interrupted) this.sendConversation('assistant', text, { live: true });
+    });
     this.options.send({ schemaVersion: 1, type: 'audio.turn.started', requestId });
     this.sendConversation('user', effectiveTranscript, { final: true });
     try {
       const result = await this.options.interactions.run(
         actionRequestId,
-        signal => this.options.dispatchAction(body, signal, aloud?.write),
+        signal => this.options.dispatchAction(body, signal, text => {
+          written.push(text);
+          aloud?.write(text);
+        }),
       );
+      written.close();
       const content = responseContent(result);
       if (isOpen() && !turn.interrupted && content) {
         this.sendConversation('assistant', content, { final: true });

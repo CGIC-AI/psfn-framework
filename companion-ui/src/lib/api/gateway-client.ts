@@ -163,6 +163,8 @@ export class CompanionGatewayClient {
   private readonly audioStreams = new Set<string>();
   /** The stream whose words she is answering now. */
   private spokenTurn: string | null = null;
+  /** Words of her answer to it are on the page, and it is not complete. */
+  private spokenWords = false;
   /** The person has said something, and she has not answered in words. */
   private awaitingWords = false;
   private authorizedShardId: string | null = null;
@@ -373,6 +375,7 @@ export class CompanionGatewayClient {
     this.lastAnswered = null;
     this.audioStreams.clear();
     this.spokenTurn = null;
+    this.spokenWords = false;
     this.awaitingWords = false;
     this.conversingAloud = false;
     this.takesScreen = false;
@@ -714,6 +717,10 @@ export class CompanionGatewayClient {
         && !this.session.eventCapabilities?.includes(COMPANION_APPROVALS_V2_CAPABILITY))) {
         return this.failProtocol('Companion event arrived before approvals.v2 was acknowledged');
       }
+      // Only a spoken turn answers in events.
+      if (event.type === 'message' && event.data.role === 'assistant') {
+        this.spokenWords = event.data.live === true && event.data.final !== true;
+      }
       this.emitInbound(event);
       return false;
     }
@@ -815,7 +822,8 @@ export class CompanionGatewayClient {
         return this.failProtocol('Companion audio turn ended out of order');
       }
       this.spokenTurn = null;
-      this.finishWithoutWords();
+      this.finishWithoutWords(this.spokenWords);
+      this.spokenWords = false;
       return false;
     }
     const audio = this.activeAudio;

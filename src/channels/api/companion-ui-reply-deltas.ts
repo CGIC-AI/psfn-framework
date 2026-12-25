@@ -30,7 +30,7 @@ export class CompanionUiReplyDeltaStream {
   private characters = 0;
   private open = true;
 
-  private constructor(
+  constructor(
     private readonly requestId: string,
     private readonly send: (frame: CompanionUiReplyDeltaFrame) => void,
   ) {}

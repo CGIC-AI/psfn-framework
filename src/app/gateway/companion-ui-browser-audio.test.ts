@@ -152,6 +152,36 @@ describe('A signed-in browser with a microphone', () => {
     ]);
   });
 
+  it('shows her words while she writes them, and none after somebody has stopped her', async () => {
+    const written: string[] = [];
+    surface.agent(COMPANION_ONE).respond = async ({ message, stream, signal }) => {
+      await stream('Let me ');
+      await stream('think.');
+      written.push(message.content);
+      if (message.content === 'never mind') {
+        await new Promise<void>(resolve => { signal.addEventListener('abort', () => resolve(), { once: true }); });
+        await stream(' And another thing');
+        throw new Error('interrupted');
+      }
+      return 'Let me think.';
+    };
+    const { socket, microphone } = await openMicrophone(PERSON_ONE);
+    microphone.hear('what is it');
+    await socket.next(frame => frame.type === 'audio.turn.ended');
+    expect(spoken(socket)).toEqual([
+      { role: 'user', content: 'what is it', final: true },
+      { role: 'assistant', content: 'Let me ', live: true },
+      { role: 'assistant', content: 'think.', live: true },
+      { role: 'assistant', content: 'Let me think.', final: true },
+    ]);
+
+    microphone.hear('never mind');
+    await eventually(() => expect(written).toHaveLength(2));
+    socket.sendRaw({ schemaVersion: 1, type: 'audio.interrupt', requestId: 'microphone' });
+    await eventually(() => expect(socket.frames.filter(frame => frame.type === 'audio.turn.ended')).toHaveLength(2));
+    expect(JSON.stringify(socket.frames)).not.toContain('another thing');
+  });
+
   it('never mixes up two people speaking at once', async () => {
     const releases = new Map<string, () => void>();
     surface.agent(COMPANION_ONE).respond = async ({ message, signal }) => {

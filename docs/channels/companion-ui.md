@@ -554,7 +554,8 @@ monotonic sequence and respects the pending-frame backpressure ceiling
 `audio.ready`, `audio.turn.started`, `audio.turn.ended`, `audio.stopped`,
 `audio.failed`, and
 echoes live (`live: true`) and final user/assistant messages as `message`
-events. Completed utterances are screened through the intake screening
+events. A live message of hers holds the words she has just written, to be added to
+the ones before; it is taken back when the turn ends without a final one. Completed utterances are screened through the intake screening
 service (`screenAudioTranscript`, origin ref `companion-ui-audio:...`) before
 being dispatched as a `conversation.audio` action; `audio.interrupt` cancels
 the active interaction and emits an `interrupt` action event. `audio.stop` ends
@@ -675,7 +676,7 @@ first, and each device remembers it for the person who switched it on.
 
 Each `audio-init` comes as soon as its sentence is written, before the sound of it
 is made: an open bracket means that she speaks or is about to. She can speak before
-the `result` frame of the turn, and before the text of a spoken turn is in the chat.
+the `result` frame of the turn.
 Links, code, emoji and actions between asterisks are not read, and
 a very long reply is read up to the last whole sentence that fits.
 

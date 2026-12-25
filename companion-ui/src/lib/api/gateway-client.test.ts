@@ -550,6 +550,29 @@ describe('a turn without words', () => {
     store.destroy();
   });
 
+  it('takes back what she was writing when a spoken turn is given up, and nothing of a complete one', async () => {
+    const socket = new FakeSocket();
+    const client = await connectClient(socket, ['mic-1']);
+    const store = new HubStreamStore(client);
+    await microphoneOn(client, socket, 'mic-1');
+    const writes = (content: string) => (
+      { schemaVersion: 1, type: 'event', event: { type: 'message', data: { role: 'assistant', content, live: true } } });
+    const turn = async (...frames: readonly Record<string, unknown>[]) => {
+      for (const frame of [audioFrame('audio.turn.started', 'mic-1'), ...frames]) socket.message(frame);
+      await flushAsyncMessage();
+      const live = store.snapshot().liveAssistant?.content;
+      socket.message(audioFrame('audio.turn.ended', 'mic-1'));
+      await flushAsyncMessage();
+      expect(store.snapshot()).toMatchObject({ phase: 'listening', liveAssistant: null });
+      return live;
+    };
+    expect(await turn(said('user', 'I moved it.'), writes('Oh, '), writes('to when?'))).toBe('Oh, to when?');
+    expect(await turn(said('user', 'To noon.'), writes('Noon'), said('assistant', 'Noon it is.'))).toBeUndefined();
+    expect(words(store)).toEqual(['I moved it.', 'To noon.', 'Noon it is.']);
+    expect(socket.closeCalls).toEqual([]);
+    store.destroy();
+  });
+
   it('is only one that had none', async () => {
     const socket = new FakeSocket();
     const client = await connectClient(socket, ['mic-1', 'touch-1']);

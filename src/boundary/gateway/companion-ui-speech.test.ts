@@ -275,6 +275,44 @@ describe('Her voice on one Companion UI socket', () => {
       expect(voice.asked).toEqual(['Here is what I found for you.', ...then]);
     });
 
+    it('reads the first answer also where she was still thinking about it', async () => {
+      const { events, session } = socketOn(service(voice));
+      const typed = session.beginTurn();
+      const next = session.queueTurn();
+      typed.write('Here is what I found for you. ');
+      typed.answer(reply('Here is what I found for you.'));
+      typed.end();
+      next.write('And yes, I am still here. ');
+      next.answer(reply('And yes, I am still here.'));
+      next.end();
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(voice.asked).toEqual(['Here is what I found for you.', 'And yes, I am still here.']);
+      expect(clips(events)).toHaveLength(2);
+      expect(events).not.toContainEqual(PAUSE);
+    });
+
+    it('reads the first answer also where nothing came of the second', async () => {
+      const { session } = socketOn(service(voice));
+      const typed = session.beginTurn();
+      session.queueTurn().end();
+      typed.answer(reply('Here is what I found for you.'));
+      await settle();
+      expect(voice.asked).toEqual(['Here is what I found for you.']);
+    });
+
+    it.each([
+      ['stopped her', (session: Session) => { session.stop(); }],
+      ['wrote to her', (session: Session) => { session.beginTurn(); }],
+    ])('says nothing of an answer that somebody %s before', async (_, happens) => {
+      const { session } = socketOn(service(voice));
+      const next = session.queueTurn();
+      happens(session);
+      next.write('And yes, I am still here. ');
+      next.answer(reply('And yes, I am still here.'));
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(voice.asked).toEqual([]);
+    });
+
     it('says the second answer where the first could not be said', async () => {
       voice.take = async text => { if (text.includes('found')) throw new Error('Speech server answered HTTP 400'); };
       const { events, session } = socketOn(service(voice));

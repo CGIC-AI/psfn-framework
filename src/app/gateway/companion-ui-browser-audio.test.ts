@@ -537,6 +537,25 @@ describe('A signed-in browser with a microphone', () => {
       expect(sounds(socket)).not.toContain('pause-audio');
     });
 
+    it('hears the reply to a typed message also when they said something while she was thinking about it', async () => {
+      let think = (): void => undefined;
+      surface.agent(COMPANION_ONE).respond = async ({ message }) => {
+        if (message.content === 'Are you there?') return 'Yes, I am still with you.';
+        await new Promise<void>(resolve => { think = resolve; });
+        return LONG;
+      };
+      const { socket, microphone } = await openConversation();
+      const typed = socket.send('companion.interact', 'conversation.interact', { content: 'Tell me your dream.' });
+      await eventually(() => expect(surface.agent(COMPANION_ONE).turns).toHaveLength(1));
+      microphone.hear('Are you there?');
+      await socket.next(frame => frame.type === 'audio.turn.started');
+      think();
+      await expect(socket.result(typed)).resolves.toMatchObject({ ok: true });
+      await eventually(() => expect(voice.spoken).toHaveLength(4));
+      expect(voice.spoken).toEqual([...LONG.split(/(?<=\.) /u), 'Yes, I am still with you.']);
+      expect(sounds(socket)).not.toContain('pause-audio');
+    });
+
     it('hears no more of what she had begun to say when she decides to say nothing', async () => {
       let decide = (): void => undefined;
       surface.agent(COMPANION_ONE).respond = async ({ stream }) => {

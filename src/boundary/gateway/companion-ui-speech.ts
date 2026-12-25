@@ -234,8 +234,27 @@ export class CompanionUiSpeechSession {
     return this.currentTurn();
   }
 
-  /** Like {@link beginTurn}, for words that did not interrupt her: she ends what she is saying before the reply to them. */
+  /**
+   * Like {@link beginTurn}, for words that did not interrupt her. The reply to
+   * them takes its place with its first word: until then she may be thinking
+   * about another one, which is read as well.
+   */
   queueTurn(): CompanionUiSpokenTurn {
+    const asked = this.turn;
+    let spoken: CompanionUiSpokenTurn | null = null;
+    const place = (): CompanionUiSpokenTurn | null => {
+      if (asked === this.turn) spoken ??= this.nextTurn();
+      return spoken;
+    };
+    return {
+      write: text => { place()?.write(text); },
+      answer: result => { place()?.answer(result); },
+      end: () => { spoken?.end(); },
+    };
+  }
+
+  /** She ends what she is saying before it. */
+  private nextTurn(): CompanionUiSpokenTurn {
     const before = this.voice;
     this.turn += 1;
     if (!before || before.over) return this.currentTurn();

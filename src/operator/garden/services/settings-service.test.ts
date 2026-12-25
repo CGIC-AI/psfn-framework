@@ -1863,6 +1863,30 @@ describe('settings the running processes do not use yet', () => {
     expect(reverted).toMatchObject({ ok: true, message: 'Settings updated', status: { status: 'healthy' } });
   });
 
+  it.each([
+    ['http://speech.example.test:9100/v1', 'speechServerUrl must be the address without /v1'],
+    ['http://speech.example.test:9100/v1/', 'speechServerUrl must be the address without /v1'],
+    ['http://speech.example.test/speech/v1/audio/speech', 'speechServerUrl must be the address without /v1'],
+    ['http://someone:pass-phrase@speech.example.test', 'speechServerUrl must be a plain http or https address'],
+    ['speech.example.test', 'speechServerUrl is not a valid URL'],
+  ])('refuses the speech server address %s before anybody speaks', async (speechServerUrl, message) => {
+    const root = makeTempDir();
+    const service = buildService(buildConfig(root));
+
+    const refused = await service.updateSettings(JSON.stringify({ speechServerUrl }));
+    const saved = await service.updateSettings(JSON.stringify({ speechServerUrl: ' http://speech.example.test:9100/ ' }));
+
+    expect(refused).toMatchObject({ ok: false, validationErrors: [{ field: 'speechServerUrl', message }] });
+    expect(saved).toMatchObject({ ok: true });
+    expect(loadSettings(root).speechServerUrl).toBe('http://speech.example.test:9100/');
+  });
+
+  it('takes a speech server whose host is named v1', async () => {
+    const service = buildService(buildConfig(makeTempDir()));
+
+    expect(await service.updateSettings(JSON.stringify({ speechServerUrl: 'http://v1' }))).toMatchObject({ ok: true });
+  });
+
   it('does not ask for a restart when a save only writes default values into the file', async () => {
     const root = makeTempDir();
     const service = buildService(buildConfig(root));

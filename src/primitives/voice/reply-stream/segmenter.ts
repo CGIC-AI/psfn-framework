@@ -13,6 +13,7 @@
 //   - Bounded look-ahead: a sentence boundary is released only once whitespace
 //     confirms the terminator (mid-stream) or the round has ended (flush),
 //     which distinguishes real sentence ends from decimals/abbreviations/URLs.
+//     After 。！？ the next letter confirms it.
 //   - min-length floor: mid-stream boundaries shorter than the floor are merged
 //     forward to avoid micro-fragments (the floor is relaxed at flush).
 //   - runaway relief: once the buffer reaches the max cap with no sentence
@@ -20,7 +21,9 @@
 
 import type { SegmenterConfig } from './types.js';
 
-const SENTENCE_TERMINATORS = new Set(['.', '!', '?']);
+/** Between two sentences of Chinese or Japanese, which are written without a space. */
+export const SPACELESS_BOUNDARY = /(?<=[。！？])(?=[\p{L}\p{N}])/gu;
+const SENTENCE_TERMINATORS = new Set(['.', '!', '?', '。', '！', '？']);
 const CLAUSE_TERMINATORS = new Set([',', ';', ':', '—', '–']);
 // Closing quotes/brackets that belong to the sentence they follow.
 const CLOSERS = new Set(['"', "'", '”', '’', ')', ']', '}', '»']);
@@ -126,6 +129,8 @@ export function createReplySegmenter(config: SegmenterConfig): ReplySegmenter {
     let k = j + 1;
     while (k < len && isSpace(buffer[k])) k++;
     if (k > j + 1) return k; // whitespace confirms the boundary
+    // Three units: the mark, and a letter that may take two.
+    if (buffer.slice(j, j + 3).search(SPACELESS_BOUNDARY) === 1) return k;
     if (final && j + 1 === len) return len; // terminator at very end, round done
     return -(j + 1);
   }

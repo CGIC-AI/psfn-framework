@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   mixToPcm,
@@ -417,4 +418,18 @@ describe('A browser that hears her', () => {
     await socket.closed;
     expect(surface.agent(COMPANION_ONE).turns).toEqual([]);
   });
+});
+
+it.each(['/v1', '/v1/', '/v1/audio/speech'])('A gateway starts with a speechServerUrl that was saved with %s', async (path) => {
+  const provider = await startFakeSpeechServer();
+  try {
+    // With a key the voice socket is there as well, which builds its connectors at the start.
+    const surface = await startCompanionUiSurface({
+      env: { API_KEY: randomBytes(32).toString('base64url') },
+      config: { ...provider.settings, speechServerUrl: `${provider.settings.speechServerUrl}${path}` },
+    });
+    await surface.close();
+  } finally {
+    await provider.close();
+  }
 });

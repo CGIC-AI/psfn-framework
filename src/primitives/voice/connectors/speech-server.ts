@@ -72,6 +72,17 @@ export function speechServerAddress(url: string): string {
   return address.href.replace(/\/+$/, '');
 }
 
+/**
+ * Checks an address before it is saved. The connectors take one that ends in
+ * /v1, though no spoken turn works with it: a gateway where it is saved already
+ * has to start.
+ */
+export function assertSavableSpeechServerAddress(url: string): void {
+  if (/\/v1(?:\/audio\/\w+)?$/.test(new URL(speechServerAddress(url)).pathname)) {
+    throw new Error('speechServerUrl must be the address without /v1');
+  }
+}
+
 /** The key as a header, if there is one. */
 export function speechServerAuthorization({ apiKey }: SpeechServerConfig): Record<string, string> {
   if (apiKey && !/^[\x21-\x7e]+$/.test(apiKey)) {

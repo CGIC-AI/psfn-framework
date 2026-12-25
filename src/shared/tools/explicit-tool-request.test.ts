@@ -35,3 +35,20 @@ describe('resolveExplicitToolRequestSequence sentence scoping (r27lc)', () => {
     )).toEqual(['north_star']);
   });
 });
+
+describe('resolveExplicitToolRequestSequence on a long message', () => {
+  it.each([
+    ['one sentence that never ends', 'use notify ', 5_909],
+    ['a sentence for each step', 'Use notify. ', 5_416],
+    ['an action for each step', 'use notify with action a ', 2_600],
+    ['a condition that is never finished', 'use notify if ', 4_642],
+  ])('reads it at once: %s', (_what, step, steps) => {
+    // Anybody can send a message of this length, and the gateway reads it on the thread that serves everybody.
+    const message = step.repeat(steps);
+    expect(message.length).toBeGreaterThan(64_900);
+
+    const started = performance.now();
+    expect(resolveExplicitToolRequestSequence(message, ['north_star', 'notify'])).toHaveLength(steps);
+    expect(performance.now() - started).toBeLessThan(400);
+  });
+});

@@ -664,7 +664,8 @@ const PDF_READER_SOURCE = String.raw`
 `;
 
 async function parsePdfDocument(bytes: Uint8Array, enoughChars: number): Promise<ParsedDocument> {
-  const packageDir = dirname(createRequire(import.meta.url).resolve('pdfjs-dist/package.json'));
+  const require = createRequire(import.meta.url);
+  const packageDir = dirname(require.resolve('pdfjs-dist/package.json'));
   const child = spawn(process.execPath, [
     `--max-old-space-size=${PDF_READING_HEAP_MB}`,
     '--input-type=module',

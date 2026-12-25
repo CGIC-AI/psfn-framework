@@ -5400,7 +5400,7 @@ describe('LLMClient model budget gates and usage metering', () => {
     }));
   });
 
-  it('estimates tracking-only calls so configured thresholds remain observable', async () => {
+  it('estimates a tracking-only call near a limit, so that crossing it stays observable, and no other', async () => {
     const config = makeConfig();
     const baseRegistry = config.modelRegistry!;
     config.modelRegistry = {
@@ -5416,6 +5416,7 @@ describe('LLMClient model budget gates and usage metering', () => {
         currency: 'USD',
       },
     };
+    let spentTodayUsd = 0;
     const usageRecorder = { recordUsageEvent: vi.fn(async () => undefined) };
     const client = new LLMClient(config, {
       usageRecorder,
@@ -5423,8 +5424,8 @@ describe('LLMClient model budget gates and usage metering', () => {
         getModelBudgetSpend: async () => ({
           dayKey: '2026-07-13',
           monthKey: '2026-07',
-          dailyEstimatedCostUsd: 0,
-          monthlyEstimatedCostUsd: 0,
+          dailyEstimatedCostUsd: spentTodayUsd,
+          monthlyEstimatedCostUsd: spentTodayUsd,
           dailyUnknownCostAttempts: 0,
           monthlyUnknownCostAttempts: 0,
         }),
@@ -5438,7 +5439,7 @@ describe('LLMClient model budget gates and usage metering', () => {
       stopReason: 'stop',
     });
 
-    await client.complete(
+    const complete = async () => await client.complete(
       {
         systemPrompt: 'System',
         messages: [{ role: 'user', content: 'Summarize this quickly' }],
@@ -5447,6 +5448,12 @@ describe('LLMClient model budget gates and usage metering', () => {
       { disableRetry: true },
     );
 
+    await complete();
+    expect(estimateSpy).not.toHaveBeenCalled();
+
+    // Filling its context window this model costs $0.13 a call; the limit is $1.
+    spentTodayUsd = 0.9;
+    await complete();
     expect(estimateSpy).toHaveBeenCalledOnce();
     expect(usageRecorder.recordUsageEvent).toHaveBeenCalledWith(expect.objectContaining({
       inputTokens: 13,

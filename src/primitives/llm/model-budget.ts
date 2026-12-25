@@ -13,6 +13,7 @@ import type {
 } from '../../shared/telemetry/model-usage.js';
 import type { ModelUsageCostRates } from '../../shared/telemetry/model-usage-accounting.js';
 import type { SubstrateConfig } from '../../system/config/runtime-config-contracts.js';
+import { capInputTokensToContextWindow } from './client-response-helpers.js';
 import type { RoutingCandidate, RoutingPurpose } from './routing.js';
 import { resolveOwnerCostRates, type ResolvedSlotPrice } from './model-pricing/slot-price.js';
 import {
@@ -26,7 +27,10 @@ export interface BudgetPreflightParams {
   purpose: RoutingPurpose;
   service: string;
   process: string;
-  /** Asked only when the call is priced by its tokens: counting a long request blocks the process. */
+  /**
+   * At most the candidate's context window. Asked only when the answer matters:
+   * counting a long request blocks the process.
+   */
   estimatedInputTokens: () => number;
   estimatedOutputTokens?: number;
   correlation?: Partial<CorrelationMetadata>;
@@ -489,11 +493,21 @@ export class ModelBudgetController {
             : {}),
         });
       }
-      estimatedRequestCostUsd = estimateCostUsd(
-        params.estimatedInputTokens(),
-        params.estimatedOutputTokens ?? params.candidate.maxTokens,
-        rates,
-      );
+      const outputTokens = params.estimatedOutputTokens ?? params.candidate.maxTokens;
+      const costUsd = (inputTokens: number) => estimateCostUsd(inputTokens, outputTokens, rates);
+      if (!policy.enabled) {
+        // A switched-off policy refuses nothing, it only reports a crossed limit. A call that
+        // could cross none even with a full context window is neither counted nor held. With no
+        // known window that cost is infinite, and the call is counted.
+        const dearestUsd = costUsd(capInputTokensToContextWindow(Number.POSITIVE_INFINITY, params.candidate));
+        if (
+          snapshot.dailySpentUsd + dearestUsd <= snapshot.dailyLimitUsd
+          && snapshot.monthlySpentUsd + dearestUsd <= snapshot.monthlyLimitUsd
+        ) {
+          return unreserved({ allowed: true, estimatedRequestCostUsd: 0, snapshot });
+        }
+      }
+      estimatedRequestCostUsd = costUsd(params.estimatedInputTokens());
     }
     // Admitted calls not yet booked hold their worst case (z18rx). A call the
     // holds alone push over the limit is refused, but the threshold event (and

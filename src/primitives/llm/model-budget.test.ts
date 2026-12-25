@@ -345,6 +345,37 @@ describe('ModelBudgetController', () => {
     });
     expect(query.getModelBudgetSpend).toHaveBeenCalledOnce();
   });
+
+  it.each(['daily', 'monthly'] as const)('asks for the size of a tracking-only call only when it could cross the %s limit', async (period) => {
+    const dataDir = '/tmp/psfn-model-budget-tracking-size';
+    const config = makeConfig(dataDir, {
+      modelRegistry: {
+        ...makeConfig(dataDir).modelRegistry!,
+        budgetPolicy: { enabled: false, dailyUsdLimit: 1, monthlyUsdLimit: 1, currency: 'USD' },
+      },
+    });
+    const preflightAt = async (spentUsd: number, contextWindow?: number) => {
+      const estimatedInputTokens = vi.fn(() => 1_000);
+      const query = makeQuery({ ...zeroSpend, [`${period}EstimatedCostUsd`]: spentUsd });
+      const { allowed, thresholdEvent } = await new ModelBudgetController(config, query).evaluatePreflight({
+        ...preflightInput,
+        candidate: { ...preflightInput.candidate, contextWindow },
+        estimatedInputTokens,
+      });
+      expect(allowed).toBe(true);
+      return { asked: estimatedInputTokens.mock.calls.length, thresholdEvent };
+    };
+
+    // At $1 per million tokens the call costs $0.002, and $0.1 if it filled its context window.
+    expect(await preflightAt(0.5, 99_000)).toEqual({ asked: 0, thresholdEvent: undefined });
+    expect(await preflightAt(0.95, 99_000)).toEqual({ asked: 1, thresholdEvent: undefined });
+    expect(await preflightAt(0.999, 99_000)).toMatchObject({
+      asked: 1,
+      thresholdEvent: { reason: `${period}_budget_exceeded`, estimatedRequestCostUsd: 0.002 },
+    });
+    // Without a known window the call can be of any size.
+    expect(await preflightAt(0.5)).toEqual({ asked: 1, thresholdEvent: undefined });
+  });
 });
 
 describe('resolveModelUsageCostRatesForIdentity', () => {

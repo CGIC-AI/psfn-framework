@@ -450,6 +450,8 @@ export class CompanionUiSpeechSession {
         for (let offset = 0; offset < clip.file.byteLength; offset += CHUNK_BYTES) {
           await this.send({ type: 'audio', data: clip.file.toString('base64', offset, offset + CHUNK_BYTES) }, voice);
         }
+        // The browser plays it with the next frame, and somebody may have begun to talk in the meantime.
+        await this.untilTheyAreDone(voice);
         signal.throwIfAborted();
         const arrived = this.send({ type: 'text', data: 'audio-end' }, voice);
         // She can be heard from now on, as far as anybody knows. How long shows when the browser has all of it.

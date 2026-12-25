@@ -795,6 +795,7 @@ export class CompanionUiWebSocketAdapter {
         const isTurn = companionUiPromptContent(frame) !== undefined;
         // A shard answers in writing only, and is shown nothing.
         const inPerson = isTurn && frame.resource !== 'shards.interact';
+        if (inPerson) audioSocket?.writesInstead();
         const aloud = inPerson ? speech?.beginTurn(() => { interactions.interrupt(frame.requestId); }) : undefined;
         failure.aloud = aloud;
         const deltas = CompanionUiReplyDeltaStream.forFrame({

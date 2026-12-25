@@ -205,6 +205,12 @@ export class CompanionUiAudioSocketSession {
     return true;
   }
 
+  /** Somebody writes to her, or touches her. That answer is not to wait for the end of a sentence. */
+  writesInstead(): void {
+    this.latest = null;
+    this.hearing?.changed.resolve();
+  }
+
   /** Stops listening. A reply already being written goes on, as it does for a typed message. */
   close(reason: string): void {
     if (this.closed) return;

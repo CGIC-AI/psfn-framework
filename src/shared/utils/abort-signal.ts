@@ -18,3 +18,16 @@ export function combineAbortSignal(
   secondary.addEventListener('abort', onAbort, { once: true });
   return controller.signal;
 }
+
+/** Waits for `event`, but no longer than until `signal` aborts. */
+export async function settledOrAborted(event: Promise<void>, signal: AbortSignal | undefined): Promise<void> {
+  if (signal?.aborted) return;
+  const aborted = Promise.withResolvers<void>();
+  const stop = (): void => { aborted.resolve(); };
+  signal?.addEventListener('abort', stop, { once: true });
+  try {
+    await Promise.race([event, aborted.promise]);
+  } finally {
+    signal?.removeEventListener('abort', stop);
+  }
+}

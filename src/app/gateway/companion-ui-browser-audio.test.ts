@@ -360,6 +360,22 @@ describe('A signed-in browser with a microphone', () => {
       expect(spoken(socket)).toContainEqual({ role: 'assistant', content: 'Reply to: Good night.', final: true });
     });
 
+    it('answers what they write in the meantime without waiting for the end of a sentence', async () => {
+      const { socket, microphone } = await openMicrophone(PERSON_ONE);
+      microphone.hear('Good night.');
+      await eventually(() => expect(answers.size).toBe(1));
+      microphone.guess('And the news of today');
+      await answer('Good night.');
+      await history(socket);
+      expect(turnsEnded(socket)).toBe(0);
+      const written = socket.send('companion.interact', 'conversation.interact', { content: 'What time is it?' });
+      await answer('What time is it?');
+      await expect(socket.result(written)).resolves.toMatchObject({ ok: true });
+      await expect(history(socket)).resolves.toEqual([
+        'Good night.', 'Reply to: Good night.', 'What time is it?', 'Reply to: What time is it?',
+      ]);
+    });
+
     it('does not come back to an answer that somebody stopped while they coughed', async () => {
       const { socket, microphone } = await openMicrophone(PERSON_ONE);
       microphone.hear('Tell me a long story.');

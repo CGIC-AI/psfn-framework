@@ -8909,9 +8909,6 @@ describe('SubstrateAgent foreground preemption of background turns (z4vhu)', () 
     const chat = agent.handleMessage(makeMessage({ id: 'chat-2', channelId: 'api:person:session-2' }))
       .catch((error: unknown) => error);
     await foreground.started;
-    promptSpy.mockImplementationOnce(async () => {
-      throw new Error('Agent is already processing a prompt.');
-    });
     await expect(agent.handleMessage(makeMessage({
       id: 'sleeptime-review-action-2-1',
       channelId: 'internal:reflection:sleeptime-review',
@@ -8921,5 +8918,63 @@ describe('SubstrateAgent foreground preemption of background turns (z4vhu)', () 
     expect(slot.agent.activeRun?.abortController.signal.aborted).toBe(false);
     slot.agent.activeRun?.abortController.abort();
     await chat;
+  });
+});
+
+describe('a message that waits while she answers somebody else', () => {
+  const ben = makeMessage({ id: 'ben-1', channelId: 'discord:ben', channelType: 'discord', authorId: 'ben', content: 'Hi there' });
+  const anna = makeMessage({ id: 'anna-1', channelId: 'page:anna', authorId: 'anna', routing: ON_A_PAGE });
+
+  /** She is answering Ben, and Anna's message has just come. */
+  async function whileBenIsAnswered() {
+    const told = Promise.withResolvers<void>();
+    const eventBus = new EventBus();
+    const sessionManager = fromAny<any, unknown>(makeMockSessionManager());
+    const agent = new SubstrateAgent(
+      eventBus, makeScriptedModel([{ words: 'Let me tell you', until: told.promise }, { words: 'Hello Anna.' }]),
+      sessionManager, 'test', makeConfig(),
+    );
+    const speaking = Promise.withResolvers<void>();
+    eventBus.on('agent.stream.delta', () => { speaking.resolve(); });
+    const recorded = (): string[] => sessionManager.recordUserMessage.mock.calls.map(([channelId]: [string]) => channelId);
+    runRealPrompt();
+    const answerToBen = agent.handleMessage(ben);
+    await speaking.promise;
+    const called = new AbortController();
+    const answerToAnna = agent.handleMessage(anna, undefined, { signal: called.signal, waitWhileBusy: true });
+    await new Promise(resolve => setTimeout(resolve, 50));
+    return { agent, eventBus, told, recorded, called, answerToBen, answerToAnna };
+  }
+
+  it('is recorded and answered after theirs, and once', async () => {
+    const { told, recorded, answerToBen, answerToAnna } = await whileBenIsAnswered();
+    expect(recorded()).toEqual(['discord:ben']);
+    runRealPrompt();
+    told.resolve();
+    await expect(answerToBen).resolves.toMatchObject({ content: 'Let me tell you' });
+    await expect(answerToAnna).resolves.toMatchObject({ content: 'Hello Anna.' });
+    expect(recorded()).toEqual(['discord:ben', 'page:anna']);
+  });
+
+  it('waits no longer when it is called off, and leaves their answer alone', async () => {
+    const { told, recorded, called, answerToBen, answerToAnna } = await whileBenIsAnswered();
+    called.abort('client_disconnected');
+    await expect(answerToAnna).rejects.toThrow('aborted');
+    expect(recorded()).toEqual(['discord:ben', 'page:anna']);
+    told.resolve();
+    await expect(answerToBen).resolves.toMatchObject({ content: 'Let me tell you' });
+  });
+
+  it('comes before background work that began in the meantime', async () => {
+    const { agent, eventBus, told, answerToAnna } = await whileBenIsAnswered();
+    const answered = Promise.withResolvers<void>();
+    eventBus.on('agent.turn.end', () => { answered.resolve(); });
+    const review = answered.promise.then(async () => await agent.handleMessage(
+      makeMessage({ id: 'review-1', channelId: 'internal:reflection:sleeptime-review', authorId: 'scheduler' }),
+    )).catch((error: unknown) => error);
+    runRealPrompt();
+    told.resolve();
+    await expect(answerToAnna).resolves.toMatchObject({ content: 'Hello Anna.' });
+    await expect(review).resolves.toMatchObject({ name: 'AgentRunPreemptedError' });
   });
 });

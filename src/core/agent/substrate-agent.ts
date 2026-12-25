@@ -110,6 +110,7 @@ import {
   canonicalizeDisabledTools,
   getDisabledToolsFromAccess,
 } from '../../system/capabilities/tool-overrides.js';
+import { settledOrAborted } from '../../shared/utils/abort-signal.js';
 import { toErrorMessage } from '../../shared/utils/errors.js';
 import {
   type GatewayToolMetadataCoverage,
@@ -1840,12 +1841,16 @@ export class SubstrateAgent {
     if (this.backgroundTurnPreemption.isPreemptableLane(laneClass)) {
       return this.backgroundTurnPreemption.track({ messageId: message.id, laneClass }, runTurn);
     }
-    // A higher-priority turn clears lower-priority background turns off the
-    // agent BEFORE it touches agent state (z4vhu).
-    const preempting = this.backgroundTurnPreemption.preemptFor({ messageId: message.id, laneClass });
-    if (preempting === null) return runTurn();
-    await preempting;
-    return runTurn();
+    for (;;) {
+      // A higher-priority turn clears lower-priority background turns off the
+      // agent BEFORE it touches agent state (z4vhu).
+      const preempting = this.backgroundTurnPreemption.preemptFor({ messageId: message.id, laneClass });
+      if (preempting !== null) await preempting;
+      if (!turnControl?.waitWhileBusy || turnControl.signal?.aborted || this.turnRunReservation.isIdle()) {
+        return runTurn();
+      }
+      await settledOrAborted(this.turnRunReservation.waitForNextEnd(), turnControl.signal);
+    }
   }
 
   private async handleMessageUnderReservation(

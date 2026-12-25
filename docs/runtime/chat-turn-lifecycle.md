@@ -171,6 +171,12 @@ repeated warnings, never silent loss (`promptWhenIdle`,
 `src/app/agent/gateway-message-handlers.ts#L699-L724`; covered by tests at
 `src/app/agent/gateway-message-handlers.test.ts#L819-L863`).
 
+**A message over the API waits before it is recorded.** `AgentApiBackend` hands its
+turns over with `waitWhileBusy`, and `SubstrateAgent.handleMessage` begins such a turn
+only when no other one is under way, for as long as the request may take. A message from
+another channel can still come first while the turn is being prepared. Then the turn is
+tried once more, and only after that the answer is `503 agent_busy`.
+
 **Background turns never make a person's chat busy** (bead
 `psfn-framework-z4vhu`). Sleeptime review, dream-pass, heartbeat and other
 background reflection turns run through the same agent loop, whose run slot

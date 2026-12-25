@@ -716,8 +716,9 @@ after the last one at most. What becomes of the answer she is working on depends
 somebody began to talk:
 
 - Within 2.5 seconds of a spoken turn, that turn may not have been over. The gateway
-  keeps the end of what the model writes from the agent, tool calls included, for 30
-  seconds at most. When the new words are complete, she lets go of the answer, also where
+  keeps the end of what the model writes from the agent, tool calls included, for 30 to
+  40 seconds at most, and no longer than until something is written or touched on the
+  same page. When the new words are complete, she lets go of the answer, also where
   the page shows its beginning, and gives one to everything that was said. Where they
   come to nothing, the answer goes on as if nobody had spoken. An answer that was already
   complete is still read, and so is what she has to say to an earlier message.
@@ -728,6 +729,10 @@ The same holds in the middle of a reply where she is silent, as while a tool wor
 does not go on while somebody talks, and answers what they said after the reply. In the
 short pause before her next sentence she waits for them as well, and complete words stop
 her there.
+
+**When she is answering somebody else.** She has one conversation at a time, whether on
+a page or on another channel. What is said or written here in the meantime waits until
+she is free, for as long as a turn may take, and is recorded only then.
 
 **What stays of a turn that was cut short.** Everything that was said, also when the
 page is loaded again, and what she had written when she was stopped, with a dash where

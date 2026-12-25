@@ -43,6 +43,7 @@ export class TurnRunReservation {
   private writerActive = false;
   private activeWriterOwner: TurnRunOwnerContext | null = null;
   private readonly activeOwner = new AsyncLocalStorage<TurnRunOwnerContext>();
+  private nextEnd = Promise.withResolvers<void>();
 
   getCurrentOwnerAttribution(): TurnRunOwnerAttribution | null {
     return this.activeOwner.getStore()?.attribution ?? null;
@@ -97,6 +98,11 @@ export class TurnRunReservation {
     });
   }
 
+  /** Settles when one more outer turn callback has settled, whichever it is. */
+  async waitForNextEnd(): Promise<void> {
+    await this.nextEnd.promise;
+  }
+
   assertActiveRunMutationAllowed(operation: string): void {
     const inheritedOwner = this.activeOwner.getStore();
     this.assertNotCandidateDescendant(inheritedOwner, operation);
@@ -137,6 +143,8 @@ export class TurnRunReservation {
         this.activeReaders -= 1;
       }
       this.drain();
+      this.nextEnd.resolve();
+      this.nextEnd = Promise.withResolvers<void>();
     }
   }
 
@@ -175,7 +183,7 @@ export class TurnRunReservation {
     this.resolveIdleWaitersIfIdle();
   }
 
-  private isIdle(): boolean {
+  isIdle(): boolean {
     return !this.writerActive && this.activeReaders === 0 && this.queue.length === 0;
   }
 

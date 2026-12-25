@@ -80,6 +80,7 @@ import {
   FifoChannelLock,
   emitTurnContentionTelemetry,
   isBusyTurnError,
+  isPreemptedTurnError,
 } from '../../system/lifecycle/turn-contention.js';
 import { resolveApiTurnIdentity } from './external-channel-claim.js';
 import type { ExternalChannelProfileConfig } from '../backplane/config.js';
@@ -100,6 +101,7 @@ import {
 } from '../../shared/telemetry/turn-performance.js';
 import { createComponentLogger } from '../../shared/logger.js';
 import type { TurnCallOffReason } from '../../shared/contracts/turn-call-off.js';
+import type { MessageHandlerOptions } from '../../shared/contracts/channel-prompt-port.js';
 import type { CompanionId } from '../../shared/routing/companion-id.js';
 import type { RequestCapabilityVerifier } from '../../boundary/fleet-auth/request-capability.js';
 import {
@@ -697,12 +699,12 @@ export class AgentApiBackend {
           ...pendingTurn.value.substrateMsg,
           routing: { ...(pendingTurn.value.substrateMsg.routing ?? {}), bufferedTextDelivery: true as const },
         };
-      const turnPromise = this.agentLoop.handleMessage(
+      const turnPromise = this.takeTurn(
         turnMessage,
-        undefined,
         {
           // Reaches the turn while it is still being prepared, when there is no model run to abort.
           signal: activeRequest.signal,
+          waitWhileBusy: true,
           ...(pendingTurn.value.conversationScope
             ? { conversationScope: pendingTurn.value.conversationScope }
             : {}),
@@ -1060,7 +1062,8 @@ export class AgentApiBackend {
       settle(() => resolveCompletion(response));
     });
     const unsubscribeError = this.eventBus.on('agent.error', ({ message, error }) => {
-      if (message.id !== messageId) return;
+      // A refused turn is tried again. Where that is all in vain, the turn itself says so.
+      if (message.id !== messageId || isBusyTurnError(error)) return;
       settle(() => rejectCompletion(error));
     });
     cleanup = () => {
@@ -1169,6 +1172,16 @@ export class AgentApiBackend {
         waitMs: Math.max(0, Date.now() - lockStartMs),
       });
     };
+  }
+
+  /** While a turn that has waited for her is being prepared, a message from elsewhere may still come first. */
+  private async takeTurn(message: SubstrateMessage, control: MessageHandlerOptions): Promise<AgentResponse> {
+    try {
+      return await this.agentLoop.handleMessage(message, undefined, control);
+    } catch (error) {
+      if (!isBusyTurnError(error) || isPreemptedTurnError(error) || control.signal?.aborted) throw error;
+      return await this.agentLoop.handleMessage(message, undefined, control);
+    }
   }
 
   private abortActiveTurn(requestId: string, channelId: string): SubstrateAgentAbortResult {

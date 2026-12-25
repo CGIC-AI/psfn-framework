@@ -461,6 +461,31 @@ describe('Her voice on one Companion UI socket', () => {
       expect(events).not.toContainEqual(PAUSE);
     });
 
+    it('does not begin where they began while her first sentence was on its way', async () => {
+      const events: CompanionUiSpeechEvent[] = [];
+      const taken = Promise.withResolvers<void>();
+      const session = service(voice).open({
+        companionId: COMPANION,
+        send: async event => {
+          events.push(event);
+          if (event.type === 'audio') await taken.promise;
+        },
+        refresh: async () => undefined,
+      });
+      session.setWanted(true);
+      const turn = session.beginTurn();
+      turn.answer(reply('Good morning, my dear friend!'));
+      await settle();
+      expect(events.map(event => event.type)).toEqual(['text', 'audio']);
+      session.hold();
+      taken.resolve();
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect([clips(events).length, turn.heard, session.audible]).toEqual([0, false, false]);
+      session.release();
+      await settle();
+      expect([clips(events).length, turn.heard, session.audible]).toEqual([1, true, true]);
+    });
+
     it('never begins where it was stopped meanwhile, or where the page is gone', async () => {
       const { events, session } = socketOn(service(voice));
       session.hold();

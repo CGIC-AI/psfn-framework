@@ -64,6 +64,7 @@ import {
 } from '../../../primitives/llm/model-call-gate.js';
 import { runWithRequestContext } from '../../../primitives/llm/request-context.js';
 import { createComponentLogger } from '../../../shared/logger.js';
+import { settledOrAborted } from '../../../shared/utils/abort-signal.js';
 import { abortError } from '../../../shared/utils/errors.js';
 import type {
   EmbeddingProviderCallOptions,
@@ -686,13 +687,6 @@ export function registerLLMMethods(runtime: GatewayMethodRuntime): void {
     });
   }
   registerAuditedDescriptors(runtime, llmDescriptors);
-}
-
-async function settledOrAborted(event: Promise<void>, signal: AbortSignal | undefined): Promise<void> {
-  if (signal?.aborted) return;
-  const aborted = Promise.withResolvers<void>();
-  signal?.addEventListener('abort', () => { aborted.resolve(); }, { once: true });
-  await Promise.race([event, aborted.promise]);
 }
 
 function throwIfCancellableLlmRequestAborted(signal: AbortSignal | undefined): void {

@@ -123,6 +123,22 @@ describe('What the speech provider hears last', () => {
       heard.onPartial('and then home');
       expect(await finishedAfter(0)).toBe(1);
     });
+
+    it('comes when somebody writes to her instead, and what is still said is answered after it', async () => {
+      void heard.onUtterance('I went out');
+      heard.onPartial('and then');
+      expect(await finishedAfter(5_000)).toBe(0);
+      session.writesInstead();
+      expect(await finishedAfter(0)).toBe(1);
+      heard.onPartial('and then home');
+      void heard.onUtterance('and then home');
+      expect(await finishedAfter(0)).toBe(2);
+      expect(dispatchAction.mock.calls.map(([, signal]) => signal.aborted)).toEqual([false, false]);
+      // The next one waits again.
+      void heard.onUtterance('It rained');
+      heard.onPartial('all day');
+      expect(await finishedAfter(5_000)).toBe(2);
+    });
   });
 
   it('does not call off the answer that goes on after the page is gone', async () => {

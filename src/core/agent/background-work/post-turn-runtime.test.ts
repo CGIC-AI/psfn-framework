@@ -39,6 +39,7 @@ import { createDefaultGroupMemorySettings } from '../../../system/config/group-m
 import { ModelBudgetExceededError } from '../../../primitives/llm/model-budget.js';
 import { ModelCallPreemptedError } from '../../../primitives/llm/model-call-gate.js';
 import { getRequestContext } from '../../../primitives/llm/request-context.js';
+import { clearDiagnosticLogRingBufferForTests, getRecentDiagnosticLogRecords } from '../../../shared/logger.js';
 import {
   executePostTurnBackgroundWork,
   type PostTurnBackgroundRuntimeDependencies,
@@ -2155,6 +2156,7 @@ describe('executePostTurnBackgroundWork', () => {
     );
     dependencies.getMemoryExtractor = () => extractor;
 
+    clearDiagnosticLogRingBufferForTests();
     const error = await executePostTurnBackgroundWork(execution, dependencies)
       .then(() => null)
       .catch((thrown: unknown) => thrown);
@@ -2166,6 +2168,8 @@ describe('executePostTurnBackgroundWork', () => {
     }
     expect(error.reasonCode).toBe('foreground_active');
     expect(error.delayMs).toBe(2_345);
+    // Yielding to a person's turn is the rule here, not a fault to report.
+    expect(getRecentDiagnosticLogRecords().filter(entry => entry.level === 'error')).toEqual([]);
 
     await expect(executePostTurnBackgroundWork(execution, dependencies)).resolves.toBeUndefined();
     expect(complete).toHaveBeenCalledTimes(2);

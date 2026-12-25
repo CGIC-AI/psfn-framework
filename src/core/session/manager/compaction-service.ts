@@ -27,6 +27,7 @@ import {
   buildCompactionPreservedTagBlock,
   resolveEmotionalSalienceThreshold,
 } from '../manager-primitives.js';
+import { isModelCallPreemptedError } from '../../../primitives/llm/model-call-gate.js';
 import { withRetry } from '../../../primitives/llm/retry.js';
 import type { PreCompactionExtractionHandler } from './contracts.js';
 import { entriesToMessages } from './context-support.js';
@@ -468,7 +469,8 @@ export async function runAutoCompaction(params: CompactionParams): Promise<Compa
       });
     }
     // A claim that yields to a live turn has not failed; its owner runs it again.
-    if (!refused) log.error('Auto-compaction failed, using full context', { error: String(err) });
+    const yielded = refused || (params.throwOnFailure === true && isModelCallPreemptedError(err));
+    if (!yielded) log.error('Auto-compaction failed, using full context', { error: String(err) });
     if (params.throwOnFailure === true) throw err;
     return { recent: params.recent, compacted: false };
   } finally {

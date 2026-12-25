@@ -29,6 +29,7 @@ import {
 import { PromptRuntimeLayoutStore, resolvePromptRuntimeLayoutPath } from '../identity/prompt-runtime.js';
 import { InMemoryMemoryStore } from '../../test-support/in-memory-memory-store.js';
 import { MemoryExtractor } from '../../faculties/memory/extraction.js';
+import { ModelCallPreemptedError } from '../../primitives/llm/model-call-gate.js';
 import { __test as tokenTestUtils } from '../../primitives/llm/tokens.js';
 import { createTurnId } from '../turns/id.js';
 import {
@@ -4562,6 +4563,37 @@ describe('SessionManager', () => {
     expect(assertEffectAllowed).toHaveBeenCalledTimes(1);
     expect(store.getCompactionSummaries('ch1')).toHaveLength(0);
     // The owner of the claim knows why, and yielding to a live turn is an everyday case.
+    expect(getRecentDiagnosticLogRecords().filter(record => record.component === 'CompactionService')).toEqual([]);
+  });
+
+  it('hands a summary call that keeps making room for a live turn back to its owner without an error', async () => {
+    const config = makeConfig({
+      sessionHistoryBudgetPct: 1,
+      compactionThresholdPct: 1,
+      modelRoster: {
+        chat: {
+          model: 'test-model',
+          provider: 'test',
+          maxTokens: 16_384,
+          contextWindow: 1_000,
+          contextBudget: { sessionHistoryMinTokens: 1 },
+        },
+      },
+    });
+    const mgr = new SessionManager(store, config);
+    const mockLLM = makeMockLLM();
+    vi.mocked(mockLLM.complete).mockRejectedValue(
+      new ModelCallPreemptedError('registered_model::local_endpoint', 'background_continuation', 'foreground_chat'),
+    );
+    for (let i = 0; i < 5; i += 1) {
+      mgr.recordUserMessage('ch1', `User ${String(i)} ${'A'.repeat(200)}`, 'u1', 'User');
+      mgr.recordAssistantMessage('ch1', `Assistant ${String(i)} ${'B'.repeat(200)}`);
+    }
+
+    clearDiagnosticLogRingBufferForTests();
+    await expect(runScheduledCompaction(mgr, mockLLM, { throwOnFailure: true }))
+      .rejects.toThrow(ModelCallPreemptedError);
+    expect(store.getCompactionSummaries('ch1')).toHaveLength(0);
     expect(getRecentDiagnosticLogRecords().filter(record => record.component === 'CompactionService')).toEqual([]);
   });
 

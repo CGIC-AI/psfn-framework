@@ -199,10 +199,10 @@ export interface BiographicalCandidateListOptions {
   readonly claimDigest?: string;
   /**
    * Exact claim identity. A claim digest is content-scoped and can be shared by
-   * several rows, so review surfaces that need *this* claim's staging record
-   * filter on the claim id instead.
+   * several rows, so review surfaces that need the staging records of *these*
+   * claims filter on the claim ids instead. A claim has at most one.
    */
-  readonly claimId?: string;
+  readonly claimIds?: readonly string[];
   readonly automataRunId?: string;
   readonly limit: number;
   readonly offset?: number;

@@ -576,11 +576,11 @@ describe('PostgresBiographicalProfileStore — schema and roundtrip', () => {
       const first = await stageOne('Sprout');
       const second = await stageOne('Sunbeam');
 
-      expect((await store.listCandidates({ claimId: first.claimId, limit: 10 }))
+      expect((await store.listCandidates({ claimIds: [first.claimId], limit: 10 }))
         .map(record => record.id)).toEqual([first.id]);
-      expect((await store.listCandidates({ claimId: second.claimId, limit: 10 }))
+      expect((await store.listCandidates({ claimIds: [second.claimId], limit: 10 }))
         .map(record => record.id)).toEqual([second.id]);
-      expect(await store.listCandidates({ claimId: 'claim-that-does-not-exist', limit: 10 }))
+      expect(await store.listCandidates({ claimIds: ['claim-that-does-not-exist'], limit: 10 }))
         .toEqual([]);
     });
   });
@@ -1270,6 +1270,45 @@ describe('PostgresBiographicalProfileStore — rebuild queue', () => {
       expect(await late.answer).toEqual([{ status: 'capacity-exhausted' }]);
       query.mockRestore();
       expect(await store.listRebuilds({ status: 'pending', limit: 10 })).toHaveLength(3);
+    });
+  });
+
+  it('bounds the listed requests of every claim by itself, as the in-memory store does', async () => {
+    await withStore(async postgres => {
+      const listsOf = async (store: PostgresBiographicalProfileStore | InMemoryBiographicalProfileStore) => {
+        const queued = [
+          ['often', 'memory:m-1'], ['often', 'memory:m-2'], ['often', 'memory:m-3'],
+          ['once', 'memory:m-1'], ['not-asked', 'memory:m-1'],
+        ] as const;
+        for (const [minute, [id, sourceRef]] of queued.entries()) {
+          const claim = await store.getClaim(id) ?? await store.writeClaim({
+            id,
+            subject: companion('purrs'),
+            kind: 'nickname',
+            value: { kind: 'nickname', nickname: `Name ${id}`, scope: 'self' },
+            basis: 'explicit',
+            confidence: 0.9,
+            sources: [source()],
+            now: NOW,
+          });
+          await store.enqueueRebuilds(
+            [{ claim, reason: 'missing', sourceRef }],
+            { maxPending: 10, now: new Date(NOW.getTime() + minute * 60_000) },
+          );
+        }
+        return {
+          asked: await store.listRebuilds({ claimIds: ['once', 'often'], limit: 2 }),
+          queue: await store.listRebuilds({ limit: 4 }),
+          nothing: await store.listRebuilds({ claimIds: [], limit: 2 }),
+        };
+      };
+      const lists = await listsOf(postgres);
+      expect(lists).toEqual(await listsOf(new InMemoryBiographicalProfileStore(() => NOW)));
+      expect(lists.asked.map(({ claimId, sourceRef }) => `${claimId} ${sourceRef}`))
+        .toEqual(['often memory:m-1', 'often memory:m-2', 'once memory:m-1']);
+      expect(lists.queue.map(({ claimId, sourceRef }) => `${claimId} ${sourceRef}`))
+        .toEqual(['often memory:m-1', 'often memory:m-2', 'often memory:m-3', 'once memory:m-1']);
+      expect(lists.nothing).toEqual([]);
     });
   });
 });

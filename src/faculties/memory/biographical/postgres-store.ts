@@ -397,9 +397,9 @@ export class PostgresBiographicalProfileStore implements BiographicalProfileStor
       values.push(options.claimDigest);
       filters.push(`claim_digest = $${values.length}`);
     }
-    if (options.claimId !== undefined) {
-      values.push(options.claimId);
-      filters.push(`claim_id = $${values.length}`);
+    if (options.claimIds !== undefined) {
+      values.push(options.claimIds);
+      filters.push(`claim_id = ANY($${values.length}::text[])`);
     }
     if (options.automataRunId !== undefined) {
       values.push(options.automataRunId);
@@ -926,21 +926,26 @@ export class PostgresBiographicalProfileStore implements BiographicalProfileStor
     if (!Number.isSafeInteger(options.limit) || options.limit < 1) {
       throw new Error('biographical rebuild list limit must be a positive integer');
     }
-    const params: unknown[] = [];
+    const params: unknown[] = [options.limit];
     const conditions: string[] = [];
     if (options.status !== undefined) {
       params.push(options.status);
       conditions.push(`status = $${params.length}`);
     }
-    if (options.claimId !== undefined) {
-      params.push(options.claimId);
-      conditions.push(`claim_id = $${params.length}`);
+    if (options.claimIds !== undefined) {
+      params.push(options.claimIds);
+      conditions.push(`claim_id = ANY($${params.length}::text[])`);
     }
     const whereClause = conditions.length === 0 ? '' : `WHERE ${conditions.join(' AND ')}`;
-    params.push(options.limit);
     const rows = await this.queryRows<RebuildRow>(
-      `SELECT rebuild_json FROM biographical_rebuild_queue ${whereClause}
-       ORDER BY queued_at ASC, id ASC LIMIT $${params.length}`,
+      `SELECT rebuild_json FROM (
+         SELECT id, queued_at, rebuild_json, ROW_NUMBER() OVER (
+           ${options.claimIds === undefined ? '' : 'PARTITION BY claim_id'}
+           ORDER BY queued_at ASC, id ASC
+         ) AS position
+         FROM biographical_rebuild_queue ${whereClause}
+       ) AS request
+       WHERE position <= $1 ORDER BY queued_at ASC, id ASC`,
       params,
     );
     return rows.map(row => deserializeBiographicalRebuildRequest(row.rebuild_json));

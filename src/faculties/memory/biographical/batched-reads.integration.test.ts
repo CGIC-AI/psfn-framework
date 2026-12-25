@@ -1,6 +1,7 @@
 import type { Pool } from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
+import { AdminBiographicalReviewService } from '../../../operator/garden/services/biographical-review-service.js';
 import { createPostgresPool } from '../../../persistence/postgres.js';
 import {
   startPostgresTestHarness,
@@ -206,6 +207,23 @@ describe('statements of one biography projection', () => {
     const many = await statementsOfTurn(50);
     expect(many.length).toBe(few.length);
     expect(many.filter(statement => /^\s*BEGIN/iu.test(statement))).toHaveLength(1);
+  }, INTEGRATION_TIMEOUT_MS);
+});
+
+describe('statements of one page of the review panel', () => {
+  it('is the same number for 5 and for 50 claims', async () => {
+    const statementsOfPage = async (claims: number) => await withStores(async stores => {
+      await seedClaims(stores, claims);
+      await project(stores, claims);
+      const panel = new AdminBiographicalReviewService({ store: stores.store, queryLimit: claims, now: () => NOW });
+      stores.statements.length = 0;
+      const page = await panel.listClaims();
+      expect(page.claims).toHaveLength(claims);
+      expect(page.claims.filter(claim => claim.pendingRebuildReasons.length > 0)).toHaveLength(claims * 3 / 5);
+      return stores.statements.length;
+    });
+
+    expect(await statementsOfPage(50)).toBe(await statementsOfPage(5));
   }, INTEGRATION_TIMEOUT_MS);
 });
 

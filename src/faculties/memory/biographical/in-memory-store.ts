@@ -244,7 +244,7 @@ export class InMemoryBiographicalProfileStore implements BiographicalProfileStor
       .filter(candidate => (
         (options.stages === undefined || options.stages.includes(candidate.stage))
         && (options.claimDigest === undefined || candidate.claimDigest === options.claimDigest)
-        && (options.claimId === undefined || candidate.claimId === options.claimId)
+        && (options.claimIds === undefined || options.claimIds.includes(candidate.claimId))
         && (options.automataRunId === undefined
           || candidate.automataRunId === options.automataRunId)
       ))
@@ -540,15 +540,21 @@ export class InMemoryBiographicalProfileStore implements BiographicalProfileStor
     if (!Number.isSafeInteger(options.limit) || options.limit < 1) {
       throw new Error('biographical rebuild list limit must be a positive integer');
     }
-    return [...this.rebuilds.values()]
+    const requests = [...this.rebuilds.values()]
       .map(row => deserializeBiographicalRebuildRequest(JSON.parse(row.rebuildJson) as unknown))
       .filter(request => options.status === undefined || request.status === options.status)
-      .filter(request => options.claimId === undefined || request.claimId === options.claimId)
+      .filter(request => options.claimIds === undefined || options.claimIds.includes(request.claimId))
       .sort((left, right) => {
         const queuedOrder = left.queuedAt.localeCompare(right.queuedAt);
         return queuedOrder !== 0 ? queuedOrder : left.id.localeCompare(right.id);
-      })
-      .slice(0, options.limit);
+      });
+    if (options.claimIds === undefined) return requests.slice(0, options.limit);
+    const taken = new Map<string, number>();
+    return requests.filter(({ claimId }) => {
+      const position = (taken.get(claimId) ?? 0) + 1;
+      taken.set(claimId, position);
+      return position <= options.limit;
+    });
   }
 
   async completeRebuild(

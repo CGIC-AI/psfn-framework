@@ -481,7 +481,7 @@ describe('cross-channel biographical conformance — recognition and non-disclos
       expect(withheldReasons(drifted, fx.published.id)).toEqual(['source-drift']);
       // Drift is durably queued for audited rebuild rather than silently lost.
       expect(await fx.store.listRebuilds({
-        claimId: fx.published.id,
+        claimIds: [fx.published.id],
         status: 'pending',
         limit: 10,
       })).not.toHaveLength(0);

@@ -68,6 +68,7 @@ export interface BiographicalRebuildEnqueueResult {
 
 export interface BiographicalRebuildListOptions {
   readonly status?: BiographicalRebuildRequest['status'];
-  readonly claimId?: string;
+  /** Only the requests of these claims; `limit` then bounds each claim by itself. */
+  readonly claimIds?: readonly string[];
   readonly limit: number;
 }

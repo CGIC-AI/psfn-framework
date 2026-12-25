@@ -305,6 +305,27 @@ describe('AdminBiographicalReviewService', () => {
       .toEqual([own.id, foreignPublic.id]);
   });
 
+  it('asks once per page for the rebuilds, grants and staging records of its claims', async () => {
+    const store = new InMemoryBiographicalProfileStore(() => NOW);
+    for (const nickname of ['Sprout', 'Biscuit', 'Pickle', 'Noodle']) {
+      await store.writeClaim({
+        subject: { kind: 'companion', companionId: 'purrs', subjectVersion: 1 },
+        kind: 'nickname',
+        value: { kind: 'nickname', nickname, scope: 'self' },
+        basis: 'explicit', confidence: 1, sources: [source()], now: NOW,
+      });
+    }
+    const reads = [
+      vi.spyOn(store, 'listRebuilds'), vi.spyOn(store, 'listGrants'), vi.spyOn(store, 'listCandidates'),
+    ];
+    const service = new AdminBiographicalReviewService({ store, queryLimit: 20, now: () => NOW });
+    for (const context of [undefined, fleetContext('contact-v')]) {
+      for (const read of reads) read.mockClear();
+      expect((await service.listClaims(context)).claims).toHaveLength(4);
+      expect(reads.map(read => read.mock.calls.length)).toEqual([1, 1, 1]);
+    }
+  });
+
   it('returns redacted structured detail and rejects stale exact-digest approval', async () => {
     const store = new InMemoryBiographicalProfileStore(() => NOW);
     const claim = await store.writeClaim({
@@ -389,7 +410,7 @@ describe('AdminBiographicalReviewService', () => {
     );
 
     expect((await project()).admittedClaimIds).toEqual([]);
-    const pending = (await store.listRebuilds({ claimId: claim.id, status: 'pending', limit: 20 }))[0];
+    const pending = (await store.listRebuilds({ claimIds: [claim.id], status: 'pending', limit: 20 }))[0];
     if (pending?.currentSourceSetDigest === undefined) throw new Error('expected digest-drift rebuild');
     const service = new AdminBiographicalReviewService({ store, queryLimit: 20, now: () => NOW });
     await expect(service.review(claim.id, {
@@ -436,7 +457,7 @@ describe('AdminBiographicalReviewService', () => {
       grantId: currentGrant.id,
     }, ACTOR);
     expect((await project()).admittedClaimIds).toEqual([]);
-    expect(await store.listRebuilds({ claimId: claim.id, status: 'pending', limit: 20 }))
+    expect(await store.listRebuilds({ claimIds: [claim.id], status: 'pending', limit: 20 }))
       .toHaveLength(1);
     expect(await store.listReviewAudits(claim.id, 20)).toEqual(expect.arrayContaining([
       { action: 'regrant', decision: 'denied', reason: 'stale-source-set-digest' },

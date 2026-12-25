@@ -226,9 +226,9 @@
     {
       "file": "src/faculties/memory/biographical/batched-reads.integration.test.ts",
       "timeoutMs": 120000,
-      "measuredBaselineMs": 2700,
+      "measuredBaselineMs": 4700,
       "baselineSource": "measured",
-      "note": "Statement counts of one biography projection for a small and for a large number of claims (up to 200 claims with 400 source memories, written one by one), and its answer for every kind of grant and broken source, against the real containerized Postgres harness. Focused local full-file wall was 2.6s on 2026-12-25 with a warm harness slot; 120s matches the repo integration cap and preserves headroom for cold image startup and shared harness-slot contention."
+      "note": "Statement counts of one biography projection and of one page of the review panel for a small and for a large number of claims (up to 200 claims with 400 source memories, written one by one), and the projection's answer for every kind of grant and broken source, against the real containerized Postgres harness. Focused local full-file wall was 4.6s on 2026-12-25 with a warm harness slot; 120s matches the repo integration cap and preserves headroom for cold image startup and shared harness-slot contention."
     },
     {
       "file": "src/faculties/memory/postgres-store.integration.test.ts",

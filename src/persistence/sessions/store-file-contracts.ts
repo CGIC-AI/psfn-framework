@@ -8,6 +8,14 @@ export const IMPORT_MANIFEST_FILENAME = '_import_manifest.jsonl';
 export const READABLE_SESSION_FILENAME = /^\d{8}_[a-z0-9-]+_[a-z0-9-]+_\d{6}\.jsonl$/;
 export const ROLLED_SESSION_FILENAME = /^(\d{8}_[a-z0-9-]+_[a-z0-9-]+_\d{6})\.segment-(\d{4})\.jsonl$/;
 
+/**
+ * The channel part of a session file name; its rolled and sealed parts carry it
+ * too. Null for a name from before the names said what is in the file.
+ */
+export function sessionFilenameChannelSlug(filename: string): string | null {
+  return /^\d{8}_([a-z0-9-]+)_[a-z0-9-]+_\d{6}\./u.exec(filename)?.[1] ?? null;
+}
+
 /** Sanitize a channelId into a safe filename component using strict allowlist. */
 export function sanitizeChannelId(channelId: string): string {
   return channelId.replace(/[^a-zA-Z0-9._-]/g, (ch) => {

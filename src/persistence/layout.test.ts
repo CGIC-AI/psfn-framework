@@ -430,6 +430,23 @@ describe('persistence layout', () => {
     expect(indexPayload.channels['discord:general']).toBeDefined();
   });
 
+  it('moves a reflection session whose file name already carries the channel', () => {
+    const dataDir = join(tempDir, 'data');
+    const sessionsDir = resolveSessionsDir(dataDir);
+    mkdirSync(sessionsDir, { recursive: true });
+    // As makeReadableFilePath named them while reflections were still saved as sessions.
+    const reflectionFile = '20260302_internal-reflection-daily_unknown_010102.jsonl';
+    const regularFile = '20260302_internal-heartbeat_unknown_010103.jsonl';
+    writeJournalEntry(join(sessionsDir, reflectionFile), 'internal:reflection:daily');
+    writeJournalEntry(join(sessionsDir, regularFile), 'internal:heartbeat');
+
+    migrateLegacyPersistenceLayout(dataDir);
+
+    expect(existsSync(join(resolveReflectionNotesDir(dataDir), reflectionFile))).toBe(true);
+    expect(existsSync(join(sessionsDir, reflectionFile))).toBe(false);
+    expect(existsSync(join(sessionsDir, regularFile))).toBe(true);
+  });
+
   it('adds a timestamp suffix when reflection destination filename already exists', () => {
     const dataDir = join(tempDir, 'data');
     const sessionsDir = resolveSessionsDir(dataDir);

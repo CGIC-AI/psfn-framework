@@ -216,6 +216,10 @@ It also enforces that explicit `characterCardPath`, `databasePath`, and
 recreated empty legacy `backups/` shell is treated as converged (the runtime
 can defensively recreate it); any real child entry re-opens the gate.
 
+The gate looks for legacy sources by name first. Only when it finds one does it
+build the plan, which reads and hashes every artifact on both sides; a start
+without a legacy source reads none of the saved files.
+
 ### Execution
 
 `executePersistenceCutover` defaults to **dry-run** (no mutation, no

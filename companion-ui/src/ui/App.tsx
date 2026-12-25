@@ -20,6 +20,7 @@ import {
   mergeFleetApprovals,
   routeFleetApprovalDecision,
 } from '../lib/fleet-approval-routing.js';
+import { splitApprovals } from '../lib/approvals.js';
 import { deriveArtifactShelfState, readArtifactPreview } from '../lib/artifacts.js';
 import { FleetSessionClient } from '../lib/fleet-session.js';
 import { markConversation } from '../lib/fleet-session-renewal.js';
@@ -319,6 +320,10 @@ export function App({ onAccessSettled }: {
       access.state === 'signed_in' ? fleet.approvalHistory : [],
     ),
     [access.state, fleet.approvalHistory, fleet.approvals, now, streamState],
+  );
+  const { here: approvalsHere, elsewhere: approvalsElsewhere } = useMemo(
+    () => splitApprovals(approvals, fleet.activeCompanionId, fleet.roster),
+    [approvals, fleet.activeCompanionId, fleet.roster],
   );
   const artifacts = useMemo(() => deriveArtifactShelfState(streamState), [streamState]);
   const connectionTone = getConnectionTone(streamState.connection, connecting);
@@ -674,8 +679,10 @@ export function App({ onAccessSettled }: {
         type="button"
         onClick={() => setOverlay('companions')}
         aria-label="Choose a companion"
+        aria-description={approvalsElsewhere > 0 ? `${approvalsElsewhere} waiting for your answer` : undefined}
       >
         <Users aria-hidden />
+        {approvalsElsewhere > 0 && <span className="companion-approval-badge" aria-hidden>{approvalsElsewhere}</span>}
       </button>
 
       <div className="floating-status" aria-label={`Connection ${streamState.connection}`}>
@@ -780,7 +787,7 @@ export function App({ onAccessSettled }: {
         )}
       />
       <ToastLayer
-        approvals={approvals}
+        approvals={approvalsHere}
         artifacts={artifacts}
         error={streamState.failure?.message ?? touch.error ?? configError}
         locationNotice={locationNotice}

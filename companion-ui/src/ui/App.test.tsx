@@ -144,9 +144,15 @@ afterEach(() => {
 
 const press = async (name: string) => { await act(async () => { fireEvent.click(screen.getByRole('button', { name })); }); };
 
+const online = async (value: boolean) => {
+  vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(value);
+  await act(async () => { window.dispatchEvent(new Event(value ? 'online' : 'offline')); });
+};
+const connected = async () => { await waitFor(() => { expect(screen.getByLabelText('Connection ready')).toBeTruthy(); }); };
+
 async function openPage(): Promise<GatewaySocket> {
   render(<App />);
-  await waitFor(() => { expect(screen.getByLabelText('Connection ready')).toBeTruthy(); });
+  await connected();
   return sockets.at(-1)!;
 }
 
@@ -170,5 +176,41 @@ describe('speaking with her', () => {
     expect(gateway.sent('audio.interrupt')).toEqual([]);
     await gateway.events(heard('Wait'));
     expect(gateway.sent('audio.interrupt')).toHaveLength(1);
+  });
+});
+
+describe('what the person lets her see', () => {
+  async function sharing(): Promise<void> {
+    await openPage();
+    await press('Open attachment menu');
+    await press('Use the camera');
+    expect(screen.getByRole('button', { name: 'Turn the camera off' })).toBeTruthy();
+  }
+
+  it('stays on for them, and in their hands, while the device is offline for a moment', async () => {
+    await sharing();
+    await online(false);
+    expect(screen.getByLabelText('Connection idle')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Turn the camera off' })).toBeTruthy();
+    await online(true);
+    await connected();
+    expect(track.stop).not.toHaveBeenCalled();
+  });
+
+  it.each([['another person', 'b'.repeat(64)], ['nobody', null]])('ends when %s is signed in after that', async (_, next) => {
+    await sharing();
+    await online(false);
+    person = next;
+    await online(true);
+    await waitFor(() => { expect(track.stop).toHaveBeenCalled(); });
+  });
+
+  it.each([
+    ['signs out', ['Open settings', 'Log out']],
+    ['chooses another companion', ['Choose a companion', 'Talk to Maple']],
+  ])('ends at once when somebody %s', async (_, steps) => {
+    await sharing();
+    for (const step of steps) await press(step);
+    expect(track.stop).toHaveBeenCalled();
   });
 });

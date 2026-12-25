@@ -438,7 +438,7 @@ export function App({ onAccessSettled }: {
     }
   }
 
-  /** Nobody can say who may see this page. A microphone that is on waits, unheard, for the person who left it on. */
+  /** Nobody can say who may see this page. What they let her hear and see waits, unsent, for the person who switched it on. */
   function goOffline(message?: string) {
     clearHumanScopedState(true);
     setAccess({ state: 'offline' });
@@ -585,7 +585,7 @@ export function App({ onAccessSettled }: {
     displayStateBindingRef.current = null;
     threadMemoryRef.current.clear();
     releaseInputs(unanswered);
-    sight.stop();
+    if (!unanswered) sight.stop();
     const store = storeRef.current;
     storeRef.current = null;
     store?.destroy();

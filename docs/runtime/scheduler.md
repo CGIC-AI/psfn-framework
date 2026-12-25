@@ -99,8 +99,15 @@ state and runs them on a **self-rescheduling timer**, not a blind poll loop.
   surfaced via `schedule.task.failed` without killing the tick.
 - **Protected tasks.** Tasks registered with `availability` (`idle` or `do_not_disturb`)
   run through `runProtectedTask` when wired; production wires
-  `companionAvailability.run`, so DND-marked quiet-time lanes only execute while the
-  companion is available.
+  `companionAvailability.run`. While such a task runs the companion is not available: her
+  Discord status says so, and Discord messages are stored and answered in order when it
+  ends. Nothing is interrupted. Every reflection template, the biography review and
+  synthesis, and the evidence review of the Automata Bus are protected as
+  `do_not_disturb`, free time as `idle`; so is a running `analysis_workbench` call, which
+  is no task (`attachToolAvailability`). The jobs after an answer (memory extraction,
+  compaction, mood, hooks) are **not** protected: they run beside chat turns, and only
+  compaction yields to a live turn of its own conversation. See
+  [post-turn work](chat-turn-lifecycle.md#7-post-turn-work-and-background-lanes).
 - **Lifecycle.** `updateConfig` re-arms on cadence changes; `requestWake` pulls an
   earlier wake forward for near-term one-shots; `stop()` clears the timer, sets
   `stopping`, and **drains** any in-flight tick before resolving (concurrent `stop()`

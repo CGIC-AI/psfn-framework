@@ -130,8 +130,8 @@ export class Companion {
     this.vrm.update(dt);
   }
 
-  /** True while the face is on its way from one expression to another. */
-  get expressing(): boolean { return this.director.moods.moving || this.mouth.open > 0; }
+  /** True while face, ears and tail are on their way from one expression to another. */
+  get expressing(): boolean { return this.director.moods.moving || this.mouth.open > 0 || this.accessories.moving; }
 
   /** How far she has carried her head from where it is when she stands upright. */
   get headMoved(): Vector3 { return this.headPlace().sub(this.restingHead); }

@@ -74,11 +74,14 @@ export function followPicks({ backdrop, light }: ScenePicks, followed: FollowedP
   };
 }
 
+/** What only the stage knows of the picture: a hand may have moved the camera, and the device may ask for less motion. */
+export type StageFraming = Pick<CompanionScreen, 'shot' | 'drawn'>;
+
 /** What she is told of this screen. A finger on a small screen makes it a phone, and on a larger one a tablet. */
-export function describeScreen({ shot, backdrop, light }: Omit<StageScene, 'look' | 'quality'>, figure: CompanionScreen['figure']): CompanionScreen {
+export function describeScreen({ shot, backdrop, light, figure, drawn }: Omit<CompanionScreen, 'form'>): CompanionScreen {
   const form = !matchMedia('(pointer: coarse)').matches ? 'computer'
     : Math.min(screen.width, screen.height) < 600 ? 'phone' : 'tablet';
-  return { form, shot, backdrop, light, figure };
+  return { form, shot, backdrop, light, figure, drawn };
 }
 
 export const BACKDROP_NAMES: Readonly<Record<StageBackdrop, string>> = { apartment: 'Apartment', studio: 'Studio', picture: 'Your picture' };

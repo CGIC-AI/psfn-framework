@@ -302,7 +302,7 @@ export class CompanionGatewayClient {
   setScreen(screen: CompanionScreen | null): void {
     // Field by field: with anything else in it the gateway closes the connection.
     this.screen = screen && {
-      form: screen.form, shot: screen.shot, backdrop: screen.backdrop, light: screen.light, figure: screen.figure,
+      form: screen.form, shot: screen.shot, backdrop: screen.backdrop, light: screen.light, figure: screen.figure, drawn: screen.drawn,
     };
     if (this.screenPause === undefined) this.tellScreen();
   }

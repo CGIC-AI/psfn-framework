@@ -415,7 +415,7 @@ describe('A signed-in browser and its conversation', () => {
     const [feeling, movement, later] = [
       '8c1f0a52-6d3b-4e0e-9a55-2f7d1c9b4e10', '0d9f3f0e-2f0b-4c55-8a3a-5c4f6f1f0a11', '5b0c3c52-3d7f-4c8e-8f0a-6f1c2f0b7a12',
     ];
-    const phone: CompanionScreen = { form: 'phone', shot: 'half', backdrop: 'apartment', light: 'day', figure: 'own' };
+    const phone: CompanionScreen = { form: 'phone', shot: 'half', backdrop: 'apartment', light: 'day', figure: 'own', drawn: 'moving' };
     const page = await open(PERSON_ONE);
     await act(feeling, 'automatic');
     await act(movement, 'chosen');

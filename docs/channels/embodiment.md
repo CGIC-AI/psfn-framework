@@ -116,7 +116,7 @@ The section is code and not a prompt layer, so it also reaches a companion who
 has made her layers her own.
 
 A page can say how it shows her, with a `screen` beside the `eventCapabilities`:
-`{"form":"phone","shot":"half","backdrop":"apartment","light":"day","figure":"own"}`.
+`{"form":"phone","shot":"half","backdrop":"apartment","light":"day","figure":"own","drawn":"moving"}`.
 
 | Field | Values |
 | --- | --- |
@@ -125,8 +125,9 @@ A page can say how it shows her, with a `screen` beside the `eventCapabilities`:
 | `backdrop` | `apartment`, `studio`, or `picture` for one that the person put behind her |
 | `light` | `day`, `sunset`, `evening`, `night` |
 | `figure` | `own`: the avatar from [her files](#her-avatar-files). `file`: a model that the person opened, which has none of her motions |
+| `drawn` | `moving`, or `still` for somebody who asked for less motion: only her face, ears and tail, the backdrop and the light change then |
 
-All five have to be there, and nothing else: the gateway closes the socket
+All six have to be there, and nothing else: the gateway closes the socket
 otherwise. An older gateway refuses any `screen`, so a page sends it only after
 `session.ready` has listed the capability `avatar`, and only with
 `embodiment.v1`. When nothing but the description changes, the page gets a new
@@ -143,7 +144,10 @@ From this she learns
 - how much of her is in the picture, for example that nobody sees her tail;
 - what is behind her: a picture, and not the place where she is;
 - that her face follows her feelings by itself, what she can decide with `embody`
-  instead, and the names of her motions.
+  instead, and the names of her motions;
+- what of that does not show. A model from a file has only her expression, her
+  gaze, `nod` and `head_shake`. In a still picture nothing changes but what the
+  table names, and she is told that the person asked for it.
 
 A page without a `screen` gets the short form: the person sees her body now, and
 she can wave or smile.
@@ -178,12 +182,14 @@ The result says how many screens that can show it were connected, and never
 claims that anyone looked. It says nothing else about them, because they can
 belong to other people than the one she is talking to. A movement can be her
 whole answer: she then ends the turn with `response_control`, and the page shows
-the movement and no message. What she did stays in the conversation, so that a
-turn later she still knows that she waved, or that she answered with a nod and
-no words. Her memory, her nightly review and the summaries of past episodes read
-it too, marked `[body movement]`: a sentence like "I waved to you" is then true
-for them and not an invention. After six movements in 30 seconds she has to
-wait, but she can always let go. Shards and subagents cannot move her.
+the movement and no message. She is told so only where everything she can do
+shows, so not with a model from a file or in a still picture. What she did stays
+in the conversation, so that a turn later she still knows that she waved, or that
+she answered with a nod and no words. Her memory, her nightly review and the
+summaries of past episodes read it too, marked `[body movement]`: a sentence like
+"I waved to you" is then true for them and not an invention. After six movements
+in 30 seconds she has to wait, but she can always let go. Shards and subagents
+cannot move her.
 
 **Her feelings do**, in between. After each turn, fixed rules pick an expression
 for her emotional state; no model is asked. The labels of that state decide. If
@@ -336,5 +342,7 @@ and several motions of one gesture take turns. An `idle` motion with
 `"loop": false` is something small that she does by herself after 9 to 24 quiet
 seconds, such as stretching.
 
-Somebody whose device asks for less motion sees none of this: she stands still,
-and only her face changes.
+Somebody whose device asks for less motion, or who has switched the animation off
+in the Companion UI, sees none of this. She stands still, and only her face, ears
+and tail, the backdrop and the light change. The page says so with `drawn`, also
+when that changes while it is open.

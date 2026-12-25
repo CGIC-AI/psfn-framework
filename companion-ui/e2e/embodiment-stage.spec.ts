@@ -104,7 +104,8 @@ test('draws nothing while nobody looks, and keeps still for people who prefer it
   await page.emulateMedia({ reducedMotion: 'reduce' });
   const drawn = await page.evaluate(async () => {
     const { fixture } = window;
-    const { stage } = fixture.open();
+    const told: unknown[] = [];
+    const { stage } = fixture.open({ onFramed: (framing) => { told.push(framing); } });
     const count = async (ms: number) => {
       const from = fixture.draws();
       await new Promise(resolve => { setTimeout(resolve, ms); });
@@ -113,6 +114,9 @@ test('draws nothing while nobody looks, and keeps still for people who prefer it
     await stage.load({ data: fixture.companionModel() });
     await count(1500);
     const still = await count(400);
+    const [first] = told;
+    stage.act({ id: 'tail', provenance: 'chosen', expression: 'neutral', intensity: 0, tail: 'up', holdMs: 3000, timestamp: new Date().toISOString() });
+    const lifting = await count(400);
     stage.act({ id: 'smile', provenance: 'automatic', expression: 'joy', intensity: 1, holdMs: 3000, timestamp: new Date().toISOString() });
     const smiling = await count(400);
     stage.setPaused(true);
@@ -122,9 +126,10 @@ test('draws nothing while nobody looks, and keeps still for people who prefer it
     stage.setShot('full');
     const back = await count(400);
     stage.dispose();
-    return { still, smiling, paused, back };
+    return { first, still, lifting, smiling, paused, back };
   });
-  expect(drawn).toEqual({ still: 0, smiling: expect.any(Number), paused: 0, back: expect.any(Number) });
+  expect(drawn).toMatchObject({ first: { shot: 'bust', drawn: 'still' }, still: 0, paused: 0 });
+  expect(drawn.lifting).toBeGreaterThan(0);
   expect(drawn.smiling).toBeGreaterThan(0);
   expect(drawn.back).toBeGreaterThan(0);
 });

@@ -27,6 +27,7 @@ it.each([
 ])('describes %s', (_name, coarse, width, height, form) => {
   vi.stubGlobal('matchMedia', () => ({ matches: coarse }));
   vi.stubGlobal('screen', { width, height });
-  expect(describeScreen({ ...FIRST_SCENE, shot: 'half' }, 'own'))
-    .toEqual({ form, shot: 'half', backdrop: 'apartment', light: 'day', figure: 'own' });
+  // The scene also holds what is no business of hers.
+  expect(describeScreen({ ...FIRST_SCENE, shot: 'half', figure: 'own', drawn: 'still' }))
+    .toEqual({ form, shot: 'half', backdrop: 'apartment', light: 'day', figure: 'own', drawn: 'still' });
 });

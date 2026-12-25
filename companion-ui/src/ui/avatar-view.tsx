@@ -6,9 +6,8 @@ import {
   useState,
 } from 'react';
 import type { TurnState } from '../lib/embodiment/director.js';
-import type { StageShot } from '../lib/embodiment/framing.js';
 import type { ArrivedMovement } from '../lib/embodiment/movements.js';
-import type { StageScene } from '../lib/embodiment/scene.js';
+import type { StageFraming, StageScene } from '../lib/embodiment/scene.js';
 import {
   AVATAR_REGION_GESTURES,
   LONG_PRESS_MS,
@@ -75,8 +74,8 @@ export interface BodyInputs {
   readonly onPicture: (file: File) => Promise<void>;
   /** Told whenever she comes into sight here or leaves it. */
   readonly onShown: (shown: boolean) => void;
-  /** Told how much of her is in the picture, whenever that changes. */
-  readonly onFramed: (shot: StageShot) => void;
+  /** Told how the picture shows her, whenever that changes. */
+  readonly onFramed: (framing: StageFraming) => void;
 }
 
 export function AvatarView({

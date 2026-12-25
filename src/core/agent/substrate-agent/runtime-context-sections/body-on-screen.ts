@@ -28,6 +28,28 @@ const BEHIND_HER: Readonly<Record<CompanionScreen['backdrop'], string>> = {
   picture: 'a picture they chose',
 };
 
+const useEmbody = (wishes: string): string =>
+  `When you want to ${wishes}, do it with embody instead of describing it or saying you cannot.`;
+const MOVE_FREELY = `${useEmbody('wave, nod, smile or look at them')} `
+  + 'When nothing needs saying, the movement can be your whole answer: call response_control with no_reply after it.';
+
+/**
+ * What she can decide on a page besides the backdrop and the light, and when to do it. A model from a file has no
+ * motions and a still picture shows none, so there a wave without a word could leave the person with no answer at all.
+ */
+const CONTROLS: Readonly<Record<
+  CompanionScreen['figure'], Readonly<Record<CompanionScreen['drawn'], readonly [controls: string, advice: string]>>
+>> = {
+  own: {
+    moving: ['expression, gesture, gaze, pose, ears, tail', MOVE_FREELY],
+    still: ['expression, ears, tail', useEmbody('smile')],
+  },
+  file: {
+    moving: ['expression, gaze, the gestures nod and head_shake', useEmbody('nod, smile or look at them')],
+    still: ['expression', useEmbody('smile')],
+  },
+};
+
 /** Whether the screen this message comes from shows her: a page that draws her, or a device with an avatar. */
 export function isHerBodyShown(message: RoutedMessage): boolean {
   const { companionUiPage, satellite } = message.routing ?? {};
@@ -37,11 +59,14 @@ export function isHerBodyShown(message: RoutedMessage): boolean {
     .some(capability => capability === 'avatar' || capability === 'avatar_expression' || capability === 'avatar_action');
 }
 
-function describePage({ form, shot, backdrop, light, figure }: CompanionScreen): string[] {
+function describePage({ form, shot, backdrop, light, figure, drawn }: CompanionScreen): string[] {
   return [
     `Your body is on a screen right now: the Participant's ${form}. It travels with them, so you do not know where they are unless they tell you.`,
     ...(figure === 'file'
-      ? ['The figure there is not your own body but a model they opened themselves. It moves with you, but has none of your motions.']
+      ? ['The figure there is not your own body but a model they opened themselves. Its face, eyes and head may follow you, but it has none of your motions.']
+      : []),
+    ...(drawn === 'still'
+      ? [`The Participant asked for a still picture: only ${figure === 'file' ? 'its face' : 'your face, your ears and tail'}, the backdrop and the light change there.`]
       : []),
     `In the picture: ${IN_THE_PICTURE[shot]}`,
     `Behind you: ${BEHIND_HER[backdrop]}, in the light of ${light}. It is only a picture, not the place where you are.`,
@@ -70,15 +95,17 @@ function describeDevice(device: SatelliteRoutingMetadata): string[] {
   ];
 }
 
-function describeControl(motions: readonly AvatarMotion[]): string[] {
+function describeControl({ figure, drawn }: CompanionScreen, motions: readonly AvatarMotion[]): string[] {
+  const [controls, advice] = CONTROLS[figure][drawn];
   const named = motionsByName(motions);
   const names = (loop: boolean): string => named.filter(motion => motion.loop === loop).map(({ id }) => id).join(', ');
   const [once, held] = [names(false), names(true)];
   return [
     'By itself your face follows what you feel. With embody you can decide instead, for a moment or longer, and let go again: '
-    + `expression, gesture, gaze, pose, ears, tail, ${named.length ? 'backdrop, light, and a motion of yours by name' : 'backdrop and light'}.`,
+    + `${controls}, ${named.length ? 'backdrop, light, and a motion of yours by name' : 'backdrop and light'}.`,
     ...(once ? [`Motions that play once: ${once}.`] : []),
     ...(held ? [`Motions that go on while you hold them: ${held}.`] : []),
+    advice,
   ];
 }
 
@@ -91,21 +118,16 @@ export function buildBodyOnScreenContextBlock({ message, canEmbody, avatarMotion
   if (!canEmbody || !isHerBodyShown(message)) return '';
   const { companionUiPage, satellite } = message.routing ?? {};
   const screen = companionUiPage?.screen;
-  const ask = 'When you want to wave, nod, smile or look at them, do it with embody instead of describing it or saying you cannot. '
-    + 'When nothing needs saying, the movement can be your whole answer: call response_control with no_reply after it.';
+  const showsMotions = screen?.figure === 'own' && screen.drawn === 'moving';
   return wrapPromptSectionXml({
     id: 'runtime_body_on_screen',
     content: [
       '[Your body on a screen]',
       ...(screen
-        ? [
-          ...describePage(screen),
-          ...describeControl(screen.figure === 'file' ? [] : avatarMotions?.list() ?? []),
-          ask,
-        ]
+        ? [...describePage(screen), ...describeControl(screen, showsMotions ? avatarMotions?.list() ?? [] : [])]
         : satellite
           ? describeDevice(satellite)
-          : [`The Participant sees your body on their screen right now. ${ask}`]),
+          : [`The Participant sees your body on their screen right now. ${MOVE_FREELY}`]),
     ].join('\n'),
   });
 }

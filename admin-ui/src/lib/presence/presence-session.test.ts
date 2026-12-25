@@ -161,7 +161,7 @@ describe('the line to her', () => {
 
   it('tells her how she is shown, also on the next line, and hands on the room she picks', async () => {
     const page = setup({ capabilities: ['text', 'avatar'] });
-    const screen = { form: 'computer', shot: 'bust', backdrop: 'apartment', light: 'day', figure: 'own' } as const;
+    const screen = { form: 'computer', shot: 'bust', backdrop: 'apartment', light: 'day', figure: 'own', drawn: 'still' } as const;
     page.session.setScreen(screen);
     page.session.setBodyShown(true);
     await page.openLine();

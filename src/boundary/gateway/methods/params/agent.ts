@@ -6,6 +6,7 @@ import type { SatelliteResponseEligibilityRpcParams } from '../../../../channels
 import { CHANNEL_TYPES } from '../../../../shared/contracts/channel-types.js';
 import {
   COMPANION_SCREEN_BACKDROPS,
+  COMPANION_SCREEN_DRAWN,
   COMPANION_SCREEN_FIGURES,
   COMPANION_SCREEN_FORMS,
   COMPANION_SCREEN_SHOTS,
@@ -40,6 +41,7 @@ const companionScreen = strictObject({
   backdrop: enumSchema(COMPANION_SCREEN_BACKDROPS),
   light: enumSchema(EMBODIMENT_LIGHTS),
   figure: enumSchema(COMPANION_SCREEN_FIGURES),
+  drawn: enumSchema(COMPANION_SCREEN_DRAWN),
 });
 
 const companionView = strictObject({

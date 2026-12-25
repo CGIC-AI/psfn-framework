@@ -343,7 +343,7 @@ test('tells her how she is shown, and follows the room and the light she picks',
   const { sockets, screens } = await attachCluster(page);
   expect(screens).toEqual([]);
   await page.getByRole('button', { name: 'Avatar', exact: true }).click();
-  const shown = { form: 'computer', shot: 'bust', backdrop: 'apartment', light: 'day', figure: 'own' };
+  const shown = { form: 'computer', shot: 'bust', backdrop: 'apartment', light: 'day', figure: 'own', drawn: 'moving' };
   await expect.poll(() => screens.at(-1)).toEqual(shown);
   await page.getByRole('button', { name: 'Shoulders and up', exact: true }).click();
   await expect.poll(() => screens.at(-1)).toEqual({ ...shown, shot: 'face' });
@@ -356,7 +356,17 @@ test('tells her how she is shown, and follows the room and the light she picks',
   await page.getByRole('button', { name: 'Room and light', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Studio', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await page.getByRole('button', { name: 'Day', exact: true }).click();
-  await expect.poll(() => screens.at(-1)).toEqual({ ...shown, shot: 'face', backdrop: 'studio' });
+  const last = { ...shown, shot: 'face', backdrop: 'studio' };
+  await expect.poll(() => screens.at(-1)).toEqual(last);
+
+  // Somebody asks for less motion while they look at her: on the device first, then in the app.
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await expect.poll(() => screens.at(-1)).toEqual({ ...last, drawn: 'still' });
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await expect.poll(() => screens.at(-1)).toEqual(last);
+  await page.getByRole('button', { name: 'Open settings', exact: true }).click();
+  await page.getByRole('checkbox', { name: 'Animation enabled', exact: true }).uncheck();
+  await expect.poll(() => screens.at(-1)).toEqual({ ...last, drawn: 'still' });
 });
 
 test('keeps a long answer off her face on a small phone, and the controls in reach', async ({ page }) => {

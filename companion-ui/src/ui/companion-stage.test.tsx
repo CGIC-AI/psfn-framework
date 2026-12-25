@@ -218,14 +218,14 @@ describe('her body on the page', () => {
     expect(view.getByRole('status').textContent).toContain('on the way');
   });
 
-  it('says how much of her is in the picture, to whoever asks for it now', async () => {
+  it('says how the picture shows her, to whoever asks for it now', async () => {
     const { tell } = nextStage();
     const view = render(<CompanionStage {...props} />);
     await view.findByRole('button', { name: 'Bust' });
     const onFramed = vi.fn();
     view.rerender(<CompanionStage {...props} onFramed={onFramed} />);
-    act(() => { tell().onFramed?.('face'); });
-    expect(onFramed).toHaveBeenCalledExactlyOnceWith('face');
+    act(() => { tell().onFramed?.({ shot: 'face', drawn: 'still' }); });
+    expect(onFramed).toHaveBeenCalledExactlyOnceWith({ shot: 'face', drawn: 'still' });
     expect(engine.create).toHaveBeenCalledOnce();
   });
 

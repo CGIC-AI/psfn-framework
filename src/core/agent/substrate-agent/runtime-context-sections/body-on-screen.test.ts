@@ -7,7 +7,7 @@ import { buildBodyOnScreenContextBlock, isHerBodyShown } from './body-on-screen.
 
 type Routing = SubstrateMessage['routing'];
 
-const PHONE: CompanionScreen = { form: 'phone', shot: 'half', backdrop: 'apartment', light: 'day', figure: 'own' };
+const PHONE: CompanionScreen = { form: 'phone', shot: 'half', backdrop: 'apartment', light: 'day', figure: 'own', drawn: 'moving' };
 
 function onPage(screen: Partial<CompanionScreen> = {}): Routing {
   return { companionUiPage: { heard: false, seen: true, screen: { ...PHONE, ...screen } } };
@@ -113,12 +113,30 @@ describe('what she reads about her body on a screen', () => {
     expect(block(onPage(), { motions }).includes('a motion of yours by name')).toBe(lines.length > 0);
   });
 
-  it('does not take a model that somebody opened for her own body', () => {
+  // A wave without a word would leave the person in front of such a model with nothing at all.
+  it('promises her no more of a model that somebody opened than it can do', () => {
     const said = block(onPage({ figure: 'file' }), { motions: MOTIONS });
-    expect(said).toContain('\nThe figure there is not your own body but a model they opened themselves. It moves with you, but has none of your motions.\n');
-    expect(said).toContain('ears, tail, backdrop and light.\n');
-    expect(said).not.toContain('Motions that');
+    expect(said).toContain('\nThe figure there is not your own body but a model they opened themselves. Its face, eyes and head may follow you, but it has none of your motions.\n');
+    expect(said).toContain([
+      'and let go again: expression, gaze, the gestures nod and head_shake, backdrop and light.',
+      'When you want to nod, smile or look at them, do it with embody instead of describing it or saying you cannot.',
+      '</runtime_body_on_screen>',
+    ].join('\n'));
     expect(block(onPage())).not.toContain('model');
+  });
+
+  it.each<[string, CompanionScreen['figure'], string, string]>([
+    ['her own body', 'own', 'your face, your ears and tail', 'expression, ears, tail'],
+    ['a model that somebody opened', 'file', 'its face', 'expression'],
+  ])('says what still changes in a still picture of %s', (_case, figure, changes, words) => {
+    const said = block(onPage({ figure, drawn: 'still' }), { motions: MOTIONS });
+    expect(said).toContain(`\nThe Participant asked for a still picture: only ${changes}, the backdrop and the light change there.\n`);
+    expect(said).toContain([
+      `and let go again: ${words}, backdrop and light.`,
+      'When you want to smile, do it with embody instead of describing it or saying you cannot.',
+      '</runtime_body_on_screen>',
+    ].join('\n'));
+    expect(block(onPage({ figure }))).not.toContain('still picture');
   });
 
   it('says of a page that does not describe its screen what it always said', () => {

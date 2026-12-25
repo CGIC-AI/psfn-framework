@@ -425,7 +425,7 @@ describe('Companion UI WebSocket operator key path', () => {
       await f.adapter.stop();
     });
 
-    const screen = { form: 'phone', shot: 'half', backdrop: 'studio', light: 'day', figure: 'own' };
+    const screen = { form: 'phone', shot: 'half', backdrop: 'studio', light: 'day', figure: 'own', drawn: 'moving' };
     it.each<[string, Record<string, unknown>]>([
       ['of a page that does not show her', { eventCapabilities: ['approvals.v2'], screen }],
       ['with a word of its own', { screen: { ...screen, form: 'fridge' } }],

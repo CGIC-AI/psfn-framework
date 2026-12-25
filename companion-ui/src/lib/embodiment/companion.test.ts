@@ -229,6 +229,23 @@ describe('Companion', () => {
     expect(place(vrm, 'head').distanceTo(before[1]!)).toBeLessThan(1e-6);
   });
 
+  it('lets the picture stand still only once her ears and tail are where she wants them', async () => {
+    const { vrm, companion } = await open();
+    const tail = (): Vector3 => vrm.scene.getObjectByName('tail-tip')!.getWorldPosition(new Vector3()).sub(place(vrm, 'hips'));
+    run(companion, 1, { still: true });
+    expect(companion.expressing).toBe(false);
+    companion.act(action({ tail: 'up', holdMs: 30_000 }));
+    // What is drawn is what a person sees: nothing is drawn after the face, ears and tail have come to rest.
+    let drawn = tail();
+    for (let time = 0; time < 5; time += STEP) {
+      companion.advance(STEP, WATCHING, true);
+      if (companion.expressing) drawn = tail();
+    }
+    expect(companion.expressing).toBe(false);
+    expect(drawn.y).toBeGreaterThan(-0.1);
+    expect(drawn.distanceTo(tail())).toBeLessThan(0.01);
+  });
+
   it('can be touched on the head, a cheek and the body', async () => {
     const { vrm, companion } = await open();
     companion.advance(STEP, WATCHING, true);

@@ -8,7 +8,7 @@
   import { leftOf } from '$companion/embodiment/movements.js';
   import {
     BACKDROP_NAMES, describeScreen, FIGURE_PATH, FIRST_SCENE, followPicks, isBright, LIGHT_NAMES, LOOK_NAMES, SHOT_BUTTONS, STAGE_LIGHTS, STAGE_LOOKS,
-    type FollowedPicks,
+    type FollowedPicks, type StageFraming,
   } from '$companion/embodiment/scene.js';
   import { openWithFleetSession } from '$companion/fleet-session.js';
   import { EMBODIMENT_BACKDROPS } from '../../../../src/shared/contracts/embodiment-action.js';
@@ -39,8 +39,8 @@
   let attempt = $state(0);
   let pageVisible = $state(document.visibilityState === 'visible');
   let scene = $state({ ...FIRST_SCENE });
-  /** What the picture shows of her, also after somebody has moved the camera. */
-  let framed = $state(FIRST_SCENE.shot);
+  /** How the picture shows her, also after somebody has moved the camera or asked for less motion. */
+  let framing = $state.raw<StageFraming>({ shot: FIRST_SCENE.shot, drawn: 'moving' });
   let followed: FollowedPicks = {};
   const { shot, backdrop, light, look } = $derived(scene);
   const ready = $derived(status.phase === 'ready');
@@ -89,7 +89,7 @@
             report(now ? { phase: 'interrupted' } : shown ? { phase: 'ready' } : { phase: 'loading', percent: 100 });
           },
           onFailed: fail,
-          onFramed: (next) => { framed = next; },
+          onFramed: (next) => { framing = next; },
         });
       } catch {
         canvas.remove();
@@ -133,15 +133,7 @@
     followed = news.followed;
     untrack(() => { Object.assign(scene, news.change); });
   });
-  $effect(() => { onScreen(describeScreen({ shot: framed, backdrop, light }, 'own')); });
-  $effect(() => {
-    if (!stage) return;
-    const lessMotion = matchMedia('(prefers-reduced-motion: reduce)');
-    const follow = (): void => { stage?.setStill(lessMotion.matches); };
-    follow();
-    lessMotion.addEventListener('change', follow);
-    return () => { lessMotion.removeEventListener('change', follow); };
-  });
+  $effect(() => { onScreen(describeScreen({ ...framing, backdrop, light, figure: 'own' })); });
   $effect(() => {
     if (!ready || !pageVisible) return;
     onShown(true);

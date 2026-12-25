@@ -802,7 +802,8 @@ describe('Scheduler', () => {
         // Grouped by a digest of the task id, so repeats of the SAME task are
         // countable without the stream learning task names or error text.
         expect(event.provenance.subjectHash).toBe(hashHealthEventSubject('health-failure'));
-        expect(event.evidence).toEqual({});
+        // Only a duration: the clock is frozen here, so the refusal shows 0.
+        expect(event.evidence).toEqual({ elapsedMs: 0 });
         expect(JSON.stringify(event)).not.toContain('192.0.2.4');
         expect(JSON.stringify(event)).not.toContain('Health Failure');
       } finally {

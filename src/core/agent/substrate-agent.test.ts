@@ -8067,6 +8067,41 @@ describe('what only she was told', () => {
     expect(heard(NOTE)).toContain(true);
   });
 
+  it('keeps a report that a turn was given which found her busy with somebody else', async () => {
+    const told = Promise.withResolvers<void>();
+    const { agent, speaking, heard } = makeRooms([
+      { words: 'Let me tell you', until: told.promise }, { words: 'Hello Anna.' },
+    ]);
+    agent.completionNotices.register('page:anna', report.notice);
+    runRealPrompt();
+    const running = agent.handleMessage(ben('ben-1'));
+    await speaking('Let me tell you');
+    await expect(agent.handleMessage(anna('anna-1'))).rejects.toThrow('Agent is already processing.');
+    told.resolve();
+    await running;
+
+    runRealPrompt();
+    await agent.handleMessage(anna('anna-2'));
+    expect(heard(REPORT)).toEqual([false, true]);
+  });
+
+  it.each(['client_disconnected', 'timeout'])('is told again when the turn ended by %s before she had said a word', async (reason) => {
+    const { agent, note, heard } = makeRooms([{ hangs: true }, { words: 'Hello Anna.' }, { words: 'So.' }]);
+    agent.completionNotices.register('page:anna', report.notice);
+    await note();
+    const called = new AbortController();
+    runRealPrompt();
+    const stopped = agent.handleMessage(anna('anna-1'), undefined, { signal: called.signal });
+    await vi.waitFor(() => { expect(heard(NOTE)).toEqual([true]); });
+    called.abort(reason);
+    agent.abort('anna-1');
+    await expect(stopped).rejects.toThrow('abort');
+
+    runRealPrompt();
+    await agent.handleMessage(anna('anna-2'));
+    for (const secret of [NOTE, REPORT]) expect(heard(secret).slice(1)).toContain(true);
+  });
+
   it('is told again in the turn that answers for one that was withdrawn', async () => {
     const { agent, note, speaking, heard } = makeRooms([
       { words: 'Well', hangs: true }, { words: 'Hello Anna.' }, { words: 'I will ask her.' },
@@ -8189,6 +8224,32 @@ describe('what only she was told', () => {
     abort.mockRestore();
     agent.abort('ben-1');
     await expect(running).rejects.toThrow('abort');
+  });
+
+  it.each(['identity', 'signal'])('can be stopped by its %s while the turn before it, stopped as well, is still being prepared', async (by) => {
+    const { agent, sessionManager, speaking } = makeRooms([{ words: 'Let me tell you', hangs: true }, { words: 'It is three.' }]);
+    const prepared = Promise.withResolvers<void>();
+    const buildContext = sessionManager.buildContext.getMockImplementation();
+    sessionManager.buildContext.mockImplementationOnce(async (...args: unknown[]) => {
+      await prepared.promise;
+      return await buildContext(...args);
+    });
+    const first = agent.handleMessage(anna('anna-1'), undefined, { cancellationId: 'first' });
+    await vi.waitFor(() => { expect(sessionManager.buildContext).toHaveBeenCalledTimes(1); });
+    expect(agent.cancelTurn('first')).toEqual({ status: 'signaled' });
+
+    const stop = new AbortController();
+    runRealPrompt();
+    const second = agent.handleMessage(anna('anna-2'), undefined, { cancellationId: 'second', signal: stop.signal });
+    await speaking('Let me tell you');
+    if (by === 'signal') stop.abort(new Error('barge-in'));
+    else expect(agent.cancelTurn('second')).toEqual({ status: 'signaled' });
+    await expect(second).rejects.toThrow('abort');
+    prepared.resolve();
+    await expect(first).rejects.toThrow('aborted');
+
+    runRealPrompt();
+    await expect(agent.handleMessage(anna('anna-3'))).resolves.toMatchObject({ content: 'It is three.' });
   });
 });
 

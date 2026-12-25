@@ -530,27 +530,17 @@ export class SubstrateAgent {
    */
   private currentTurnEvidenceDependency: ToolCallEvidenceDependency = 'required';
   /**
-   * mmo9.6.1: transport-agnostic cancellation identity of the CURRENT active
-   * turn (from `message.routing.cancellationId` or the dispatch options).
-   * CLAIMED by a turn only when it carries an id AND the slot is unregistered,
-   * and cleared in the finally only by the turn that claimed it, so concurrent
-   * ordinary turns (granted as overlapping shared readers by the turn-run
-   * reservation) cannot overwrite or null it. {@link cancelTurn} can abort IFF
-   * the caller names the turn that is actually running. A stale/mismatched id is
-   * a no-op — it must never abort a newer turn (critical for rapid voice segment
-   * turns, mmo9.8).
+   * The turns under way, by message id: what calls each one off, and the
+   * transport-agnostic identity (mmo9.6.1) under which {@link cancelTurn} knows
+   * it. Several can be under way at a time, and one that was called off while it
+   * was prepared ends only after that. A model runs for only a part of a turn:
+   * one that is called off before or between its runs has no run to abort, and
+   * must not begin the next one.
    */
-  private activeTurnCancellation: {
-    readonly id: string;
-    readonly requestId: string;
+  private readonly turnsUnderWay = new Map<string, {
     readonly callOff: AbortController;
-  } | null = null;
-  /**
-   * What calls off each turn under way, by message id. A model runs for only a
-   * part of a turn: one that is called off before or between its runs has no
-   * run to abort, and must not begin the next one.
-   */
-  private readonly turnCallOffs = new Map<string, AbortController>();
+    readonly cancellationId: string | undefined;
+  }>();
   activeConcernProvider: ActiveConcernContextProvider | null = null;
   pendingFollowUpProvider: PendingFollowUpContextProvider | null = null;
   behavioralPatternProvider: BehavioralPatternContextProvider | null = null;
@@ -954,7 +944,7 @@ export class SubstrateAgent {
       isCurrentTurnPreempted: () => this.backgroundTurnPreemption.isCurrentTurnPreempted(),
       isCurrentTurnCalledOff: () => {
         const turn = this.turnRunReservation.getCurrentOwnerAttribution()?.sourceId;
-        return turn !== undefined && this.turnCallOffs.get(turn)?.signal.aborted === true;
+        return turn !== undefined && this.turnsUnderWay.get(turn)?.callOff.signal.aborted === true;
       },
       onRunStart: () => {
         conversation = this.turnSupportRuntime.getActiveTurnSessionIdentity()?.sourceChannelId;
@@ -1798,29 +1788,26 @@ export class SubstrateAgent {
   }
 
   /**
-   * mmo9.6.1: identity-guarded turn cancellation. Aborts the active turn IFF
-   * its cancellation identity matches `cancellationId`. A cancel that names a
-   * turn which is no longer active (already finished, or superseded by a newer
-   * turn) is a deliberate no-op — it returns `owner_mismatch`/`not_active` and
-   * never aborts whatever turn is currently running. This is the seam voice
-   * barge-in and preemptive control frames route through so a late interrupt
-   * cannot kill the next turn.
+   * mmo9.6.1: identity-guarded turn cancellation. Stops the turn that carries
+   * `cancellationId`, and no other. A cancel that names a turn which is no
+   * longer under way (already finished, or superseded by a newer turn) is a
+   * deliberate no-op — it returns `owner_mismatch`/`not_active` and never aborts
+   * whatever turn is currently running. This is the seam voice barge-in and
+   * preemptive control frames route through so a late interrupt cannot kill the
+   * next turn.
    */
   cancelTurn(cancellationId: string): SubstrateAgentAbortResult {
     if (!cancellationId) {
       return { status: 'owner_mismatch' };
     }
-    if (this.activeTurnCancellation === null) {
-      return { status: 'not_active' };
+    for (const [messageId, turn] of this.turnsUnderWay) {
+      if (turn.cancellationId !== cancellationId) continue;
+      turn.callOff.abort();
+      // While this turn is still being prepared, the run is none or somebody else's.
+      this.abort(messageId);
+      return { status: 'signaled' };
     }
-    if (this.activeTurnCancellation.id !== cancellationId) {
-      return { status: 'owner_mismatch' };
-    }
-    const { callOff, requestId } = this.activeTurnCancellation;
-    callOff.abort();
-    // While this turn is still being prepared, the run is none or somebody else's.
-    this.abort(requestId);
-    return { status: 'signaled' };
+    return { status: this.turnsUnderWay.size === 0 ? 'not_active' : 'owner_mismatch' };
   }
 
   async handleMessage(
@@ -1867,35 +1854,20 @@ export class SubstrateAgent {
     captureCompletedDisclosureLineage?: (lineage: DisclosureLineage | undefined) => void,
     captureCompletedTurnEgressCustody?: CompletedTurnEgressCustodyCapture,
   ): Promise<AgentResponse> {
-    const cancellationId = turnControl?.cancellationId ?? message.routing?.cancellationId ?? null;
-    // mmo9.6.1: register this turn's cancellation identity for the lifetime of
-    // the run and wire the dispatch AbortSignal to the identity-guarded cancel
-    // so aborting the signal cancels THIS turn and no other.
-    //
-    // handleMessage dispatches ordinary turns through `turnRunReservation.runShared`,
-    // a reader-writer lock that grants consecutive ordinary turns CONCURRENTLY
-    // (see turn-run-reservation.ts drain: `while (queue[0]?.mode === 'shared')`).
-    // Only ONE of those overlapping turns becomes the pi-agent `activeRun`; every
-    // other concurrent dispatch throws 'Agent is already processing' and is a
-    // throw-away. A throw-away turn MUST NOT overwrite — or null — the running
-    // turn's cancellation identity, or a voice barge-in silently no-ops
-    // (psfn-framework-mmo9.6.1): a concurrent scheduler/heartbeat/API turn carries
-    // no cancellationId and, under the old unconditional assignment, reset the
-    // field to null while a voice turn was mid-generation. So a turn CLAIMS the
-    // identity only when it carries one AND none is currently registered, and it
-    // CLEARS only the identity it itself registered — leaving the genuinely
-    // active run the sole owner of the cancellation identity.
+    const cancellationId = turnControl?.cancellationId ?? message.routing?.cancellationId;
+    // mmo9.6.1: this turn can be stopped by its cancellation identity, or by the
+    // dispatch AbortSignal, for as long as it is under way. The turn-run
+    // reservation grants ordinary turns CONCURRENTLY, and all of them share one
+    // pi agent, so either way stops THIS turn's run and no other.
     const callOff = new AbortController();
-    this.turnCallOffs.set(message.id, callOff);
-    if (cancellationId !== null) {
-      this.activeTurnCancellation ??= { id: cancellationId, requestId: message.id, callOff };
-    }
+    this.turnsUnderWay.set(message.id, { callOff, cancellationId });
     let detachCancelSignal: (() => void) | null = null;
     if (turnControl?.signal) {
       const signal = turnControl.signal;
       const onAbort = (): void => {
         callOff.abort(signal.reason);
-        if (cancellationId !== null) this.cancelTurn(cancellationId);
+        // Whoever gives no identity aborts the run as well, and reads the result.
+        if (cancellationId !== undefined) this.abort(message.id);
       };
       if (signal.aborted) {
         onAbort();
@@ -1916,10 +1888,7 @@ export class SubstrateAgent {
       );
     } finally {
       detachCancelSignal?.();
-      // Clear only the identity THIS turn registered. A concurrent throw-away
-      // turn that never claimed the field must not clear the active turn's id.
-      if (this.activeTurnCancellation?.callOff === callOff) this.activeTurnCancellation = null;
-      if (this.turnCallOffs.get(message.id) === callOff) this.turnCallOffs.delete(message.id);
+      if (this.turnsUnderWay.get(message.id)?.callOff === callOff) this.turnsUnderWay.delete(message.id);
       this.turnQueueIngress.settleTurn(message.id);
     }
   }

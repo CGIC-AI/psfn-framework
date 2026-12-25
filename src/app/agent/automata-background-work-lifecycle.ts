@@ -20,19 +20,22 @@ import type {
   ProductionAutomataClassId,
 } from '../../faculties/automata/registry-contract.js';
 import type { AutomataRunRegistry } from '../../faculties/automata/run-registry.js';
-import { MEMORY_EXTRACTION_WORKER_ID } from '../../faculties/memory/extraction/memory-extraction-automata-run.js';
+import {
+  loadLatestMemoryExtractionRun,
+  MEMORY_EXTRACTION_WORKER_ID,
+} from '../../faculties/memory/extraction/memory-extraction-automata-run.js';
 
 /**
  * The run this job's extraction opened or adopted, or null when extraction
  * never started. A run another job owns fails the binding check; a run the
- * extractor opened for the same turn is adopted as it is.
+ * extractor opened for the same turn is adopted as it is, at its latest retry.
  */
 async function findExtractionRun(
   registry: AutomataRunRegistry,
   job: StoredBackgroundWorkJob,
 ): Promise<AutomataRunRecord | null> {
   const binding = memoryExtractionJobRunBinding(job);
-  const run = await registry.loadExactRun(binding.runId);
+  const run = await loadLatestMemoryExtractionRun(registry, binding.runId);
   if (!run || run.workerId === MEMORY_EXTRACTION_WORKER_ID) return run;
   return await registry.ensureRun(binding);
 }
@@ -68,7 +71,7 @@ async function failRunsOfExpiredJob(
 ): Promise<void> {
   let linked = 0;
   for (const runId of backgroundWorkLinkedRunIds(job)) {
-    const run = await runtime.registry.loadExactRun(runId);
+    const run = await loadLatestMemoryExtractionRun(runtime.registry, runId);
     if (!run || RUN_CLASS_JOB_KIND[run.automatonClass] !== job.kind) continue;
     linked += 1;
     await settleFailedRun(runtime, run, reasonCode);

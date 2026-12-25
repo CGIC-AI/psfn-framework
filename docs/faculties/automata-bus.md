@@ -311,7 +311,9 @@ Runs settled without a live worker still owe that handoff
 - Hydration fails restart-orphaned runs before the Bus writer exists. Once the
   terminal lifecycle is composed, and before new work starts, both hosts begin
   to hand off every such run that has none. Startup does not wait for it. Each
-  start attempts at most `recentRunLimit` of them and logs every failure.
+  start attempts at most `recentRunLimit` of them and logs every failure. These
+  handoffs carry the time the run ended, and the empty streak is ordered by that
+  time, so a late one never counts against a newer useful handoff.
 
 ## Retention authority and coordinator
 

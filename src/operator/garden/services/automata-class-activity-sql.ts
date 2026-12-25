@@ -44,6 +44,8 @@ function optionalInstant(value: unknown, field: string): string | null {
  * Aggregates only: counts of useful and no-finding terminal handoffs, worker
  * findings (notes and evidence-backed appends), the latest useful handoff, and
  * the current empty streak (no-finding handoffs since the latest useful one).
+ * The streak follows when runs ended, not ledger order: a restart orphan is
+ * handed off late, possibly after a newer run already left a useful handoff.
  * No claim, evidence, or body text leaves this query. The terminal-run probe is
  * bounded by the caller's run-id list and answers only which of those runs
  * left a terminal handoff.
@@ -77,10 +79,10 @@ export async function readAutomataClassActivity(
           AND e.occurred_at >= $3::timestamptz
       ),
       last_useful AS (
-        SELECT automaton_class, MAX(sequence) AS sequence
+        SELECT DISTINCT ON (automaton_class) automaton_class, occurred_at, sequence
         FROM windowed
         WHERE source = $4
-        GROUP BY automaton_class
+        ORDER BY automaton_class, occurred_at DESC, sequence DESC
       )
       SELECT w.automaton_class,
              (COUNT(*) FILTER (WHERE w.source = $4))::int AS useful_handoffs,
@@ -90,7 +92,9 @@ export async function readAutomataClassActivity(
              ))::int AS worker_findings,
              MAX(w.occurred_at) FILTER (WHERE w.source = $4) AS last_useful_at,
              (COUNT(*) FILTER (
-               WHERE w.source = $5 AND w.sequence > COALESCE(u.sequence, 0)
+               WHERE w.source = $5 AND (
+                 u.sequence IS NULL OR (w.occurred_at, w.sequence) > (u.occurred_at, u.sequence)
+               )
              ))::int AS empty_streak
       FROM windowed w
       LEFT JOIN last_useful u ON u.automaton_class = w.automaton_class

@@ -43,6 +43,28 @@ export function memoryExtractionTurnIdFromRunId(runId: string): string | undefin
   return turnId.length > 0 ? turnId : undefined;
 }
 
+function memoryExtractionRetryRunId(sourceRunId: string): string {
+  return `memory-extraction-retry:${createHash('sha256').update(sourceRunId).digest('hex')}`;
+}
+
+/**
+ * The latest attempt behind an extraction run id. A failed run the extractor
+ * opened for itself may have been continued in a retry run; any other run is
+ * its own latest attempt.
+ */
+export async function loadLatestMemoryExtractionRun(
+  registry: AutomataRunRegistry,
+  runId: string,
+): Promise<AutomataRunRecord | null> {
+  let run = await registry.loadExactRun(runId);
+  while (run?.workerId === MEMORY_EXTRACTION_WORKER_ID && run.status === 'failed') {
+    const retry = await registry.loadExactRun(memoryExtractionRetryRunId(run.runId));
+    if (!retry) break;
+    run = retry;
+  }
+  return run;
+}
+
 export interface BeginMemoryExtractionAutomataRunInput {
   runId: string;
   taskId: string;
@@ -132,7 +154,7 @@ async function beginMemoryExtractionAutomataRun(
   assertExactMemoryExtractionRun(run, input);
   while (mayTryAgain(run, input.triggerReason)) {
     const sourceRunId: string = run.runId;
-    const retryRunId = `memory-extraction-retry:${createHash('sha256').update(sourceRunId).digest('hex')}`;
+    const retryRunId = memoryExtractionRetryRunId(sourceRunId);
     const existingRetry: AutomataRunRecord | null = await registry.loadExactRun(retryRunId);
     if (existingRetry && (existingRetry.sourceRunId !== sourceRunId
       || existingRetry.workerGeneration !== run.workerGeneration + 1

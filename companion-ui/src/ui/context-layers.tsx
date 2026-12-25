@@ -10,7 +10,7 @@ import {
 } from 'lucide-react';
 import type { ApprovalPanelState, ApprovalRequestView } from '../lib/approvals.js';
 import type { ArtifactShelfItem, ArtifactShelfState } from '../lib/artifacts.js';
-import { SightChoices } from './sight-view.js';
+import { SightChoices, SightNote } from './sight-view.js';
 import type { SightController } from './use-sight.js';
 
 export function ToastLayer({
@@ -277,7 +277,7 @@ export function AttachmentMenu({ sight, onChosen }: {
   if (sight) {
     return (
       <div className="attachment-menu" role="group" aria-label="What she can see">
-        <p>With each message you write or say, a vision model describes one still picture to her. Your install does not keep the picture.</p>
+        <SightNote />
         <SightChoices sight={sight} onChosen={onChosen} />
       </div>
     );

@@ -25,6 +25,16 @@ export function SightChoices({ sight, onChosen }: { sight: SightController; onCh
   );
 }
 
+/** What becomes of a picture, said where somebody chooses to show her one. */
+export function SightNote() {
+  return (
+    <p>
+      With each message you write or say, a vision model describes one still picture to her. The provider of that model
+      sees the picture. Your install does not keep it.
+    </p>
+  );
+}
+
 /** Her eyes, next to her ears and her voice. */
 export function SightButton({ sight, disabled }: { sight: SightController; disabled: boolean }) {
   const [open, setOpen] = useState(false);
@@ -36,7 +46,7 @@ export function SightButton({ sight, disabled }: { sight: SightController; disab
       {open && (
         <div className="sight-menu" role="group" aria-label="What she can see">
           <SightChoices sight={sight} onChosen={() => { setOpen(false); }} />
-          <p>With each message you write or say, a vision model describes one still picture to her. Your install does not keep the picture.</p>
+          <SightNote />
         </div>
       )}
     </div>

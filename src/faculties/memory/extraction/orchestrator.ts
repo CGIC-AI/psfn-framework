@@ -27,7 +27,7 @@ import type { ChannelPrivacy } from '../../../system/trust/context-envelope.js';
 import type { MemoryStorePort } from '../memory-store-port.js';
 import type { ExtractedFact } from '../types.js';
 import type { WriteResult } from '../writer.js';
-import { ExtractionDrainRequeueError } from './drain-signal.js';
+import { ExtractionDrainRequeueError, isShutdownRequeue } from './drain-signal.js';
 import { executeAcceptedFactWrites } from './write-execution.js';
 import { runExtractionSideEffects } from './side-effects.js';
 import {
@@ -185,6 +185,8 @@ export interface ExtractionRunOptions extends MemoryExtractionAutomataOwner {
    * that completes its effect receipt without writing (u5bv.11).
    */
   isDraining?: () => boolean;
+  /** False once the source session is retired or rerouted; a drain does not change it. */
+  isSourceCurrent: () => boolean;
   adjustFactForWrite?: (fact: ExtractedFact) => ExtractedFact;
   processFact: (
     fact: ExtractedFact,
@@ -240,9 +242,12 @@ export async function runExtractionOrchestration(
   const settlesOwnRun = !options.automataOwnerRunId && !options.assertEffectAllowed;
   // aco4y: this extraction can also adopt a run that a job owns. A failed run
   // cannot be resumed, so only a completion may close such a run from here. An
-  // interrupted or failed attempt leaves it to the job.
+  // interrupted or failed attempt leaves it to the job. A retry run does not name
+  // its job, but an owner-less extraction closes the runs it opens itself, so one
+  // it finds open is a job's.
   const adoptedJobRun = (run: AutomataBusWorkerRun): boolean => (
-    !options.automataOwnerRunId && isBackgroundWorkOwnedRun(run.binding.lineage)
+    !options.automataOwnerRunId
+    && (isBackgroundWorkOwnedRun(run.binding.lineage) || (settlesOwnRun && run.binding.adopted === true))
   );
   // 8fbwe: a job-owned run is re-entered by the job's redelivery and
   // terminalized by its lifecycle, and a receipt-bound run is re-entered by its
@@ -577,7 +582,7 @@ export async function runExtractionOrchestration(
       ...(derivationRunId ? { derivationRunId } : {}),
       ...(options.icpCorrelation ? { icpCorrelation: options.icpCorrelation } : {}),
       telemetryEnabled: options.telemetryEnabled,
-      isAcceptingExtractions: options.isAcceptingExtractions,
+      isSourceCurrent: options.isSourceCurrent,
       processFact: options.processFact,
     });
     for (const [reason, count] of Object.entries(writeExecution.writePolicyRejections)) {
@@ -662,7 +667,7 @@ export async function runExtractionOrchestration(
     // (u5bv.11, hrmrq.90). A budget refusal is one for a job-owned run: the job
     // waits for the budget and then re-enters this run, which a failed run
     // would not allow (qph02).
-    const controlSignal = error instanceof ExtractionDrainRequeueError
+    const controlSignal = isShutdownRequeue(error)
       || (error instanceof Error && error.name === 'ModelCallPreemptedError')
       || (options.automataOwnerRunId !== undefined && findModelBudgetRefusal(error) !== undefined);
     if (controlSignal) {

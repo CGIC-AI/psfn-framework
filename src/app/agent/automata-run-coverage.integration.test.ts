@@ -107,6 +107,15 @@ function entries(channelId: string, text: (index: number) => string): SessionEnt
   }));
 }
 
+const FACTS = [
+  'Marta moved to Lisbon last spring',
+  'Marta takes sailing lessons every weekend',
+  'Marta plans to buy a small wooden boat',
+] as const;
+const FACTS_RESPONSE = `<response>${FACTS.map(text => (
+  `<fact><text>${text}</text><type>semantic</type><importance>0.9</importance><confidence>0.95</confidence></fact>`
+)).join('')}</response>`;
+
 const FILLER = () => 'please recap';
 const MEANINGFUL = (index: number) => `My sister Marta moved to Lisbon and started sailing lessons, part ${index}.`;
 
@@ -119,11 +128,16 @@ function createExtractor(process: AutomataBusPostgresProcess, options: { preGate
     probabilitySource: 'jev',
     latencyMs: 1,
   }));
+  const persistMemoryWrite = vi.fn(async (_write: { memory: { text: string } }) => undefined);
   const extractor = new MemoryExtractor(
     fromAny({ complete }),
     fromAny({ getMessageCount: vi.fn().mockReturnValue(6), getRecentMessages: vi.fn().mockReturnValue([]) }),
-    fromAny({ getMemoriesByChannel: vi.fn().mockReturnValue([]) }),
-    fromAny({ embed: vi.fn(), embedBatch: vi.fn(), dims: 8 }),
+    fromAny({
+      getMemoriesByChannel: vi.fn().mockReturnValue([]),
+      searchByEmbedding: vi.fn().mockResolvedValue([]),
+      persistMemoryWrite,
+    }),
+    fromAny({ embed: vi.fn(async () => new Float32Array(8).fill(0.5)), embedBatch: vi.fn(), dims: 8 }),
     fromAny({ emit: vi.fn().mockResolvedValue(undefined) }),
     { extractionInterval: 5 },
     null,
@@ -138,13 +152,14 @@ function createExtractor(process: AutomataBusPostgresProcess, options: { preGate
         : {}),
     },
   );
-  return { extractor, complete, decide };
+  return { extractor, complete, decide, persistMemoryWrite };
 }
 
 async function extract(
   extractor: MemoryExtractor,
   { job, payload }: ExtractionJob,
   text: (index: number) => string,
+  crossBoundary?: () => Promise<void>,
 ): Promise<void> {
   const { runId, ...automataOwnerBinding } = memoryExtractionJobRunBinding(job);
   await extractor.maybeExtract(
@@ -153,9 +168,9 @@ async function extract(
     payload.source.turnId,
     undefined,
     undefined,
-    undefined,
+    crossBoundary,
     entries(payload.source.logicalSessionId, text),
-    undefined,
+    async () => undefined,
     { preemptionProtected: false, automataOwnerRunId: runId, automataOwnerBinding },
   );
 }
@@ -432,6 +447,126 @@ describe('Automata coverage after background extraction jobs', () => {
       await extract(extractor, shared, MEANINGFUL);
       await lifecycle.onCompleted(shared);
       expect(complete).toHaveBeenCalledTimes(3);
+      expect(process.registry.getRun(requestId)).toMatchObject({
+        status: 'completed',
+        statusReason: 'memory_extraction_completed',
+      });
+      expect(await terminalHandoffs(process, requestId)).toHaveLength(1);
+    } finally {
+      await process.close();
+    }
+  }, INTEGRATION_TIMEOUT_MS);
+
+  it('lets a job resume a retry run after another compaction that adopted it errored', async () => {
+    const process = await startAutomataBusPostgresProcess({
+      databaseUrl: await createAutomataBusTestDatabase(harness),
+      companionId: COMPANION_ID,
+    });
+    try {
+      const lifecycle = createBackgroundWorkAutomataLifecycle(process.lifecycle);
+      const { extractor, complete } = createExtractor(process);
+      const shared = extractionJob('adopted-retry');
+      const { requestId } = shared.payload.source;
+      complete.mockRejectedValueOnce(preemption());
+      await expect(compact(extractor, shared)).rejects.toThrow('model call preempted');
+      complete.mockRejectedValueOnce(preemption());
+      await lifecycle.onClaimed(shared);
+      await expect(extract(extractor, shared, MEANINGFUL)).rejects.toThrow('model call preempted');
+      const retry = process.registry.listRetainedRunsForRuntime().find(run => run.sourceRunId === requestId)!;
+
+      complete.mockRejectedValueOnce(new Error('provider broke'));
+      await expect(compact(extractor, shared)).rejects.toThrow();
+      expect(complete).toHaveBeenCalledTimes(3);
+      expect(process.registry.getRun(retry.runId)?.status).toBe('running');
+
+      await lifecycle.onClaimed(shared);
+      await extract(extractor, shared, MEANINGFUL);
+      await lifecycle.onCompleted(shared);
+      expect(complete).toHaveBeenCalledTimes(4);
+      expect(process.registry.getRun(retry.runId)).toMatchObject({
+        status: 'completed',
+        statusReason: 'memory_extraction_completed',
+      });
+      expect(await terminalHandoffs(process, retry.runId)).toHaveLength(1);
+      expect(await coverageOf(process, 'memory.extraction')).toMatchObject({
+        runs: { total: 2, active: 0 },
+        terminalizationGaps: 0,
+      });
+    } finally {
+      await process.close();
+    }
+  }, INTEGRATION_TIMEOUT_MS);
+
+  it.each([
+    { name: 'adopted', worker: 'a compaction that adopted the job run', jobAttemptedFirst: true, compacts: true },
+    { name: 'opened', worker: 'a compaction that opened the run', jobAttemptedFirst: false, compacts: true },
+    { name: 'receipt', worker: 'a receipt-bound job', jobAttemptedFirst: false, compacts: false },
+  ])('writes every fact once when a shutdown starts between two writes of $worker', async ({
+    name, jobAttemptedFirst, compacts,
+  }) => {
+    const process = await startAutomataBusPostgresProcess({
+      databaseUrl: await createAutomataBusTestDatabase(harness),
+      companionId: COMPANION_ID,
+    });
+    try {
+      const lifecycle = createBackgroundWorkAutomataLifecycle(process.lifecycle);
+      const { extractor, complete, persistMemoryWrite } = createExtractor(process);
+      const shared = extractionJob(`mid-write-${name}`);
+      const { requestId } = shared.payload.source;
+      if (jobAttemptedFirst) {
+        complete.mockRejectedValueOnce(preemption());
+        await lifecycle.onClaimed(shared);
+        await expect(extract(extractor, shared, MEANINGFUL)).rejects.toThrow('model call preempted');
+      }
+      complete.mockResolvedValueOnce({ content: FACTS_RESPONSE });
+      let stopped!: Promise<boolean>;
+      persistMemoryWrite.mockImplementationOnce(async () => { stopped = extractor.stop(); });
+      if (compacts) await compact(extractor, shared);
+      else await extract(extractor, shared, MEANINGFUL, async () => undefined);
+      expect(await stopped).toBe(true);
+
+      expect(persistMemoryWrite.mock.calls.map(([write]) => write.memory.text)).toEqual(FACTS);
+      expect(process.registry.getRun(requestId)).toMatchObject({
+        status: 'completed',
+        statusReason: 'memory_extraction_completed',
+      });
+      expect(await terminalHandoffs(process, requestId)).toHaveLength(1);
+
+      // The redelivered job finds the turn done and derives nothing a second time.
+      resetLastExtractionCount();
+      const redelivered = createExtractor(process);
+      await lifecycle.onClaimed(shared);
+      await extract(redelivered.extractor, shared, MEANINGFUL);
+      await lifecycle.onCompleted(shared);
+      expect(redelivered.complete).not.toHaveBeenCalled();
+    } finally {
+      await process.close();
+    }
+  }, INTEGRATION_TIMEOUT_MS);
+
+  it('lets a job resume its run after a shutdown refused its first write', async () => {
+    const process = await startAutomataBusPostgresProcess({
+      databaseUrl: await createAutomataBusTestDatabase(harness),
+      companionId: COMPANION_ID,
+    });
+    try {
+      const lifecycle = createBackgroundWorkAutomataLifecycle(process.lifecycle);
+      const { extractor, complete, persistMemoryWrite } = createExtractor(process);
+      const shared = extractionJob('refused-write');
+      const { requestId } = shared.payload.source;
+      complete.mockResolvedValue({ content: FACTS_RESPONSE });
+      await lifecycle.onClaimed(shared);
+      // The supervisor stops before the extractor does, and refuses the write boundary itself.
+      await expect(extract(extractor, shared, MEANINGFUL, async () => {
+        throw Object.assign(new Error('shutting down'), { name: 'BackgroundWorkShutdownRequeueError' });
+      })).rejects.toThrow('shutting down');
+      expect(persistMemoryWrite).not.toHaveBeenCalled();
+      expect(process.registry.getRun(requestId)?.status).toBe('running');
+
+      await lifecycle.onClaimed(shared);
+      await extract(extractor, shared, MEANINGFUL, async () => undefined);
+      await lifecycle.onCompleted(shared);
+      expect(persistMemoryWrite.mock.calls.map(([write]) => write.memory.text)).toEqual(FACTS);
       expect(process.registry.getRun(requestId)).toMatchObject({
         status: 'completed',
         statusReason: 'memory_extraction_completed',

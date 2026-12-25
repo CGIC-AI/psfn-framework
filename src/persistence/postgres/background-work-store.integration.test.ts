@@ -2489,6 +2489,7 @@ describe('PostgresBackgroundWorkStore', () => {
           telemetryEnabled: true,
           useCompositionalExtraction: false,
           isAcceptingExtractions: () => true,
+          isSourceCurrent: () => true,
           processFact,
           emitExtractionStart: async () => undefined,
           emitExtractionEnd: async () => undefined,

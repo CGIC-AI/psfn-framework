@@ -138,6 +138,7 @@ async function beginMemoryExtractionAutomataRun(
   terminal: AutomataTerminalLifecyclePort | null | undefined,
 ): Promise<AutomataWorkerRunBinding> {
   let run = await registry.loadExactRun(input.runId);
+  let adopted = run !== null;
   if (!run) {
     run = await registry.register({
       runId: input.runId,
@@ -161,6 +162,7 @@ async function beginMemoryExtractionAutomataRun(
       || existingRetry.workerId !== MEMORY_EXTRACTION_WORKER_ID)) {
       throw new Error('Memory extraction retry lineage does not match the failed run');
     }
+    adopted = existingRetry !== null;
     run = existingRetry ?? await registry.register({
       runId: retryRunId,
       automatonClass: 'memory.extraction',
@@ -180,6 +182,7 @@ async function beginMemoryExtractionAutomataRun(
     lineage: automataLineageFromRun(record),
     attempt: record.workerGeneration,
     execute,
+    adopted,
   });
 
   if (run.status === 'completed') return binding(run, false);

@@ -52,7 +52,7 @@ function buildInput(
     turnId: undefined,
     sourceEntries: [],
     telemetryEnabled: false,
-    isAcceptingExtractions: () => true,
+    isSourceCurrent: () => true,
     processFact: vi.fn().mockResolvedValue({
       action: 'created',
       memory: { id: 'mem-1' },
@@ -205,12 +205,12 @@ describe('executeAcceptedFactWrites', () => {
     expect([...result.routedContactIds]).toEqual(['contact-sam']);
   });
 
-  it('stops writing when the extractor stops accepting mid-run', async () => {
+  it('stops writing when the source session stops being current mid-run', async () => {
     const processFact = vi.fn().mockResolvedValue({ action: 'created', memory: { id: 'mem-1' } });
     let calls = 0;
     const result = await executeAcceptedFactWrites(buildInput({
       selectedCandidates: [candidate(0), candidate(1)],
-      isAcceptingExtractions: () => {
+      isSourceCurrent: () => {
         calls += 1;
         return calls === 1;
       },

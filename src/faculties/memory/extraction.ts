@@ -221,6 +221,17 @@ type MemoryExtractorRunOptions =
     onExtractionEnd?: (telemetry: ExtractionEndTelemetry) => void;
   };
 
+/**
+ * A completed run either passed the pre-LLM gate decision or recorded the
+ * coverage of its range; a run that dropped its facts reports neither.
+ */
+function completedItsRange(
+  telemetry: ExtractionEndTelemetry | undefined,
+): telemetry is ExtractionEndTelemetry {
+  return telemetry !== undefined
+    && (telemetry.preLlmGateSkipped === true || telemetry.coveredUpToMessageId !== undefined);
+}
+
 export class MemoryExtractor {
   private llmClient: LLMProviderPort;
   private sessionManager: MemoryExtractionSessionPort;
@@ -382,10 +393,8 @@ export class MemoryExtractor {
       'serialize',
       assertEligible,
     );
-    // A completed run either passed the pre-LLM gate decision or recorded the
-    // coverage of the range; the stale-route skip emits neither.
     const telemetry = completed.telemetry;
-    if (!telemetry || (telemetry.preLlmGateSkipped !== true && telemetry.coveredUpToMessageId === undefined)) {
+    if (!completedItsRange(telemetry)) {
       throw new Error('Direct backfill extraction did not complete for its range');
     }
     return { outputs, telemetry };
@@ -641,21 +650,12 @@ export class MemoryExtractor {
     // drops these recoveredEntries; reporting success would let the caller mark
     // an unprocessed range complete (mlwk.22). Only claim success when this call
     // actually starts the extraction that covers the range.
-    const reusedInFlight = this.hasInFlightExtraction(options.channelId);
-    await this.trackExtraction(
-      options.channelId,
-      options.triggerReason,
-      undefined,
-      orderedEntries,
-      undefined,
-      {
-        groupWriteCaps: options.groupWriteCaps,
-        groupWriteCapContext: {
-          backfill: options.backfill ?? false,
-        },
+    return this.extractGroupRange(options.channelId, options.triggerReason, orderedEntries, {
+      groupWriteCaps: options.groupWriteCaps,
+      groupWriteCapContext: {
+        backfill: options.backfill ?? false,
       },
-    );
-    return !reusedInFlight;
+    });
   }
 
   async extractGroupBackfillRange(options: GroupBackfillExtractionOptions): Promise<boolean> {
@@ -672,22 +672,31 @@ export class MemoryExtractor {
     // See extractObservedGroupRange: a reused in-flight run drops these entries,
     // so only report success when this call starts the covering extraction
     // (mlwk.22).
-    const reusedInFlight = this.hasInFlightExtraction(options.channelId);
-    await this.trackExtraction(
-      options.channelId,
-      'operator_backfill',
-      undefined,
-      orderedEntries,
-      undefined,
-      {
-        groupWriteCaps: options.groupWriteCaps,
-        groupWriteCapContext: {
-          backfill: true,
-        },
-        forceSinglePassExtraction: true,
+    return this.extractGroupRange(options.channelId, 'operator_backfill', orderedEntries, {
+      groupWriteCaps: options.groupWriteCaps,
+      groupWriteCapContext: {
+        backfill: true,
       },
-    );
-    return !reusedInFlight;
+      forceSinglePassExtraction: true,
+    });
+  }
+
+  /** Extract one group range; false when its entries were not extracted, so the caller must not mark it covered. */
+  private async extractGroupRange(
+    channelId: string,
+    triggerReason: ExtractionTriggerReason,
+    entries: SessionEntry[],
+    runOptions: MemoryExtractorRunOptions,
+  ): Promise<boolean> {
+    const reusedInFlight = this.hasInFlightExtraction(channelId);
+    const completed: { telemetry?: ExtractionEndTelemetry } = {};
+    await this.trackExtraction(channelId, triggerReason, undefined, entries, undefined, {
+      ...runOptions,
+      onExtractionEnd: (value) => { completed.telemetry = value; },
+    });
+    if (reusedInFlight) return false;
+    // A drain during the model call drops the facts and still resolves.
+    return this.acceptingExtractions || completedItsRange(completed.telemetry);
   }
 
   async stop(options?: MemoryExtractorDrainOptions): Promise<boolean> {
@@ -867,7 +876,10 @@ export class MemoryExtractor {
     // (processFact / extraction marker), via `assertEffectAllowed`. Callers that
     // supply no pre-write fence fall back to the prior behavior.
     await (assertPreWriteFence ?? assertEffectAllowed)?.();
-    if (!this.isExtractionSessionCurrent(channelId, logicalSessionId, groupOptions?.externalConversation)) {
+    const isSourceCurrent = (): boolean => (
+      this.isExtractionSessionCurrent(channelId, logicalSessionId, groupOptions?.externalConversation)
+    );
+    if (!isSourceCurrent()) {
       log.debug('Skipping stale extraction after session route changed', {
         channelId,
         logicalSessionId,
@@ -955,13 +967,13 @@ export class MemoryExtractor {
         ? false
         : this.shouldUseCompositionalExtraction(channelId),
       isAcceptingExtractions: () => (
-        this.acceptingExtractions
-        && this.isExtractionSessionCurrent(channelId, logicalSessionId, groupOptions?.externalConversation)
+        this.acceptingExtractions && isSourceCurrent()
       ),
       // u5bv.11: distinguishes a drain (extractor stopping) from a stale session
       // route so the orchestrator can fail a durable run closed on a mid-flight
       // drain instead of resolving it as a covered no-op.
       isDraining: () => !this.acceptingExtractions,
+      isSourceCurrent,
       adjustFactForWrite: fact => (
         this.adjustFactImportanceByEmotion(fact, resolveFormationVAD(), intensityWeight)
       ),

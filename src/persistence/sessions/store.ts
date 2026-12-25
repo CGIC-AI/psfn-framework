@@ -180,9 +180,11 @@ export class SessionStore implements TranscriptSearchPort {
   private channelIndex: Map<string, ChannelIndexEntry> = new Map();
   private channelIndexPath: string;
   private channelIndexFingerprint: string | null = null;
-  private journalTombstoneAuthority = new Map<string, {
+  /** What the checked lines of a session say, valid for exactly one state of its files. */
+  private journalAuthority = new Map<string, {
     archiveFingerprint: string;
-    tombstones: Set<string>;
+    tombstones?: Set<string>;
+    compactions?: readonly CompactionSummary[];
   }>();
   /** Declared bound on retained authority owners (settings.json sessionTombstoneAuthorityOwners). */
   private readonly turnTombstoneAuthorityOwnerLimit: number;
@@ -270,6 +272,7 @@ export class SessionStore implements TranscriptSearchPort {
       loadExistingChannelCache: (channelId) => this.loadExistingChannelCache(channelId),
       ensureChannelFullyLoaded: (channelId) => this.ensureChannelFullyLoaded(channelId),
       resolveJournalAuthoritativeTurnTombstones: (params) => this.resolveJournalAuthoritativeTurnTombstones(params),
+      resolveJournalCompactionSummaries: (params) => this.resolveJournalCompactionSummaries(params),
       ensureChannelIndexEntry: (sessionId, channelId, filePaths) => this.ensureChannelIndexEntry(sessionId, channelId, filePaths),
       fullyLoadedCacheIsCurrent: (cache) => this.fullyLoadedCacheIsCurrent(cache),
       fingerprintArchive: (cache) => this.fingerprintArchive(cache),
@@ -453,14 +456,14 @@ export class SessionStore implements TranscriptSearchPort {
     if (!archiveFingerprint) {
       throw new Error(`Cannot establish turn-tombstone authority for missing L0 session ${params.sessionId}`);
     }
-    const remembered = this.journalTombstoneAuthority.get(params.sessionId);
-    if (remembered?.archiveFingerprint === archiveFingerprint) {
+    const remembered = this.journalAuthority.get(params.sessionId);
+    if (remembered?.tombstones && remembered.archiveFingerprint === archiveFingerprint) {
       this.syncCacheTurnTombstoneAuthority(params.cache, remembered.tombstones);
       return new Set(remembered.tombstones);
     }
     if (params.cache?.fullyLoaded && params.cache.archiveFingerprint === archiveFingerprint) {
       const tombstones = new Set(params.cache.turnTombstones);
-      this.rememberTurnTombstoneAuthority(params.sessionId, archiveFingerprint, tombstones);
+      this.rememberJournalAuthority(params.sessionId, archiveFingerprint, { tombstones });
       return new Set(tombstones);
     }
 
@@ -497,14 +500,37 @@ export class SessionStore implements TranscriptSearchPort {
       // cannot re-verify keeps the turn hidden until the chain reads cleanly
       // again.
       const tombstones = new Set([...conservativeBaseline, ...loaded.turnTombstones]);
-      this.rememberTurnTombstoneAuthority(params.sessionId, loadedFingerprint, tombstones);
+      this.rememberJournalAuthority(params.sessionId, loadedFingerprint, { tombstones });
       this.syncCacheTurnTombstoneAuthority(params.cache, tombstones);
       return new Set(tombstones);
     }
     const tombstones = new Set(scanned.tombstones);
-    this.rememberTurnTombstoneAuthority(params.sessionId, scanned.archiveFingerprint, tombstones);
+    this.rememberJournalAuthority(params.sessionId, scanned.archiveFingerprint, { tombstones });
     this.syncCacheTurnTombstoneAuthority(params.cache, tombstones);
     return new Set(tombstones);
+  }
+  private resolveJournalCompactionSummaries(params: {
+    sessionId: string;
+    channelId: string;
+    filePaths: readonly string[];
+    indexEntry: ChannelIndexEntry;
+  }): CompactionSummary[] {
+    const archives = params.filePaths.map(filePath => (
+      this.journalRuntime.openArchive(params.channelId, filePath)
+    ));
+    const remembered = this.journalAuthority.get(params.sessionId);
+    if (
+      remembered?.compactions
+      && remembered.archiveFingerprint === this.journalRuntime.fingerprintArchiveChain(archives)
+    ) {
+      return [...remembered.compactions];
+    }
+    const { archiveFingerprint, compactions } = this.journalRuntime.readCompactionSummariesFromChain(
+      archives,
+      params.indexEntry,
+    );
+    if (archiveFingerprint) this.rememberJournalAuthority(params.sessionId, archiveFingerprint, { compactions });
+    return [...compactions];
   }
   private syncCacheTurnTombstoneAuthority(
     cache: ChannelCache | undefined,
@@ -660,11 +686,12 @@ export class SessionStore implements TranscriptSearchPort {
         ),
       },
       limits: RECOVERY_AUTHORITY_LIMITS,
-      isCurrent: (sessionId, archiveFingerprint) => (
-        this.journalTombstoneAuthority.get(sessionId)?.archiveFingerprint === archiveFingerprint
-      ),
+      isCurrent: (sessionId, archiveFingerprint) => {
+        const remembered = this.journalAuthority.get(sessionId);
+        return remembered?.tombstones !== undefined && remembered.archiveFingerprint === archiveFingerprint;
+      },
       remember: (sessionId, archiveFingerprint, tombstones) => {
-        this.rememberTurnTombstoneAuthority(sessionId, archiveFingerprint, tombstones);
+        this.rememberJournalAuthority(sessionId, archiveFingerprint, { tombstones });
       },
       ...(options.onOwnerSettled ? { onOwnerSettled: options.onOwnerSettled } : {}),
       ...(options.signal ? { signal: options.signal } : {}),
@@ -690,18 +717,41 @@ export class SessionStore implements TranscriptSearchPort {
    * Retain a declared number of authority owners. Eviction is safe because an
    * absent owner is recomputed from the journal, never assumed tombstone-free.
    */
-  private rememberTurnTombstoneAuthority(
+  private rememberJournalAuthority(
     sessionId: string,
     archiveFingerprint: string,
-    tombstones: Set<string>,
+    learned: { tombstones?: Set<string>; compactions?: readonly CompactionSummary[] },
   ): void {
-    this.journalTombstoneAuthority.delete(sessionId);
-    this.journalTombstoneAuthority.set(sessionId, { archiveFingerprint, tombstones });
-    while (this.journalTombstoneAuthority.size > this.turnTombstoneAuthorityOwnerLimit) {
-      const oldest = this.journalTombstoneAuthority.keys().next().value as string | undefined;
+    const remembered = this.journalAuthority.get(sessionId);
+    this.journalAuthority.delete(sessionId);
+    this.journalAuthority.set(sessionId, {
+      ...(remembered?.archiveFingerprint === archiveFingerprint ? remembered : { archiveFingerprint }),
+      ...learned,
+    });
+    while (this.journalAuthority.size > this.turnTombstoneAuthorityOwnerLimit) {
+      const oldest = this.journalAuthority.keys().next().value as string | undefined;
       if (oldest === undefined) break;
-      this.journalTombstoneAuthority.delete(oldest);
+      this.journalAuthority.delete(oldest);
     }
+  }
+  /**
+   * An own line changes nothing about the lines before it. Every caller holds
+   * the journal write lock and has reconciled its cache with the files, so
+   * `before` is the state this line was appended to and no line of another
+   * process can lie between the two states.
+   */
+  private carryJournalAuthority(
+    sessionId: string,
+    before: string | null,
+    after: string,
+    line: JournalEntry,
+  ): void {
+    const remembered = this.journalAuthority.get(sessionId);
+    if (remembered?.archiveFingerprint !== before) return;
+    this.rememberJournalAuthority(sessionId, after, {
+      ...(line.type === 'tombstone' ? {} : { tombstones: remembered.tombstones }),
+      ...(line.type === 'compaction' ? {} : { compactions: remembered.compactions }),
+    });
   }
   private backfillTranscriptProjectionFromDisk(): void {
     this.journalRuntime.backfillTranscriptProjectionFromDisk({
@@ -814,6 +864,7 @@ export class SessionStore implements TranscriptSearchPort {
     ));
     const archive = archives.at(-1)!;
     const sessionId = this.resolveCacheSessionKey(cache);
+    const previousFingerprint = cache.archiveFingerprint;
     this.journalRuntime.writeJournalEntry({
       cache,
       archive,
@@ -837,6 +888,7 @@ export class SessionStore implements TranscriptSearchPort {
       throw new Error(`Session archive is missing after journal append for ${cache.channelId}`);
     }
     cache.archiveFingerprint = archiveFingerprint;
+    this.carryJournalAuthority(sessionId, previousFingerprint, archiveFingerprint, journal);
     try {
       this.upsertChannelIndex(sessionId, snapshotIndexEntry(cache));
     } catch (error) {
@@ -1423,6 +1475,8 @@ export class SessionStore implements TranscriptSearchPort {
         }
         markRewritten();
 
+        // The cache has dropped the lines of the turn; only the files bring them back.
+        if (action === 'restore') cache.fullyLoaded = false;
         const full = cache.fullyLoaded ? cache : this.ensureChannelFullyLoaded(channelId);
         if (full) {
           full.entries = this.applyTurnTombstonesToEntries(full.entries, full.turnTombstones);

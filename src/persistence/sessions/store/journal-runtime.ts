@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { createComponentLogger } from '../../../shared/logger.js';
 import { toErrorMessage } from '../../../shared/utils/errors.js';
 import { backfillLegacyTurnId } from '../../../core/turns/id.js';
@@ -28,6 +28,7 @@ import { applyJournalState } from './crash-recovery.js';
 import {
   fingerprintJournalArchiveChain,
   loadJournalArchiveChain,
+  previousArchiveHmac,
   readEntriesInRangeFromJournalArchiveChain,
   readRecentEntriesFromJournalArchiveChain,
   rewriteJournalArchiveChain,
@@ -285,6 +286,9 @@ export class SessionJournalRuntime {
       archivePort: this.archivePort,
       normalizeEntry: (entry: JournalEntry, candidates: readonly (string | null)[], previousEntryUnverified?: boolean) =>
         this.verifyAndNormalizeEntry(entry, candidates, previousEntryUnverified),
+      verifyAhead: (lines: readonly JournalEntry[], from: number, previousHmac: string | null): number => (
+        this.integrityProvider?.verifyAhead?.(lines, from, previousHmac) ?? lines.length
+      ),
       warnAboutQuarantinedEntries: (
         channelId: string,
         archive: SessionArchiveHandle,
@@ -470,9 +474,17 @@ export class SessionJournalRuntime {
     archives: readonly SessionArchiveHandle[],
     startId: number,
     endId: number,
+    newestId: number,
     tombstones: ReadonlySet<string> = new Set(),
   ): SessionEntry[] {
-    return readEntriesInRangeFromJournalArchiveChain(this.chainContext(), archives, startId, endId, tombstones);
+    return readEntriesInRangeFromJournalArchiveChain(
+      this.chainContext(),
+      archives,
+      startId,
+      endId,
+      newestId,
+      tombstones,
+    );
   }
 
   readTurnTombstoneAuthorityFromChain(
@@ -556,52 +568,62 @@ export class SessionJournalRuntime {
     return null;
   }
 
+  /**
+   * Reads and checks each summary and the line before it, whose signature may be
+   * too damaged for a line to be signed against it. A broken line or a failed
+   * check leaves it to the full load to fence the summary and report the
+   * incident. Other lines are not checked here: only the next full load reports
+   * one that was changed by hand.
+   * The index knows the files without a summary, but only for the state it was
+   * made from; after any change each of them may have got one.
+   */
   readCompactionSummariesFromChain(
     archives: readonly SessionArchiveHandle[],
-    compactionArchivePaths: ReadonlySet<string>,
-  ): CompactionSummary[] {
-    for (let attempt = 0; attempt < 2; attempt += 1) {
+    indexEntry: ChannelIndexEntry,
+  ): Pick<ChannelCache, 'archiveFingerprint' | 'compactions'> {
+    for (let attempt = 0; ; attempt += 1) {
       const beforeFingerprint = this.fingerprintArchiveChain(archives);
-      const summaries: CompactionSummary[] = [];
-      let verificationFailed = false;
-      for (let archiveIndex = 0; archiveIndex < archives.length; archiveIndex += 1) {
+      const isIndexed = beforeFingerprint === indexEntry.archiveFingerprint;
+      const compactions: CompactionSummary[] = [];
+      let scanTrusted = true;
+      let isBeforeSummary = false;
+      const matches = (entry: JournalEntry): boolean => {
+        const isSummary = entry.type === 'compaction';
+        const isNeeded = isSummary || isBeforeSummary;
+        isBeforeSummary = isSummary;
+        return isNeeded;
+      };
+      for (let archiveIndex = archives.length - 1; scanTrusted && archiveIndex >= 0; archiveIndex -= 1) {
         const archive = archives[archiveIndex]!;
-        if (!compactionArchivePaths.has(this.archivePort.resolveArchivePath(archive))) continue;
-        const result = this.archivePort.readJournalFile(archive);
-        if (result.quarantined.length > 0) {
-          this.warnAboutQuarantinedEntries(
-            archive.channelId,
-            archive,
-            result.quarantined.length,
-            result.entries.length,
-          );
+        const filename = basename(this.archivePort.resolveArchivePath(archive));
+        if (isIndexed && !indexEntry.compactionFilenames?.includes(filename)) {
+          isBeforeSummary = false;
+          continue;
         }
-        const previousHmac = archiveIndex > 0
-          ? this.archivePort.readJournalTailEntries(archives[archiveIndex - 1]!, {
-            messageLimit: 1,
-            includeBoundaryEntry: false,
-          }).entries.at(-1)?._hmac ?? null
-          : null;
-        let previousHmacCandidates: Array<string | null> = [previousHmac];
-        for (const rawEntry of result.entries) {
-          const normalized = this.verifyAndNormalizeEntry(rawEntry, previousHmacCandidates);
-          previousHmacCandidates = normalized.nextHmacCandidates;
-          verificationFailed ||= !normalized.verified;
-          const summary = journalToCompactionSummary(normalized.entry);
-          if (summary) summaries.push(summary);
+        const found = this.archivePort.readJournalMatchingEntriesBackward(archive, {
+          limit: Number.MAX_SAFE_INTEGER,
+          matches,
+          previousFileHmac: previousArchiveHmac(this.archivePort, archives, archiveIndex),
+        });
+        scanTrusted = found.quarantined.length === 0 && found.matches.every(match => (
+          this.verifyAndNormalizeEntry(match.entry, [match.previousHmac]).verified
+        ));
+        for (const { entry } of found.matches) {
+          const summary = journalToCompactionSummary(entry);
+          if (summary) compactions.push(summary);
         }
       }
-      const afterFingerprint = this.fingerprintArchiveChain(archives);
-      if (beforeFingerprint !== afterFingerprint) {
+      const archiveFingerprint = this.fingerprintArchiveChain(archives);
+      if (beforeFingerprint !== archiveFingerprint) {
         if (attempt === 0) continue;
         throw new Error(
           `L0 session ${archives.at(-1)?.channelId ?? 'unknown'} changed repeatedly while reading compactions`,
         );
       }
-      if (verificationFailed) return this.loadChannelChain(archives).compactions;
-      return summaries;
+      return scanTrusted
+        ? { archiveFingerprint, compactions: compactions.reverse() }
+        : this.loadChannelChain(archives);
     }
-    return [];
   }
 
   findLatestEntries(

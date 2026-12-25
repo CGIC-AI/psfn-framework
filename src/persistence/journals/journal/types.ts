@@ -58,6 +58,8 @@ export interface ReadJournalMatchingOptions {
    * have passed below their requested window.
    */
   stopAfter?: (entry: JournalEntry) => boolean;
+  /** HMAC immediately preceding this physical file in the logical chain. */
+  previousFileHmac?: string | null;
 }
 
 export interface JournalBackwardMatch {

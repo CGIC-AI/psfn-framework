@@ -562,7 +562,7 @@ export function readJournalMatchingEntriesBackward(
   }
 
   if (state.awaitingBoundary && matches.length < limit) {
-    matches.push({ entry: state.awaitingBoundary, previousHmac: null });
+    matches.push({ entry: state.awaitingBoundary, previousHmac: options.previousFileHmac ?? null });
   }
   return { matches, quarantined };
 }

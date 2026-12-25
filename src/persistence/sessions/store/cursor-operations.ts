@@ -40,6 +40,12 @@ export interface SessionCursorOperationsContext {
     filePaths: readonly string[];
     cache?: ChannelCache;
   }): ReadonlySet<string>;
+  resolveJournalCompactionSummaries(params: {
+    sessionId: string;
+    channelId: string;
+    filePaths: readonly string[];
+    indexEntry: ChannelIndexEntry;
+  }): CompactionSummary[];
   ensureChannelIndexEntry(
     sessionId: string,
     channelId: string,
@@ -458,6 +464,7 @@ export class SessionCursorOperations {
       resolved.filePaths.map(filePath => this.context.journalRuntime.openArchive(resolved.channelId, filePath)),
       normalizedStart,
       normalizedEnd,
+      normalizeOptionalNonNegativeNumber(indexEntry.maxId) ?? normalizedEnd,
       tombstones,
     );
   }
@@ -501,13 +508,12 @@ export class SessionCursorOperations {
     if (cached && !cached.fullyLoaded) {
       syncLightweightSessionCacheFromIndex({ cache: cached, indexEntry, sessionsDir: this.context.sessionsDir });
     }
-    const compactionArchivePaths = new Set(
-      (indexEntry.compactionFilenames ?? []).map(filename => join(this.context.sessionsDir, filename)),
-    );
-    return this.context.journalRuntime.readCompactionSummariesFromChain(
-      resolved.filePaths.map(filePath => this.context.journalRuntime.openArchive(resolved.channelId, filePath)),
-      compactionArchivePaths,
-    );
+    return this.context.resolveJournalCompactionSummaries({
+      sessionId: resolved.sessionId,
+      channelId: resolved.channelId,
+      filePaths: resolved.filePaths,
+      indexEntry,
+    });
   }
   private resolveCurrentCache(channelId: string): ChannelCache | null {
     this.context.refreshChannelIndexFromDisk();

@@ -144,6 +144,13 @@ export interface SessionStoreOptions {
 export interface SessionIntegrityProvider {
   sign(entry: JournalEntry, previousHmac: string | null): JournalEntry;
   verify(entry: JournalEntry, previousHmac: string | null): JournalIntegrityVerificationResult;
+  /**
+   * Checks the next of consecutive journal lines with one wait, so that `verify`
+   * has their answers at hand. Returns the index of the line to go on from. It
+   * decides nothing and never throws: `verify` asks again for every line that
+   * did not pass or got no answer.
+   */
+  verifyAhead?(lines: readonly JournalEntry[], from: number, previousHmac: string | null): number;
 }
 
 export function createKeyringIntegrityProvider(keyring: SessionHmacKeyring | null): SessionIntegrityProvider | null {

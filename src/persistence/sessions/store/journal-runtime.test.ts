@@ -217,6 +217,44 @@ describe('SessionJournalRuntime', () => {
     expect(rendered.match(/<unverified_history>/g)).toHaveLength(1);
   });
 
+  it('looks ahead from where the last look ended, and across files', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'psfn-session-journal-ahead-'));
+    dirs.push(dir);
+    const channelId = 'ch-ahead';
+    const keyring = buildSessionHmacKeyring({ serializedKeys: 'v1:ahead-test-key', activeVersion: 'v1' });
+    if (!keyring) throw new Error('Expected a test keyring');
+    let previousHmac: string | null = null;
+    const lines = [1, 2, 3, 4, 5, 6, 7, 8].map((id) => {
+      const signed = signJournalEntry(
+        buildMessageJournalEntry(id, { channelId, role: 'user', content: `line ${id}`, timestamp: id * 1_000 }),
+        keyring,
+        previousHmac,
+      );
+      previousHmac = signed._hmac ?? null;
+      return signed;
+    });
+
+    const provider = createKeyringIntegrityProvider(keyring);
+    if (!provider) throw new Error('Expected an integrity provider');
+    const verifyAhead = vi.fn((_lines: readonly JournalEntry[], from: number, _previousHmac: string | null) => from + 2);
+    const port = createFilesystemSessionArchivePort();
+    const runtime = new SessionJournalRuntime({ ...provider, verifyAhead }, port);
+    const archives = [lines.slice(0, 5), lines.slice(5)].map((part, index) => {
+      const archive = runtime.openArchive(channelId, join(dir, `session-${index}.jsonl`));
+      port.writeJournalFile(archive, part);
+      return archive;
+    });
+
+    expect(runtime.loadChannelChain(archives).entries.map(entry => entry.id)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+    expect(verifyAhead.mock.calls).toEqual([
+      [lines.slice(0, 5), 0, null],
+      [lines.slice(0, 5), 2, lines[1]!._hmac],
+      [lines.slice(0, 5), 4, lines[3]!._hmac],
+      [lines.slice(5), 0, lines[4]!._hmac],
+      [lines.slice(5), 2, lines[6]!._hmac],
+    ]);
+  });
+
   it('emits one content-free integrity-failure event on a broken run, deduped across reads (bead g59z)', () => {
     const dir = mkdtempSync(join(tmpdir(), 'psfn-session-integrity-emit-'));
     dirs.push(dir);

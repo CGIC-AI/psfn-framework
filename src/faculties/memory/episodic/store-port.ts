@@ -466,7 +466,7 @@ export interface EpisodeSemanticSearchInput {
 }
 
 export interface EpisodeSemanticCandidate {
-  episode: Episode;
+  episodeId: string;
   similarity: number;
 }
 

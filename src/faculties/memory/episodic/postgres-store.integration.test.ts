@@ -212,10 +212,7 @@ describe('PostgresEpisodicStore thread repoint integration', () => {
         profile: EMBEDDING_PROFILE,
         queryEmbedding: new Float32Array([0, 1, 0]),
         limit: 1,
-      })).resolves.toMatchObject([{
-        episode: { id: 'episode-anchor', title: 'Concurrent title' },
-        similarity: 1,
-      }]);
+      })).resolves.toEqual([{ episodeId: 'episode-anchor', similarity: 1 }]);
     });
   });
 
@@ -251,9 +248,9 @@ describe('PostgresEpisodicStore thread repoint integration', () => {
         profile: EMBEDDING_PROFILE,
         queryEmbedding: new Float32Array([1, 0, 0]),
         limit: 2,
-      })).resolves.toMatchObject([
-        { episode: { id: 'episode-anchor' }, similarity: 1 },
-        { episode: { id: 'episode-sibling' }, similarity: 0 },
+      })).resolves.toEqual([
+        { episodeId: 'episode-anchor', similarity: 1 },
+        { episodeId: 'episode-sibling', similarity: 0 },
       ]);
 
       await store.markEpisodeMerged(sibling.id, anchor.id);

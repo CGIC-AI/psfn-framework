@@ -10,11 +10,17 @@ import type {
   EpisodeEmbeddingStorePort,
 } from '../episodic/store-port.js';
 import {
+  createEpisodeSearchReads,
+  type EpisodeSearchReads,
+  type EpisodeSearchReadStore,
+} from './episode-search-reads.js';
+import {
   buildEpisodicChainFromRoot,
+  createEpisodicSearchState,
   searchEpisodicEpisodesLexically,
   type EpisodicLexicalSearchInput,
   type EpisodicRetrievalChain,
-  type EpisodicRetrievalStore,
+  type EpisodicSearchState,
 } from './episodic.js';
 import { episodeForAudience } from './episodic-cloning.js';
 import {
@@ -22,7 +28,7 @@ import {
   type MemorySessionQuarantineFilter,
 } from './session-quarantine.js';
 
-export type HybridEpisodeSearchStore = EpisodicRetrievalStore & EpisodeEmbeddingStorePort;
+export type HybridEpisodeSearchStore = EpisodeSearchReadStore & EpisodeEmbeddingStorePort;
 
 type EpisodeSearchModeStatus = 'completed' | 'unavailable' | 'failed' | 'stale';
 
@@ -75,6 +81,13 @@ interface HybridEpisodeSearchOptions {
   onDegraded?: (diagnostic: HybridEpisodeSearchDiagnostic) => void;
 }
 
+/** What the two halves of one search share, so that neither repeats the work of the other. */
+interface SharedSearchWork {
+  reads: EpisodeSearchReads;
+  state: EpisodicSearchState;
+  lexicalHalf: Promise<unknown>;
+}
+
 interface SemanticSearchResult {
   entries: Array<{
     episode: Episode;
@@ -122,6 +135,7 @@ export function createHybridEpisodeSearch(
     input: HybridEpisodeSearchInput,
     candidateLimit: number,
     policy: MemoryRetrievalPolicy,
+    { reads, state, lexicalHalf }: SharedSearchWork,
   ): Promise<SemanticSearchResult> => {
     if (!options.embeddingService) {
       return {
@@ -132,20 +146,24 @@ export function createHybridEpisodeSearch(
 
     try {
       const queryEmbedding = await options.embeddingService.embed(input.query);
-      const candidates = await options.store.searchEpisodesByEmbedding({
+      const candidates = (await options.store.searchEpisodesByEmbedding({
         profile: options.profile,
         queryEmbedding,
         limit: candidateLimit,
-      });
+      })).filter(({ similarity }) => similarity >= policy.episodic.minRootMatchScore);
+      // The lexical half reads most of these episodes and their arcs anyway.
+      await lexicalHalf;
+      await reads.readAhead(candidates.map(({ episodeId }) => episodeId));
       const entries: SemanticSearchResult['entries'] = [];
       for (const candidate of candidates) {
-        if (candidate.similarity < policy.episodic.minRootMatchScore) continue;
+        const stored = await reads.getEpisode(candidate.episodeId);
+        if (!stored) continue;
         // The stored vector was made with her meaning in it, so a similarity
         // would tell of a meaning this audience may not read.
-        const episode = episodeForAudience(candidate.episode, input.audienceChannelId);
+        const episode = episodeForAudience(stored, input.audienceChannelId);
         if (episode.meaningWithheld) continue;
-        const chain = await buildEpisodicChainFromRoot(options.store, {
-          episodeId: candidate.episode.id,
+        const chain = await buildEpisodicChainFromRoot(reads, {
+          episodeId: candidate.episodeId,
           rootScore: clampSimilarity(candidate.similarity),
           contextText: input.query,
           channelId: input.channelId,
@@ -164,7 +182,7 @@ export function createHybridEpisodeSearch(
           maxEpisodesPerChain: input.maxEpisodesPerChain,
           memoryRetrievalPolicy: policy,
           sessionQuarantineFilter: input.sessionQuarantineFilter ?? null,
-        });
+        }, state);
         if (!chain) continue;
         const [visibleChain] = filterQuarantinedEpisodicChains(
           input.sessionQuarantineFilter ?? null,
@@ -222,18 +240,21 @@ export function createHybridEpisodeSearch(
       const candidateLimit = positiveIntegerOr(input.scanLimit, policy.episodic.scanLimit);
       const quarantineFilter = input.sessionQuarantineFilter ?? null;
 
+      const reads = createEpisodeSearchReads(options.store);
+      const state = createEpisodicSearchState(query, input.scopeQuery);
+      const lexicalHalf = searchEpisodicEpisodesLexically(reads, {
+        ...input,
+        query,
+        limit: candidateLimit,
+        memoryRetrievalPolicy: policy,
+        sessionQuarantineFilter: quarantineFilter,
+        includeChain: chain => (
+          filterQuarantinedEpisodicChains(quarantineFilter, [chain]).length === 1
+        ),
+      }, state);
       const [lexical, semantic] = await Promise.all([
-        searchEpisodicEpisodesLexically(options.store, {
-          ...input,
-          query,
-          limit: candidateLimit,
-          memoryRetrievalPolicy: policy,
-          sessionQuarantineFilter: quarantineFilter,
-          includeChain: chain => (
-            filterQuarantinedEpisodicChains(quarantineFilter, [chain]).length === 1
-          ),
-        }),
-        searchSemantic({ ...input, query }, candidateLimit, policy),
+        lexicalHalf,
+        searchSemantic({ ...input, query }, candidateLimit, policy, { reads, state, lexicalHalf }),
       ]);
 
       const lexicalById = new Map(lexical.map((entry, rank) => [

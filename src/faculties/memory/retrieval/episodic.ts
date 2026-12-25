@@ -44,6 +44,7 @@ import {
   type MemorySessionQuarantineFilter,
 } from './session-quarantine.js';
 import type {
+  EpisodicChainStore,
   EpisodicLexicalSearchResult,
   EpisodicQuarantineWithheld,
   EpisodicRetrievalChain,
@@ -162,6 +163,24 @@ export interface EpisodicTimelineInput {
   onVisibilityWithheld?: (episodeId: string) => void;
 }
 
+/**
+ * What one search knows of the episodes it has met. Its chains lead over the
+ * same episodes again and again, so all parts of one search use the same state
+ * and check and score each episode once.
+ */
+export interface EpisodicSearchState {
+  scorer: EpisodeScorer;
+  /** By id, as the audience of this search may read them. */
+  episodes: Map<string, Episode>;
+}
+
+export function createEpisodicSearchState(
+  text: string,
+  scopeQuery: MemoryScopeQuery | undefined,
+): EpisodicSearchState {
+  return { scorer: createEpisodeScorer(text, scopeQuery), episodes: new Map() };
+}
+
 /** One ranked chain and the root it grew from. */
 interface RankedEpisodicChain {
   root: EpisodeCandidate;
@@ -172,7 +191,7 @@ export async function retrieveEpisodicChains(
   store: EpisodicRetrievalStore,
   input: EpisodicRetrievalInput,
 ): Promise<EpisodicRetrievalChain[]> {
-  const scorer = createEpisodeScorer(input.contextText, input.scopeQuery);
+  const state = createEpisodicSearchState(input.contextText, input.scopeQuery);
   const episodicPolicy = resolveMemoryRetrievalPolicy(input.memoryRetrievalPolicy).episodic;
   const maxChains = positiveIntegerOr(input.maxChains, episodicPolicy.maxChains);
   const quarantineFilter = input.sessionQuarantineFilter ?? null;
@@ -187,10 +206,10 @@ export async function retrieveEpisodicChains(
     ),
     readEpisode: episode => readEpisode(episode, input),
   });
-  if (!scorer.hasWords && !input.scopeQuery) {
+  if (!state.scorer.hasWords && !input.scopeQuery) {
     return rolledOutBreadcrumbs;
   }
-  const rankedChains = await retrieveRankedEpisodicChains(store, input, scorer, maxChains);
+  const rankedChains = await retrieveRankedEpisodicChains(store, input, state, maxChains);
   return mergePreferredBreadcrumbs(
     rolledOutBreadcrumbs,
     rankedChains.map(({ chain }) => chain),
@@ -199,11 +218,12 @@ export async function retrieveEpisodicChains(
 }
 
 async function retrieveRankedEpisodicChains(
-  store: EpisodicRetrievalStore,
+  store: EpisodicChainStore,
   input: EpisodicRetrievalInput,
-  scorer: EpisodeScorer,
+  state: EpisodicSearchState,
   maxChains: number,
 ): Promise<RankedEpisodicChain[]> {
+  const { scorer } = state;
   const episodicPolicy = resolveMemoryRetrievalPolicy(input.memoryRetrievalPolicy).episodic;
   const maxDepth = normalizeNonNegativeInteger(input.maxDepth, episodicPolicy.maxDepth);
   const maxEpisodesPerChain = positiveIntegerOr(
@@ -231,7 +251,7 @@ async function retrieveRankedEpisodicChains(
       return false;
     },
   });
-  const episodeIndex = new Map(episodes.map(episode => [episode.id, episode]));
+  for (const episode of episodes) state.episodes.set(episode.id, episode);
   const roots = episodes
     .filter((episode) => {
       if (isEpisodeVisibleForTurn(episode, input)) return true;
@@ -257,8 +277,7 @@ async function retrieveRankedEpisodicChains(
       store,
       root,
       input,
-      scorer,
-      episodeIndex,
+      state,
       maxDepth,
       maxEpisodesPerChain,
       arcScanLimit: episodicPolicy.arcScanLimit,
@@ -283,8 +302,9 @@ async function retrieveRankedEpisodicChains(
  * visibility rules, and arc expansion as foreground episodic retrieval.
  */
 export async function searchEpisodicEpisodesLexically(
-  store: EpisodicRetrievalStore,
+  store: EpisodicChainStore,
   input: EpisodicLexicalSearchInput,
+  state: EpisodicSearchState = createEpisodicSearchState(input.query, input.scopeQuery),
 ): Promise<EpisodicLexicalSearchResult[]> {
   const query = input.query.trim();
   if (!query) return [];
@@ -294,7 +314,7 @@ export async function searchEpisodicEpisodesLexically(
   const chains = await retrieveRankedEpisodicChains(store, {
     ...retrievalInput,
     contextText: query,
-  }, createEpisodeScorer(query, input.scopeQuery), includeChain
+  }, state, includeChain
     ? positiveIntegerOr(input.scanLimit, episodicPolicy.scanLimit)
     : resultLimit);
 
@@ -317,35 +337,33 @@ export async function searchEpisodicEpisodesLexically(
  * retrieval mode (for example semantic episode search).
  */
 export async function buildEpisodicChainFromRoot(
-  store: EpisodicRetrievalStore,
+  store: EpisodicChainStore,
   input: EpisodicSelectedRootInput,
+  state: EpisodicSearchState = createEpisodicSearchState(input.contextText ?? '', input.scopeQuery),
 ): Promise<EpisodicRetrievalChain | null> {
   if (!Number.isFinite(input.rootScore) || input.rootScore < 0 || input.rootScore > 1) {
     throw new Error('episodic selected-root score must be between 0 and 1');
   }
-  const root = await store.getEpisode(input.episodeId);
+  const root = await findEpisode(store, input, state, input.episodeId);
   if (!root) return null;
-  const parsedRoot = readEpisode(root, input);
   const quarantineFilter = input.sessionQuarantineFilter ?? null;
-  if (isEpisodeQuarantined(quarantineFilter, parsedRoot)) {
-    input.onQuarantineWithheld?.({ kind: 'episode', id: parsedRoot.id });
+  if (isEpisodeQuarantined(quarantineFilter, root)) {
+    input.onQuarantineWithheld?.({ kind: 'episode', id: root.id });
     return null;
   }
-  const rootVisibilityInput = { ...input, contextText: input.contextText ?? '' };
-  if (!isEpisodeVisibleForTurn(parsedRoot, rootVisibilityInput)) {
-    if (isEpisodeWithheldByVisibility(parsedRoot, rootVisibilityInput)) {
-      input.onVisibilityWithheld?.(parsedRoot.id);
+  const retrievalInput = { ...input, contextText: input.contextText?.trim() ?? '' };
+  if (!isEpisodeVisibleForTurn(root, retrievalInput)) {
+    if (isEpisodeWithheldByVisibility(root, retrievalInput)) {
+      input.onVisibilityWithheld?.(root.id);
     }
     return null;
   }
-  if (input.scopeQuery?.mode === 'only' && !episodeMatchesScopeQuery(parsedRoot, input.scopeQuery)) {
+  if (input.scopeQuery?.mode === 'only' && !episodeMatchesScopeQuery(root, input.scopeQuery)) {
     return null;
   }
 
   const episodicPolicy = resolveMemoryRetrievalPolicy(input.memoryRetrievalPolicy).episodic;
-  const query = input.contextText?.trim() ?? '';
-  const scorer = createEpisodeScorer(query, input.scopeQuery);
-  const lexicalEvidence = scorer.score(parsedRoot);
+  const lexicalEvidence = state.scorer.score(root);
   const matchedTerms = new Set([
     ...(input.matchedTerms ?? []),
     ...(lexicalEvidence?.matchedTerms ?? []),
@@ -353,18 +371,13 @@ export async function buildEpisodicChainFromRoot(
   return await buildEpisodeChain({
     store,
     root: {
-      episode: parsedRoot,
+      episode: root,
       score: input.rootScore,
       lexicalScore: lexicalEvidence?.lexicalScore ?? 0,
       matchedTerms: [...matchedTerms].sort(),
     },
-    input: {
-      ...input,
-      contextText: query,
-    },
-    scorer,
-    // The walk reads each episode it reaches from the store.
-    episodeIndex: new Map([[parsedRoot.id, parsedRoot]]),
+    input: retrievalInput,
+    state,
     maxDepth: normalizeNonNegativeInteger(input.maxDepth, episodicPolicy.maxDepth),
     maxEpisodesPerChain: positiveIntegerOr(
       input.maxEpisodesPerChain,
@@ -415,9 +428,9 @@ export async function retrieveEpisodicTimeline(
     isRetained: episode => !isEpisodeQuarantined(quarantineFilter, episode),
   })).sort(compareEpisodesChronological);
 
-  const episodeIndex = new Map<string, Episode>();
+  const state = createEpisodicSearchState('', input.scopeQuery);
   for (const episode of scannedEpisodes) {
-    episodeIndex.set(episode.id, episode);
+    state.episodes.set(episode.id, episode);
   }
 
   const visibleRoots = scannedEpisodes
@@ -431,7 +444,6 @@ export async function retrieveEpisodicTimeline(
     .slice(0, limit);
   const inRangeEpisodeIds = new Set(visibleRoots.map(episode => episode.id));
   const entriesById = new Map<string, EpisodicTimelineEntry>();
-  const scorer = createEpisodeScorer('', input.scopeQuery);
 
   for (const root of visibleRoots) {
     if (entriesById.size >= limit && !entriesById.has(root.id)) break;
@@ -451,8 +463,7 @@ export async function retrieveEpisodicTimeline(
         matchedTerms: [],
       },
       input: visibilityInput,
-      scorer,
-      episodeIndex,
+      state,
       maxDepth,
       maxEpisodesPerChain: maxEpisodesPerRoot,
       arcScanLimit: episodicPolicy.arcScanLimit,
@@ -567,11 +578,10 @@ export function collectEpisodicChainProvenanceRefs(
 }
 
 async function buildEpisodeChain(input: {
-  store: EpisodicRetrievalStore;
+  store: EpisodicChainStore;
   root: EpisodeCandidate;
   input: EpisodicRetrievalInput;
-  scorer: EpisodeScorer;
-  episodeIndex: Map<string, Episode>;
+  state: EpisodicSearchState;
   maxDepth: number;
   maxEpisodesPerChain: number;
   arcScanLimit: number;
@@ -586,15 +596,14 @@ async function buildEpisodeChain(input: {
     { episode: input.root.episode, depth: 0 },
   ];
   const quarantineFilter = input.input.sessionQuarantineFilter ?? null;
-  const resolveRelated = async (arc: EpisodeArc, episodeId: string): Promise<Episode> => (
-    await resolveEpisode(
-      input.store,
-      input.input,
-      input.episodeIndex,
-      arc.sourceEpisodeId === episodeId ? arc.targetEpisodeId : arc.sourceEpisodeId,
-      arc.id,
-    )
-  );
+  const resolveRelated = async (arc: EpisodeArc, episodeId: string): Promise<Episode> => {
+    const relatedId = arc.sourceEpisodeId === episodeId ? arc.targetEpisodeId : arc.sourceEpisodeId;
+    const related = await findEpisode(input.store, input.input, input.state, relatedId);
+    if (!related) {
+      throw new Error(`episode arc "${arc.id}" references unavailable episode "${relatedId}"`);
+    }
+    return related;
+  };
 
   while (queue.length > 0 && episodes.length < input.maxEpisodesPerChain) {
     const current = queue.shift();
@@ -630,12 +639,12 @@ async function buildEpisodeChain(input: {
         continue;
       }
 
-      const candidate = input.scorer.score(related);
+      const candidate = input.state.scorer.score(related);
       if (!isRelatedEpisodeUseful(
         input.root,
         arc,
         candidate,
-        input.scorer,
+        input.state.scorer,
         input.minRelatedMatchScore,
       )) {
         continue;
@@ -663,23 +672,20 @@ async function buildEpisodeChain(input: {
   };
 }
 
-async function resolveEpisode(
-  store: EpisodicRetrievalStore,
+/** An episode of this search; the store is asked only for one it has not met. */
+async function findEpisode(
+  store: EpisodicChainStore,
   audience: Pick<EpisodicRetrievalInput, 'audienceChannelId'>,
-  episodeIndex: Map<string, Episode>,
+  state: EpisodicSearchState,
   episodeId: string,
-  arcId: string,
-): Promise<Episode> {
-  const indexed = episodeIndex.get(episodeId);
-  if (indexed) return indexed;
-
-  const episode = await store.getEpisode(episodeId);
-  if (!episode) {
-    throw new Error(`episode arc "${arcId}" references unavailable episode "${episodeId}"`);
-  }
-  const parsed = readEpisode(episode, audience);
-  episodeIndex.set(parsed.id, parsed);
-  return parsed;
+): Promise<Episode | undefined> {
+  const known = state.episodes.get(episodeId);
+  if (known) return known;
+  const stored = await store.getEpisode(episodeId);
+  if (!stored) return undefined;
+  const episode = readEpisode(stored, audience);
+  state.episodes.set(episode.id, episode);
+  return episode;
 }
 
 /** Every stored episode enters recall here, so none is scored or shown unfiltered. */

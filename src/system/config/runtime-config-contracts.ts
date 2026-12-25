@@ -223,6 +223,9 @@ export function createDefaultSessionTailCacheSettings(): SessionTailCacheSetting
   };
 }
 
+/** The voice of one companion with each TTS provider that has a voice setting. */
+export type CompanionVoices = Pick<SubstrateConfig, 'elevenLabsVoiceId' | 'echoTtsVoice' | 'speechServerVoice'>;
+
 export interface SubstrateConfig {
   [key: string]: unknown;
   primaryModel: string;
@@ -246,6 +249,8 @@ export interface SubstrateConfig {
    * Fleet Auth/multi-companion gateway and agent processes.
    */
   companionFleet?: ResolvedCompanionsFleetConfig;
+  /** On a gateway for several companions: the voice of each, by companion id. */
+  companionVoices?: ReadonlyMap<string, CompanionVoices>;
   /** Fleet-bound process identity for an agent/gateway using fleet routing. */
   companionRuntimeIdentity?: CompanionRuntimeIdentity;
   /** Per-companion proof used only during gateway connection authentication. */

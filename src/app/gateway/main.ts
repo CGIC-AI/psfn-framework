@@ -151,6 +151,7 @@ import {
 import {
   createRuntimeHealthDetectorCycle,
 } from '../../shared/observability/health-detectors/runtime.js';
+import { loadGatewayCompanionVoices } from './companion-voices.js';
 import { createGatewayFleetChargePolicyResolver } from './fleet-charge-policy-resolver.js';
 import { parseVerifiedDiscordContactAuthoritySnapshot } from '../../shared/contracts/contact-authority-snapshot.js';
 import { evaluateProactiveOutboundTimeGate } from '../../core/intention/proactive-time-gate.js';
@@ -387,6 +388,15 @@ async function main(): Promise<void> {
   if (!bootstrap.diagnostics.workspacePathProvided) {
     log.warn('WORKSPACE_PATH not set, defaulting to runtime layout workspace path', {
       workspacePath: bootstrap.workspacePath,
+    });
+  }
+
+  if (config.multiCompanion === true && config.companionFleet) {
+    config.companionVoices = loadGatewayCompanionVoices({
+      config,
+      companions: config.companionFleet.companions,
+      systemDataDir: startupHydration.pathSnapshot.systemDataDir,
+      env,
     });
   }
 

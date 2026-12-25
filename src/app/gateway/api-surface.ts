@@ -31,7 +31,10 @@ import {
 import {
   createRuntimeVoiceSttConnector,
   createRuntimeVoiceTtsConnector,
+  resolveCompanionVoiceId,
   resolveRuntimeVoiceTtsProvider,
+  withAnyVoice,
+  withCompanionVoice,
 } from '../../channels/backplane/voice-provider-runtime.js';
 import {
   computeGatewayChatRequestTimeoutMs,
@@ -805,7 +808,7 @@ export async function startOptionalGatewayApiServer(
     && resolveRuntimeVoiceTtsProvider(options.config) !== 'disabled'
     ? new GatewayCompanionUiSpeech({
         createConnector: (companionId) => {
-          const owned = createRuntimeVoiceTtsConnector(options.config, {
+          const owned = createRuntimeVoiceTtsConnector(withCompanionVoice(options.config, companionId), {
             eligibilityGate: options.eligibilityGate,
             companionId,
           });
@@ -899,7 +902,7 @@ export async function startOptionalGatewayApiServer(
       })
     : undefined;
   const voiceWebSocketRuntime = createApiVoiceWebSocketRuntime({
-    config: options.config,
+    config: options.multiCompanion ? withAnyVoice(options.config) : options.config,
     eligibilityGate: options.eligibilityGate,
     handleAssistantTurn: async ({ request, principal, transportSession, sessionId, transcript, signal, channelPrefix }) => {
       const inboundMessage = buildVoiceMessage({
@@ -918,17 +921,23 @@ export async function startOptionalGatewayApiServer(
           options.intakeScreening,
         );
         const result = await options.gateway.requestAgentVoiceStream(message, { signal });
-        return result.content;
+        return { text: result.content };
       }
+      let speaker: Readonly<{ voiceId: string | undefined }> | undefined;
       const result = await options.gateway.requestAgentVoiceStream(inboundMessage, {
         signal,
-        screenMessageForCompanion: (message, companionId) =>
-          screenVoiceTranscriptMessage(
+        screenMessageForCompanion: (message, companionId) => {
+          // Before she is asked: without a voice, nobody would hear her answer.
+          speaker = { voiceId: resolveCompanionVoiceId(options.config, companionId) };
+          return screenVoiceTranscriptMessage(
             message,
             resolveOwnedIntakeScreening(options, companionId),
-          ),
+          );
+        },
       });
-      return result.content;
+      if (!result.content) return { text: '' };
+      if (!speaker) throw new Error('A spoken answer has no companion whose voice could say it');
+      return { text: result.content, voiceId: speaker.voiceId };
     },
   });
   const voiceWebSocketPath = voiceWebSocketRuntime

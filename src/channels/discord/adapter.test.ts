@@ -15,7 +15,7 @@ import {
   resetRuntimeChannelEnvelopeLabels,
   setRuntimeChannelEnvelopeLabels,
 } from '../../system/trust/runtime-channel-labels.js';
-import { createCompanionId } from '../../shared/routing/companion-id.js';
+import { createCompanionId, type CompanionId } from '../../shared/routing/companion-id.js';
 import {
   clearDiagnosticLogRingBufferForTests,
   getRecentDiagnosticLogRecords,
@@ -34,6 +34,7 @@ const voiceMock = vi.hoisted(() => {
   return {
     init: vi.fn(),
     stop: vi.fn(async () => {}),
+    configs: [] as Array<{ elevenLabsVoiceId?: string }>,
   };
 });
 
@@ -139,6 +140,10 @@ vi.mock('undici', async importOriginal => {
 vi.mock('./voice.js', () => {
   return {
     DiscordVoiceRuntime: class MockVoiceRuntime {
+      constructor({ config }: { config: { elevenLabsVoiceId?: string } }) {
+        voiceMock.configs.push(config);
+      }
+
       init(): void {
         voiceMock.init();
       }
@@ -237,6 +242,21 @@ function makeTextChannel(messages: MockDiscordMessage[]) {
     fetch,
   };
 }
+
+it('speaks on Discord with the voice of the companion of the bot account', () => {
+  const [one, two] = ['11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222']
+    .map(id => createCompanionId(id)) as [CompanionId, CompanionId];
+  const config = makeConfig({
+    elevenLabsVoiceId: 'voice-one',
+    companionVoices: new Map([[one, { elevenLabsVoiceId: 'voice-one' }], [two, { elevenLabsVoiceId: 'voice-two' }]]),
+  });
+  voiceMock.configs.length = 0;
+  new DiscordAdapter(config, new EventBus(), { account: { accountId: 'one', companionId: one, token: 'token-one' } });
+  new DiscordAdapter(config, new EventBus(), { account: { accountId: 'two', companionId: two, token: 'token-two' } });
+  // One account for the whole gateway, which channels.json gives to the second companion.
+  new DiscordAdapter(config, new EventBus(), { voiceCompanionId: two });
+  expect(voiceMock.configs.map(({ elevenLabsVoiceId }) => elevenLabsVoiceId)).toEqual(['voice-one', 'voice-two', 'voice-two']);
+});
 
 describe('DiscordAdapter startup backfill', () => {
   it('requests privileged member observation only when evidence mappings enable it', async () => {

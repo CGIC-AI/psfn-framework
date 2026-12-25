@@ -35,7 +35,7 @@ import {
 } from '../../primitives/voice/policy/security.js';
 import { serializeVoiceWireFrame } from '../../primitives/voice/transports/websocket/serializer.js';
 import { WebSocketVoiceRuntime } from '../../primitives/voice/transports/websocket/runtime.js';
-import type { WebSocketVoiceAssistantStream } from '../../primitives/voice/transports/websocket/types.js';
+import type { WebSocketVoiceAssistantReply, WebSocketVoiceAssistantStream } from '../../primitives/voice/transports/websocket/types.js';
 import {
   createAgentReplyStreamBridge,
   type AgentReplyDeltaSource,
@@ -113,7 +113,7 @@ interface ApiVoiceWebSocketRuntimeConfig {
   channelPrefix?: string;
   serverOptions?: Partial<WebSocketVoiceServerOptions>;
   eligibilityGate?: EligibilityGate;
-  handleAssistantTurn?: (input: ApiVoiceAssistantTurnInput) => Promise<string>;
+  handleAssistantTurn?: (input: ApiVoiceAssistantTurnInput) => Promise<WebSocketVoiceAssistantReply>;
 }
 
 interface VoiceActor {
@@ -846,7 +846,7 @@ export function createApiVoiceWebSocketRuntime(
     if (!options.agentLoop || !options.eventBus) {
       throw new Error('API voice websocket runtime requires agentLoop/eventBus or a handleAssistantTurn override');
     }
-    return await runAgentAssistantTurn({
+    return { text: await runAgentAssistantTurn({
       agentLoop: options.agentLoop,
       eventBus: options.eventBus,
       request: input.request,
@@ -856,7 +856,7 @@ export function createApiVoiceWebSocketRuntime(
       transcript: input.transcript,
       signal: input.signal,
       channelPrefix: input.channelPrefix,
-    });
+    }) };
   });
   const contexts = new Map<string, VoiceWebSocketRuntimeContext>();
   const connections = new Map<string, WebSocketVoiceConnection>();

@@ -49,7 +49,7 @@ describe('voice websocket with our own speech server', () => {
     server.listen(0, '127.0.0.1');
     await once(server, 'listening');
 
-    const handleAssistantTurn = vi.fn(async (_turn: { transcript: string }) => 'I am here.');
+    const handleAssistantTurn = vi.fn(async (_turn: { transcript: string }) => ({ text: 'I am here.' }));
     const runtime = createApiVoiceWebSocketRuntime({
       config: fromPartial({
         sttProvider: 'speech_server',

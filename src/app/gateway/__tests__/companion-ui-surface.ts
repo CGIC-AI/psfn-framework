@@ -472,6 +472,8 @@ export interface CompanionUiSurfaceOptions {
   readonly confirmations?: readonly unknown[];
   /** Refuses the companions that may not use a speech provider. */
   readonly mayUseProviders?: (companionId: string | undefined) => boolean;
+  /** Calls of the gateway that only this test needs. */
+  readonly gateway?: Record<string, unknown>;
 }
 
 export async function startCompanionUiSurface(options: CompanionUiSurfaceOptions = {}) {
@@ -637,6 +639,7 @@ export async function startCompanionUiSurface(options: CompanionUiSurfaceOptions
       listCompanionUiConfirmations: () => options.confirmations ?? [],
       ownerOfConfirmation: () => COMPANION_ONE,
       recordSharedSatelliteObservationAudit: async () => undefined,
+      ...options.gateway,
     },
     fleetAuthBroker: broker,
     fleetAuthEscalation: {},

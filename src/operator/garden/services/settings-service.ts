@@ -43,6 +43,7 @@ import {
 } from '../../../system/config/settings-domain-registry.js';
 import {
   COMPANION_MODEL_SELECTION_SETTINGS_OVERLAY_KEYS,
+  COMPANION_VOICE_SETTINGS_OVERLAY_KEYS,
   keepPinnedValuesOutOfSharedSettings,
   mergeCompanionSettingsOverlay,
   mergeCompanionSettingsOverlayPatch,
@@ -159,6 +160,8 @@ const COMPANION_GARDEN_SETTINGS_OVERLAY_KEYS: readonly string[] = [
   ...COMPANION_MODEL_SELECTION_SETTINGS_OVERLAY_KEYS,
   'emosimProactivity',
 ];
+/** So are these where several share the settings: a voice left empty is the shared one. */
+const VOICE_KEYS: readonly string[] = COMPANION_VOICE_SETTINGS_OVERLAY_KEYS;
 
 /** What is saved: for all companions, and for this one with its own file on top. */
 interface SavedSettings {
@@ -195,12 +198,13 @@ function toCapabilityGrantSnapshot(input: {
 
 function splitCompanionScopedSettings(
   settings: EditableSettings,
+  keys: readonly string[],
 ): { global: EditableSettings; companion: EditableSettings } {
   const global = { ...settings };
   const companion: EditableSettings = {};
   const globalRecord = global as Record<string, unknown>;
   const companionRecord = companion as Record<string, unknown>;
-  for (const key of COMPANION_GARDEN_SETTINGS_OVERLAY_KEYS) {
+  for (const key of keys) {
     if (!Object.hasOwn(globalRecord, key)) continue;
     companionRecord[key] = globalRecord[key];
     delete globalRecord[key];
@@ -467,6 +471,12 @@ export class AdminSettingsDataService implements AdminSettingsService {
     this.updateDivergences(result.refreshedKeys, result.divergences);
   }
 
+  private companionKeys(): readonly string[] {
+    return this.deps.config.multiCompanion === true
+      ? [...COMPANION_GARDEN_SETTINGS_OVERLAY_KEYS, ...VOICE_KEYS]
+      : COMPANION_GARDEN_SETTINGS_OVERLAY_KEYS;
+  }
+
   private loadSavedSettings(): SavedSettings {
     return {
       shared: this.deps.configStore.loadSharedRuntimeSettings(),
@@ -480,7 +490,7 @@ export class AdminSettingsDataService implements AdminSettingsService {
     return this.settingsInUse.findUnused(saved.effective).map((key) => {
       const target = LIVE_SETTINGS_FIELDS.includes(key)
         ? 'this companion'
-        : COMPANION_GARDEN_SETTINGS_OVERLAY_KEYS.includes(key)
+        : this.companionKeys().includes(key)
           ? 'the gateway and this companion'
           : `the gateway, the Garden and ${everyCompanion}`;
       return waitingSetting(key, `saved, but not in use until you restart ${target}.`);
@@ -1235,8 +1245,19 @@ export class AdminSettingsDataService implements AdminSettingsService {
    */
   private resolveSettingsSave(patch: EditableSettings, before: SavedSettings): SettingsSaveFiles {
     const { config, configStore } = this.deps;
-    const { global, companion } = splitCompanionScopedSettings(patch);
-    const savedOverlay = configStore.loadCompanionSettingsOverlay() ?? {};
+    const { global, companion } = splitCompanionScopedSettings(patch, this.companionKeys());
+    let givenUp = false;
+    const savedOverlay = { ...configStore.loadCompanionSettingsOverlay() };
+    for (const key of VOICE_KEYS as (keyof EditableSettings)[]) {
+      if (!Object.hasOwn(companion, key)) continue;
+      const voice = String(companion[key] ?? '').trim();
+      // A voice that comes back as it was shown is not hers for that; an empty one gives hers up.
+      if (voice && voice !== before.effective[key]) continue;
+      delete companion[key];
+      if (voice || !Object.hasOwn(savedOverlay, key)) continue;
+      delete savedOverlay[key];
+      givenUp = true;
+    }
     const settings = normalizeEditableSettings(
       {
         ...splitSettingsByDomain(configStore.loadRuntimeSettings()).runtime,
@@ -1257,7 +1278,7 @@ export class AdminSettingsDataService implements AdminSettingsService {
 
     return {
       ...(Object.keys(global).length > 0 ? { settings } : {}),
-      ...(Object.keys(companion).length > 0 ? { overlay } : {}),
+      ...(givenUp || Object.keys(companion).length > 0 ? { overlay } : {}),
       ...(openRouter ? { providers } : {}),
     };
   }
@@ -1277,7 +1298,9 @@ export class AdminSettingsDataService implements AdminSettingsService {
     }
     if (overlay) configStore.saveCompanionSettingsOverlay(overlay);
     const saved = configStore.loadEffectiveRuntimeSettings();
-    applySettings(config, saved);
+    // Where she gave up her voice and no shared one is set, none is left.
+    const none = VOICE_KEYS.filter(key => Object.hasOwn(before, key) && !Object.hasOwn(saved, key));
+    applySettings(config, { ...Object.fromEntries(none.map(key => [key, ''])), ...saved });
     this.settingsInUse.applyLive(saved, before);
     invalidatePromptCacheAfterOwnerMutation(config, 'owner-file:settings');
 

@@ -108,7 +108,7 @@ function createControlHarness(): ControlHarness {
     return { audio: queue, cancel: vi.fn(async () => {}) };
   });
 
-  const onAssistantTurn = vi.fn(async () => 'the time is noon');
+  const onAssistantTurn = vi.fn(async () => ({ text: 'the time is noon' }));
   const outboundFrames: VoiceWireOutboundFrame[] = [];
 
   const runtime = new WebSocketVoiceRuntime({

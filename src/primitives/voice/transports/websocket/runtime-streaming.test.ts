@@ -131,7 +131,7 @@ function createStreamHarness(
       validateTtsInputText: (t) => t,
       validateTtsAudioChunk: (_c, total) => total,
     },
-    onAssistantTurn: async () => 'unused-final-only',
+    onAssistantTurn: async () => ({ text: 'unused-final-only' }),
     ...(onAssistantStream ? { onAssistantStream } : {}),
     emitFrame: (_session, frame) => { outbound.push(frame); },
     sttConfig: { sampleRateHz: 48_000, channels: 1, encoding: 'pcm_s16le' },

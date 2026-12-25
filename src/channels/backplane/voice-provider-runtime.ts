@@ -1,4 +1,7 @@
-import type { SubstrateConfig } from '../../system/config/runtime-config-contracts.js';
+import type { CompanionVoices, SubstrateConfig } from '../../system/config/runtime-config-contracts.js';
+import { CompanionWithoutVoiceError } from '../../shared/contracts/companion-voice.js';
+import { createComponentLogger } from '../../shared/logger.js';
+import { markErrorAsNonRetryable } from '../../primitives/llm/retry.js';
 import type { EligibilityGate } from '../../system/capabilities/eligibility.js';
 import {
   createStreamingSttConnector,
@@ -23,6 +26,8 @@ import {
   wrapStreamingSttConnectorWithEligibility,
   wrapStreamingTtsConnectorWithEligibility,
 } from './plugin-eligibility.js';
+
+const log = createComponentLogger('VoiceProviders');
 
 export type RuntimeVoiceSttProvider = StreamingSttProvider | 'disabled';
 export type RuntimeVoiceTtsProvider = StreamingTtsProvider | 'disabled';
@@ -135,6 +140,45 @@ export function resolveRuntimeVoiceProviderGate(
     sttEnabled,
     ttsEnabled,
   };
+}
+
+const VOICE_FIELDS: Readonly<Record<string, keyof CompanionVoices>> = {
+  elevenlabs: 'elevenLabsVoiceId',
+  echo: 'echoTtsVoice',
+  speech_server: 'speechServerVoice',
+};
+
+/** The config with the voice of this companion in it, on a gateway for several. */
+export function withCompanionVoice(config: SubstrateConfig, companionId: string | undefined): SubstrateConfig {
+  if (!config.companionVoices || !companionId) return config;
+  const voices = config.companionVoices.get(companionId);
+  if (!voices) throw markErrorAsNonRetryable(new Error(`No voice is known for companion ${companionId}`));
+  return { ...config, ...voices };
+}
+
+/** Her voice at the TTS provider in use. Undefined where one companion has the gateway for herself. */
+export function resolveCompanionVoiceId(config: SubstrateConfig, companionId: string): string | undefined {
+  if (!config.companionVoices) return undefined;
+  const field = VOICE_FIELDS[resolveRuntimeVoiceTtsProvider(config)];
+  if (!field) return undefined;
+  const voiceId = withCompanionVoice(config, companionId)[field];
+  if (!voiceId) {
+    throw markErrorAsNonRetryable(new CompanionWithoutVoiceError(companionId));
+  }
+  return voiceId;
+}
+
+/**
+ * For a connector that all companions use, each with her own voice: any of theirs, where no shared one is set.
+ * Speech is off when nobody on this gateway has a voice.
+ */
+export function withAnyVoice(config: SubstrateConfig): SubstrateConfig {
+  const field = VOICE_FIELDS[resolveRuntimeVoiceTtsProvider(config)];
+  if (!config.companionVoices || !field || config[field]) return config;
+  const voice = [...config.companionVoices.values()].map(voices => voices[field]).find(Boolean);
+  if (voice) return { ...config, [field]: voice };
+  log.warn('No companion of this gateway has a voice, so none can speak', { ttsProvider: config.ttsProvider });
+  return { ...config, ttsProvider: 'disabled' };
 }
 
 export function createRuntimeVoiceSttConnector(

@@ -80,7 +80,7 @@ function createRuntime(
     },
     onAssistantTurn: async () => {
       counters.model += 1;
-      return '';
+      return { text: '' };
     },
     emitFrame(session, frame) {
       connections.get(session.connectionId)?.send(serializeVoiceWireFrame(frame));

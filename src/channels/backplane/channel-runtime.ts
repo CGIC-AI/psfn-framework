@@ -22,6 +22,7 @@ import type {
   MessageHandler,
 } from './types.js';
 import type { ChannelAdapterRegistryPort } from './registry-port.js';
+import type { CompanionId } from '../../shared/routing/companion-id.js';
 import type { SessionStore } from '../../persistence/sessions/store.js';
 import type { IntakeScreeningService } from '../../core/cogsec/intake/screening.js';
 import type { DocumentIngestLimits } from '../../faculties/file-ingest/index.js';
@@ -45,6 +46,8 @@ export interface DiscordChannelAdapterFactoryOptions {
    * (per-account) instead of via `discordConfig`.
    */
   account?: DiscordAdapterAccountBinding;
+  /** Whose voice speaks, where no account binds a companion. */
+  voiceCompanionId?: CompanionId;
   allowedBotUserIds?: string[];
   primaryUsers?: readonly DiscordPrimaryUserBinding[];
   trustedUsers?: readonly DiscordTrustedUserBinding[];
@@ -89,6 +92,7 @@ export function createDiscordChannelAdapterFactoryEntry(
         ...(options.personalFilesDir ? { personalFilesDir: options.personalFilesDir } : {}),
         ...(options.intakeScreening ? { intakeScreening: options.intakeScreening } : {}),
         ...(options.account ? { account: options.account } : {}),
+        ...(options.voiceCompanionId ? { voiceCompanionId: options.voiceCompanionId } : {}),
         ...(options.enableDiscordEvidenceLifecycle ? { enableDiscordEvidenceLifecycle: true } : {}),
       });
       if (options.agentLoop) {

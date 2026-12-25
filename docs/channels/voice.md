@@ -178,10 +178,33 @@ the API voice websocket and the browser app.
 | Provider id | STT | TTS | Settings | Credential |
 | --- | --- | --- | --- | --- |
 | `deepgram` | yes | no | `deepgramModel`, `deepgramSttEndpoint` | `DEEPGRAM_API_KEY` |
-| `elevenlabs` | yes, Scribe realtime | yes | `elevenLabsEndpointBase`, `elevenLabsSttModelId` (STT), `elevenLabsModelId` and `ELEVENLABS_VOICE_ID` (TTS) | `ELEVENLABS_API_KEY` |
+| `elevenlabs` | yes, Scribe realtime | yes | `elevenLabsEndpointBase`, `elevenLabsSttModelId` (STT), `elevenLabsModelId` and `voiceId` or `ELEVENLABS_VOICE_ID` (TTS) | `ELEVENLABS_API_KEY` |
 | `speech_server` | yes | yes | `speechServerUrl`, `speechServerSttModel` (STT), `speechServerTtsModel` and `speechServerVoice` (TTS) | `SPEECH_SERVER_API_KEY`, optional |
 | `pipecat` | yes | no | `speechServerUrl`, `speechServerSttModel` | `SPEECH_SERVER_API_KEY`, optional |
 | `echo` | no | yes | `echoTtsUrl`, `echoTtsVoice`, `echoTtsPreset`, `echoTtsModel` | none |
+
+### A voice for each companion
+
+Where several companions share a gateway, each can have her own voice with every
+TTS provider that has one: `voiceId` (ElevenLabs), `echoTtsVoice` and
+`speechServerVoice`. Set it in her own Garden, under Settings, Channels & Voice.
+It goes to her `settings.overlay.json`, and she speaks with it on Discord, in the
+browser and on `/v1/voice/ws`. An empty field gives it up again, and she has the
+shared voice of `settings.json`, or of `ELEVENLABS_VOICE_ID`. Change the shared
+one in that file; the Garden of a fleet does not write it. The gateway reads the
+voices when it starts, so restart it and the companion afterwards.
+
+With a broken `settings.overlay.json` that companion has no voice, not even the
+shared one, until the file is repaired and the gateway restarted. The gateway logs
+this as an error, and the others speak. Only the file of the companion whose data
+directory the gateway itself uses still stops its start.
+
+A companion with neither her own voice nor a shared one is not read aloud; she
+never gets the voice of another. On `/v1/voice/ws` she is not asked at all, and
+the turn is an error. On a satellite that several companions share, the next one
+is asked instead, unless the person named her or is already talking with her. The provider, its address, its models and `echoTtsPreset`
+are the same for all companions of a gateway. Satellite Hub makes its own speech
+and has its own settings for the voice.
 
 ### Your own speech server
 
@@ -576,8 +599,9 @@ check is `npm run verify:satellite-hub` (no live devices or paid providers).
   `elevenLabsVoiceId`, `elevenLabsModelId`, `elevenLabsSttModelId`,
   `elevenLabsEndpointBase`, `speechServerApiKey`, `speechServerUrl`,
   `speechServerSttModel`, `speechServerTtsModel`, `speechServerVoice` (all
-  secret-bearing keys are excluded from the sanitized core config). A companion
-  overlay may choose `speechServerVoice`; the address and the models are shared,
+  secret-bearing keys are excluded from the sanitized core config). Each
+  companion may have her own voice, see
+  [above](#a-voice-for-each-companion); the address and the models are shared,
   because all companions share the one key.
 - Operator tasks (firmware compilation, physical-hardware validation,
   live-device deployment, provider-backed calls) are separate from the

@@ -14,6 +14,7 @@ import {
   type VoicePlaybackFrame,
   type VoicePongFrame,
   type VoiceTranscriptFrame,
+  type WebSocketVoiceAssistantReply,
   type WebSocketVoiceAssistantStream,
   type WebSocketVoiceRuntimeOptions,
   type WebSocketVoiceSession,
@@ -103,7 +104,7 @@ export class WebSocketVoiceRuntime {
   // mmo9.7.5: last spoken assistant utterance per connection,
   // used to replay locally on a deterministic "repeat" control intent without a
   // model turn.
-  private readonly lastAssistantUtterance = new Map<string, string>();
+  private readonly lastAssistantUtterance = new Map<string, WebSocketVoiceAssistantReply>();
   private readonly maxAudioChunkBytes: number;
   private readonly maxActiveSessions: number;
   private readonly maxActiveSessionsPerConnection: number;
@@ -383,23 +384,22 @@ export class WebSocketVoiceRuntime {
         });
         await this.streamAssistantPlayback(state, stream);
       } else {
-        const assistantText = this.security.validateTtsInputText(
-          spokenText(await this.runStage(
-            'llm',
-            (stageSignal) => this.onAssistantTurn({
-              transportSession,
-              sessionId: frameSessionId,
-              transcript,
-              signal: stageSignal,
-            }),
-            state.abortController.signal,
-          )),
+        const reply = await this.runStage(
+          'llm',
+          (stageSignal) => this.onAssistantTurn({
+            transportSession,
+            sessionId: frameSessionId,
+            transcript,
+            signal: stageSignal,
+          }),
+          state.abortController.signal,
         );
+        const text = this.security.validateTtsInputText(spokenText(reply.text));
 
         this.throwIfInterrupted(state);
 
-        if (assistantText.length > 0) {
-          await this.streamPlayback(state, assistantText);
+        if (text.length > 0) {
+          await this.streamPlayback(state, { ...reply, text });
         }
       }
 
@@ -498,9 +498,9 @@ export class WebSocketVoiceRuntime {
     });
 
     if (intent === 'repeat') {
-      const lastText = this.lastAssistantUtterance.get(state.transportSession.connectionId);
-      if (lastText && lastText.length > 0) {
-        await this.streamPlayback(state, lastText);
+      const last = this.lastAssistantUtterance.get(state.transportSession.connectionId);
+      if (last && last.text.length > 0) {
+        await this.streamPlayback(state, last);
       }
     }
     // stop / interrupt: deterministic silence — no new synthesis, no model turn.
@@ -601,15 +601,15 @@ export class WebSocketVoiceRuntime {
     return `${finalText} ${partialText}`.trim();
   }
 
-  private async streamPlayback(state: RuntimeSessionState, assistantText: string): Promise<void> {
+  private async streamPlayback(state: RuntimeSessionState, reply: WebSocketVoiceAssistantReply): Promise<void> {
     // mmo9.7.5: remember the spoken utterance so a later "repeat"
     // control replays it locally without a model turn.
-    this.lastAssistantUtterance.set(state.transportSession.connectionId, assistantText);
+    this.lastAssistantUtterance.set(state.transportSession.connectionId, reply);
     // Final-only path (unchanged): synthesize the whole accepted turn text as a
     // single utterance. Byte budget and seq policy preserved verbatim.
     let totalBytes = 0;
     let fallbackSeq = 0;
-    await this.synthesizeTts(state, assistantText, async (audio, providerSeq) => {
+    await this.synthesizeTts(state, reply, async (audio, providerSeq) => {
       totalBytes = this.security.validateTtsAudioChunk(audio, totalBytes);
       await this.emitOutbound(state.transportSession, state.frameSessionId, {
         type: 'playback.chunk',
@@ -644,7 +644,7 @@ export class WebSocketVoiceRuntime {
       if (text.length === 0) continue;
       said.push(text);
 
-      await this.synthesizeTts(state, text, async (audio) => {
+      await this.synthesizeTts(state, { text }, async (audio) => {
         totalBytes = this.security.validateTtsAudioChunk(audio, totalBytes);
         await this.emitOutbound(state.transportSession, state.frameSessionId, {
           type: 'playback.chunk',
@@ -658,7 +658,7 @@ export class WebSocketVoiceRuntime {
 
     const spoken = said.join(' ').trim();
     if (spoken.length > 0) {
-      this.lastAssistantUtterance.set(state.transportSession.connectionId, spoken);
+      this.lastAssistantUtterance.set(state.transportSession.connectionId, { text: spoken });
     }
   }
 
@@ -672,7 +672,7 @@ export class WebSocketVoiceRuntime {
    */
   private async synthesizeTts(
     state: RuntimeSessionState,
-    text: string,
+    { text, voiceId }: WebSocketVoiceAssistantReply,
     emit: (audio: Uint8Array, providerSeq: number) => Promise<void>,
   ): Promise<void> {
     let attempt = 0;
@@ -686,7 +686,7 @@ export class WebSocketVoiceRuntime {
           await prior.cancel('tts-first-byte-retry').catch(() => undefined);
         }
 
-        const session = await this.tts.synthesizeStream({ ...this.ttsRequest, text }, stageSignal);
+        const session = await this.tts.synthesizeStream({ ...this.ttsRequest, text, ...(voiceId ? { voiceId } : {}) }, stageSignal);
         state.ttsSession = session;
 
         const iterator = session.audio[Symbol.asyncIterator]();

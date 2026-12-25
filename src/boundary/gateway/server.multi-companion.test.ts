@@ -20,6 +20,7 @@ import { EXTERNAL_CHANNEL_TEST_LIMITS, closeServer } from '../../test-support/ex
 import { ExternalChannelAdapter } from '../../channels/external/adapter.js';
 import { ExternalChannelMcpRoute, externalChannelEndpointPath } from '../../channels/external/mcp-route.js';
 import { ReferenceExternalChannelBridge } from '../../channels/external/reference-bridge.js';
+import { CompanionWithoutVoiceError } from '../../shared/contracts/companion-voice.js';
 import { createCompanionId } from '../../shared/routing/companion-id.js';
 import { createGatewayRoomReplyOutbound, resolveRoomReplyOutboundTargets } from './room-reply-outbound.js';
 import type { SatelliteRegistryConfig } from '../../shared/contracts/satellite-registry.js';
@@ -2721,6 +2722,39 @@ describe('GatewayServer multi-companion routing (flag on)', () => {
       ]);
     expect(methodFrames(primaryConnection, 'voice.transcript.chunk').map(frame => frame.params.text))
       .toEqual([`screened for ${primaryCompanionId}`]);
+  });
+
+  it('asks the next companion of a shared satellite when the first has no voice', async () => {
+    const voicelessId = '11111111-1111-4111-8111-111111111111';
+    const speakerId = '22222222-2222-4222-8222-222222222222';
+    const { server, connect } = await setupServer({
+      ...withSharedSatelliteEligibility(createMinimalOptions()),
+      multiCompanion: multiCompanion({ api: voicelessId }),
+    });
+    const voicelessConnection = await connect(voiceStreamResponder({ messages: [] }));
+    const speakerConnection = await connect(voiceStreamResponder({ messages: [] }));
+    await identifyAgent(voicelessConnection, voicelessId, 1);
+    await identifyAgent(speakerConnection, speakerId, 2);
+    await activateIcpRuntimeAvailability(voicelessConnection, voicelessId, 20_001);
+    await activateIcpRuntimeAvailability(speakerConnection, speakerId, 20_002);
+    const ask = (members: string[], addressed?: string) => {
+      const message = makeSatelliteVoiceMessage('sat-app', voicelessId);
+      message.routing.satellite.sharedDevice.emanationMemberIds = members;
+      if (addressed) message.routing.satellite.addressedCompanionId = addressed;
+      return server.requestAgentVoiceStream(message, {
+        screenMessageForCompanion: async (screened: SubstrateMessage, companionId: string) => {
+          if (companionId === voicelessId) throw new CompanionWithoutVoiceError(companionId);
+          return screened;
+        },
+      });
+    };
+
+    // Nobody else could answer, or she herself was called: an error, not silence.
+    await expect(ask([voicelessId])).rejects.toThrow('No voice is set for companion');
+    await expect(ask([voicelessId, speakerId], voicelessId)).rejects.toThrow('No voice is set for companion');
+    await expect(ask([voicelessId, speakerId])).resolves.toMatchObject({ content: 'voice response' });
+    expect(methodFrames(voicelessConnection, 'voice.transcript.begin')).toHaveLength(0);
+    expect(methodFrames(speakerConnection, 'voice.transcript.begin')).toHaveLength(1);
   });
 
   it('falls back to an eligible peer when the active chat owner times out', async () => {

@@ -5,6 +5,7 @@
 // and content-free lease/observation audits.
 import { isRecord } from '../../../shared/utils/types.js';
 import type { SubstrateMessage } from '../../../shared/contracts/runtime.js';
+import { CompanionWithoutVoiceError } from '../../../shared/contracts/companion-voice.js';
 import type { SatelliteRoutingMetadata } from '../../../shared/contracts/satellite-registry.js';
 import type { CompanionId } from '../../../shared/routing/companion-id.js';
 import { createComponentLogger } from '../../../shared/logger.js';
@@ -280,6 +281,10 @@ export class GatewaySharedSatelliteOrchestrator {
     const addressedCompanionId = satellite.addressedCompanionId;
     const conversationKey = JSON.stringify([canonicalContactId, satellite.sessionId]);
 
+    // Set while everybody asked so far has no voice: then the turn fails instead of passing in silence.
+    let voiceless: CompanionWithoutVoiceError | undefined;
+    let voiceFound = false;
+
     for (;;) {
       const acquisition = this.sharedSatelliteResponseArbiter.acquire({
         satelliteId: satellite.satelliteId,
@@ -290,6 +295,7 @@ export class GatewaySharedSatelliteOrchestrator {
         excludedCompanionIds,
       });
       if (!acquisition.acquired) {
+        if (voiceless && !voiceFound) throw voiceless;
         return this.sharedSatelliteNoOp(message.channelId);
       }
       const { lease } = acquisition;
@@ -301,6 +307,7 @@ export class GatewaySharedSatelliteOrchestrator {
         const screenedMessage = options.screenMessageForCompanion
           ? await options.screenMessageForCompanion(message, lease.companionId)
           : message;
+        voiceFound = true;
         const result = await requestAgentVoiceStream({
           client: route.client,
           message: screenedMessage,
@@ -347,6 +354,12 @@ export class GatewaySharedSatelliteOrchestrator {
         }
         excludedCompanionIds.add(lease.companionId);
       } catch (error) {
+        if (error instanceof CompanionWithoutVoiceError) {
+          this.sharedSatelliteResponseArbiter.complete(lease.leaseId, 'release', 'no_voice');
+          voiceless = error;
+          excludedCompanionIds.add(lease.companionId);
+          continue;
+        }
         const timedOut = toErrorMessage(error).toLowerCase().includes('timed out');
         if (timedOut) {
           this.sharedSatelliteResponseArbiter.timeout(lease.leaseId, 'model_timeout');

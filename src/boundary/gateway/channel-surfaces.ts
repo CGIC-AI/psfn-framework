@@ -372,6 +372,7 @@ export async function loadGatewayChannelSurfaces(
       createDiscordChannelAdapterFactoryEntry({
         config: input.config,
         discordConfig: discordChannelConfig,
+        ...(singleDiscordCompanionId ? { voiceCompanionId: singleDiscordCompanionId } : {}),
         eventBus: input.eventBus,
         eligibilityGate: input.eligibilityGate,
         personalFilesDir: resolvePersonalFilesDir(

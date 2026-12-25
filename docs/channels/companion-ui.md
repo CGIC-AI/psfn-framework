@@ -787,8 +787,10 @@ of each provider are on the
   `speechServerSttModel`, `speechServerTtsModel`, `speechServerVoice`, and
   `SPEECH_SERVER_API_KEY` if it asks for a key. Where that server runs Pipecat,
   `pipecat` as `sttProvider` hears better when somebody has finished;
-- ElevenLabs: `elevenlabs` for both, `ELEVENLABS_API_KEY` and
+- ElevenLabs: `elevenlabs` for both, `ELEVENLABS_API_KEY` and `voiceId` or
   `ELEVENLABS_VOICE_ID`.
+
+Each companion of a fleet [can have her own voice](./voice.md#a-voice-for-each-companion).
 
 Without a voice nothing changes: the button is not shown, and no text goes to a
 provider.

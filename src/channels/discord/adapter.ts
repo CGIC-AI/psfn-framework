@@ -78,6 +78,7 @@ import { screenChatMessageEnvelope } from '../../core/cogsec/intake/chat-message
 import { classifyChannelEnvelope } from '../../system/trust/policy.js';
 import type { TrustLevel } from '../../system/trust/types.js';
 import type { CompanionId } from '../../shared/routing/companion-id.js';
+import { withCompanionVoice } from '../backplane/voice-provider-runtime.js';
 import {
   DISCORD_MAX_IMAGE_ATTACHMENTS_PER_MESSAGE,
   extractDiscordDocumentAttachmentCandidates,
@@ -182,6 +183,8 @@ interface DiscordAdapterOptions {
    */
   customEmojiMeanings?: CustomEmojiMeaningsByGuild;
   account?: DiscordAdapterAccountBinding;
+  /** Whose voice speaks, where one bot account serves a gateway for several companions. */
+  voiceCompanionId?: CompanionId;
   enableDiscordEvidenceLifecycle?: boolean;
   /**
    * Cognition intake firewall: screens ordinary chat bodies and parsed
@@ -382,8 +385,8 @@ export class DiscordAdapter implements ChannelAdapterPort {
     this.voice = new DiscordVoiceRuntime({
       client: this.client,
       config: this.account
-        ? { ...config, companionId: this.account.companionId }
-        : config,
+        ? { ...withCompanionVoice(config, this.account.companionId), companionId: this.account.companionId }
+        : withCompanionVoice(config, options.voiceCompanionId),
       eventBus,
       getHandler: () => this.voiceHandler ?? this.handler,
       eligibilityGate: options.eligibilityGate,

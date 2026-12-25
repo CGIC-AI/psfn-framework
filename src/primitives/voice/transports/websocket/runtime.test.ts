@@ -579,7 +579,7 @@ function createHarness(overrides: Partial<WebSocketVoiceRuntimeOptions> = {}): R
     cancel: cancelTts,
   }));
 
-  const onAssistantTurn = vi.fn(async () => 'assistant reply');
+  const onAssistantTurn = vi.fn(async () => ({ text: 'assistant reply' }));
   const outboundFrames: VoiceWireOutboundFrame[] = [];
 
   const runtime = new WebSocketVoiceRuntime({

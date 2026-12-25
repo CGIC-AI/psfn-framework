@@ -124,15 +124,21 @@ export function fingerprintArchivePaths(filePaths: readonly string[]): string | 
  * Scans backward across the archive chain until a previewable message is found;
  * returns null when the session holds no conversational message.
  */
-function readLastPreviewableMessageEntry(filePath: string): JournalEntry | null {
-  const { matches } = readJournalMatchingEntriesBackward(filePath, {
-    limit: 1,
-    matches: (entry) => entry.type === 'message' && isPreviewableSessionEntryRole(entry.role),
-  });
-  return matches[0]?.entry ?? null;
+function readLastPreviewableMessageEntry(filePaths: readonly string[]): JournalEntry | null {
+  for (const filePath of [...filePaths].reverse()) {
+    const { matches } = readJournalMatchingEntriesBackward(filePath, {
+      limit: 1,
+      matches: (entry) => entry.type === 'message' && isPreviewableSessionEntryRole(entry.role),
+    });
+    if (matches[0]) return matches[0].entry;
+  }
+  return null;
 }
 
-function enrichIndexEntryWithLastMessage(entry: ChannelIndexEntry, filePath: string): ChannelIndexEntry {
+function enrichIndexEntryWithLastMessage(
+  entry: ChannelIndexEntry,
+  filePaths: readonly string[],
+): ChannelIndexEntry {
   const messageCount = normalizeOptionalNonNegativeNumber(entry.messageCount) ?? 0;
   if (messageCount <= 0) {
     return {
@@ -144,7 +150,7 @@ function enrichIndexEntryWithLastMessage(entry: ChannelIndexEntry, filePath: str
     };
   }
 
-  const lastMessageEntry = readLastPreviewableMessageEntry(filePath);
+  const lastMessageEntry = readLastPreviewableMessageEntry(filePaths);
   if (!lastMessageEntry) {
     // Messages exist but none are conversational; surface no preview.
     return {
@@ -184,7 +190,7 @@ export function buildIndexEntry(
   }
 
   const marker = metadata.lastEntry ? journalToMarkerEntry(metadata.lastEntry) : null;
-  const lastMessageEntry = metadata.messageCount > 0 ? readLastPreviewableMessageEntry(filePath) : null;
+  const lastMessageEntry = metadata.messageCount > 0 ? readLastPreviewableMessageEntry([filePath]) : null;
 
   return {
     channelId,
@@ -330,7 +336,7 @@ export function ensureChannelIndexEntry(params: {
       return existing;
     }
 
-    const enriched = enrichIndexEntryWithLastMessage(existing, params.filePaths.at(-1)!);
+    const enriched = enrichIndexEntryWithLastMessage(existing, params.filePaths);
     if (
       isIndexEntryComplete(enriched)
       && enriched.archiveFingerprint === fingerprintArchivePaths(params.filePaths)

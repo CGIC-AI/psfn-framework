@@ -1590,6 +1590,7 @@ async function main(): Promise<void> {
     gateway,
     eventBus,
     chargeLedger,
+    reflectionStore,
     automataRunRegistry: persistenceRuntime.automataRunRegistry,
     automataBusReadPort,
     automataLessonReadPort: automataBusReadPort,

@@ -3,9 +3,11 @@ import {
   createPostgresPool,
   ensurePostgresSchema,
   executeQuery,
+  queryOne,
 } from '../postgres.js';
 import { POSTGRES_REFLECTION_MIGRATIONS } from '../postgres/migrations.js';
 import type {
+  ReflectionActivity,
   ReflectionMetacognitionJournalEntry,
   ReflectionMetacognitionMirrorStore,
 } from '../journals/reflection-metacognition-journal.js';
@@ -27,6 +29,10 @@ export class PostgresReflectionMetacognitionMirrorStore implements ReflectionMet
       schema: options.schema,
       role: options.role,
     });
+    return await PostgresReflectionMetacognitionMirrorStore.fromPool(pool);
+  }
+
+  static async fromPool(pool: Pool): Promise<PostgresReflectionMetacognitionMirrorStore> {
     await ensurePostgresSchema(pool, POSTGRES_REFLECTION_MIGRATIONS);
     return new PostgresReflectionMetacognitionMirrorStore(pool);
   }
@@ -142,5 +148,34 @@ export class PostgresReflectionMetacognitionMirrorStore implements ReflectionMet
       JSON.stringify(entry),
       new Date().toISOString(),
     ]);
+  }
+
+  async readActivity(): Promise<ReflectionActivity> {
+    const row = await queryOne<{
+      metacognition_count: string;
+      metacognition_latest_at: string | null;
+      daily_count: string;
+      daily_latest_at: string | null;
+      reflection_count: string;
+      reflection_latest_at: string | null;
+    }>(this.pool, `
+      SELECT
+        count(*) AS metacognition_count,
+        max(occurred_at) AS metacognition_latest_at,
+        count(daily_journal_entry_id) AS daily_count,
+        max(occurred_at) FILTER (WHERE daily_journal_entry_id IS NOT NULL) AS daily_latest_at,
+        count(reflection_journal_entry_id) AS reflection_count,
+        max(occurred_at) FILTER (WHERE reflection_journal_entry_id IS NOT NULL) AS reflection_latest_at
+      FROM reflections
+    `);
+    if (!row) throw new Error('The reflections table returned no activity row');
+    return {
+      metacognition: {
+        count: Number(row.metacognition_count),
+        latestAt: row.metacognition_latest_at,
+      },
+      daily: { count: Number(row.daily_count), latestAt: row.daily_latest_at },
+      reflection: { count: Number(row.reflection_count), latestAt: row.reflection_latest_at },
+    };
   }
 }

@@ -21,8 +21,20 @@ export type ReflectionMutationSnapshot = JsonPrimitive | ReflectionMutationSnaps
   [key: string]: ReflectionMutationSnapshot;
 };
 
+export interface ReflectionJournalActivity {
+  count: number;
+  latestAt: string | null;
+}
+
+/** A run is filed in up to three journals; a mutation in the metacognition journal only. */
+export type ReflectionActivity = Record<
+  'metacognition' | 'daily' | 'reflection',
+  ReflectionJournalActivity
+>;
+
 export interface ReflectionMetacognitionMirrorStore {
   mirrorEntry(entry: ReflectionMetacognitionJournalEntry): Promise<void>;
+  readActivity(): Promise<ReflectionActivity>;
 }
 
 export interface ReflectionMetacognitionJournalListOptions {
@@ -380,6 +392,11 @@ export class ReflectionMetacognitionJournalStore {
       processId: entry.processId,
     });
     return entry;
+  }
+
+  /** How many entries each journal holds, asked of the table; null when none is wired. */
+  async readActivity(): Promise<ReflectionActivity | null> {
+    return this.mirror ? await this.mirror.readActivity() : null;
   }
 
   listRecent(

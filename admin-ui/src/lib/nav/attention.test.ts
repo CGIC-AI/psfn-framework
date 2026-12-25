@@ -106,7 +106,7 @@ describe('attention count reconciliation', () => {
     apiGet.mockResolvedValueOnce({ attentionCount: 2 });
 
     await expect(source!.fetchCount()).resolves.toBe(2);
-    expect(apiGet).toHaveBeenCalledWith('/api/admin/values/status');
+    expect(apiGet).toHaveBeenCalledWith('/api/admin/values/attention');
   });
 
   it('aggregates all 6 Inbox tabs into one total while preserving last count on partial error', async () => {

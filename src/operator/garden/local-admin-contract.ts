@@ -368,6 +368,8 @@ export interface InProcessGardenAdminContractOptions {
   /** Shared runtime fatigue ledger; supplying it avoids a second whole-ledger hydration. */
   fatigueLedger?: FatigueLedger;
   humanAttentionLedger?: HumanAttentionPressureLedger;
+  /** The runtime's reflection journal, which also knows the reflections table. */
+  reflectionStore?: ReflectionMetacognitionJournalStore;
   /** Runtime log directory for bounded diagnostics reads. Defaults to /app/logs when absent. */
   logsDir?: string;
   effectiveSchedulerConfig?: import('../../system/config/scheduler-config.js').SchedulerRuntimeConfig;
@@ -405,9 +407,10 @@ export function createInProcessGardenAdminContract(
   const valuesJournal = new ValuesJournalStore(resolveValuesJournalPath(companionDataDir), {
     legacyFilePaths: [resolveLegacyValuesJournalPath(companionDataDir)],
   });
-  const reflectionMetacognitionJournal = new ReflectionMetacognitionJournalStore(
-    resolveReflectionMetacognitionJournalPath(companionDataDir),
-  );
+  const reflectionMetacognitionJournal = options.reflectionStore
+    ?? new ReflectionMetacognitionJournalStore(
+      resolveReflectionMetacognitionJournalPath(companionDataDir),
+    );
   const reflectionDailyJournal = new ReflectionDailyJournalStore(
     resolveReflectionDailyJournalsDir(companionDataDir),
   );
@@ -512,6 +515,7 @@ export function createInProcessGardenAdminContract(
       sessionManager: options.sessionManager,
       morning: configStore.loadScheduler().temporalWakeup.morningWake,
     }),
+    reflectionMetacognitionJournal,
   );
   const subsystemHealth = new AdminSubsystemHealthDataService({
     eventBus: options.eventBus,

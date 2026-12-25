@@ -335,7 +335,9 @@ runtime knowledge store (`src/core/agent/tool-surface/descriptions/agency-contra
   `src/operator/garden/services/privacy-break-glass-service.ts#L24-L71`).
 - **Content-free status.** Garden's journal status endpoint reports only
   counts, latest timestamps, and daily/weekly task health — never journal
-  bodies (`src/operator/garden/services/journal-status-service.ts#L15-L73`).
+  bodies. Counts and times come from the `reflections` table, and the number in
+  the menu from the scheduler alone; no journal file is opened for either
+  (`src/operator/garden/services/journal-status-service.ts`).
 
 Related pages: [faculties/wiki](wiki.md) (durable reference
 knowledge, the other half of the knowledge-domain split),

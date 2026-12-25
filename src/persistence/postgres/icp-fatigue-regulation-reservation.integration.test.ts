@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
+import { withoutNestedCheckouts } from "../../test-support/nested-checkouts.js";
 import {
   DEFAULT_POSTGRES_TEST_IMAGE,
   startPostgresTestHarness,
@@ -182,6 +183,17 @@ function finalizationFatigue(
       hardState: "exhausted",
     },
   };
+}
+
+/** The reply went out: the turn keeps its slot and gives back its lease. */
+async function deliver(
+  store: PostgresIcpFatigueRegulationReservationStore,
+  turn: ReturnType<typeof correlation>,
+  finalizedAtMs: number,
+): Promise<void> {
+  const fatigue = finalizationFatigue(turn);
+  await store.prepareDelivery({ correlation: turn, fatigue });
+  await store.finalize({ correlation: turn, outcome: "delivered", finalizedAtMs, fatigue });
 }
 
 describe("Postgres ICP fatigue regulation reservations", () => {
@@ -629,6 +641,46 @@ describe("Postgres ICP fatigue regulation reservations", () => {
   );
 
   it(
+    "holds the lease of a turn on a connection the other stores of the process do not need",
+    async () => {
+      const databaseUrl = await freshDatabaseUrl();
+      await withoutNestedCheckouts(async () => {
+        const episodes = await PostgresIcpSharedAutonomyStore.connect(databaseUrl, {
+          knownCompanionIds: [A, B],
+        });
+        const store =
+          await PostgresIcpFatigueRegulationReservationStore.connect(databaseUrl);
+        await episodes.createEpisode({
+          conversationId: DM_CONVERSATION,
+          channelId: DM,
+          participantCompanionIds: [A, B],
+          rootInitiationId: ROOT,
+          initiatedByCompanionId: A,
+          initiationSource: "foreground",
+          provenanceRef: "icp-prov:11111111-1111-4111-8111-111111111111",
+          openedAtMs: 1_000,
+          lastActivityAtMs: 1_000,
+          status: "invited",
+          revision: 1,
+        });
+        const turn = correlation({
+          conversationId: DM_CONVERSATION,
+          channelId: DM,
+          turnId: "77777777-7777-7777-8777-777777777782",
+        });
+        await expect(store.reserve(reservationInput(turn)))
+          .resolves.toMatchObject({ outcome: "reserved" });
+        // The model answers meanwhile, and the turn reads other stores.
+        await expect(episodes.getEpisode(DM_CONVERSATION))
+          .resolves.toMatchObject({ channelId: DM });
+        await deliver(store, turn, 11_000);
+        await Promise.all([episodes.close(), store.close()]);
+      });
+    },
+    TIMEOUT_MS,
+  );
+
+  it(
     "bounds dedicated lease connections and fails closed when capacity is full",
     async () => {
       if (!harness)
@@ -641,7 +693,7 @@ describe("Postgres ICP fatigue regulation reservations", () => {
         await PostgresIcpFatigueRegulationReservationStore.connect(databaseUrl);
       try {
         const turns: ReturnType<typeof correlation>[] = [];
-        for (let index = 1; index <= 9; index += 1) {
+        for (let index = 1; index <= 3; index += 1) {
           const suffix = String(index).padStart(12, "0");
           const conversationId = `55555555-5555-4555-8555-${suffix}`;
           await episodes.createEpisode({
@@ -663,14 +715,14 @@ describe("Postgres ICP fatigue regulation reservations", () => {
             turnId: `77777777-7777-4777-8777-${suffix}`,
           }));
         }
-        for (const turn of turns.slice(0, 8)) {
+        for (const turn of turns.slice(0, 2)) {
           await expect(store.reserve({
             ...reservationInput(turn),
             hardLimit: 100,
           })).resolves.toMatchObject({ outcome: "reserved" });
         }
         await expect(store.reserve({
-          ...reservationInput(turns[8]!),
+          ...reservationInput(turns[2]!),
           hardLimit: 100,
         })).rejects.toThrow("lease capacity unavailable");
       } finally {
@@ -723,14 +775,14 @@ describe("Postgres ICP fatigue regulation reservations", () => {
             status: "invited",
             revision: 1,
           });
-          await expect(store.reserve({
-            ...reservationInput(correlation({
-              conversationId: fixture.conversationId,
-              channelId: DM,
-              turnId: `77777777-7777-4777-8777-00000000007${String(index)}`,
-            })),
-            hardLimit: 100,
-          })).resolves.toMatchObject({ outcome: "reserved" });
+          const turn = correlation({
+            conversationId: fixture.conversationId,
+            channelId: DM,
+            turnId: `77777777-7777-4777-8777-00000000007${String(index)}`,
+          });
+          await expect(store.reserve({ ...reservationInput(turn), hardLimit: 100 }))
+            .resolves.toMatchObject({ outcome: "reserved" });
+          await deliver(store, turn, 10_000);
           if (fixture.peerTurnFailed) {
             const peerTurnId = `77777777-7777-4777-8777-00000000008${String(index)}`;
             await expect(store.reserve({
@@ -829,15 +881,7 @@ describe("Postgres ICP fatigue regulation reservations", () => {
           ...reservationInput(value, input.timestampMs),
           hardLimit: 16,
         });
-        if (result.outcome === "reserved") {
-          await store.prepareDelivery({ correlation: value, fatigue: finalizationFatigue(value) });
-          await store.finalize({
-            correlation: value,
-            outcome: "delivered",
-            finalizedAtMs: input.timestampMs,
-            fatigue: finalizationFatigue(value),
-          });
-        }
+        if (result.outcome === "reserved") await deliver(store, value, input.timestampMs);
         return result;
       };
       const createEpisode = async (conversationId: string, rootInitiationId: string) => {
@@ -942,15 +986,7 @@ describe("Postgres ICP fatigue regulation reservations", () => {
               peerCompanionId: local === A ? B : A,
             });
             const result = await pairStore.reserve({ ...reservationInput(value, timestampMs), hardLimit: 16 });
-            if (result.outcome === "reserved") {
-              await pairStore.prepareDelivery({ correlation: value, fatigue: finalizationFatigue(value) });
-              await pairStore.finalize({
-                correlation: value,
-                outcome: "delivered",
-                finalizedAtMs: timestampMs,
-                fatigue: finalizationFatigue(value),
-              });
-            }
+            if (result.outcome === "reserved") await deliver(pairStore, value, timestampMs);
             return result;
           };
           for (let step = 0; step < 8; step += 1) {
@@ -993,10 +1029,6 @@ describe("Postgres ICP fatigue regulation reservations", () => {
       });
       const store =
         await PostgresIcpFatigueRegulationReservationStore.connect(databaseUrl);
-      const sqlPool = createPostgresPool(databaseUrl, {
-        applicationName: "icp-pressure-mutual-model-test",
-        allowExitOnIdle: true,
-      });
       const pressureInput = (allowance: number) => ({
         localCompanionId: A,
         peerCompanionId: B,
@@ -1013,21 +1045,16 @@ describe("Postgres ICP fatigue regulation reservations", () => {
       let turn = 0;
       const deliveredTurn = async (conversationId: string, local: string, peer: string) => {
         turn += 1;
-        const turnId = `88888888-8888-4888-8888-${String(turn).padStart(12, "0")}`;
-        await expect(store.reserve({
-          ...reservationInput(correlation({
-            conversationId,
-            channelId: DM,
-            turnId,
-            localCompanionId: local,
-            peerCompanionId: peer,
-          })),
-          hardLimit: 100,
-        })).resolves.toMatchObject({ outcome: "reserved" });
-        await sqlPool.query(
-          "UPDATE shared.icp_fatigue_turn_reservations SET outcome = 'delivered', finalized_at_ms = reserved_at_ms WHERE turn_id = $1",
-          [turnId],
-        );
+        const value = correlation({
+          conversationId,
+          channelId: DM,
+          turnId: `88888888-8888-4888-8888-${String(turn).padStart(12, "0")}`,
+          localCompanionId: local,
+          peerCompanionId: peer,
+        });
+        await expect(store.reserve({ ...reservationInput(value), hardLimit: 100 }))
+          .resolves.toMatchObject({ outcome: "reserved" });
+        await deliver(store, value, 10_000);
       };
       const createEpisode = async (conversationId: string, _label: string) => {
         await episodes.createEpisode({
@@ -1081,7 +1108,7 @@ describe("Postgres ICP fatigue regulation reservations", () => {
         // ceil(7) is past a soft target of 6: initiation backs off.
         expect(pushy.relationshipPressure).toBeCloseTo(7, 6);
       } finally {
-        await Promise.allSettled([episodes.close(), store.close(), sqlPool.end()]);
+        await Promise.allSettled([episodes.close(), store.close()]);
       }
     },
     TIMEOUT_MS,

@@ -42,6 +42,10 @@ import { parseSafeInteger as safeInteger } from './row-guards.js';
 
 const log = createComponentLogger('IcpLocalPolicyAuthority');
 
+const POLICY_HOLD_LANE = 'icp-policy-hold';
+/** Connections for retained locks. An acquisition beyond them waits for a release, at most one hold TTL. */
+const POLICY_HOLD_POOL_MAX = 2;
+
 interface CandidatePolicyRow extends QueryResultRow {
   candidate_id: string;
   root_initiation_id: string;
@@ -137,6 +141,7 @@ function candidateMatches(
 /** Companion-owned ICP policy authority. No query can address another tenant schema. */
 export class PostgresIcpLocalPolicyAuthority {
   private readonly pool: Pool;
+  private readonly holdPool: Pool;
   private readonly ownsPool: boolean;
   private readonly now: () => number;
   private readonly randomUuid: () => string;
@@ -160,12 +165,20 @@ export class PostgresIcpLocalPolicyAuthority {
       || options.policyHolds.maxOutstanding > MAX_ICP_POLICY_OUTSTANDING_HOLDS) {
       throw new Error('ICP local policy hold settings exceed structural safety bounds');
     }
-    this.pool = options.pool ?? createPostgresPool(databaseUrl, {
-      applicationName: 'icp-local-policy',
+    const tenant = {
       allowExitOnIdle: true,
       schema: options.postgresSchema,
       ...(options.postgresRole ? { role: options.postgresRole } : {}),
-      max: options.policyHolds.maxOutstanding,
+    };
+    this.pool = options.pool ?? createPostgresPool(databaseUrl, {
+      ...tenant,
+      applicationName: 'icp-local-policy',
+    });
+    this.holdPool = options.pool ?? createPostgresPool(databaseUrl, {
+      ...tenant,
+      applicationName: 'icp-local-policy-hold',
+      lane: POLICY_HOLD_LANE,
+      max: Math.min(options.policyHolds.maxOutstanding, POLICY_HOLD_POOL_MAX),
     });
     this.ownsPool = options.pool === undefined;
     this.now = options.now ?? (() => Date.now());
@@ -325,7 +338,7 @@ export class PostgresIcpLocalPolicyAuthority {
     let client: PoolClient | null = null;
     let retained = false;
     try {
-      client = await this.pool.connect();
+      client = await this.holdPool.connect();
       await client.query('BEGIN');
       const decisionNowMs = this.now();
       const decision = expiresAtMs <= decisionNowMs
@@ -409,7 +422,7 @@ export class PostgresIcpLocalPolicyAuthority {
     } catch (error) {
       releaseError = error;
     }
-    if (this.ownsPool) await this.pool.end();
+    if (this.ownsPool) await Promise.all([this.pool.end(), this.holdPool.end()]);
     if (releaseError) throw releaseError;
   }
 

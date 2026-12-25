@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
+import { withoutNestedCheckouts } from '../../test-support/nested-checkouts.js';
 import {
   DEFAULT_POSTGRES_TEST_IMAGE,
   startPostgresTestHarness,
@@ -33,13 +34,12 @@ afterAll(async () => {
 }, TIMEOUT_MS);
 
 describe('companion-local ICP retained lock integration', () => {
-  it('holds the exact contact mutation behind acquire until release', async () => {
+  it('holds the exact contact mutation behind acquire until release', async () => await withoutNestedCheckouts(async () => {
     if (!harness) throw new Error('Postgres integration harness is unavailable');
     const databaseUrl = (await harness.createDatabase()).databaseUrl;
     const adminPool = createPostgresPool(databaseUrl);
     const dataDir = mkdtempSync(join(tmpdir(), 'psfn-icp-local-policy-'));
     let authority: PostgresIcpLocalPolicyAuthority | null = null;
-    const tenantPool = createPostgresPool(databaseUrl, { schema: SCHEMA, max: 2 });
     try {
       await adminPool.query(`CREATE SCHEMA ${SCHEMA}`);
       await adminPool.query(`
@@ -102,7 +102,6 @@ describe('companion-local ICP retained lock integration', () => {
             costAllows: true,
           }),
         },
-        pool: tenantPool,
         now: () => nowMs,
         randomUuid: () => HOLD_ID,
       });
@@ -138,6 +137,12 @@ describe('companion-local ICP retained lock integration', () => {
         holdId: HOLD_ID,
         expiresAtMs: 12_000,
       });
+      // The retained lock takes no connection away from the companion's stores.
+      const { phase: _phase, nonce: _nonce, expiresAtMs: _expiresAtMs, ...inspection } = binding;
+      await expect(authority.inspect(inspection)).resolves.toMatchObject({
+        ready: true,
+        canonicalPeerContact: true,
+      });
 
       const mutation = adminPool.query(`
         UPDATE ${SCHEMA}.contacts
@@ -158,13 +163,9 @@ describe('companion-local ICP retained lock integration', () => {
       try {
         await authority?.close();
       } finally {
-        try {
-          await tenantPool.end();
-        } finally {
-          await adminPool.end();
-          rmSync(dataDir, { recursive: true, force: true });
-        }
+        await adminPool.end();
+        rmSync(dataDir, { recursive: true, force: true });
       }
     }
-  }, TIMEOUT_MS);
+  }), TIMEOUT_MS);
 });

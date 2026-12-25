@@ -18,18 +18,29 @@ export async function retrieveRolledOutBreadcrumbs(input: {
 }): Promise<EpisodicRetrievalChain[]> {
   if (!input.boundary) return [];
   const boundary = cloneRolledOutSessionBoundary(input.boundary);
-  const episodes = await input.store.searchByTime({
+  const read = async (limit: number): Promise<Episode[]> => await input.store.searchByTime({
     to: new Date(boundary.beforeMs).toISOString(),
     // apq0 decoupled thread_id from sessionId; a rolled-out session's episodes
     // are scoped by real span-session identity, not the topic-thread column.
     spanSessionId: boundary.sessionId,
     order: 'desc',
-    limit: input.scanLimit,
+    limit,
   });
+  const onlyVisible = (episodes: readonly Episode[]): Episode[] => (
+    episodes.map(input.readEpisode).filter(input.isVisible)
+  );
 
-  return episodes
-    .map(input.readEpisode)
-    .filter(input.isVisible)
+  // A session can hold hundreds of episodes and only the newest visible few are
+  // shown, so the rest is read only when the newest hide too many.
+  const newestCount = Math.min(input.scanLimit, input.maxChains * 4);
+  const newest = await read(newestCount);
+  let visible = onlyVisible(newest);
+  const hasMore = newest.length === newestCount && newestCount < input.scanLimit;
+  if (visible.length < input.maxChains && hasMore) {
+    visible = onlyVisible(await read(input.scanLimit));
+  }
+
+  return visible
     .slice(0, input.maxChains)
     .map(episode => ({
       rootEpisodeId: episode.id,

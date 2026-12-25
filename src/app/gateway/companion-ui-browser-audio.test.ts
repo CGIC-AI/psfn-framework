@@ -580,7 +580,10 @@ describe('A signed-in browser with a microphone', () => {
       expect(sounds(socket)).not.toContain('pause-audio');
     });
 
-    it('hears the reply to a typed message also when they said something while she was thinking about it', async () => {
+    it.each([
+      ['something', ['Are you there?']],
+      ['something with a pause in it', ['Are you', 'there?']],
+    ])('hears the reply to a typed message also when they said %s while she was thinking about it', async (_, said) => {
       let think = (): void => undefined;
       surface.agent(COMPANION_ONE).respond = async ({ message }) => {
         if (message.content === 'Are you there?') return 'Yes, I am still with you.';
@@ -590,8 +593,10 @@ describe('A signed-in browser with a microphone', () => {
       const { socket, microphone } = await openConversation();
       const typed = socket.send('companion.interact', 'conversation.interact', { content: 'Tell me your dream.' });
       await eventually(() => expect(surface.agent(COMPANION_ONE).turns).toHaveLength(1));
-      microphone.hear('Are you there?');
-      await socket.next(frame => frame.type === 'audio.turn.started');
+      for (const [index, words] of said.entries()) {
+        microphone.hear(words);
+        await eventually(() => expect(socket.frames.filter(frame => frame.type === 'audio.turn.started')).toHaveLength(index + 1));
+      }
       think();
       await expect(socket.result(typed)).resolves.toMatchObject({ ok: true });
       await eventually(() => expect(voice.spoken).toHaveLength(4));

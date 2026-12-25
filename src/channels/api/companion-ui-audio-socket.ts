@@ -18,7 +18,7 @@ import { isObjectRecord as isRecord } from '../../shared/utils/types.js';
 import { CompanionUiInteractionCancelledError } from './companion-ui-action-failure.js';
 import type { CompanionUiInteractions } from './companion-ui-interactions.js';
 import { CompanionUiReplyDeltaStream } from './companion-ui-reply-deltas.js';
-import type { CompanionUiSpeechSession } from '../../boundary/gateway/companion-ui-speech.js';
+import type { CompanionUiSpeechSession, CompanionUiSpokenTurn } from '../../boundary/gateway/companion-ui-speech.js';
 
 const log = createComponentLogger('CompanionUiAudioSocket');
 
@@ -54,6 +54,8 @@ interface SpokenTurn {
   readonly said: Utterance;
   readonly interactionId: string;
   readonly startedAt: number;
+  /** Her answer as it is read aloud, where she has a voice. */
+  readonly aloud: CompanionUiSpokenTurn | undefined;
   /** What the page has shown of her answer. */
   written: string;
 }
@@ -286,7 +288,7 @@ export class CompanionUiAudioSocketSession {
     const { running } = this;
     if (running && !running.written && Date.now() - running.startedAt < STOP_ARRIVES_WITHIN_MS) {
       // What she still says is the answer before this one.
-      if (this.options.speech?.sounding) this.options.speech.silence();
+      if (this.options.speech?.sounding) this.options.speech.skip();
       return;
     }
     this.stopTurn('client_disconnected');
@@ -299,8 +301,10 @@ export class CompanionUiAudioSocketSession {
   }
 
   private stopTurn(reason: TurnCallOffReason): void {
-    this.options.speech?.stop();
     const { running } = this;
+    // An earlier answer may wait for them to finish. That one is still read.
+    if (reason === 'withdrawn') running?.aloud?.drop();
+    else this.options.speech?.stop();
     if (!running || running.said.over) return;
     running.said.over = reason;
     this.options.interactions.interrupt(running.interactionId, reason);
@@ -353,7 +357,7 @@ export class CompanionUiAudioSocketSession {
     }
     if (this.options.speech?.begun) return;
     if (!latest || latest.over || since - latest.saidAt >= GOES_ON_WITHIN_MS) return;
-    if (!running || running.said === latest) this.stopTurn('withdrawn');
+    if (running?.said === latest) this.stopTurn('withdrawn');
     latest.over = 'withdrawn';
   }
 
@@ -392,9 +396,9 @@ export class CompanionUiAudioSocketSession {
       resource: 'conversation.audio',
       body: { transcript: this.owed.join(' ') },
     }));
-    const turn: SpokenTurn = { said, interactionId, startedAt: Date.now(), written: '' };
-    this.running = turn;
     const aloud = this.options.speech?.queueTurn();
+    const turn: SpokenTurn = { said, interactionId, startedAt: Date.now(), aloud, written: '' };
+    this.running = turn;
     // Her words are on the page while she writes them. It lets go of them where the turn ends without an answer.
     const shown = new CompanionUiReplyDeltaStream(interactionId, ({ text }) => {
       if (said.over) return;

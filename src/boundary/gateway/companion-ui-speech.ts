@@ -76,6 +76,8 @@ export interface CompanionUiSpokenTurn {
   readonly answer: (result: unknown) => void;
   /** The turn is over. Without an answer she says no more than what was written by then. */
   readonly end: () => void;
+  /** Nobody is to hear this reply any more. What she has to say of the others stays. */
+  readonly drop: () => void;
 }
 
 /** Waits for `event`, and fails at once where the voice is stopped before it. */
@@ -201,6 +203,8 @@ export class CompanionUiSpeechSession {
   /** Changes with every stop, and with every turn that replaces what she had to say. What is older is not spoken. */
   private turn = 0;
   private voice: Voice | null = null;
+  /** The reply she is reading, or has read last. */
+  private reading: CompanionUiSpokenTurn | null = null;
   /** Settles when no reply waits for the ones before it. */
   private queue: Promise<void> = Promise.resolve();
   /** There while somebody else is talking. */
@@ -243,20 +247,21 @@ export class CompanionUiSpeechSession {
   /** A turn of this socket begins. */
   beginTurn(): CompanionUiSpokenTurn {
     this.stop();
-    return this.currentTurn();
+    return this.queueTurn();
   }
 
   /**
-   * Like {@link beginTurn}, for words that did not interrupt her. The reply to
-   * them takes its place with its first word, behind all she has to say by
-   * then: before that she may be thinking about another one, which is read as
-   * well.
+   * Like {@link beginTurn}, for words that did not interrupt her. A reply takes
+   * its place with its first word, behind all she has to say by then: before
+   * that she may be thinking about another one, which is read as well.
    */
   queueTurn(): CompanionUiSpokenTurn {
     const { turn } = this;
     let begun: CompanionUiSpokenTurn | null = null;
+    let dropped = false;
     const waiting: Array<(spoken: CompanionUiSpokenTurn) => void> = [];
     const hand = (event: (spoken: CompanionUiSpokenTurn) => void): void => {
+      if (dropped) return;
       if (begun) {
         event(begun);
         return;
@@ -264,16 +269,22 @@ export class CompanionUiSpeechSession {
       waiting.push(event);
       if (waiting.length > 1) return;
       this.queue = this.queue.then(() => this.voice?.ended).then(() => {
-        if (turn !== this.turn) return;
+        if (dropped || turn !== this.turn) return;
         begun = this.currentTurn();
+        this.reading = spoken;
         for (const next of waiting) next(begun);
       });
     };
-    return {
-      write: text => { hand(spoken => { spoken.write(text); }); },
-      answer: result => { hand(spoken => { spoken.answer(result); }); },
-      end: () => { if (waiting.length > 0) hand(spoken => { spoken.end(); }); },
+    const spoken: CompanionUiSpokenTurn = {
+      write: text => { hand(current => { current.write(text); }); },
+      answer: result => { hand(current => { current.answer(result); }); },
+      end: () => { if (waiting.length > 0) hand(current => { current.end(); }); },
+      drop: () => {
+        begun?.drop();
+        dropped = true;
+      },
     };
+    return spoken;
   }
 
   private currentTurn(): CompanionUiSpokenTurn {
@@ -307,13 +318,16 @@ export class CompanionUiSpeechSession {
         }
       },
       answer: result => {
-        if (current() && this.wanted) this.answer(result, voice === this.voice ? voice : null);
+        if (current() && this.wanted) voice = this.answer(result, voice === this.voice ? voice : null);
       },
       end: () => {
         follows = false;
         if (!voice) return;
         voice.complete = true;
         voice.changed();
+      },
+      drop: () => {
+        if (voice && voice === this.voice) this.silence();
       },
     };
   }
@@ -332,8 +346,12 @@ export class CompanionUiSpeechSession {
     this.voice = null;
   }
 
-  /** Ends what she is saying. A reply that waits behind it is still read. */
-  silence(): void {
+  /** Ends the reply she is reading. One that waits behind it is still read. */
+  skip(): void {
+    this.reading?.drop();
+  }
+
+  private silence(): void {
     const { voice } = this;
     if (!voice) return;
     this.voice = null;
@@ -352,20 +370,21 @@ export class CompanionUiSpeechSession {
   }
 
   /** Says what is left of the reply. `begun` is what she says of it already. */
-  private answer(result: unknown, begun: Voice | null): void {
+  private answer(result: unknown, begun: Voice | null): Voice | null {
     const text = isRecord(result) && !result.noReply && typeof result.content === 'string'
       ? spokenText(result.content) : '';
     const rest = begun ? unsaidText(text, begun.sentences) : text;
     // Nothing is to be said after all, or something else than what was written first.
     if (begun && (!text || rest === null)) this.silence();
-    if (!text) return;
+    if (!text) return null;
     const said = rest === null ? [] : begun?.sentences ?? [];
     const { sentences } = this.service.sentences(rest ?? text, said);
-    if (sentences.length === 0 && said.length === 0) return;
+    if (sentences.length === 0 && said.length === 0) return null;
     const voice = said.length > 0 ? begun! : this.begin();
     voice.sentences.push(...sentences);
     voice.complete = true;
     voice.changed();
+    return voice;
   }
 
   /** The sentence at `index`, once it is written; undefined when the reply ends before it. */

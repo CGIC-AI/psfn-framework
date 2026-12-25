@@ -706,8 +706,8 @@ complete, it depends on when somebody began to say them:
 
 - Within 2.5 seconds of a spoken turn, they mean that it was not over. She lets go of
   the answer, also where the page shows its first words, and answers once, after the
-  rest. An answer that was already complete is read then, and the one to the new words
-  after it.
+  rest. An answer that was already complete is still read, and so is what she has to say
+  to an earlier message.
 - Later somebody has waited for the answer. She gives it to its end, and answers the
   new words after it.
 

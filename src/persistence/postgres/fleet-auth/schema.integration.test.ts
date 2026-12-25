@@ -3542,6 +3542,18 @@ describe('the audit log in a backup', () => {
     backupDir: join(root, `backup-${randomUUID()}`),
   }));
 
+  const restore = (
+    manifestPath: string,
+    target: Awaited<ReturnType<typeof freshDatabase>>,
+  ) => recorded(target.backupUrl, () => restoreFleetAuthSnapshot({
+    manifestPath,
+    databaseUrl: target.backupUrl,
+    schemaOwnerDatabaseUrl: target.migrationUrl,
+    roles: ROLES,
+    authorityFloors: floors,
+    activationGeneration: 1,
+  }));
+
   it('is read from a cursor, page by page, and written as one document', async () => {
     await addEvents(2_500);
 
@@ -3562,5 +3574,52 @@ describe('the audit log in a backup', () => {
       sha256: createHash('sha256').update(text).digest('hex'),
       sizeBytes: Buffer.byteLength(text),
     });
+  }, TIMEOUT_MS);
+
+  it('costs a restore as many statements for 903 events as for 3', async () => {
+    const statementsToRestore = async (): Promise<number> => {
+      const { result: backup } = await backUp();
+      const target = await migratedDatabase();
+      const { statements } = await restore(backup.manifestPath, target);
+      const events = await auditLog(source.backupUrl);
+      const restored = new Map((await auditLog(target.backupUrl)).map(event => [event.event_id, event]));
+      expect(events.map(event => restored.get(event.event_id))).toEqual(events);
+      return statements.length;
+    };
+    await addEvents(3);
+    const forFew = await statementsToRestore();
+    await addEvents(900);
+
+    expect(await statementsToRestore()).toBe(forFew);
+  }, TIMEOUT_MS);
+
+  /** Restores three events into a database that holds one of them, or something like it. */
+  async function restoreOver(held: (event: AuditEvent) => AuditEvent) {
+    await addEvents(3);
+    const { result: backup } = await backUp();
+    const events = await auditLog(source.backupUrl);
+    const target = await migratedDatabase();
+    await query(target.runtimeUrl, `
+      INSERT INTO ${FLEET_AUTH_SCHEMA_NAME}.authorization_audit_events
+      SELECT * FROM jsonb_populate_record(NULL::${FLEET_AUTH_SCHEMA_NAME}.authorization_audit_events, $1)
+    `, [held(events.find(event => event.decision_id !== null)!)]);
+    return { events, target, restoring: restore(backup.manifestPath, target) };
+  }
+
+  it('is accepted by a restore that finds an event already there', async () => {
+    const { events, restoring } = await restoreOver(event => event);
+
+    expect((await restoring).result.importedRows).toBe(events.length - 1);
+  }, TIMEOUT_MS);
+
+  it.each<[string, (event: AuditEvent) => AuditEvent]>([
+    ['the event with another action', event => ({ ...event, action: 'garden.write' })],
+    ['another event with its decision', event => ({ ...event, event_id: randomUUID() })],
+  ])('is refused by a restore that finds %s', async (_name, held) => {
+    const { target, restoring } = await restoreOver(held);
+
+    await expect(restoring)
+      .rejects.toThrow('Fleet auth restore found a conflicting durable authorization audit event');
+    expect(await auditLog(target.backupUrl)).toHaveLength(1);
   }, TIMEOUT_MS);
 });

@@ -682,9 +682,11 @@ first, and each device remembers it for the person who switched it on.
 Each `audio-init` comes as soon as its sentence is written, before the sound of it
 is made: an open bracket means that she speaks or is about to. She can speak before
 the `result` frame of the turn.
-Links, code, emoji and actions between asterisks are not read. A single word between
-asterisks is a stressed one and is read, unless it can only be an action (`*giggles*`).
-A very long reply is read up to the last whole sentence that fits.
+Web addresses, code and emoji are not read, and neither is what she does between
+asterisks: `*smiles softly*`, `*tilts her head*`, or a whole line of it. Other words
+between asterisks are stressed ones and are read with their sentence. Where it is not
+clear which they are, they are read. A very long reply is read up to the last whole
+sentence that fits.
 
 **What stops her.** The next typed message or touch, `conversation.interrupt`,
 `audio.interrupt`, words that somebody finishes while she speaks, a `session.configure`

@@ -260,6 +260,19 @@ Audio is passed on as it arrives, which for `speech_server` is one sentence at a
 time. Discord waits up to 8 seconds for the next piece; a longer gap ends the
 reply there.
 
+## What is read aloud
+
+Discord voice, `/v1/voice/ws` and the browser app read a reply through one filter,
+`src/primitives/voice/spoken-text.ts`. It leaves out markup, web addresses, code blocks,
+emoji, and what she does between single asterisks: `*smiles softly*`, `*tilts her head*`,
+or a whole line of it. Other words between asterisks are stressed ones and are read with
+their sentence, as in `do *not* touch it`. Where it is not clear which they are, they are
+read: an action that is heard is a blemish, a missing "not" says the opposite. The filter
+knows the usual English actions. Actions in other languages, and those written in another
+way, such as `(smiles)` or `_smiles_`, may be read.
+
+Satellite Hub has no such filter. It hands her text to its speech service as it is.
+
 ## Discord voice (gateway module host)
 
 The Discord adapter (`src/channels/discord/adapter.ts`) owns a

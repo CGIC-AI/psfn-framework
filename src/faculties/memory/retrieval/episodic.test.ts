@@ -1,5 +1,6 @@
 import type { Pool } from 'pg';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { parseEpisode } from '../../../shared/contracts/episodic-memory.js';
 import { FakeEpisodicPool } from '../../../test-support/fake-postgres-episodic-pool.js';
 import { PostgresEpisodicStore } from '../episodic/postgres-store.js';
 import {
@@ -542,5 +543,62 @@ describe('retrieveEpisodicChains rolled-out session breadcrumbs', () => {
     expect(chains).toHaveLength(3);
     expect(chains.flatMap(chain => chain.episodes.map(episode => episode.id)))
       .toContain('referenced-violin');
+  });
+});
+
+describe('the work of one recall', () => {
+  /** Calls of the string searches that comparing two words is made of. */
+  async function countStringSearches(run: () => Promise<unknown>): Promise<number> {
+    const searches = (['includes', 'indexOf', 'startsWith', 'endsWith'] as const)
+      .map(method => vi.spyOn(String.prototype, method));
+    try {
+      await run();
+      return searches.reduce((sum, search) => sum + search.mock.calls.length, 0);
+    } finally {
+      for (const search of searches) search.mockRestore();
+    }
+  }
+
+  function words(prefix: string, count: number): string[] {
+    return Array.from({ length: count }, (_, index) => `${prefix}${index.toString(36).padStart(4, '0')}`);
+  }
+
+  it('grows with the words of the episodes and of the conversation, not with their product', async () => {
+    const perEpisode = 20;
+    const episodes = Array.from({ length: 30 }, (_, index) => parseEpisode({
+      schemaVersion: 2,
+      id: `episode-${index}`,
+      title: `Evening ${index}`,
+      landmark: words(`evening${index}x`, perEpisode).join(' '),
+      startedAt: '2026-06-01T18:00:00.000Z',
+      endedAt: '2026-06-01T20:00:00.000Z',
+      channelId: 'discord:current',
+      participantContactIds: [],
+      salience: { score: 0.6 },
+      affect: { labels: [] },
+      themes: [],
+      spanRefs: [{ spanId: `span-${index}` }],
+      artifactRefs: [],
+      provenanceRefs: [],
+      createdAt: '2026-06-01T20:00:00.000Z',
+      updatedAt: '2026-06-01T20:00:00.000Z',
+    }));
+    const recall = (contextText: string) => retrieveEpisodicChains({
+      listEpisodes: () => episodes,
+      searchByTime: () => [],
+      getEpisode: id => episodes.find(episode => episode.id === id),
+      listEpisodeArcsForEpisode: () => [],
+    }, {
+      contextText,
+      channelId: 'discord:current',
+      audienceChannelId: undefined,
+      trustLevel: 'regular',
+      channelDisclosure: classifyChannelDisclosure('discord:current', { isDirectMessage: true }),
+    });
+
+    const conversation = words('spoken', 300);
+    const searches = await countStringSearches(() => recall(conversation.join(' ')));
+
+    expect(searches).toBeLessThan(10 * (episodes.length * perEpisode + conversation.length));
   });
 });

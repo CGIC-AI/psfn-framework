@@ -107,6 +107,9 @@ export class PostgresModelUsageStore implements ModelUsageRecorder, ModelUsageQu
   private readonly capture: PostgresModelUsageCapture;
   private readonly queries: PostgresModelUsageQueries;
   private readonly modelBudgetAlerts: PostgresModelBudgetOperatorAlertStore;
+  /** Settles with the write of a row that has begun; a row waiting for its next try is one of them. */
+  private readonly openBookings = new Set<Promise<void>>();
+  private reportLostBooking: (() => void) | undefined;
 
   constructor(
     private readonly pool: Pool,
@@ -167,11 +170,37 @@ export class PostgresModelUsageStore implements ModelUsageRecorder, ModelUsageQu
   async reserveIcpConversationCost(
     input: IcpConversationCostReservationInput,
   ): Promise<IcpConversationCostReservationResult> {
+    await this.finishOpenBookings();
     return await this.capture.reserveIcpConversationCost(input);
   }
 
+  /**
+   * Resolves when the row is durable and rejects when it is lost, after several
+   * tries. Nobody has to wait for that: whoever decides by what was spent waits
+   * here, for every row whose booking began before the question.
+   */
   async recordUsageEvent(input: ModelUsageEventInput): Promise<void> {
-    await this.capture.recordUsageEvent(input);
+    const ended = Promise.withResolvers<void>();
+    this.openBookings.add(ended.promise);
+    try {
+      await this.capture.recordUsageEvent(input);
+    } catch (error) {
+      this.reportLostBooking?.();
+      throw error;
+    } finally {
+      this.openBookings.delete(ended.promise);
+      ended.resolve();
+    }
+  }
+
+  /** Raises the alert about a lost row; the log line that names it is the caller's. */
+  onBookingLost(report: () => void): void {
+    this.reportLostBooking = report;
+  }
+
+  /** Waits until every row whose booking has begun is written or given up. */
+  async finishOpenBookings(): Promise<void> {
+    await Promise.all(this.openBookings);
   }
 
   async getUsageData(query: ModelUsageQuery = {}): Promise<ModelUsageData> {
@@ -208,6 +237,7 @@ export class PostgresModelUsageStore implements ModelUsageRecorder, ModelUsageQu
     scope?: ModelUsageBudgetScope,
     pricing: readonly ModelUsageBudgetPricingRate[] = [],
   ): Promise<ModelUsageBudgetSpendSnapshot> {
+    await this.finishOpenBookings();
     return await this.queries.getModelBudgetSpend(nowMs, scope, pricing);
   }
 

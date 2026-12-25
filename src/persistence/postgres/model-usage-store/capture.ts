@@ -24,6 +24,7 @@ import {
 import { boundModelUsageMetadata } from '../../../shared/telemetry/model-usage-metadata.js';
 import { createComponentLogger } from '../../../shared/logger.js';
 import { parseIcpConversationCorrelation } from '../../../shared/contracts/icp-autonomy.js';
+import { sleep } from '../../../shared/utils/timing.js';
 import { isRecord } from '../../../shared/utils/types.js';
 import {
   asNumber,
@@ -43,6 +44,18 @@ import type {
 } from './rows.js';
 
 const log = createComponentLogger('ModelUsageStore');
+
+/** A row that was not written is tried again after each of these pauses, then given up. */
+const PAUSES_BETWEEN_TRIES_MS = [1_000, 2_000, 4_000];
+
+/** The row contradicts what is already booked, and will at every later try. */
+class ModelUsageContradictionError extends Error {}
+
+/** SQLSTATE classes 22, 23 and 42: the database refuses this row itself, however often it is sent. */
+function isLastingRefusal(error: unknown): boolean {
+  return error instanceof ModelUsageContradictionError
+    || (isRecord(error) && typeof error.code === 'string' && /^(?:22|23|42)[0-9A-Z]{3}$/.test(error.code));
+}
 
 function normalizeText(value: string | undefined, fallback: string): string {
   const normalized = value?.trim();
@@ -641,6 +654,39 @@ export class PostgresModelUsageCapture {
   async recordUsageEvent(input: ModelUsageEventInput): Promise<void> {
     const event = normalizeEvent(input, this.companionId);
     await this.waitUntilReady();
+    // Every try sends the same row, so one whose acknowledgement got lost is found and not booked twice.
+    for (let failures = 0; ; failures += 1) {
+      try {
+        await this.writeUsageEvent(event);
+        break;
+      } catch (error) {
+        const pauseMs = PAUSES_BETWEEN_TRIES_MS.at(failures);
+        if (pauseMs === undefined || isLastingRefusal(error)) throw error;
+        log.warn('Model usage event was not written; trying again', {
+          provider: event.provider,
+          model: event.model,
+          originStage: event.attribution.originStage,
+          tries: failures + 1,
+          pauseMs,
+          error,
+        });
+        await sleep(pauseMs);
+      }
+    }
+    if (event.attribution.chargeLane === MODEL_USAGE_UNKNOWN_DIMENSION) {
+      log.warn('Model usage recorded with unknown charge-lane attribution', {
+        reason: 'unknown_charge_lane',
+        provider: event.provider,
+        model: event.model,
+        originStage: event.attribution.originStage,
+        sessionAttribution: event.attribution.sessionId === MODEL_USAGE_UNKNOWN_DIMENSION
+          ? 'unknown'
+          : 'known',
+      });
+    }
+  }
+
+  private async writeUsageEvent(event: ModelUsageEvent): Promise<void> {
     await withPostgresClient(this.pool, async (client) => {
       const initialReservation = (await client.query<IcpConversationCostReservationRow>(`
         SELECT *
@@ -666,7 +712,9 @@ export class PostgresModelUsageCapture {
           || event.attribution.shardId !== MODEL_USAGE_UNKNOWN_DIMENSION
           || event.attribution.subagentId !== MODEL_USAGE_UNKNOWN_DIMENSION
         ) {
-          throw new Error('Model usage event does not match its canonical ICP cost reservation');
+          throw new ModelUsageContradictionError(
+            'Model usage event does not match its canonical ICP cost reservation',
+          );
         }
         reservationForSettlement = lockedReservation;
       }
@@ -787,7 +835,7 @@ export class PostgresModelUsageCapture {
       event.attribution.runtimeLaneClass,
       ])).rows.at(0);
       if (!inserted) {
-        throw new Error(
+        throw new ModelUsageContradictionError(
           `Model usage attempt ${event.logicalCallId}:${event.attempt} conflicts with an existing immutable model usage attempt`,
         );
       }
@@ -810,16 +858,5 @@ export class PostgresModelUsageCapture {
         ]);
       }
     });
-    if (event.attribution.chargeLane === MODEL_USAGE_UNKNOWN_DIMENSION) {
-      log.warn('Model usage recorded with unknown charge-lane attribution', {
-        reason: 'unknown_charge_lane',
-        provider: event.provider,
-        model: event.model,
-        originStage: event.attribution.originStage,
-        sessionAttribution: event.attribution.sessionId === MODEL_USAGE_UNKNOWN_DIMENSION
-          ? 'unknown'
-          : 'known',
-      });
-    }
   }
 }

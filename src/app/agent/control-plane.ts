@@ -23,6 +23,7 @@ import {
 } from '../../core/tools/ntfy.js';
 import {
   createRetryableShutdown,
+  drainMemoryWork,
   runShutdownSequence,
   runShutdownStep,
 } from '../startup/support/shutdown-helpers.js';
@@ -261,13 +262,12 @@ export function buildAgentControlPlane(
         },
       },
       {
-        step: 'drain memory extractor',
-        action: async () => {
-          const drained = await memoryExtractor.stop({ timeoutMs });
-          if (!drained) {
-            log.warn('Proceeding with shutdown before extraction drain completed', { timeoutMs });
-          }
-        },
+        step: 'drain memory work',
+        action: () => drainMemoryWork({
+          extractor: memoryExtractor,
+          provider: agentLoop.memoryProvider,
+          timeoutMs,
+        }, log),
       },
       {
         step: 'write graceful shutdown markers',

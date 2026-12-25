@@ -137,7 +137,7 @@ import {
   createOrdinaryIntakeSinkDenialRecorder,
 } from '../../core/cogsec/intake/sink-gate-incidents.js';
 import { maybeCreateIntakeSinkGate } from '../../core/cogsec/intake/sink-gates.js';
-import { maybeCreateIntakeScreeningService } from '../../core/cogsec/intake/screening.js';
+import type { ObservationQueue } from '../../core/cogsec/observation-queue.js';
 import {
   createCogSecArtifactAdmission,
   type CogSecArtifactAdmissionPort,
@@ -146,11 +146,12 @@ import type { CogSecReceiptStorePort } from '../../core/cogsec/receipts/contract
 import type { CustodySnapshotStorePort } from '../../core/cogsec/disclosure/custody-snapshot.js';
 import type { EgressDeliveryRecordStorePort } from '../../core/cogsec/disclosure/index.js';
 import { COGSEC_INTAKE_FIREWALL_ISSUER_ID } from '../../shared/contracts/cogsec-receipt.js';
-import {
-  intakeReceiptTtlMs,
-  loadIntakePolicyConfig,
-} from '../../system/config/intake-policy-config.js';
+import { loadIntakePolicyConfig } from '../../system/config/intake-policy-config.js';
 import { createComponentLogger } from '../../shared/logger.js';
+import {
+  createAgentIntakeScreening,
+  createAgentObservations,
+} from './startup/cogsec-observation-wiring.js';
 import { createSelfStatusTool } from '../../core/tools/self-status.js';
 import { createSelfStatusMemoryStatsProvider } from './self-status-memory-stats.js';
 import {
@@ -377,6 +378,8 @@ export interface AgentCoreRuntime {
    * admit what they generate through the same gate as every other writer.
    */
   wikiAdmissionGate: WikiAdmissionGate | null;
+  /** What this process observes beside its work; null unless CogSec runs in global shadow. */
+  cogSecObservations: ObservationQueue | null;
   letterService: LetterService;
   doingMirrorService: DoingMirrorService;
   closeWikiRuntime: () => Promise<void>;
@@ -634,6 +637,7 @@ export async function buildAgentCoreRuntime(options: AgentCoreRuntimeOptions): P
   // (persona_mutation), the contact tool (trust_mutation), and the substrate
   // agent's egress tool guard (tool_egress + lethal-trifecta invariant).
   const intakePolicy = loadIntakePolicyConfig(pathSnapshot.systemDataDir);
+  const cogSecObservations = createAgentObservations(intakePolicy.mode);
   const intakeSinkGate = maybeCreateIntakeSinkGate({
     policy: intakePolicy,
     actor: 'agent:intake-sink-gate',
@@ -655,20 +659,13 @@ export async function buildAgentCoreRuntime(options: AgentCoreRuntimeOptions): P
   // makes a screen REUSABLE: without it every admission check re-scans, which
   // is correct but wasteful, and with it a byte-identical skill or wiki
   // document proves its admission across a restart from the receipt alone.
-  const localArtifactIntakeScreening = maybeCreateIntakeScreeningService({
+  const receiptStore = options.cogSecReceiptStore;
+  const localArtifactIntakeScreening = createAgentIntakeScreening({
     policy: intakePolicy,
     actor: 'agent:local-artifact-intake',
-    ...(options.cogSecReceiptStore
-      ? {
-        receipts: {
-          store: options.cogSecReceiptStore,
-          issuerId: COGSEC_INTAKE_FIREWALL_ISSUER_ID,
-          ttlMs: intakeReceiptTtlMs(intakePolicy.receipts),
-        },
-      }
-      : {}),
+    ...(receiptStore ? { receiptStore } : {}),
+    observations: cogSecObservations,
   });
-  const receiptStore = options.cogSecReceiptStore;
   function createArtifactAdmission(
     kind: 'skill' | 'wiki_document',
   ): CogSecArtifactAdmissionPort | undefined {
@@ -1348,6 +1345,7 @@ export async function buildAgentCoreRuntime(options: AgentCoreRuntimeOptions): P
     toolConformanceRunner,
     sharedWorldWikiCaretaker: wikiRuntime.sharedWorldCaretaker,
     wikiAdmissionGate: wikiRuntime.admissionGate,
+    cogSecObservations,
     letterService,
     doingMirrorService,
     closeWikiRuntime: wikiRuntime.close,

@@ -201,6 +201,7 @@ import { createProductionAutomataBusReindexService } from '../../faculties/autom
 import { FoldPackageDoingMirrorSource } from '../../core/doing-mirror/sources.js';
 import { wireLetterMemoryExtraction } from '../../core/letters/memory-extraction.js';
 import { wireAgentCognitionIntake } from './startup/cognition-intake-wiring.js';
+import { OBSERVATION_SHUTDOWN_GRACE_MS } from './startup/cogsec-observation-wiring.js';
 import { wireAgentApiBackend } from './startup/api-backend-wiring.js';
 import { wireProactiveOutreachLanes } from './startup/proactive-lanes-wiring.js';
 
@@ -789,6 +790,7 @@ async function main(): Promise<void> {
     humanEscalationStore: persistenceRuntime.humanEscalationStore,
     fleetSystemHumanEscalationStore: persistenceRuntime.fleetSystemHumanEscalationStore,
     cogSecReceiptStore: persistenceRuntime.cogSecReceiptStore,
+    observations: coreRuntime.cogSecObservations,
     sessionManager,
     agentLoop,
     log,
@@ -1726,6 +1728,7 @@ async function main(): Promise<void> {
       await persistenceRuntime.automataRunRegistry.close();
       await persistenceRuntime.introspectionLandmarkStore.close();
       await persistenceRuntime.partnerAffectShadowStore.close();
+      await coreRuntime.cogSecObservations?.close(OBSERVATION_SHUTDOWN_GRACE_MS);
       await persistenceRuntime.cogSecReceiptStore.close();
       await persistenceRuntime.custodySnapshotStore.close();
       await persistenceRuntime.egressDeliveryRecordStore.close();

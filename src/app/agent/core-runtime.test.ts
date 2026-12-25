@@ -239,6 +239,16 @@ describe('agent core runtime builder', () => {
     expect(coreRuntimeSource).toContain('PostgreSQL core runtime requires injected intention persistence stores');
   });
 
+  it('ends what it still observes before it closes the stores that writes to', () => {
+    const agentMainSource = readSource('main.ts');
+    const observationsEnd = agentMainSource.indexOf('coreRuntime.cogSecObservations?.close(');
+    expect(observationsEnd).toBeGreaterThan(-1);
+    for (const store of ['cogSecReceiptStore', 'custodySnapshotStore', 'egressDeliveryRecordStore']) {
+      expect(agentMainSource.indexOf(`persistenceRuntime.${store}.close()`))
+        .toBeGreaterThan(observationsEnd);
+    }
+  });
+
   it('threads shared-world caretaker maintenance and shutdown handles through agent main', () => {
     const agentMainSource = readSource('main.ts');
     const coreRuntimeSource = readSource('core-runtime.ts');

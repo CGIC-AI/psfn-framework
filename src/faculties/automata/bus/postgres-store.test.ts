@@ -54,6 +54,9 @@ class TestAutomataBusPool implements AutomataBusSqlPool {
   }
 
   private async execute<Row>(text: string, values: unknown[]): Promise<AutomataBusSqlQueryResult<Row>> {
+    if (text.includes('FROM automata_bus_events') && text.includes('sequence > $2')) {
+      return result<Row>(); // No event here was written by a newer release.
+    }
     if (text.includes('FROM automata_bus_events') && text.includes('event_id = $2')) {
       const [companionId, eventId] = values as [string, string];
       return result<Row>(this.eventRows.filter(row => (

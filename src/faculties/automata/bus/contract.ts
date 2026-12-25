@@ -613,6 +613,22 @@ export function parseAutomataBusEvent(input: unknown): AutomataBusParseResult<Au
     : { status: 'accepted', value: { ...base, type: 'relation', body: body as AutomataBusRelationBody } };
 }
 
+/** What is wrong with an event behind the history that ends at `lastSequence`. */
+export function automataBusSuccessionIssues(
+  event: AutomataBusEvent,
+  lastSequence: number | undefined,
+  targetIsLineageEnd: boolean,
+): string[] {
+  const issues: string[] = [];
+  if (lastSequence !== undefined && event.sequence <= lastSequence) {
+    issues.push('sequence must increase across companion history');
+  }
+  if (event.type === 'relation' && !targetIsLineageEnd) {
+    issues.push(`relation target ${event.body.targetEventId} is not an earlier current lineage end`);
+  }
+  return issues;
+}
+
 /** Validate ordering and lineage invariants over one companion's event history. */
 export function validateAutomataBusHistory(
   inputs: readonly unknown[],
@@ -656,23 +672,18 @@ export function validateAutomataBusHistory(
     if (seenIds.has(event.eventId)) {
       issues.push(`events[${index}]: duplicate eventId ${event.eventId}`);
     }
-    if (previousSequence !== undefined && event.sequence <= previousSequence) {
-      issues.push(`events[${index}]: sequence must increase across companion history`);
-    }
+    const targetIsLineageEnd = event.type === 'relation'
+      && currentFindingIds.has(event.body.targetEventId);
+    issues.push(...automataBusSuccessionIssues(event, previousSequence, targetIsLineageEnd)
+      .map(issue => `events[${index}]: ${issue}`));
     seenIds.add(event.eventId);
     previousSequence = event.sequence;
     if (event.type === 'finding') {
       currentFindingIds.add(event.eventId);
       continue;
     }
-    const target = event.body.targetEventId;
-    if (!currentFindingIds.has(target)) {
-      issues.push(
-        `events[${index}]: relation target ${target} is not an earlier current lineage end`,
-      );
-      continue;
-    }
-    currentFindingIds.delete(target);
+    if (!targetIsLineageEnd) continue;
+    currentFindingIds.delete(event.body.targetEventId);
     if (event.body.relation !== 'retracts') currentFindingIds.add(event.eventId);
   }
   return issues.length > 0

@@ -165,17 +165,25 @@ projection against a reference reducer.
 ### Runtime store and authorization
 
 `PostgresAutomataBusRuntimeStore` is the companion-locked production surface
-over the canonical store. Every method (`append`, `appendAllocated`,
-`readHistory`, `readCurrentState`, `readCurrentFindingsByEventIds`) asserts the
-companion scope; `readHistory` and friends gate on `audience`
-(`eligible-automata | operator`) and `maxSensitivity`. Every append is
-authorized in the store transaction: the event's `companionId` must match the
-runtime companion, the run must be registered in the run registry, the run's
-class must be bus-eligible, and the event's `automatonClass`, `taskId`, and
-`parentRunId` must exactly match the registered run. Event context stays
-byte-stable across idempotent replay: `artifactRefs` are not carried in event
-context because artifact custody evolves after handoff — evidence references
-live in the immutable finding body instead.
+over the canonical store. Every method asserts the companion scope, and every
+read gates on `audience` (`eligible-automata | operator`) and `maxSensitivity`.
+Every append is authorized in the store transaction: the event's `companionId`
+must match the runtime companion, the run must be registered in the run
+registry, the run's class must be bus-eligible, and the event's
+`automatonClass`, `taskId`, and `parentRunId` must exactly match the registered
+run. Event context stays byte-stable across idempotent replay: `artifactRefs`
+are not carried in event context because artifact custody evolves after handoff —
+evidence references live in the immutable finding body instead.
+
+An append takes the companion's advisory lock, which alone orders the writers of
+a ledger, and reads only the rows its rules need: a stored event with the same
+`eventId`, the last `sequence`, the target of a relation, and any event of a
+newer release (a later schema generation or an unsupported `mustUnderstand`
+feature). An event of a newer release refuses every append behind it, because it
+may have changed the lineage in a way this release cannot see. Stored events
+never change, so a store remembers up to which `sequence` it understood every
+event and asks only about later ones. An append does not check old events again;
+damage done to them by hand shows up in the reads.
 
 Readiness is asserted before runtime construction
 (`assertAutomataBusPostgresReady`): all required relations must exist with

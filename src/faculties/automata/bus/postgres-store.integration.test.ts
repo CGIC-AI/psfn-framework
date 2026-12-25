@@ -18,8 +18,10 @@ import {
   startPostgresTestHarness,
   type PostgresTestHarness,
 } from '../../../test-support/postgres-test-harness.js';
+import { countReceivedRows } from '../../../test-support/received-rows.js';
+import { recordStatements } from '../../../test-support/recorded-statements.js';
 import type { AutomataRunRecord } from '../registry-contract.js';
-import type { AutomataBusEvent } from './contract.js';
+import type { AutomataBusEvent, AutomataBusRelationKind } from './contract.js';
 import type { AutomataBusProductionRuntime } from './production-runtime.js';
 import { CanonicalAutomataBusWriter } from './production-worker-adapter.js';
 import {
@@ -42,8 +44,17 @@ afterAll(async () => {
   await harness?.stop();
 }, INTEGRATION_TIMEOUT_MS);
 
+/** Statements sent and rows received while the operation runs. */
+type MeasureTraffic = (
+  operation: () => Promise<unknown>,
+) => Promise<{ statements: string[]; rows: number }>;
+
 async function withStore<T>(
-  operation: (store: PostgresAutomataBusStore, pool: Pool) => Promise<T>,
+  operation: (
+    store: PostgresAutomataBusStore,
+    pool: Pool,
+    traffic: MeasureTraffic,
+  ) => Promise<T>,
 ): Promise<T> {
   if (!harness) throw new Error('Automata Bus Postgres integration harness is unavailable');
   const database = await harness.createDatabase();
@@ -52,9 +63,16 @@ async function withStore<T>(
     allowExitOnIdle: true,
     max: 8,
   });
+  const statements = recordStatements(pool);
+  const receivedRows = countReceivedRows(pool);
   try {
     await runPostgresMigrations(pool, POSTGRES_AUTOMATA_MIGRATIONS);
-    return await operation(new PostgresAutomataBusStore(pool), pool);
+    return await operation(new PostgresAutomataBusStore(pool), pool, async (measured) => {
+      const sent = statements.length;
+      const received = receivedRows();
+      await measured();
+      return { statements: statements.slice(sent), rows: receivedRows() - received };
+    });
   } finally {
     await pool.end();
   }
@@ -138,6 +156,65 @@ function finding(overrides: Partial<AutomataBusEvent> = {}): AutomataBusEvent {
     },
     ...overrides,
   } as AutomataBusEvent;
+}
+
+function relation(
+  eventId: string,
+  sequence: number,
+  targetEventId: string,
+  kind: AutomataBusRelationKind,
+): AutomataBusEvent {
+  const { body } = finding();
+  return {
+    ...finding({ eventId, sequence, mustUnderstand: ['finding-relations-v1'] }),
+    type: 'relation',
+    body: {
+      targetEventId,
+      relation: kind,
+      reason: 'A later inspection gave a different answer.',
+      ...(kind === 'retracts' ? {} : { replacement: body }),
+    },
+  } as AutomataBusEvent;
+}
+
+const VISIBILITY = {
+  companionId: 'companion-a',
+  audiences: ['eligible-automata', 'operator'],
+  sensitivity: 'personal',
+} as const;
+
+/** Writes events past the store, as another release would. */
+async function insertStoredEvents(
+  pool: Pool,
+  events: ReadonlyArray<Omit<AutomataBusEvent, 'schemaVersion' | 'mustUnderstand'> & {
+    schemaVersion: number;
+    mustUnderstand: string[];
+  }>,
+): Promise<void> {
+  await pool.query(`
+    WITH stored AS (
+      INSERT INTO automata_bus_events (
+        companion_id, event_id, sequence, schema_version, occurred_at, event_type,
+        automaton_class, run_id, task_id, audiences, sensitivity, event_json
+      )
+      SELECT event ->> 'companionId', event ->> 'eventId', (event ->> 'sequence')::bigint,
+             (event ->> 'schemaVersion')::integer, (event ->> 'occurredAt')::timestamptz,
+             event ->> 'type', event #>> '{context,automatonClass}', event #>> '{context,runId}',
+             event #>> '{context,taskId}', $2::text[], $3, event
+      FROM jsonb_array_elements($1::jsonb) event
+      RETURNING companion_id, event_id, sequence, audiences, sensitivity, event_json
+    )
+    INSERT INTO automata_bus_current_findings
+      (companion_id, event_id, sequence, audiences, sensitivity, event_json)
+    SELECT * FROM stored
+  `, [JSON.stringify(events), VISIBILITY.audiences, VISIBILITY.sensitivity]);
+}
+
+function storedFindings(count: number): AutomataBusEvent[] {
+  return Array.from({ length: count }, (_, index) => finding({
+    eventId: `stored-${index + 1}`,
+    sequence: index + 1,
+  }));
 }
 
 function writerRun(): AutomataRunRecord {
@@ -282,6 +359,101 @@ describe('PostgresAutomataBusStore real Postgres', () => {
         history: [finding()],
         effectiveFindings: [{ eventId: 'finding-1' }],
       });
+    });
+  });
+
+  it('appends with the same statements and rows however long the ledger is', async () => {
+    const appendWork = async (stored: number) => await withStore(async (store, pool, traffic) => {
+      await insertStoredEvents(pool, storedFindings(stored));
+      const allocated = (eventId: string) => async () => await store.appendAllocated({
+        ...VISIBILITY,
+        eventId,
+        createEvent: sequence => finding({ eventId, sequence }),
+      });
+      return {
+        firstOfTheProcess: await traffic(allocated('first')),
+        second: await traffic(allocated('second')),
+        explicit: await traffic(async () => await store.append({
+          ...VISIBILITY,
+          event: finding({ eventId: 'explicit', sequence: stored + 3 }),
+        })),
+        relation: await traffic(async () => await store.append({
+          ...VISIBILITY,
+          event: relation('relation', stored + 4, 'stored-1', 'retracts'),
+        })),
+      };
+    });
+
+    const short = await appendWork(10);
+    expect(await appendWork(1_000)).toEqual(short);
+    // The companion lock already orders the writers. A lock on a stored event
+    // would only rewrite its page.
+    expect(Object.values(short).flatMap(work => work.statements))
+      .not.toContainEqual(expect.stringMatching(/FOR UPDATE/u));
+  });
+
+  it.each([
+    ['needs an unknown feature', { mustUnderstand: ['future-feature-v1'] }, /unsupported must-understand features: future-feature-v1/u],
+    ['has a newer generation', { schemaVersion: 2 }, /schema generation 2 is newer than 1/u],
+  ])('refuses to write behind an event that %s', async (_case, newer, refusal) => {
+    await withStore(async (running, pool) => {
+      const append = async (store: PostgresAutomataBusStore) => await store.appendAllocated({
+        ...VISIBILITY,
+        eventId: 'next',
+        createEvent: sequence => finding({ eventId: 'next', sequence }),
+      });
+      await running.append({ ...VISIBILITY, event: finding() });
+      // A newer release writes while this one runs, and ends with an event both understand.
+      await insertStoredEvents(pool, [
+        { ...finding({ eventId: 'newer', sequence: 2 }), ...newer },
+        finding({ eventId: 'plain', sequence: 3 }),
+      ]);
+
+      const restarted = new PostgresAutomataBusStore(pool);
+      for (const store of [running, running, restarted, restarted]) {
+        await expect(append(store)).rejects.toThrow(refusal);
+      }
+      expect((await pool.query('SELECT event_id FROM automata_bus_events ORDER BY sequence')).rows)
+        .toEqual([{ event_id: 'finding-1' }, { event_id: 'newer' }, { event_id: 'plain' }]);
+    });
+  });
+
+  it('refuses an append that breaks the order or the lineage of the ledger', async () => {
+    await withStore(async (store) => {
+      for (const event of [
+        finding({ eventId: 'withdrawn', sequence: 1 }),
+        finding({ eventId: 'outdated', sequence: 2 }),
+        finding({ eventId: 'current', sequence: 3 }),
+        relation('withdrawal', 4, 'withdrawn', 'retracts'),
+        relation('correction', 5, 'outdated', 'corrects'),
+      ]) await store.append({ ...VISIBILITY, event });
+      const notCurrent = (eventId: string) => (
+        `events[5]: relation target ${eventId} is not an earlier current lineage end`
+      );
+      const order = 'events[5]: sequence must increase across companion history';
+
+      for (const [event, issues] of [
+        [finding({ eventId: 'late', sequence: 5 }), order],
+        [relation('no-target', 6, 'missing', 'retracts'), notCurrent('missing')],
+        [relation('to-itself', 6, 'to-itself', 'corrects'), notCurrent('to-itself')],
+        [relation('withdrawn-again', 6, 'withdrawn', 'retracts'), notCurrent('withdrawn')],
+        [relation('corrected-again', 6, 'outdated', 'supersedes'), notCurrent('outdated')],
+        [relation('to-a-withdrawal', 6, 'withdrawal', 'corrects'), notCurrent('withdrawal')],
+        [relation('late-and-no-target', 4, 'missing', 'corrects'), `${order}; ${notCurrent('missing')}`],
+      ] as const) {
+        await expect(store.append({ ...VISIBILITY, event }))
+          .rejects.toThrow(new Error(`Automata Bus append rejected: ${issues}`));
+      }
+      for (const visibility of [
+        { ...VISIBILITY, sensitivity: 'intimate' },
+        { ...VISIBILITY, audiences: ['eligible-automata'] },
+      ] as const) {
+        await expect(store.append({ ...visibility, event: relation('other-scope', 6, 'current', 'corrects') }))
+          .rejects.toThrow('Automata Bus relation visibility must exactly match its target');
+      }
+      await expect(store.append({
+        ...VISIBILITY, event: relation('second-correction', 6, 'correction', 'supersedes'),
+      })).resolves.toMatchObject({ inserted: true });
     });
   });
 

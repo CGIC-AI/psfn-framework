@@ -5,7 +5,7 @@ import type {
 } from '../../core/agent/contracts.js';
 import {
   applyDecisionRelevanceRerank,
-  resolveQueryIntentRetrievalMode,
+  askQueryIntent,
   type RetrievalDecisionPort,
 } from './retrieval/decision-routing.js';
 import type { EmbeddingProviderPort } from '../../shared/contracts/embedding-provider.js';
@@ -28,6 +28,7 @@ import type {
 import type {
   PurrMemory,
   MemoryScopeQuery,
+  RetrievalAccessScope,
   RetrievalCallerContext,
   RetrievalModeInput,
 } from './types.js';
@@ -692,6 +693,16 @@ export class MemoryRetriever implements MemoryProvider {
     this.markActiveMemoryRefreshing(identity.key, startedAt);
 
     try {
+      // Needs nothing that is loaded, so it is asked beside the loading.
+      const queryIntent = request.contextText.trim()
+        ? askQueryIntent(this.decisionContext(
+          request.contextText,
+          request.channelId,
+          resolveAuthorizedRetrievalAccessScope(request.channelId, request.callerContext?.accessScope),
+        ), request.retrievalMode)
+        : undefined;
+      // Nobody reads the answer when the loading fails or finds nothing.
+      queryIntent?.catch(() => undefined);
       const turnSnapshot = typeof this.captureTurnMemorySnapshot === 'function'
         ? await this.captureTurnMemorySnapshot(
           request.contextText,
@@ -736,6 +747,7 @@ export class MemoryRetriever implements MemoryProvider {
           fingerprint,
           accessPolicyHash,
           roomVisibility,
+          queryIntent,
         },
       );
       return cloneActiveMemorySnapshot(this.activeMemoryContexts.get(identity.key)?.snapshot ?? null);
@@ -912,6 +924,19 @@ export class MemoryRetriever implements MemoryProvider {
       canonicalContactId,
       conversationScope,
     });
+  }
+
+  /** What the decision steps of a search are asked with; null without a decision runtime. */
+  private decisionContext(contextText: string, channelId: string, accessScope: RetrievalAccessScope) {
+    return this.decisions
+      ? {
+        decisions: this.decisions,
+        contextText,
+        channelId,
+        accessScope,
+        ...(this.runtimeConfig?.companionId ? { companionId: this.runtimeConfig.companionId } : {}),
+      }
+      : null;
   }
 
   async captureTurnMemorySnapshot(
@@ -1513,19 +1538,11 @@ export class MemoryRetriever implements MemoryProvider {
       // memories surface even when privacy penalties zero their composite score.
       // This prevents "water in the well, bucket has holes" retrieval gaps.
       const rankingStartedAt = performance.now();
-      const decisionContext = this.decisions
-        ? {
-          decisions: this.decisions,
-          contextText,
-          channelId,
-          accessScope: effectiveAccessScope,
-          ...(this.runtimeConfig?.companionId ? { companionId: this.runtimeConfig.companionId } : {}),
-        }
-        : null;
-      // Synchronous site check first: with the site off, no extra await is taken.
-      const queryIntent = decisionContext
-        && decisionContext.decisions.siteSettings('memory.query_intent')?.enabled === true
-        ? await resolveQueryIntentRetrievalMode({ ...decisionContext, current: effectiveRetrievalMode })
+      const decisionContext = this.decisionContext(contextText, channelId, effectiveAccessScope);
+      const askedQueryIntent = activeContextTarget?.queryIntent
+        ?? askQueryIntent(decisionContext, effectiveRetrievalMode);
+      const queryIntent = askedQueryIntent
+        ? await askedQueryIntent
         : { mode: effectiveRetrievalMode, trace: { outcome: 'off' as const } };
       const scoringRetrievalMode = queryIntent.mode;
       telemetry.queryIntentDecision = queryIntent.trace;

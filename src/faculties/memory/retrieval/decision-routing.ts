@@ -43,7 +43,7 @@ type BudgetedDecision =
   | { kind: 'decided'; outcome: DecisionOutcome; latencyMs: number }
   | { kind: 'timeout' | 'error'; latencyMs: number };
 
-/** Race a decision against the site latency budget; the budget always wins. */
+/** Race a decision against the site latency budget; an answer that is not there when it ends has lost. */
 async function decideWithinBudget(
   decisions: RetrievalDecisionPort,
   request: Omit<DecisionRequest, 'signal'>,
@@ -54,10 +54,15 @@ async function decideWithinBudget(
   const elapsed = (): number => Math.round(performance.now() - startedAt);
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let lastLook: ReturnType<typeof setImmediate> | undefined;
   const budget = new Promise<typeof LATENCY_BUDGET_EXCEEDED>((resolve) => {
     timer = setTimeout(() => {
-      controller.abort();
-      resolve(LATENCY_BUDGET_EXCEEDED);
+      // After a busy stretch the timers run before the network: an answer may
+      // be waiting. The immediates come after both.
+      lastLook = setImmediate(() => {
+        controller.abort();
+        resolve(LATENCY_BUDGET_EXCEEDED);
+      });
     }, latencyBudgetMs);
   });
   const decision = decisions.decide({ ...request, signal: controller.signal });
@@ -78,6 +83,7 @@ async function decideWithinBudget(
     return { kind: 'error', latencyMs: elapsed() };
   } finally {
     clearTimeout(timer);
+    clearImmediate(lastLook);
   }
 }
 
@@ -146,6 +152,16 @@ export async function resolveQueryIntentRetrievalMode(
     mode: temporal ? 'temporal' : context.current,
     trace: traceFor(result, answer?.type === 'noul', temporal),
   };
+}
+
+/** Undefined while the site is off, so that a search without this step has nothing to wait for. */
+export function askQueryIntent(
+  context: RetrievalDecisionContext | null,
+  current: RetrievalModeInput | undefined,
+): ReturnType<typeof resolveQueryIntentRetrievalMode> | undefined {
+  return context?.decisions.siteSettings('memory.query_intent')?.enabled === true
+    ? resolveQueryIntentRetrievalMode({ ...context, current })
+    : undefined;
 }
 
 /**

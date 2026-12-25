@@ -1,9 +1,15 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createDmConversationScope } from '../../../core/session/conversation-scope.js';
+import { createDecisionRuntime } from '../../../primitives/llm/decision/decide.js';
+import type { LocalDecisionBackend } from '../../../primitives/llm/decision/local-backend.js';
+import type { DecisionOutcome } from '../../../primitives/llm/decision/types.js';
+import { runWithRequestContext } from '../../../primitives/llm/request-context.js';
 import type { EmbeddingProviderPort } from '../../../shared/contracts/embedding-provider.js';
 import { EPISODIC_CONTRACT_VERSION, type Episode } from '../../../shared/contracts/episodic-memory.js';
+import type { CostTelemetryPort } from '../../../shared/telemetry/cost-telemetry-port.js';
+import { createDefaultDecisionBackendSettings } from '../../../system/config/decision-backend-config.js';
 import { InMemoryMemoryStore } from '../../../test-support/in-memory-memory-store.js';
-import type { ActiveMemoryContextSnapshot } from '../active-context.js';
+import type { ActiveMemoryContextRequest, ActiveMemoryContextSnapshot } from '../active-context.js';
 import { MemoryRetriever } from '../retrieval.js';
 import type { MemoryType, PurrMemory } from '../types.js';
 import type { EpisodicRetrievalStore } from './episodic.js';
@@ -112,20 +118,43 @@ function makeRetriever(input: {
   episodes?: Episode[];
   episodicStore?: EpisodicRetrievalStore;
   filter?: MemorySessionQuarantineFilter;
-  onTelemetry?: () => void;
+  /** Answers how deep to search; without it nobody asks. */
+  decide?: LocalDecisionBackend['decide'];
+  onTelemetry?: (telemetry: Parameters<CostTelemetryPort['recordMemoryRetrieval']>[0]) => void;
 }): MemoryRetriever {
-  return new MemoryRetriever(
+  const retriever = new MemoryRetriever(
     input.store.asPort(),
     input.embeddings ?? embeddingService,
     { retrievalThreshold: 0.1 },
-    { recordMemoryRetrieval: async () => input.onTelemetry?.(), recordTurnUsage: async () => undefined },
+    {
+      recordMemoryRetrieval: async telemetry => input.onTelemetry?.(telemetry),
+      recordTurnUsage: async () => undefined,
+    },
     null,
     null,
     input.episodicStore ?? makeEpisodicStore(input.episodes ?? []),
     input.filter ?? null,
     true,
   );
+  if (input.decide) {
+    retriever.setDecisionRuntime(createDecisionRuntime({
+      local: { decide: input.decide },
+      resolveSettings: () => ({
+        ...createDefaultDecisionBackendSettings(),
+        sites: { 'memory.query_intent': { enabled: true, threshold: 0.7, latencyBudgetMs: 60_000 } },
+      }),
+    }));
+  }
+  return retriever;
 }
+
+const aboutATime: DecisionOutcome = {
+  ok: true,
+  answers: { time_scoped: { type: 'noul', pYes: 0.9 } },
+  backend: 'local',
+  probabilitySource: 'self_report_uncalibrated',
+  latencyMs: 1,
+};
 
 /** The numbers of a search are reported after its last choice and before the prompt is built: a moment to withdraw. */
 function makeWithdrawal(): {
@@ -148,7 +177,11 @@ function makeWithdrawal(): {
   };
 }
 
-async function search(retriever: MemoryRetriever, contextText: string): Promise<ActiveMemoryContextSnapshot | null> {
+async function search(
+  retriever: MemoryRetriever,
+  contextText: string,
+  overrides: Partial<ActiveMemoryContextRequest> = {},
+): Promise<ActiveMemoryContextSnapshot | null> {
   return await retriever.refreshActiveMemoryContext({
     contextText,
     channelId: CHANNEL,
@@ -157,6 +190,7 @@ async function search(retriever: MemoryRetriever, contextText: string): Promise<
     channelMeta: { isDirectMessage: true, privacyLevel: 'private_dm' },
     canonicalContactId: CONTACT,
     conversationScope: createDmConversationScope({ channelId: CHANNEL, contact: { contactId: CONTACT } }),
+    ...overrides,
   });
 }
 
@@ -367,5 +401,70 @@ describe('loading the memories for an answer', () => {
     } finally {
       process.off('unhandledRejection', unhandled);
     }
+  });
+});
+
+describe('asking how deep to search', () => {
+  const question = 'which lantern did the lighthouse keeper like in the harbour';
+
+  it('asks while the memories load, and not again as long as nothing changed', async () => {
+    const store = Object.assign(makeStore(makeMemory('kept')), { getRetrievalCorpusVersion: () => 1 });
+    const asked = Promise.withResolvers<undefined>();
+    // The first read has no answer before the question is asked.
+    vi.spyOn(store, 'getRecentContactShape').mockImplementation(() => asked.promise as never);
+    const decide = vi.fn<LocalDecisionBackend['decide']>(async () => {
+      asked.resolve(undefined);
+      return aboutATime;
+    });
+    const onTelemetry = vi.fn();
+    const retriever = makeRetriever({ store, decide, onTelemetry });
+
+    const found = await refresh(retriever, question);
+    expect(found.selectedMemoryIds).toEqual(['kept']);
+    expect(onTelemetry.mock.lastCall?.[0]).toMatchObject({
+      queryIntentDecision: { outcome: 'applied', backend: 'local', changed: true },
+    });
+    expect(await refresh(retriever, question)).toEqual(found);
+    expect(decide.mock.calls.map(([request]) => request.state)).toEqual([{ turn: question }]);
+  });
+
+  it('keeps the question of a private reflection private', async () => {
+    const channelId = 'internal:reflection:evening';
+    const decide = vi.fn<LocalDecisionBackend['decide']>(async () => aboutATime);
+    await runWithRequestContext({
+      channelId,
+      requesterProvenance: 'self_directed',
+      requestAudience: 'self',
+    }, () => search(makeRetriever({ store: makeStore(makeMemory('kept')), decide }), question, {
+      channelId,
+      sessionChannelId: channelId,
+      channelMeta: undefined,
+      canonicalContactId: undefined,
+      conversationScope: undefined,
+      callerContext: { accessScope: 'companion_self_reflection' },
+    }));
+    expect(decide.mock.calls.map(([{ workSpec }]) => workSpec.correlation?.telemetryVisibility))
+      .toEqual(['companion_private']);
+  });
+
+  it('finds the same memories when the question fails, and waits for nobody when the loading fails', async () => {
+    const store = makeStore(makeMemory('kept'));
+    const decide = vi.fn<LocalDecisionBackend['decide']>().mockRejectedValueOnce(new Error('no answer'));
+    const onTelemetry = vi.fn();
+    const retriever = makeRetriever({ store, decide, onTelemetry });
+    const found = await refresh(retriever, question);
+    expect(found.selectedMemoryIds).toEqual(['kept']);
+    expect(onTelemetry.mock.lastCall?.[0]).toMatchObject({
+      queryIntentDecision: { outcome: 'error', failureReason: 'thrown' },
+    });
+
+    decide.mockReturnValue(new Promise(() => undefined));
+    vi.spyOn(store, 'getRecentContactShape').mockRejectedValue(new Error('no memories') as never);
+    expect(await search(retriever, `${question}?`)).toMatchObject({
+      refreshStatus: 'degraded',
+      lastRefreshError: 'no memories',
+      contextBlock: found.contextBlock,
+    });
+    expect(decide).toHaveBeenCalledTimes(2);
   });
 });

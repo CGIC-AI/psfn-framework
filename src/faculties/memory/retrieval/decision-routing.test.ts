@@ -193,6 +193,18 @@ describe('resolveQueryIntentRetrievalMode', () => {
       .resolves.toMatchObject({ mode: undefined, trace: { outcome: 'error', failureReason: 'unusable_answer' } });
   });
 
+  it('takes an answer that came within the budget while the process was busy', async () => {
+    const decisions = port({ 'memory.query_intent': { ...INTENT, latencyBudgetMs: 5 } }, () => new Promise((resolve) => {
+      setImmediate(() => resolve(nouls({ time_scoped: 0.9 })));
+    }));
+    // Started among the immediates, so that the expired budget comes first and the waiting answer after it.
+    await new Promise(resolve => setImmediate(resolve));
+    const answer = resolveQueryIntentRetrievalMode({ ...CONTEXT, decisions, current: undefined });
+    const startedAt = performance.now();
+    while (performance.now() - startedAt < 10) { /* busy for longer than the budget */ }
+    await expect(answer).resolves.toMatchObject({ mode: 'temporal', trace: { outcome: 'applied' } });
+  });
+
   it('never overrides an explicit or deterministic mode, and is silent when disabled', async () => {
     const decisions = port({ 'memory.query_intent': INTENT }, async () => nouls({ time_scoped: 1 }));
     await expect(resolveQueryIntentRetrievalMode({ ...CONTEXT, decisions, current: 'reflection' }))

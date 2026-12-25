@@ -180,18 +180,21 @@ describe('restoreFleetAuthConsistentFamily fail-closed orchestration', () => {
     expect(() => readFileSync(stub.logPath, 'utf8')).toThrow();
   });
 
-  it('rejects a snapshot that changed after its manifest was verified', async () => {
+  it.each([
+    ['says something else', '{}\n', 'Fleet auth backup artifact digest mismatch: fleet-auth.snapshot.json'],
+    ['was cut', '{"durable":{', 'Fleet auth snapshot is unavailable: SyntaxError'],
+  ])('rejects a snapshot that %s after its manifest was verified', async (_change, content, message) => {
     const root = makeRoot();
     const options = restoreOptions(writeFamily(root), writeRestoreStub(root).binary);
     const manifest = await verifyFleetAuthBackupManifest(options.manifestPath);
-    writeFileSync(join(root, 'fleet-auth.snapshot.json'), 'tampered\n', 'utf8');
+    writeFileSync(join(root, 'fleet-auth.snapshot.json'), content, 'utf8');
 
     await expect(restoreVerifiedFleetAuthSnapshot({
       ...options,
       manifest,
       databaseUrl: options.backupRestoreDatabaseUrl,
       schemaOwnerDatabaseUrl: options.fleetAuthSchemaOwnerDatabaseUrl,
-    })).rejects.toThrow('Fleet auth backup artifact digest mismatch: fleet-auth.snapshot.json');
+    })).rejects.toThrow(message);
   });
 
   it('rejects an incomplete family before invoking pg_restore', async () => {

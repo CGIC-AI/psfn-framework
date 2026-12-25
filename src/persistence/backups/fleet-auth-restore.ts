@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { readFileSync } from 'node:fs';
-import { readFile } from 'node:fs/promises';
+import { createReadStream, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
+import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
 import type { Pool, PoolClient } from 'pg';
 import {
   assertNoUnknownKeys,
@@ -24,6 +24,7 @@ import {
 } from '../postgres/fleet-auth/schema.js';
 import { FLEET_AUTH_IMPORT_RESTORED_COMPANION_FUNCTION_NAME } from '../postgres/fleet-auth/companion-restore-sql.js';
 import { parseContactAuthorityLifecycleResult } from '../../shared/contracts/contact-authority-lifecycle.js';
+import { parseSnapshotDocument } from './snapshot-document.js';
 
 const RESTORE_LOCK_CLASS = 0x5053464e;
 const RESTORE_LOCK_ID = 0x52535452;
@@ -124,6 +125,8 @@ const AUDIT_EVENT_COLUMN_TYPES = {
 };
 const AUDIT_EVENT_COLUMNS = Object.keys(AUDIT_EVENT_COLUMN_TYPES);
 const AUDIT_EVENTS_PER_STATEMENT = 1_000;
+/** Rows checked before other work of the process gets a turn. */
+const ROWS_PER_TURN = 1_000;
 
 const ROW_KEYS = {
   authorityState: [
@@ -206,21 +209,24 @@ function assertExactKeys(
   }
 }
 
-function parseCollection(
+async function parseCollection(
   value: unknown,
   field: keyof FleetAuthDurableSnapshot,
   rowKeys: readonly string[],
-): SnapshotRow[] {
+): Promise<SnapshotRow[]> {
   if (!Array.isArray(value)) {
     throw new Error(`Invalid fleet auth snapshot: durable.${field} must be an array`);
   }
-  return value.map((row, index) => {
+  const rows: SnapshotRow[] = [];
+  for (const row of value as unknown[]) {
+    const index = rows.length;
     if (!isRecord(row)) {
       throw new Error(`Invalid fleet auth snapshot: durable.${field}[${index}] must be an object`);
     }
     assertExactKeys(row, rowKeys, `durable.${field}[${index}]`);
-    return row;
-  });
+    if (rows.push(row) % ROWS_PER_TURN === 0) await yieldToEventLoop();
+  }
+  return rows;
 }
 
 async function readSnapshot(
@@ -229,22 +235,23 @@ async function readSnapshot(
 ): Promise<FleetAuthSnapshot> {
   const artifact = manifest.artifacts.find(candidate => candidate.kind === 'fleet_auth');
   if (!artifact) throw new Error('Verified fleet auth backup has no fleet_auth artifact');
-  let content: Buffer;
-  try {
-    content = await readFile(resolve(backupDir, artifact.path));
-  } catch (error) {
-    throw new Error(`Fleet auth snapshot is unavailable: ${String(error)}`);
-  }
-  const contentDigest = createHash('sha256').update(content).digest('hex');
-  // The dumps were restored between the check of the manifest and this read.
-  if (contentDigest !== artifact.sha256) {
-    throw new Error(`Fleet auth backup artifact digest mismatch: ${artifact.path}`);
+  const hash = createHash('sha256');
+  async function* content(path: string): AsyncGenerator<string> {
+    for await (const piece of createReadStream(path, 'utf8') as AsyncIterable<string>) {
+      hash.update(piece);
+      yield piece;
+    }
   }
   let value: unknown;
   try {
-    value = JSON.parse(content.toString('utf8'));
+    value = await parseSnapshotDocument(content(resolve(backupDir, artifact.path)));
   } catch (error) {
     throw new Error(`Fleet auth snapshot is unavailable: ${String(error)}`);
+  }
+  const contentDigest = hash.digest('hex');
+  // The dumps were restored between the check of the manifest and this read.
+  if (contentDigest !== artifact.sha256) {
+    throw new Error(`Fleet auth backup artifact digest mismatch: ${artifact.path}`);
   }
   if (!isRecord(value)) throw new Error('Invalid fleet auth snapshot: root must be an object');
   assertExactKeys(
@@ -266,60 +273,60 @@ async function readSnapshot(
   const durable = value.durable;
   assertExactKeys(durable, SNAPSHOT_COLLECTION_KEYS, 'durable');
   const parsed: FleetAuthDurableSnapshot = {
-    authorityState: parseCollection(durable.authorityState, 'authorityState', ROW_KEYS.authorityState),
-    humanPrincipals: parseCollection(durable.humanPrincipals, 'humanPrincipals', ROW_KEYS.humanPrincipals),
-    providerSubjects: parseCollection(durable.providerSubjects, 'providerSubjects', ROW_KEYS.providerSubjects),
-    providerSubjectHistory: parseCollection(
+    authorityState: await parseCollection(durable.authorityState, 'authorityState', ROW_KEYS.authorityState),
+    humanPrincipals: await parseCollection(durable.humanPrincipals, 'humanPrincipals', ROW_KEYS.humanPrincipals),
+    providerSubjects: await parseCollection(durable.providerSubjects, 'providerSubjects', ROW_KEYS.providerSubjects),
+    providerSubjectHistory: await parseCollection(
       durable.providerSubjectHistory,
       'providerSubjectHistory',
       ROW_KEYS.providerSubjectHistory,
     ),
-    providerSubjectTombstones: parseCollection(
+    providerSubjectTombstones: await parseCollection(
       durable.providerSubjectTombstones,
       'providerSubjectTombstones',
       ROW_KEYS.providerSubjectTombstones,
     ),
-    companionAuthorityState: parseCollection(
+    companionAuthorityState: await parseCollection(
       durable.companionAuthorityState,
       'companionAuthorityState',
       ROW_KEYS.companionAuthorityState,
     ),
-    principalContactBindings: parseCollection(
+    principalContactBindings: await parseCollection(
       durable.principalContactBindings,
       'principalContactBindings',
       ROW_KEYS.principalContactBindings,
     ),
-    principalRoleGrants: parseCollection(
+    principalRoleGrants: await parseCollection(
       durable.principalRoleGrants,
       'principalRoleGrants',
       ROW_KEYS.principalRoleGrants,
     ),
-    principalMergeAliases: parseCollection(
+    principalMergeAliases: await parseCollection(
       durable.principalMergeAliases,
       'principalMergeAliases',
       ROW_KEYS.principalMergeAliases,
     ),
-    authorizationAuditEvents: parseCollection(
+    authorizationAuditEvents: await parseCollection(
       durable.authorizationAuditEvents,
       'authorizationAuditEvents',
       ROW_KEYS.authorizationAuditEvents,
     ),
-    contactAuthorityIntents: parseCollection(
+    contactAuthorityIntents: await parseCollection(
       durable.contactAuthorityIntents,
       'contactAuthorityIntents',
       ROW_KEYS.contactAuthorityIntents,
     ),
-    contactAuthorityResources: parseCollection(
+    contactAuthorityResources: await parseCollection(
       durable.contactAuthorityResources,
       'contactAuthorityResources',
       ROW_KEYS.contactAuthorityResources,
     ),
-    contactAuthorityReceipts: parseCollection(
+    contactAuthorityReceipts: await parseCollection(
       durable.contactAuthorityReceipts,
       'contactAuthorityReceipts',
       ROW_KEYS.contactAuthorityReceipts,
     ),
-    hubDeviceHumanAttachments: parseCollection(
+    hubDeviceHumanAttachments: await parseCollection(
       durable.hubDeviceHumanAttachments,
       'hubDeviceHumanAttachments',
       ROW_KEYS.hubDeviceHumanAttachments,

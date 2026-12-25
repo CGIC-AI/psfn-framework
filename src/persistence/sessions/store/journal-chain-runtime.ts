@@ -288,8 +288,9 @@ export function loadJournalArchiveChain(
   return loadJournalArchiveChainAttempt(context, archives, 1);
 }
 
-function previousArchiveHmac(
-  context: JournalChainContext,
+/** The signature the first entry of a rolled segment chains to; null for the oldest one. */
+export function previousArchiveHmac(
+  context: Pick<JournalChainContext, 'archivePort'>,
   archives: readonly SessionArchiveHandle[],
   archiveIndex: number,
 ): string | null {

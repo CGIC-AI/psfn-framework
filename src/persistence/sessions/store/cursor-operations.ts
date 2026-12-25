@@ -84,7 +84,7 @@ type EntriesBeforeReadPlan =
   | {
       kind: 'archive';
       channelId: string;
-      filePath: string;
+      filePaths: readonly string[];
       beforeId: number;
       limit: number;
       tombstones: ReadonlySet<string>;
@@ -103,7 +103,8 @@ function entriesBeforeAuthorityMatches(
   observed: Extract<EntriesBeforeReadPlan, { kind: 'archive' }>,
 ): boolean {
   return expected.channelId === observed.channelId
-    && expected.filePath === observed.filePath
+    && expected.filePaths.length === observed.filePaths.length
+    && expected.filePaths.every((filePath, index) => filePath === observed.filePaths[index])
     && expected.beforeId === observed.beforeId
     && expected.limit === observed.limit
     && expected.archiveFingerprint === observed.archiveFingerprint
@@ -127,13 +128,13 @@ export class SessionCursorOperations {
   }
   private readEntriesBeforeFromArchive(
     channelId: string,
-    filePath: string,
+    filePaths: readonly string[],
     beforeId: number,
     limit: number,
     tombstones: ReadonlySet<string> = new Set(),
   ): SessionEntry[] {
     return this.context.journalRuntime.readEntriesBefore(
-      this.context.journalRuntime.openArchive(channelId, filePath),
+      filePaths.map(filePath => this.context.journalRuntime.openArchive(channelId, filePath)),
       beforeId,
       limit,
       tombstones,
@@ -141,13 +142,13 @@ export class SessionCursorOperations {
   }
   private async readEntriesBeforeFromArchiveAsync(
     channelId: string,
-    filePath: string,
+    filePaths: readonly string[],
     beforeId: number,
     limit: number,
     tombstones: ReadonlySet<string> = new Set(),
   ): Promise<SessionEntry[]> {
     return await this.context.journalRuntime.readEntriesBeforeAsync(
-      this.context.journalRuntime.openArchive(channelId, filePath),
+      filePaths.map(filePath => this.context.journalRuntime.openArchive(channelId, filePath)),
       beforeId,
       limit,
       tombstones,
@@ -265,11 +266,11 @@ export class SessionCursorOperations {
       return full ? full.entries.filter(matchesWindow).slice(-normalizedLimit).reverse() : [];
     }
     const resolved = cached
-      ? { channelId: cached.channelId, filePath: cached.resolvedPath }
+      ? { channelId: cached.channelId, filePaths: cached.archivePaths }
       : this.context.resolveExistingSession(channelId);
     if (!resolved) return [];
     const found = this.context.journalRuntime.findLatestEntries(
-      this.context.journalRuntime.openArchive(resolved.channelId, resolved.filePath),
+      resolved.filePaths.map(filePath => this.context.journalRuntime.openArchive(resolved.channelId, filePath)),
       predicate,
       normalizedLimit,
       stopBeforeTimestamp,
@@ -312,7 +313,6 @@ export class SessionCursorOperations {
         sessionId,
         channelId: cached.channelId,
         filePaths: cached.archivePaths,
-        filePath: cached.resolvedPath,
       }
       : this.context.resolveExistingSession(channelId);
     if (!resolved) return { kind: 'complete', entries: [] };
@@ -351,7 +351,7 @@ export class SessionCursorOperations {
     return {
       kind: 'archive',
       channelId: resolved.channelId,
-      filePath: resolved.filePath,
+      filePaths: resolved.filePaths,
       beforeId: normalizedBeforeId,
       limit: normalizedLimit,
       tombstones: indexedTurnTombstones,
@@ -363,7 +363,7 @@ export class SessionCursorOperations {
     if (plan.kind === 'complete') return plan.entries;
     return this.readEntriesBeforeFromArchive(
       plan.channelId,
-      plan.filePath,
+      plan.filePaths,
       plan.beforeId,
       plan.limit,
       plan.tombstones,
@@ -394,7 +394,7 @@ export class SessionCursorOperations {
       }
       const entries = await this.readEntriesBeforeFromArchiveAsync(
         plan.channelId,
-        plan.filePath,
+        plan.filePaths,
         plan.beforeId,
         plan.limit,
         plan.tombstones,

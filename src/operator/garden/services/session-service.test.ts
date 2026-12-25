@@ -410,6 +410,7 @@ describe('AdminSessionDataService', () => {
       beforeId: 151,
       messageLimit: 101,
       includeBoundaryEntry: true,
+      previousFileHmac: null,
     });
     expect(fullReadSpy).not.toHaveBeenCalled();
     expect(compactionSpy).not.toHaveBeenCalled();

@@ -28,6 +28,7 @@ import { applyJournalState } from './crash-recovery.js';
 import {
   fingerprintJournalArchiveChain,
   loadJournalArchiveChain,
+  previousArchiveHmac,
   readEntriesInRangeFromJournalArchiveChain,
   readRecentEntriesFromJournalArchiveChain,
   rewriteJournalArchiveChain,
@@ -38,7 +39,7 @@ import {
   type SessionArchiveHandle,
   type SessionArchivePort,
 } from '../../journals/journal/port.js';
-import type { ReadJournalBeforeResult } from '../../journals/journal/types.js';
+import type { ReadJournalBeforeOptions, ReadJournalBeforeResult } from '../../journals/journal/types.js';
 
 const log = createComponentLogger('SessionStore');
 
@@ -68,6 +69,11 @@ function applyTurnTombstonesToSessionEntries(
     }
     return !tombstones.has(turnId);
   });
+}
+
+interface EntriesBeforeRequest {
+  archive: SessionArchiveHandle;
+  options: ReadJournalBeforeOptions;
 }
 
 export class SessionJournalRuntime {
@@ -604,31 +610,51 @@ export class SessionJournalRuntime {
     return [];
   }
 
+  /** Newest first over every rolled segment; older ones are read only while more is wanted. */
   findLatestEntries(
-    archive: SessionArchiveHandle,
+    archives: readonly SessionArchiveHandle[],
     predicate: (entry: SessionEntry) => boolean,
     limit: number,
     stopBeforeTimestamp?: number,
   ): SessionEntry[] | null {
-    const result = this.archivePort.readJournalMatchingEntriesBackward(archive, {
-      limit,
-      ...(stopBeforeTimestamp !== undefined
-        ? { stopAfter: entry => entry.timestamp < stopBeforeTimestamp }
-        : {}),
-      matches: (entry) => {
-        const message = journalToSessionEntry(entry);
-        return message !== null && predicate(message);
-      },
-    });
-    if (result.quarantined.length > 0) {
-      this.warnAboutQuarantinedEntries(archive.channelId, archive, result.quarantined.length, result.matches.length);
-    }
+    this.archivePort.assertJournalChainReadable(archives);
     const found: SessionEntry[] = [];
-    for (const match of result.matches) {
-      const normalized = this.verifyAndNormalizeEntry(match.entry, [match.previousHmac]);
-      if (!normalized.verified) return null;
-      const message = journalToSessionEntry(normalized.entry);
-      if (message && predicate(message)) found.push(message);
+    const window = { startReached: false };
+    for (
+      let archiveIndex = archives.length - 1;
+      archiveIndex >= 0 && found.length < limit && !window.startReached;
+      archiveIndex -= 1
+    ) {
+      const archive = archives[archiveIndex]!;
+      const result = this.archivePort.readJournalMatchingEntriesBackward(archive, {
+        limit: limit - found.length,
+        ...(stopBeforeTimestamp !== undefined
+          ? {
+            stopAfter: (entry) => {
+              window.startReached = entry.timestamp < stopBeforeTimestamp;
+              return window.startReached;
+            },
+          }
+          : {}),
+        matches: (entry) => {
+          const message = journalToSessionEntry(entry);
+          return message !== null && predicate(message);
+        },
+      });
+      if (result.quarantined.length > 0) {
+        this.warnAboutQuarantinedEntries(archive.channelId, archive, result.quarantined.length, result.matches.length);
+      }
+      for (const match of result.matches) {
+        // Only the first segment may start from nothing; accepting that later
+        // on would let a copy of the session's first row pass as history.
+        const previousHmac = match.previousHmac === null && archiveIndex > 0
+          ? previousArchiveHmac({ archivePort: this.archivePort }, archives, archiveIndex)
+          : match.previousHmac;
+        const normalized = this.verifyAndNormalizeEntry(match.entry, [previousHmac]);
+        if (!normalized.verified) return null;
+        const message = journalToSessionEntry(normalized.entry);
+        if (message && predicate(message)) found.push(message);
+      }
     }
     return found;
   }
@@ -667,106 +693,99 @@ export class SessionJournalRuntime {
   }
 
   readEntriesBefore(
-    archive: SessionArchiveHandle,
+    archives: readonly SessionArchiveHandle[],
     beforeId: number,
     limit: number,
     tombstones: ReadonlySet<string> = new Set(),
   ): SessionEntry[] {
-    const boundedMessageLimit = tombstones.size > 0
-      ? Math.max(limit * 4, limit + tombstones.size * 4)
-      : limit;
-    const window = this.archivePort.readJournalEntriesBefore(archive, {
-      beforeId,
-      messageLimit: boundedMessageLimit,
-      includeBoundaryEntry: true,
-      ...(this.integrityProvider
-        ? {
-          trustSeekEntry: (entry: JournalEntry, previousHmac: string | null): boolean => (
-            this.integrityProvider?.verify(entry, previousHmac).verified === true
-          ),
-        }
-        : {}),
-    });
-    return this.normalizeEntriesBeforeWindow(
-      archive,
-      beforeId,
-      limit,
-      boundedMessageLimit,
-      tombstones,
-      window,
-    );
+    const scan = this.scanEntriesBefore(archives, beforeId, limit, tombstones);
+    let step = scan.next();
+    while (!step.done) {
+      step = scan.next(this.archivePort.readJournalEntriesBefore(step.value.archive, step.value.options));
+    }
+    return step.value;
   }
 
   async readEntriesBeforeAsync(
-    archive: SessionArchiveHandle,
+    archives: readonly SessionArchiveHandle[],
     beforeId: number,
     limit: number,
     tombstones: ReadonlySet<string> = new Set(),
   ): Promise<SessionEntry[]> {
+    const scan = this.scanEntriesBefore(archives, beforeId, limit, tombstones);
+    let step = scan.next();
+    while (!step.done) {
+      step = scan.next(await this.archivePort.readJournalEntriesBeforeAsync(step.value.archive, step.value.options));
+    }
+    return step.value;
+  }
+
+  /**
+   * The page before an entry id, over every rolled segment. Yields one segment
+   * read at a time, newest first, until the page is full; the caller performs
+   * it, so the synchronous and the cooperative reader share this one scan.
+   */
+  private *scanEntriesBefore(
+    archives: readonly SessionArchiveHandle[],
+    beforeId: number,
+    limit: number,
+    tombstones: ReadonlySet<string>,
+  ): Generator<EntriesBeforeRequest, SessionEntry[], ReadJournalBeforeResult> {
+    this.archivePort.assertJournalChainReadable(archives);
     const boundedMessageLimit = tombstones.size > 0
       ? Math.max(limit * 4, limit + tombstones.size * 4)
       : limit;
-    const window = await this.archivePort.readJournalEntriesBeforeAsync(archive, {
-      beforeId,
-      messageLimit: boundedMessageLimit,
-      includeBoundaryEntry: true,
-      ...(this.integrityProvider
-        ? {
-          trustSeekEntry: (entry: JournalEntry, previousHmac: string | null): boolean => (
-            this.integrityProvider?.verify(entry, previousHmac).verified === true
-          ),
-        }
-        : {}),
-    });
-    return this.normalizeEntriesBeforeWindow(
-      archive,
-      beforeId,
-      limit,
-      boundedMessageLimit,
-      tombstones,
-      window,
-    );
-  }
-
-  private normalizeEntriesBeforeWindow(
-    archive: SessionArchiveHandle,
-    beforeId: number,
-    limit: number,
-    boundedMessageLimit: number,
-    tombstones: ReadonlySet<string>,
-    window: ReadJournalBeforeResult,
-  ): SessionEntry[] {
-    if (window.quarantined.length > 0) {
-      this.warnAboutQuarantinedEntries(
-        archive.channelId,
+    const integrityProvider = this.integrityProvider;
+    let entries: JournalEntry[] = [];
+    // What the oldest entry read so far chains to when nothing precedes it in its own segment.
+    let segmentPreviousHmac: string | null = null;
+    let remainingMessages = boundedMessageLimit;
+    for (let archiveIndex = archives.length - 1; archiveIndex >= 0 && remainingMessages > 0; archiveIndex -= 1) {
+      const archive = archives[archiveIndex]!;
+      segmentPreviousHmac = previousArchiveHmac({ archivePort: this.archivePort }, archives, archiveIndex);
+      const window = yield {
         archive,
-        window.quarantined.length,
-        window.entries.length,
-      );
+        options: {
+          beforeId,
+          messageLimit: remainingMessages,
+          includeBoundaryEntry: true,
+          previousFileHmac: segmentPreviousHmac,
+          ...(integrityProvider
+            ? {
+              trustSeekEntry: (entry: JournalEntry, previousHmac: string | null): boolean => (
+                integrityProvider.verify(entry, previousHmac).verified === true
+              ),
+            }
+            : {}),
+        },
+      };
+      if (window.quarantined.length > 0) {
+        this.warnAboutQuarantinedEntries(
+          archive.channelId,
+          archive,
+          window.quarantined.length,
+          window.entries.length,
+        );
+      }
+      entries = [...window.entries, ...entries];
+      remainingMessages -= window.entries.filter(entry => entry.type === 'message').length;
     }
-    if (window.entries.length === 0) return [];
 
     const messageIndexes: number[] = [];
-    for (let index = 0; index < window.entries.length; index += 1) {
-      if (window.entries[index]?.type === 'message') messageIndexes.push(index);
+    for (let index = 0; index < entries.length; index += 1) {
+      if (entries[index]?.type === 'message') messageIndexes.push(index);
     }
     if (messageIndexes.length === 0) return [];
 
-    const oldestMessageIndex = messageIndexes[Math.max(0, messageIndexes.length - boundedMessageLimit)];
-    if (oldestMessageIndex === undefined) return [];
-    let previousHmacCandidates: Array<string | null> = [null];
-    if (oldestMessageIndex > 0) {
-      const boundaryEntry = window.entries[oldestMessageIndex - 1];
-      previousHmacCandidates = boundaryEntry && typeof boundaryEntry._hmac === 'string'
-        ? [boundaryEntry._hmac]
-        : [null];
-    }
+    const oldestMessageIndex = messageIndexes[Math.max(0, messageIndexes.length - boundedMessageLimit)]!;
+    let previousHmacCandidates: Array<string | null> = [
+      oldestMessageIndex > 0 ? entries[oldestMessageIndex - 1]!._hmac ?? null : segmentPreviousHmac,
+    ];
 
     const messages: SessionEntry[] = [];
     let verificationFailed = false;
-    for (let index = oldestMessageIndex; index < window.entries.length; index += 1) {
-      const rawEntry = window.entries[index]!;
-      const normalized = this.verifyAndNormalizeEntry(rawEntry, previousHmacCandidates);
+    for (let index = oldestMessageIndex; index < entries.length; index += 1) {
+      const normalized = this.verifyAndNormalizeEntry(entries[index]!, previousHmacCandidates);
       previousHmacCandidates = normalized.nextHmacCandidates;
       verificationFailed = verificationFailed || !normalized.verified;
       const message = journalToSessionEntry(normalized.entry);
@@ -785,7 +804,7 @@ export class SessionJournalRuntime {
     // canonical incident and the collapsed rendering (bead g59z). The extra
     // verification pass only happens on the rare detected-failure path.
     if (verificationFailed) {
-      const loaded = this.loadChannel(archive);
+      const loaded = this.loadChannelChain(archives);
       const eligible = loaded.entries.filter(entry => entry.id < beforeId);
       return eligible.length <= limit ? eligible : eligible.slice(-limit);
     }

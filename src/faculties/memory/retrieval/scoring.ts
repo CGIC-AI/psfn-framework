@@ -1,6 +1,7 @@
 import type { RetrievalVADInput } from '../../../core/agent/contracts.js';
 import { DEFAULT_MOOD_CONGRUENCE_WEIGHT } from '../../../system/config/runtime-config-contracts.js';
 import {
+  boundaryQueryWords,
   computeBoundarySimilarityBoost,
   isBoundaryMemory,
 } from '../boundary-log.js';
@@ -68,6 +69,15 @@ interface RetrievalScoreComponents {
   privacyPenalty: number;
   privacyBreakdown: MemoryPrivacyRiskBreakdown;
   retrievalModeExcluded: boolean;
+}
+
+/** The conversation of one search, split into words once and compared with every memory. */
+export interface RetrievalContextWords {
+  readonly text: string;
+  /** How often each word occurs: a repeated word counts every time towards an explicit mention. */
+  readonly wordCounts: ReadonlyMap<string, number>;
+  /** The words compared with a boundary memory, which are chosen by other rules. */
+  readonly boundaryWords: ReadonlySet<string>;
 }
 
 export interface ScoreGuaranteeResult {
@@ -147,9 +157,17 @@ export function applyScoreGuarantee(
   };
 }
 
+export function splitRetrievalContext(contextText: string): RetrievalContextWords {
+  const wordCounts = new Map<string, number>();
+  for (const word of tokenizeForExplicitMatch(contextText)) {
+    wordCounts.set(word, (wordCounts.get(word) ?? 0) + 1);
+  }
+  return { text: contextText, wordCounts, boundaryWords: boundaryQueryWords(contextText) };
+}
+
 export function computeRetrievalScore(
   memory: PurrMemory & { similarity: number },
-  contextText: string,
+  context: RetrievalContextWords,
   options?: {
     currentVAD?: RetrievalVADInput;
     moodCongruenceWeight: number;
@@ -186,10 +204,10 @@ export function computeRetrievalScore(
     options?.taskKind,
   );
   const boundarySimilarityBoost = isBoundaryMemory(memory)
-    ? computeBoundarySimilarityBoost(contextText, memory)
+    ? computeBoundarySimilarityBoost(context.boundaryWords, memory)
     : 1;
-  const explicitlyQueried = hasExplicitMemoryMention(contextText, memory.text);
-  const preferenceContext = computePreferenceContextRelevance(memory, contextText, explicitlyQueried);
+  const explicitlyQueried = hasExplicitMemoryMention(context, memory.text);
+  const preferenceContext = computePreferenceContextRelevance(memory, context, explicitlyQueried);
   const preferenceContextBoost = preferenceContext.relevant ? preferenceContext.boost : 1;
   const scopeMatchStrength = computeMemoryScopeMatchStrength(memory, options?.scopeQuery);
   const scopeBoost = 1 + (scopeMatchStrength * 0.35);
@@ -400,35 +418,32 @@ function deriveContradictionPenalty(
 
 function computePreferenceContextRelevance(
   memory: Pick<PurrMemory, 'text' | 'type' | 'tags' | 'retentionClass'>,
-  contextText: string,
+  context: RetrievalContextWords,
   explicitlyQueried: boolean,
 ): { relevant: boolean; boost: number } {
   if (!isDurablePreferenceMemory(memory)) {
     return { relevant: false, boost: 1 };
   }
-  const context = contextText.trim();
-  if (!context) return { relevant: false, boost: 1 };
+  if (!context.text.trim()) return { relevant: false, boost: 1 };
   if (explicitlyQueried) return { relevant: true, boost: 1.4 };
-  if (BROAD_PROFILE_CONTEXT_HINT.test(context)) return { relevant: true, boost: 1.15 };
+  if (BROAD_PROFILE_CONTEXT_HINT.test(context.text)) return { relevant: true, boost: 1.15 };
 
   const tags = new Set(memory.tags.map(tag => tag.trim().toLowerCase()).filter(Boolean));
   for (const [tag, pattern] of PREFERENCE_CATEGORY_CONTEXT_HINTS) {
-    if (tags.has(tag) && pattern.test(context)) {
+    if (tags.has(tag) && pattern.test(context.text)) {
       return { relevant: true, boost: 1.45 };
     }
   }
 
-  if (!PREFERENCE_CONTEXT_HINT.test(context)) return { relevant: false, boost: 1 };
+  if (!PREFERENCE_CONTEXT_HINT.test(context.text)) return { relevant: false, boost: 1 };
 
-  const contextTokens = new Set(tokenizeForExplicitMatch(context));
-  if (contextTokens.size === 0) return { relevant: false, boost: 1 };
   const memoryTokens = new Set([
     ...tokenizeForExplicitMatch(memory.text),
     ...memory.tags.flatMap(tag => tokenizeForExplicitMatch(tag)),
   ]);
   let overlap = 0;
-  for (const token of contextTokens) {
-    if (memoryTokens.has(token)) overlap++;
+  for (const token of memoryTokens) {
+    if (context.wordCounts.has(token)) overlap++;
   }
   return overlap > 0
     ? { relevant: true, boost: Math.min(1.5, 1.2 + overlap * 0.08) }
@@ -456,18 +471,13 @@ function normalizeEvidenceSource(value: string): string {
   return trimmed.slice(0, firstSeparator + 1);
 }
 
-function hasExplicitMemoryMention(contextText: string, memoryText: string): boolean {
-  const contextTokens = tokenizeForExplicitMatch(contextText);
-  if (contextTokens.length === 0) return false;
-
-  const memoryTokenSet = new Set(tokenizeForExplicitMatch(memoryText));
-  if (memoryTokenSet.size === 0) return false;
-
+function hasExplicitMemoryMention(context: RetrievalContextWords, memoryText: string): boolean {
   let overlap = 0;
   let hasLongOverlap = false;
-  for (const token of contextTokens) {
-    if (!memoryTokenSet.has(token)) continue;
-    overlap++;
+  for (const token of new Set(tokenizeForExplicitMatch(memoryText))) {
+    const occurrences = context.wordCounts.get(token);
+    if (occurrences === undefined) continue;
+    overlap += occurrences;
     if (token.length >= 6) {
       hasLongOverlap = true;
     }

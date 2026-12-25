@@ -140,6 +140,7 @@ import {
   resolveMoodCongruenceWeight,
   SCORE_GUARANTEE_FLOOR,
   SCORE_GUARANTEE_MIN_K,
+  splitRetrievalContext,
 } from './retrieval/scoring.js';
 import {
   computeSharedBackground,
@@ -1525,10 +1526,11 @@ export class MemoryRetriever implements MemoryProvider {
         : { mode: effectiveRetrievalMode, trace: { outcome: 'off' as const } };
       const scoringRetrievalMode = queryIntent.mode;
       telemetry.queryIntentDecision = queryIntent.trace;
+      const contextWords = splitRetrievalContext(contextText);
       const allScored = policyAllowed
         .map(memory => ({
           memory,
-          ...computeRetrievalScore(memory, contextText, {
+          ...computeRetrievalScore(memory, contextWords, {
             currentVAD,
             moodCongruenceWeight: this.moodCongruenceWeight,
             scopeQuery: normalizedScopeQuery,

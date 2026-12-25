@@ -122,6 +122,7 @@ export class InMemoryAutomataRunStore implements AutomataRunStorePort {
 export class AutomataRunRegistry {
   private readonly runs = new Map<string, AutomataRunRecord>();
   private readonly classes: EffectiveAutomataClassDescriptor[];
+  private readonly heldRunIds = new Map<string, number>();
 
   private constructor(
     private readonly companionId: string,
@@ -358,6 +359,27 @@ export class AutomataRunRegistry {
   getRun(runId: string): AutomataRunRecord | null {
     const record = this.runs.get(runId);
     return record ? cloneAutomataRun(record) : null;
+  }
+
+  /**
+   * Mark a run id as being worked on in this process by a worker that settles
+   * it itself, so nobody else closes it meanwhile. Call the returned release
+   * once the worker is done. The hold is process-local on purpose: a restart
+   * ends the work, and hydration then decides what happens to the run. If the
+   * worker's own settlement fails, the run stays open for the stuck-job
+   * detector and the next hydration.
+   */
+  holdRun(runId: string): () => void {
+    this.heldRunIds.set(runId, (this.heldRunIds.get(runId) ?? 0) + 1);
+    return () => {
+      const holders = (this.heldRunIds.get(runId) ?? 0) - 1;
+      if (holders > 0) this.heldRunIds.set(runId, holders);
+      else this.heldRunIds.delete(runId);
+    };
+  }
+
+  isRunHeld(runId: string): boolean {
+    return this.heldRunIds.has(runId);
   }
 
   async loadExactRun(runId: string): Promise<AutomataRunRecord | null> {

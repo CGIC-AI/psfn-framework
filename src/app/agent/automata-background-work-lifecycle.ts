@@ -62,7 +62,9 @@ async function settleFailedRun(
  * vxllk: settle every open Automata run a dead-lettered job could have opened
  * (the same derivation the restart redelivery oracle uses). Only runs of the
  * job's own class are touched. An extraction job that died before its run was
- * opened still leaves one blocked run, so the failure stays visible.
+ * opened still leaves one blocked run, so the failure stays visible. A run
+ * another extraction is working on right now is left for it to settle; the
+ * failure is then visible on the job and its health event, not on the run.
  */
 async function failRunsOfExpiredJob(
   runtime: AutomataClassLifecycleRuntime,
@@ -71,6 +73,10 @@ async function failRunsOfExpiredJob(
 ): Promise<void> {
   let linked = 0;
   for (const runId of backgroundWorkLinkedRunIds(job)) {
+    if (runtime.registry.isRunHeld(runId)) {
+      linked += 1;
+      continue;
+    }
     const run = await loadLatestMemoryExtractionRun(runtime.registry, runId);
     if (!run || RUN_CLASS_JOB_KIND[run.automatonClass] !== job.kind) continue;
     linked += 1;
@@ -85,6 +91,9 @@ async function failRunsOfExpiredJob(
  * Settles the Automata run of a memory-extraction job. The extractor opens that
  * run only once extraction starts: a job its gates skip leaves no run, because
  * a run nobody worked on is neither a result nor a gap for the Bus to report.
+ *
+ * A pre-compaction or manual extraction of the same turn uses the same run id
+ * and can still be running when the job ends. It holds the run and settles it.
  */
 export function createBackgroundWorkAutomataLifecycle(
   runtime: AutomataClassLifecycleRuntime,
@@ -101,7 +110,7 @@ export function createBackgroundWorkAutomataLifecycle(
       }
     },
     async onCompleted({ job, payload }): Promise<void> {
-      if (payload.kind !== 'memory_extraction') return;
+      if (payload.kind !== 'memory_extraction' || registry.isRunHeld(job.sourceRequestId)) return;
       // The governed lifecycle settles its own run. One is still open here when
       // the class is Bus-ineligible, or when an interrupted attempt opened it
       // and this one had nothing left to extract.
@@ -114,7 +123,7 @@ export function createBackgroundWorkAutomataLifecycle(
       });
     },
     async onFailed({ job, payload, reasonCode }): Promise<void> {
-      if (payload.kind !== 'memory_extraction') return;
+      if (payload.kind !== 'memory_extraction' || registry.isRunHeld(job.sourceRequestId)) return;
       const run = await findExtractionRun(registry, job)
         ?? await registry.register(memoryExtractionJobRunBinding(job));
       await settleFailedRun(runtime, run, reasonCode);

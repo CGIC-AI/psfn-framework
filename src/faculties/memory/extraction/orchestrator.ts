@@ -233,6 +233,10 @@ export async function runExtractionOrchestration(
 ): Promise<MemoryExtractionOutputs> {
   let resolvedTurnId: TurnID | undefined = options.turnId;
   let automataRun: AutomataBusWorkerRun | null = null;
+  let releaseAutomataRun: (() => void) | undefined;
+  // 8fbwe: with neither a job nor an effect receipt behind it, nobody re-enters
+  // the run this extraction opens, so it settles that run on every exit.
+  const settlesOwnRun = !options.automataOwnerRunId && !options.assertEffectAllowed;
   try {
     if (
       isTestingSessionId(options.channelId)
@@ -379,6 +383,8 @@ export async function runExtractionOrchestration(
       )
       : null;
     if (automataBusEligible) {
+      // A job of the same turn can finish while this extraction still runs.
+      if (settlesOwnRun) releaseAutomataRun = options.automataRunRegistry!.holdRun(automataRunId);
       // One governed lifecycle owns the durable run, the bounded briefing, the
       // read-only Bus tool, the terminal handoff, and terminalization.
       automataRun = await openAutomataBusWorkerRun({
@@ -637,7 +643,7 @@ export async function runExtractionOrchestration(
       // its receipt's retry. A run this extraction opened with neither owner
       // must not be left running behind the signal; a later extraction of the
       // same source opens a retry run from it.
-      if (automataRun && !options.automataOwnerRunId && !options.assertEffectAllowed) {
+      if (automataRun && settlesOwnRun) {
         await automataRun.settle({
           lifecycleState: 'failed',
           outcome: 'blocked',
@@ -686,6 +692,8 @@ export async function runExtractionOrchestration(
       cause: toErrorMessage(wrapped.cause),
     });
     throw wrapped;
+  } finally {
+    releaseAutomataRun?.();
   }
 }
 

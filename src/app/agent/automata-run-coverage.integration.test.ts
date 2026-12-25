@@ -333,6 +333,56 @@ describe('Automata coverage after background extraction jobs', () => {
     }
   }, INTEGRATION_TIMEOUT_MS);
 
+  it.each(['onCompleted', 'onFailed', 'onExpiredTerminal'] as const)(
+    'leaves a run a compaction is still working on for the compaction to settle (%s)',
+    async (endedBy) => {
+      const process = await startAutomataBusPostgresProcess({
+        databaseUrl: await createAutomataBusTestDatabase(harness),
+        companionId: COMPANION_ID,
+      });
+      try {
+        const lifecycle = createBackgroundWorkAutomataLifecycle(process.lifecycle);
+        const { extractor, complete } = createExtractor(process);
+        const shared = extractionJob('concurrent');
+        const { logicalSessionId, requestId } = shared.payload.source;
+        let answer!: (response: { content: string }) => void;
+        complete.mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
+        const compaction = extractor.queueCompactionExtraction(
+          logicalSessionId,
+          entries(logicalSessionId, MEANINGFUL).map(entry => ({
+            ...entry,
+            metadata: buildSessionMetadataWithTurn(undefined, {
+              turnId: createTurnId(),
+              requestId,
+              role: entry.role,
+            }),
+          })),
+        );
+        await vi.waitFor(() => { expect(complete).toHaveBeenCalled(); });
+
+        await lifecycle.onClaimed(shared);
+        if (endedBy === 'onCompleted') await lifecycle.onCompleted(shared);
+        else if (endedBy === 'onFailed') await lifecycle.onFailed({ ...shared, reasonCode: 'retry_exhausted' });
+        else await lifecycle.onExpiredTerminal({ job: shared.job, reasonCode: 'lease_expired' });
+        expect(process.registry.getRun(requestId)?.status).toBe('running');
+        expect(await terminalHandoffs(process, requestId)).toEqual([]);
+
+        answer({ content: '<response></response>' });
+        await compaction;
+        expect(process.registry.getRun(requestId)).toMatchObject({
+          status: 'completed',
+          statusReason: 'memory_extraction_completed',
+        });
+        expect(process.registry.isRunHeld(requestId)).toBe(false);
+        const handoffs = await terminalHandoffs(process, requestId);
+        expect(handoffs.map(event => event.body.source)).toEqual([AUTOMATA_TERMINAL_HANDOFF_SOURCE]);
+      } finally {
+        await process.close();
+      }
+    },
+    INTEGRATION_TIMEOUT_MS,
+  );
+
   it('keeps terminal job failures visible as blocked runs with their handoff', async () => {
     const process = await startAutomataBusPostgresProcess({
       databaseUrl: await createAutomataBusTestDatabase(harness),

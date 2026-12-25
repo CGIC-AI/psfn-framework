@@ -605,6 +605,11 @@ export interface TemporalWakeupRuntimeOptions {
     channelType: ChannelType;
     content: string;
   }) => Promise<TemporalWakeupOutboundResult>;
+  /**
+   * Whether the outward path serves the channel at all. Only then is there a
+   * message for which the wake can wait until quiet hours end.
+   */
+  canDispatchTo?: (channel: { channelId: string; channelType: ChannelType }) => Promise<boolean>;
   /** The operator's proactive outbound ledger: where each outward wake message ended. */
   outreachOutbox?: Pick<OutreachOutboxStore, 'append'>;
   /**
@@ -1184,13 +1189,17 @@ export function registerTemporalWakeupTasks(options: TemporalWakeupRuntimeOption
           outwardTarget.channel.channelId,
           outwardTarget.decision.nowMs,
         );
+        const canSendLaterToday = !timeGate.allowed
+          && temporalWakeupLocalDateKey(timeGate.nextEligibleAtMs, timeZone) === currentFrameDateKey
+          && await options.canDispatchTo?.({
+            channelId: outwardTarget.channel.channelId,
+            channelType: resolveWakeupChannelType(outwardTarget.channel.channelType),
+          });
         // The message is written when it can be sent, and every check above
         // runs again then. Nothing marks today's wake as done before that.
         if (
-          !timeGate.allowed
-          && options.dispatchOutbound
+          canSendLaterToday
           && retryOfDateKey === undefined
-          && temporalWakeupLocalDateKey(timeGate.nextEligibleAtMs, timeZone) === currentFrameDateKey
           && morningRetry?.deferUntil(currentFrameDateKey, {
             fromMs: nowMs,
             runAtMs: timeGate.nextEligibleAtMs,

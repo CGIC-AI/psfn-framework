@@ -153,7 +153,10 @@ describe('morning wake whose slot lies in quiet hours', () => {
           ? { ...actions, enqueue: () => 'dropped_budget' as const }
           : actions,
       }),
-      ...(input.outwardPath === false ? {} : { dispatchOutbound }),
+      ...(input.outwardPath === false ? {} : {
+        dispatchOutbound,
+        canDispatchTo: async ({ channelId }) => channelId === DM,
+      }),
     });
     return {
       failures,
@@ -326,6 +329,24 @@ describe('morning wake whose slot lies in quiet hours', () => {
       [expect.objectContaining({ phase: 'skipped', reason: 'quiet_hours' })],
     ]);
     expect(warnings()).toEqual([expect.stringMatching(/^warn: .*[Qq]uiet hours cover the wake-up time/u)]);
+  });
+
+  it.each([
+    ['the companion UI', 'companion-ui:mira', 'companion-ui'],
+    ['a room', 'discord:room', 'discord'],
+  ])('wakes inwardly at its slot when the last conversation was in %s, where no message can go', async (
+    _case, channelId, channelType,
+  ) => {
+    sessions.openChannel(channelId, channelType, MIRA, Date.parse('2026-06-10T22:40:00.000Z'));
+    const run = startProcess();
+    await run.tickAt('08:00');
+
+    expect(run.queuedFor()).toEqual([]);
+    expect(run.invokeWakeTurn).toHaveBeenCalledTimes(1);
+    expect(sessions.notes).toEqual([expect.objectContaining({ channelId })]);
+    expect(run.dispatchOutbound).not.toHaveBeenCalled();
+    expect(run.failures).toEqual([]);
+    expect(warnings()).toEqual([expect.stringMatching(/quiet hours cover the wake-up time/iu)]);
   });
 
   it('wakes inwardly at its slot when there is no outward path to wait for', async () => {

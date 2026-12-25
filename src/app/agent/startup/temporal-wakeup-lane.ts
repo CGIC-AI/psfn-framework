@@ -130,6 +130,9 @@ export function registerTemporalWakeupLane(deps: TemporalWakeupLaneDeps): void {
           ...input,
           reason: 'temporal_wakeup_morning',
         }),
+        canDispatchTo: async (
+          channel: Parameters<NonNullable<TemporalWakeupRuntimeOptions['canDispatchTo']>>[0],
+        ) => await proactiveOutbound.channelRefusal(channel) === null,
       }
       : {}),
   });

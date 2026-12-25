@@ -21,6 +21,12 @@ describe('classifyBroadcastDraft', () => {
     expect(result.matches.private.join(' ')).toContain('owner@example.com');
   });
 
+  it('takes no longer for a long reply without a blank', () => {
+    const started = performance.now();
+    expect(classifyBroadcastDraft('ha'.repeat(100_000)).risky).toBe(false);
+    expect(performance.now() - started).toBeLessThan(2_000);
+  });
+
   it('flags sensitive and off-brand signals', () => {
     const result = classifyBroadcastDraft(
       'I can give legal advice here and you are an idiot if you disagree.',

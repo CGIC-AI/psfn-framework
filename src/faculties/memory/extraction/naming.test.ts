@@ -244,6 +244,13 @@ describe('normalizeDurableMemoryText', () => {
       changed: true,
     });
   });
+
+  it('takes no longer for one long word with hyphens', () => {
+    const text = `Ann laughed: ${'Ha-'.repeat(10_000)}Ha`;
+    const started = performance.now();
+    expect(normalizeDurableMemoryText(text, {})).toEqual({ accepted: true, text, changed: false });
+    expect(performance.now() - started).toBeLessThan(2_000);
+  });
 });
 
 describe('buildExtractionNamingGuidance', () => {

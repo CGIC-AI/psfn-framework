@@ -639,6 +639,12 @@ describe('renderVisionTranscriptBlock', () => {
     expect(closings).toHaveLength(1);
     expect(block).toContain('[delimiter-collision-removed]');
   });
+
+  it('takes no longer for a long run of blanks', () => {
+    const started = performance.now();
+    renderVisionTranscriptBlock(`<${' '.repeat(200_000)}x`);
+    expect(performance.now() - started).toBeLessThan(2_000);
+  });
 });
 
 describe('toVisionIntakeImageScreenResult (wire projection)', () => {

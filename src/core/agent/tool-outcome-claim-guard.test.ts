@@ -70,10 +70,36 @@ describe('tool outcome final-response conformance', () => {
   });
 
   it.each([
+    ['with brackets and quotes in a text', 'Final:\n{"notified": true, "text": "a } and a { and \\"both\\""}'],
+    ['with a text that ends in a backslash', 'Final: {"path": "C:\\\\", "notified": true}'],
+    ['with objects in it', 'Final: {"result": {"ids": [1, {"a": 2}], "notified": true}}'],
+    ['after a quote that stays open', 'She said "yes: {"notified": true}'],
+  ])('finds the object a reply ends with, %s', (_what, responseText) => {
+    const turnMessages = [toolResult('policy_denial')];
+    expect(rejectsUnconfirmedToolExecutionClaim({ responseText, turnMessages })).toBe(true);
+    expect(rejectsUnconfirmedToolExecutionClaim({
+      responseText: responseText.replace('true', 'null'), turnMessages,
+    })).toBe(false);
+  });
+
+  // The turn failed on these, and her reply was lost.
+  it('reads a reply with more levels than the stack holds', () => {
+    const nested = (core: string): string => `${'{"a":'.repeat(50_000)}${core}${'}'.repeat(50_000)}`;
+    const claims = (responseText: string): boolean => rejectsUnconfirmedToolExecutionClaim({
+      responseText, turnMessages: [toolResult('policy_denial')],
+    });
+    expect(claims(`${'['.repeat(50_000)}${']'.repeat(50_000)}`)).toBe(false);
+    expect(claims(nested('1'))).toBe(false);
+    expect(claims(`Here it is: ${nested('1')}`)).toBe(false);
+    expect(claims(`Here it is: ${nested('{"done": true}')}`)).toBe(true);
+  });
+
+  it.each([
     ['a sentence end and blanks', (blanks: string) => `Well.${blanks}and that was all.`],
     ['a sentence end and line breaks', (blanks: string) => `Well.${blanks.replaceAll(' ', '\n')}and that was all.`],
     ['a code fence that stays open', (blanks: string) => `\`\`\`json\n${blanks}and that was all.`],
-  ])('takes no longer for a long run of blanks: %s', (_what, reply) => {
+    ['objects that do not fit together', (blanks: string) => `Here it is: ${blanks.replaceAll('    ', '[{"a":')} }`],
+  ])('takes no longer for a long reply: %s', (_what, reply) => {
     const responseText = reply(' '.repeat(200_000));
     const started = performance.now();
     expect(rejectsUnconfirmedToolExecutionClaim({ responseText, turnMessages: [] })).toBe(false);

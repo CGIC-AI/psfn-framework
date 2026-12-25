@@ -41,29 +41,40 @@ function withoutCodeFence(trimmed: string): string {
   return trimmed.slice(3, -3).replace(/^json/iu, '').trim();
 }
 
-function parseStructuredResponse(responseText: string): unknown {
+function parseJson(text: string): unknown {
   try {
-    return JSON.parse(withoutCodeFence(responseText.trim()));
+    return JSON.parse(text);
   } catch {
     return undefined;
   }
 }
 
+function parseStructuredResponse(responseText: string): unknown {
+  return parseJson(withoutCodeFence(responseText.trim()));
+}
+
 /**
  * The JSON object a reply ends with after a prose preamble (r6: "Correction -
- * ... Updated final:\n\n{"redacted":false,...}"), or undefined.
+ * ... Updated final:\n\n{"redacted":false,...}"), or undefined. It can only begin
+ * at the brace that belongs to the last one, so the text is read once.
  */
 function parseTrailingJsonObject(responseText: string): unknown {
   const trimmed = responseText.trim();
   if (!trimmed.endsWith('}')) return undefined;
-  let start = trimmed.lastIndexOf('{');
-  while (start >= 0) {
-    try {
-      return JSON.parse(trimmed.slice(start));
-    } catch {
-      // Not a complete object from here; widen to an earlier brace. At 0 there
-      // is none, and `lastIndexOf` would read -1 as 0 and find this one again.
-      start = start === 0 ? -1 : trimmed.lastIndexOf('{', start - 1);
+  let depth = 0;
+  let inString = false;
+  for (let at = trimmed.length - 1; at >= 0; at -= 1) {
+    const sign = trimmed[at];
+    if (sign === '"') {
+      // Read backwards, a quote is part of a string after an odd number of backslashes.
+      let backslashes = 0;
+      while (trimmed[at - backslashes - 1] === '\\') backslashes += 1;
+      if (backslashes % 2 === 0) inString = !inString;
+    } else if (!inString && sign === '}') {
+      depth += 1;
+    } else if (!inString && sign === '{') {
+      depth -= 1;
+      if (depth === 0) return parseJson(trimmed.slice(at));
     }
   }
   return undefined;
@@ -76,13 +87,18 @@ function reportsStructuredExecutionFailure(value: unknown): boolean {
   return Object.entries(value).some(([key, entry]) => entry === false && STRUCTURED_EXECUTION_SUCCESS_KEY.test(key));
 }
 
+/** Goes along a list, not into itself: a model can write more levels than the stack holds. */
 function containsStructuredExecutionSuccess(value: unknown): boolean {
-  if (Array.isArray(value)) return value.some(containsStructuredExecutionSuccess);
-  if (!value || typeof value !== 'object') return false;
-  return Object.entries(value).some(([key, entry]) => (
-    (entry === true && STRUCTURED_EXECUTION_SUCCESS_KEY.test(key))
-    || containsStructuredExecutionSuccess(entry)
-  ));
+  const waiting = [value];
+  while (waiting.length > 0) {
+    const next = waiting.pop();
+    if (!next || typeof next !== 'object') continue;
+    for (const [key, entry] of Object.entries(next)) {
+      if (entry === true && STRUCTURED_EXECUTION_SUCCESS_KEY.test(key)) return true;
+      waiting.push(entry);
+    }
+  }
+  return false;
 }
 
 function claimsExecutionSuccess(responseText: string, explicitToolRequest: boolean): boolean {

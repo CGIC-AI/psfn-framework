@@ -326,7 +326,8 @@ function normalizeForOverlap(text: string): string {
 function overlapWords(normalized: string): string[] {
   return normalized
     .split(' ')
-    .map(word => word.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, ''))
+    // The signs at the end are read from their first one only, not from each.
+    .map(word => word.replace(/^[^\p{L}\p{N}]+|(?<![^\p{L}\p{N}])[^\p{L}\p{N}]+$/gu, ''))
     .filter(word => word.length > 0);
 }
 

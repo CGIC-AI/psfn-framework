@@ -32,7 +32,8 @@ const PRIVATE_PATTERNS: readonly RegExp[] = [
   /\boff the record\b/i,
   /\bbetween us\b/i,
   /\bdo not share\b/i,
-  /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i,
+  // From the first letter of a word only: a long one was read again from each of its letters.
+  /(?<![A-Z0-9._%+-])[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i,
   /\b(?:\+?1[-.\s]*)?(?:\(?\d{3}\)?[-.\s]*)\d{3}[-.\s]*\d{4}\b/,
 ];
 

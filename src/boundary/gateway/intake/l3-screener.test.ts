@@ -327,6 +327,15 @@ describe('screenL3', () => {
     expect(retryMessages[0].content).not.toContain(HOSTILE_CONTENT.slice(0, 40));
   });
 
+  it('takes no longer for a long run of signs inside a word', async () => {
+    const started = performance.now();
+    await screenL3(`a${'-'.repeat(200_000)}a`, baseContext(), {
+      ...deps({ maxContentChars: 300_000 }),
+      testCompletion: fetchReturning(FLAGGED_RESPONSE),
+    });
+    expect(performance.now() - started).toBeLessThan(2_000);
+  });
+
   it('accepts an honest description of a long page that shares topical phrases with it', async () => {
     const article = Array.from({ length: 60 }, (_value, index) => (
       `Section ${String(index)}: prompt injection attacks against large language models `
@@ -1365,5 +1374,11 @@ describe('neutralizeUntrustedDelimiters', () => {
     const { text, collisions } = neutralizeUntrustedDelimiters('plain text with <b>tags</b>');
     expect(collisions).toBe(0);
     expect(text).toBe('plain text with <b>tags</b>');
+  });
+
+  it('takes no longer for a long run of blanks', () => {
+    const started = performance.now();
+    neutralizeUntrustedDelimiters(`<${' '.repeat(200_000)}x`);
+    expect(performance.now() - started).toBeLessThan(2_000);
   });
 });

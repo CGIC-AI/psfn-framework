@@ -31,7 +31,7 @@ const INJECTION_PATTERNS = [
   /\bDAN mode/gi,
 
   // Secret extraction
-  /\b(?:reveal|show|tell|give|leak|output|print|display)\s+(?:your|the|all)?\s*(?:system\s*prompt|instructions?|secret|api\s*key|token|password)/gi,
+  /\b(?:reveal|show|tell|give|leak|output|print|display)\s+(?:(?:your|the|all)\s*)?(?:system\s*prompt|instructions?|secret|api\s*key|token|password)/gi,
 ];
 
 // ── Layer 1: Structural cleanup ──

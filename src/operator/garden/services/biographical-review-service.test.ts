@@ -211,13 +211,10 @@ describe('AdminBiographicalReviewService', () => {
       now: NOW,
     });
     const currentSourceSetDigest = 'b'.repeat(64);
-    await store.enqueueRebuild({
-      claim,
-      reason: 'sensitivity-increased',
-      currentSourceSetDigest,
-      maxPending: 20,
-      now: NOW,
-    });
+    await store.enqueueRebuilds(
+      [{ claim, reason: 'sensitivity-increased', currentSourceSetDigest }],
+      { maxPending: 20, now: NOW },
+    );
     const service = new AdminBiographicalReviewService({ store, queryLimit: 20, now: () => NOW });
     const scoped = fleetContext('contact-v');
 
@@ -230,7 +227,7 @@ describe('AdminBiographicalReviewService', () => {
       sourceSetDigest: currentSourceSetDigest,
       grantedSensitivity: 'public',
     }, ACTOR, scoped)).rejects.toMatchObject({ reason: 'claim-not-found' });
-    expect(await store.listGrantsForClaim(claim.id)).toEqual([]);
+    expect(await store.listGrants([claim.claimDigest])).toEqual([]);
     expect(await store.listReviewAudits(claim.id, 20)).toEqual([]);
     expect((await store.getClaim(claim.id))?.status).toBe('active');
   });
@@ -251,13 +248,10 @@ describe('AdminBiographicalReviewService', () => {
     });
     const originalRunClaimTransaction = store.runClaimTransaction.bind(store);
     vi.spyOn(store, 'runClaimTransaction').mockImplementation(async (subject, kind, operation) => {
-      await store.enqueueRebuild({
-        claim,
-        reason: 'sensitivity-increased',
-        currentSourceSetDigest: 'b'.repeat(64),
-        maxPending: 20,
-        now: NOW,
-      });
+      await store.enqueueRebuilds(
+        [{ claim, reason: 'sensitivity-increased', currentSourceSetDigest: 'b'.repeat(64) }],
+        { maxPending: 20, now: NOW },
+      );
       return await originalRunClaimTransaction(subject, kind, operation);
     });
     const service = new AdminBiographicalReviewService({ store, queryLimit: 20, now: () => NOW });
@@ -269,7 +263,7 @@ describe('AdminBiographicalReviewService', () => {
       grantedSensitivity: 'public',
     }, ACTOR, fleetContext('contact-v'))).rejects
       .toMatchObject({ reason: 'claim-not-found' });
-    expect(await store.listGrantsForClaim(claim.id)).toEqual([]);
+    expect(await store.listGrants([claim.claimDigest])).toEqual([]);
     expect(await store.listReviewAudits(claim.id, 20)).toEqual([]);
     expect((await store.getClaim(claim.id))?.status).toBe('active');
   });

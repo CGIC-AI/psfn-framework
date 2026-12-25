@@ -1,6 +1,5 @@
 import type { ConversationScope } from '../../../core/session/conversation-scope.js';
 import type { TrustLevel } from '../../../system/trust/types.js';
-import type { BiographicalProfileStorePort } from './store-port.js';
 import type {
   BiographicalClaim,
   BiographicalSubjectRef,
@@ -19,7 +18,7 @@ export interface VerifiedCurrentAuthor {
   readonly trustLevel: TrustLevel;
 }
 
-function sameSubject(left: BiographicalSubjectRef, right: BiographicalSubjectRef): boolean {
+export function sameSubject(left: BiographicalSubjectRef, right: BiographicalSubjectRef): boolean {
   if (left.kind !== right.kind || left.subjectVersion !== right.subjectVersion) return false;
   return left.kind === 'companion'
     ? right.kind === 'companion' && left.companionId === right.companionId
@@ -48,36 +47,25 @@ export function resolveVerifiedCurrentAuthor(input: {
 }
 
 /**
- * Select active claims whose exact subject pair contains the verified current
- * author and companion. Claim kinds are intentionally not interpreted here;
- * the rendering registry owns that closed vocabulary. This keeps reply/mention
- * subject eligibility and future stable kinds independent of each other.
+ * Select those of the turn's active claims whose exact subject pair contains
+ * the verified current author and companion. Claim kinds are intentionally not
+ * interpreted here; the rendering registry owns that closed vocabulary. This
+ * keeps reply/mention subject eligibility and future stable kinds independent
+ * of each other.
  */
-export async function selectCurrentAuthorClaims(input: {
-  readonly store: BiographicalProfileStorePort;
+export function selectCurrentAuthorClaims(input: {
+  readonly claims: readonly BiographicalClaim[];
   readonly companionSubject: BiographicalSubjectRef;
   readonly currentAuthor: VerifiedCurrentAuthor;
-}): Promise<BiographicalClaim[]> {
-  const direct = await input.store.listClaims({
-    subject: input.currentAuthor.subject,
-    status: 'active',
-  });
-  const directToCompanion = direct.filter(claim =>
-    claim.relatedSubject === undefined
-    || sameSubject(claim.relatedSubject, input.companionSubject));
-
-  const companionClaims = await input.store.listClaims({
-    subject: input.companionSubject,
-    status: 'active',
-  });
-  const attributedToAuthor = companionClaims.filter(claim =>
-    claim.relatedSubject !== undefined
-    && sameSubject(claim.relatedSubject, input.currentAuthor.subject));
-
-  const seen = new Set<string>();
-  return [...directToCompanion, ...attributedToAuthor].filter(claim => {
-    if (seen.has(claim.id)) return false;
-    seen.add(claim.id);
-    return true;
-  });
+}): BiographicalClaim[] {
+  const { claims, companionSubject, currentAuthor } = input;
+  const directToCompanion = claims.filter(claim =>
+    sameSubject(claim.subject, currentAuthor.subject)
+    && (claim.relatedSubject === undefined
+      || sameSubject(claim.relatedSubject, companionSubject)));
+  const attributedToAuthor = claims.filter(claim =>
+    sameSubject(claim.subject, companionSubject)
+    && claim.relatedSubject !== undefined
+    && sameSubject(claim.relatedSubject, currentAuthor.subject));
+  return [...directToCompanion, ...attributedToAuthor];
 }

@@ -12,6 +12,9 @@ import { assertKnownClaimKind } from './claim-kinds.js';
 import { assertSubjectRef, computeSourceSetDigest } from './kernel.js';
 import {
   BIOGRAPHICAL_REBUILD_REASONS,
+  type BiographicalRebuildEnqueueInput,
+  type BiographicalRebuildEnqueueOptions,
+  type BiographicalRebuildEnqueueResult,
   type BiographicalRebuildReason,
   type BiographicalRebuildRequest,
   type BiographicalSourceLifecycleReason,
@@ -50,6 +53,54 @@ export function computeBiographicalRebuildId(input: {
     input.currentSourceSetDigest ?? '',
     target,
   ].join('\u0000'), 'utf8').digest('hex');
+}
+
+/** The pending request each of these rebuilds would be stored as. */
+export function prepareBiographicalRebuilds(
+  rebuilds: readonly BiographicalRebuildEnqueueInput[],
+  options: BiographicalRebuildEnqueueOptions,
+): BiographicalRebuildRequest[] {
+  if (!Number.isSafeInteger(options.maxPending) || options.maxPending < 1) {
+    throw new Error('biographical rebuild maxPending must be a positive integer');
+  }
+  return rebuilds.map(({ claim, reason, sourceRef, currentSourceSetDigest, targetSubject }) => {
+    const request = {
+      claimId: claim.id,
+      subject: claim.subject,
+      kind: claim.kind,
+      reason,
+      ...(sourceRef !== undefined ? { sourceRef } : {}),
+      priorSourceSetDigest: claim.sourceSetDigest,
+      ...(currentSourceSetDigest !== undefined ? { currentSourceSetDigest } : {}),
+      ...(targetSubject !== undefined ? { targetSubject } : {}),
+      status: 'pending' as const,
+      queuedAt: options.now.toISOString(),
+    };
+    return { id: computeBiographicalRebuildId(request), ...request };
+  });
+}
+
+/**
+ * What enqueueing these requests one after the other does to a queue that holds
+ * `pending` pending ones: a request already known under its id coalesces,
+ * completed or not, and a new one gets a place while there is one.
+ */
+export function settleBiographicalRebuilds(input: {
+  readonly requests: readonly BiographicalRebuildRequest[];
+  readonly known: ReadonlyMap<string, BiographicalRebuildRequest>;
+  readonly pending: number;
+  readonly maxPending: number;
+}): BiographicalRebuildEnqueueResult[] {
+  const known = new Map(input.known);
+  let { pending } = input;
+  return input.requests.map((request): BiographicalRebuildEnqueueResult => {
+    const existing = known.get(request.id);
+    if (existing !== undefined) return { status: 'coalesced', request: existing };
+    if (pending >= input.maxPending) return { status: 'capacity-exhausted' };
+    pending += 1;
+    known.set(request.id, request);
+    return { status: 'queued', request };
+  });
 }
 
 function assertDigest(value: unknown, field: string): string {
@@ -294,22 +345,22 @@ export async function applyBiographicalContactLifecycle(input: {
       const reason: BiographicalSourceLifecycleReason = lifecycle.action === 'merge'
         ? 'contact-merged'
         : 'contact-archived';
-      const rebuildRequestIds: string[] = [];
-      for (const claim of current) {
-        const queued = await store.enqueueRebuild({
+      const queued = await store.enqueueRebuilds(
+        current.map(claim => ({
           claim,
           reason,
           ...(lifecycle.action === 'merge'
             ? { targetSubject: lifecycle.targetSubject }
             : {}),
-          maxPending: lifecycle.maxPending,
-          now: lifecycle.now,
-        });
-        if (queued.status === 'capacity-exhausted' || queued.request === undefined) {
+        })),
+        { maxPending: lifecycle.maxPending, now: lifecycle.now },
+      );
+      const rebuildRequestIds = queued.map(({ request }) => {
+        if (request === undefined) {
           throw new Error('biographical lifecycle rebuild queue capacity exhausted');
         }
-        rebuildRequestIds.push(queued.request.id);
-      }
+        return request.id;
+      });
       const retiredClaimIds: string[] = [];
       for (const claim of current) {
         await store.transitionClaim({

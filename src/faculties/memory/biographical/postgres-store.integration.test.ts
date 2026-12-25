@@ -1055,7 +1055,7 @@ describe('PostgresBiographicalProfileStore — exact digest-bound grants', () =>
         now: NOW,
       });
       expect((await store.getClaim(claim.id))?.effectiveSensitivity).toBe('public');
-      expect(await store.listGrantsForClaim(claim.id)).toHaveLength(1);
+      expect(await store.listGrants([claim.claimDigest])).toHaveLength(1);
 
       await store.revokeGrant(grant.id, { reason: 'withdrawn', now: NOW });
       const reverted = await store.getClaim(claim.id);
@@ -1178,14 +1178,11 @@ describe('PostgresBiographicalProfileStore — persistence across restart', () =
         reason: 'portable publication choice',
         now: NOW,
       });
-      const queued = await first.enqueueRebuild({
-        claim,
-        reason: 'consent-drift',
-        sourceRef: 'memory:m-1',
-        maxPending: 4,
-        now: NOW,
-      });
-      if (queued.request === undefined) throw new Error('expected queued rebuild');
+      const [queued] = await first.enqueueRebuilds(
+        [{ claim, reason: 'consent-drift', sourceRef: 'memory:m-1' }],
+        { maxPending: 4, now: NOW },
+      );
+      if (queued?.request === undefined) throw new Error('expected queued rebuild');
       const audit = await first.recordReviewAudit({
         claimId: claim.id,
         claimDigest: claim.claimDigest,
@@ -1320,13 +1317,10 @@ describe('PostgresBiographicalProfileStore — canonical backup and restore', ()
           reason: 'portable publication choice',
           now: NOW,
         });
-        await store.enqueueRebuild({
-          claim,
-          reason: 'revision-drift',
-          sourceRef: 'memory:m-1',
-          maxPending: 4,
-          now: NOW,
-        });
+        await store.enqueueRebuilds(
+          [{ claim, reason: 'revision-drift', sourceRef: 'memory:m-1' }],
+          { maxPending: 4, now: NOW },
+        );
         await store.recordReviewAudit({
           claimId: claim.id,
           claimDigest: claim.claimDigest,

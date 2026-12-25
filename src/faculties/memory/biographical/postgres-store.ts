@@ -63,11 +63,13 @@ import {
   type BiographyStageCursorWriteInput,
 } from './stage-cursor.js';
 import {
-  computeBiographicalRebuildId,
   deserializeBiographicalRebuildRequest,
+  prepareBiographicalRebuilds,
+  settleBiographicalRebuilds,
 } from './lifecycle.js';
 import type {
   BiographicalRebuildEnqueueInput,
+  BiographicalRebuildEnqueueOptions,
   BiographicalRebuildEnqueueResult,
   BiographicalRebuildListOptions,
   BiographicalRebuildRequest,
@@ -205,16 +207,6 @@ export class PostgresBiographicalProfileStore implements BiographicalProfileStor
       `SELECT grant_json FROM biographical_grants
        WHERE claim_digest = $1 AND source_set_digest = $2`,
       [claimDigest, sourceSetDigest],
-    );
-    return rows.map(row => assertGrantRecord(row.grant_json));
-  }
-
-  private async findGrantsByClaimDigest(
-    claimDigest: string,
-  ): Promise<BiographicalSensitivityGrant[]> {
-    const rows = await this.queryRows<GrantRow>(
-      'SELECT grant_json FROM biographical_grants WHERE claim_digest = $1',
-      [claimDigest],
     );
     return rows.map(row => assertGrantRecord(row.grant_json));
   }
@@ -556,6 +548,21 @@ export class PostgresBiographicalProfileStore implements BiographicalProfileStor
          AND subject_version = $${params.length}`,
       );
     }
+    if (options.subjects !== undefined) {
+      const subjects = options.subjects.map(subjectColumns);
+      params.push(
+        subjects.map(subject => subject.subjectKind),
+        subjects.map(subject => subject.subjectId),
+        subjects.map(subject => subject.subjectVersion),
+      );
+      conditions.push(
+        `(subject_kind, subject_id, subject_version) IN (
+           SELECT * FROM unnest(
+             $${params.length - 2}::text[], $${params.length - 1}::text[], $${params.length}::bigint[]
+           )
+         )`,
+      );
+    }
     if (options.relatedSubject !== undefined) {
       const { subjectKind, subjectId, subjectVersion } = subjectColumns(options.relatedSubject);
       params.push(subjectKind, subjectId, subjectVersion);
@@ -795,9 +802,13 @@ export class PostgresBiographicalProfileStore implements BiographicalProfileStor
     return fullGrant;
   }
 
-  async listGrantsForClaim(claimId: string): Promise<BiographicalSensitivityGrant[]> {
-    const claim = await this.readClaim(claimId);
-    return await this.findGrantsByClaimDigest(claim.claimDigest);
+  async listGrants(claimDigests: readonly string[]): Promise<BiographicalSensitivityGrant[]> {
+    if (claimDigests.length === 0) return [];
+    const rows = await this.queryRows<GrantRow>(
+      'SELECT grant_json FROM biographical_grants WHERE claim_digest = ANY($1::text[])',
+      [claimDigests],
+    );
+    return rows.map(row => assertGrantRecord(row.grant_json));
   }
 
   async revokeGrant(
@@ -840,77 +851,75 @@ export class PostgresBiographicalProfileStore implements BiographicalProfileStor
     return row ? assertGrantRecord(row.grant_json) : undefined;
   }
 
-  async enqueueRebuild(
-    input: BiographicalRebuildEnqueueInput,
-  ): Promise<BiographicalRebuildEnqueueResult> {
-    if (!Number.isSafeInteger(input.maxPending) || input.maxPending < 1) {
-      throw new Error('biographical rebuild maxPending must be a positive integer');
-    }
-    const id = computeBiographicalRebuildId({
-      claimId: input.claim.id,
-      reason: input.reason,
-      ...(input.sourceRef !== undefined ? { sourceRef: input.sourceRef } : {}),
-      priorSourceSetDigest: input.claim.sourceSetDigest,
-      ...(input.currentSourceSetDigest !== undefined
-        ? { currentSourceSetDigest: input.currentSourceSetDigest }
-        : {}),
-      ...(input.targetSubject !== undefined ? { targetSubject: input.targetSubject } : {}),
-    });
+  async enqueueRebuilds(
+    rebuilds: readonly BiographicalRebuildEnqueueInput[],
+    options: BiographicalRebuildEnqueueOptions,
+  ): Promise<BiographicalRebuildEnqueueResult[]> {
+    if (rebuilds.length === 0) return [];
+    const requests = prepareBiographicalRebuilds(rebuilds, options);
+    // A broken claim asks again on every message, so nearly every request is
+    // known already or finds the queue full. Neither writes anything: only a
+    // request that would get a place takes the lock and is settled again.
+    const expected = await this.settleRebuilds(requests, options.maxPending);
+    if (!expected.some(({ status }) => status === 'queued')) return expected;
     return await this.inTransaction(async (store, client) => {
       await client.query(
         `SELECT pg_advisory_xact_lock(hashtext('biographical-rebuild-queue'), hashtext('capacity'))`,
       );
-      const existing = await store.queryOne<RebuildRow>(
-        'SELECT rebuild_json FROM biographical_rebuild_queue WHERE id = $1',
-        [id],
-      );
-      if (existing !== undefined) {
-        return {
-          status: 'coalesced',
-          request: deserializeBiographicalRebuildRequest(existing.rebuild_json),
-        };
-      }
-      const pending = await store.queryOne<{ count: string }>(
-        `SELECT COUNT(*)::text AS count FROM biographical_rebuild_queue WHERE status = 'pending'`,
-      );
-      if (Number(pending?.count ?? '0') >= input.maxPending) {
-        return { status: 'capacity-exhausted' };
-      }
-      const request: BiographicalRebuildRequest = {
-        id,
-        claimId: input.claim.id,
-        subject: input.claim.subject,
-        kind: input.claim.kind,
-        reason: input.reason,
-        ...(input.sourceRef !== undefined ? { sourceRef: input.sourceRef } : {}),
-        priorSourceSetDigest: input.claim.sourceSetDigest,
-        ...(input.currentSourceSetDigest !== undefined
-          ? { currentSourceSetDigest: input.currentSourceSetDigest }
-          : {}),
-        ...(input.targetSubject !== undefined ? { targetSubject: input.targetSubject } : {}),
-        status: 'pending',
-        queuedAt: input.now.toISOString(),
-      };
-      const { subjectKind, subjectId, subjectVersion } = subjectColumns(request.subject);
-      await client.query(
-        `INSERT INTO biographical_rebuild_queue
-          (id, claim_id, subject_kind, subject_id, subject_version, kind, reason,
-           status, rebuild_json, queued_at, completed_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, 'pending', $8::jsonb, $9, NULL)`,
-        [
-          id,
-          request.claimId,
-          subjectKind,
-          subjectId,
-          subjectVersion,
-          request.kind,
-          request.reason,
-          JSON.stringify(request),
-          request.queuedAt,
-        ],
-      );
-      return { status: 'queued', request };
+      const settled = await store.settleRebuilds(requests, options.maxPending);
+      await store.insertRebuilds(settled.flatMap(({ status, request }) => (
+        status === 'queued' && request !== undefined ? [request] : []
+      )));
+      return settled;
     });
+  }
+
+  private async settleRebuilds(
+    requests: readonly BiographicalRebuildRequest[],
+    maxPending: number,
+  ): Promise<BiographicalRebuildEnqueueResult[]> {
+    const queue = await this.queryOne<{ pending: string; known: Record<string, unknown> | null }>(
+      `SELECT
+         (SELECT COUNT(*)::text FROM biographical_rebuild_queue
+          WHERE status = 'pending') AS pending,
+         (SELECT jsonb_object_agg(id, rebuild_json) FROM biographical_rebuild_queue
+          WHERE id = ANY($1::text[])) AS known`,
+      [requests.map(request => request.id)],
+    );
+    return settleBiographicalRebuilds({
+      requests,
+      known: new Map(Object.entries(queue?.known ?? {}).map(
+        ([id, stored]) => [id, deserializeBiographicalRebuildRequest(stored)],
+      )),
+      pending: Number(queue?.pending ?? '0'),
+      maxPending,
+    });
+  }
+
+  private async insertRebuilds(requests: readonly BiographicalRebuildRequest[]): Promise<void> {
+    if (requests.length === 0) return;
+    const subjects = requests.map(request => subjectColumns(request.subject));
+    await (this.client ?? this.pool).query(
+      `INSERT INTO biographical_rebuild_queue
+        (id, claim_id, subject_kind, subject_id, subject_version, kind, reason,
+         status, rebuild_json, queued_at)
+       SELECT * FROM unnest(
+         $1::text[], $2::text[], $3::text[], $4::text[], $5::bigint[], $6::text[], $7::text[],
+         $8::text[], $9::jsonb[], $10::timestamptz[]
+       )`,
+      [
+        requests.map(request => request.id),
+        requests.map(request => request.claimId),
+        subjects.map(subject => subject.subjectKind),
+        subjects.map(subject => subject.subjectId),
+        subjects.map(subject => subject.subjectVersion),
+        requests.map(request => request.kind),
+        requests.map(request => request.reason),
+        requests.map(request => request.status),
+        requests.map(request => JSON.stringify(request)),
+        requests.map(request => request.queuedAt),
+      ],
+    );
   }
 
   async listRebuilds(options: BiographicalRebuildListOptions): Promise<BiographicalRebuildRequest[]> {

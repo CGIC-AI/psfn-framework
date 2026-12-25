@@ -564,7 +564,7 @@ export class AdminBiographicalReviewService {
       const views = await Promise.all(claims.map(async claim => {
         const [rebuilds, grants, candidate] = await Promise.all([
           this.deps.store.listRebuilds({ claimId: claim.id, limit: this.deps.queryLimit }),
-          this.deps.store.listGrantsForClaim(claim.id),
+          this.deps.store.listGrants([claim.claimDigest]),
           this.candidateFor(this.deps.store, claim.id),
         ]);
         return claimView(claim, rebuilds, grants, this.now(), candidate);
@@ -604,7 +604,7 @@ export class AdminBiographicalReviewService {
     }
     const views = await Promise.all(authorized.map(async ({ claim, rebuilds }) => {
       const [grants, candidate] = await Promise.all([
-        this.deps.store.listGrantsForClaim(claim.id),
+        this.deps.store.listGrants([claim.claimDigest]),
         this.candidateFor(this.deps.store, claim.id),
       ]);
       return claimView(claim, rebuilds, grants, this.now(), candidate);
@@ -632,7 +632,7 @@ export class AdminBiographicalReviewService {
       throw new BiographicalReviewError('claim-not-found', 'biographical claim not found');
     }
     const [grants, rebuilds, audits, candidate] = await Promise.all([
-      this.deps.store.listGrantsForClaim(claim.id),
+      this.deps.store.listGrants([claim.claimDigest]),
       this.deps.store.listRebuilds({ claimId: claim.id, limit: this.deps.queryLimit }),
       this.deps.store.listReviewAudits(claim.id, this.deps.queryLimit),
       this.candidateFor(this.deps.store, claim.id),
@@ -871,7 +871,7 @@ export class AdminBiographicalReviewService {
           if (claim.status !== 'active' || input.grantedSensitivity === undefined) {
             throw new BiographicalReviewError('invalid-state', 'only an active claim can be re-granted');
           }
-          const existingGrants = await store.listGrantsForClaim(claim.id);
+          const existingGrants = await store.listGrants([claim.claimDigest]);
           const nowMs = this.now().getTime();
           if (existingGrants.some(grant =>
             grant.sourceSetDigest === input.sourceSetDigest

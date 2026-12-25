@@ -51,19 +51,15 @@ describe('durable biographical rebuild lifecycle', () => {
     const store = new InMemoryBiographicalProfileStore(() => NOW);
     const tea = await writePreference(store, SOURCE, 'tea');
     const coffee = await writePreference(store, SOURCE, 'coffee');
-    const first = await store.enqueueRebuild({
-      claim: tea, reason: 'revision-drift', sourceRef: 'memory:tea', maxPending: 1, now: NOW,
-    });
-    const duplicate = await store.enqueueRebuild({
-      claim: tea, reason: 'revision-drift', sourceRef: 'memory:tea', maxPending: 1, now: NOW,
-    });
-    const full = await store.enqueueRebuild({
-      claim: coffee, reason: 'revision-drift', sourceRef: 'memory:coffee', maxPending: 1, now: NOW,
-    });
-    expect([first.status, duplicate.status, full.status])
+    const [first, duplicate, full] = await store.enqueueRebuilds([
+      { claim: tea, reason: 'revision-drift', sourceRef: 'memory:tea' },
+      { claim: tea, reason: 'revision-drift', sourceRef: 'memory:tea' },
+      { claim: coffee, reason: 'revision-drift', sourceRef: 'memory:coffee' },
+    ], { maxPending: 1, now: NOW });
+    expect([first?.status, duplicate?.status, full?.status])
       .toEqual(['queued', 'coalesced', 'capacity-exhausted']);
 
-    const request = first.request;
+    const request = first?.request;
     if (request === undefined) throw new Error('expected queued rebuild request');
     const synthesize = vi.fn(async () => undefined);
     await expect(executeBiographicalRebuild({
@@ -153,10 +149,11 @@ describe('durable biographical rebuild lifecycle', () => {
   it('completes archive work as invalidated without synthesis', async () => {
     const store = new InMemoryBiographicalProfileStore(() => NOW);
     const claim = await writePreference(store, SOURCE, 'tea');
-    const queued = await store.enqueueRebuild({
-      claim, reason: 'contact-archived', maxPending: 1, now: NOW,
-    });
-    const request = queued.request;
+    const [queued] = await store.enqueueRebuilds(
+      [{ claim, reason: 'contact-archived' }],
+      { maxPending: 1, now: NOW },
+    );
+    const request = queued?.request;
     if (request === undefined) throw new Error('expected queued archive request');
     const synthesize = vi.fn(async () => undefined);
 

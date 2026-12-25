@@ -53,6 +53,10 @@ export interface BiographicalRebuildEnqueueInput {
   readonly sourceRef?: string;
   readonly currentSourceSetDigest?: string;
   readonly targetSubject?: BiographicalSubjectRef;
+}
+
+export interface BiographicalRebuildEnqueueOptions {
+  /** How many pending requests the queue may hold; a further one is refused. */
   readonly maxPending: number;
   readonly now: Date;
 }

@@ -61,6 +61,7 @@ import type {
 } from './stage-cursor.js';
 import type {
   BiographicalRebuildEnqueueInput,
+  BiographicalRebuildEnqueueOptions,
   BiographicalRebuildEnqueueResult,
   BiographicalRebuildListOptions,
   BiographicalRebuildRequest,
@@ -107,6 +108,8 @@ export interface BiographicalClaimWriteInput {
 
 export interface BiographicalClaimListOptions {
   readonly subject?: BiographicalSubjectRef;
+  /** Matches a claim whose subject is any of these exact subjects. */
+  readonly subjects?: readonly BiographicalSubjectRef[];
   readonly relatedSubject?: BiographicalSubjectRef;
   /**
    * Matches a claim whose subject OR relatedSubject is this canonical identity.
@@ -761,11 +764,15 @@ export interface BiographicalProfileStorePort {
    */
   setClaimPortability(input: BiographicalPortabilityInput): Promise<BiographicalClaim>;
   recordGrant(input: BiographicalGrantWriteInput): Promise<BiographicalSensitivityGrant>;
-  /** All grants for the exact claim digest; callers enforce source-set equality. */
-  listGrantsForClaim(claimId: string): Promise<BiographicalSensitivityGrant[]>;
+  /** All grants for these exact claim digests; callers enforce source-set equality. */
+  listGrants(claimDigests: readonly string[]): Promise<BiographicalSensitivityGrant[]>;
   revokeGrant(grantId: string, input: BiographicalGrantRevokeInput): Promise<BiographicalSensitivityGrant>;
   getGrant(grantId: string): Promise<BiographicalSensitivityGrant | undefined>;
-  enqueueRebuild(input: BiographicalRebuildEnqueueInput): Promise<BiographicalRebuildEnqueueResult>;
+  /** One result per rebuild, as if they were enqueued one after the other. */
+  enqueueRebuilds(
+    rebuilds: readonly BiographicalRebuildEnqueueInput[],
+    options: BiographicalRebuildEnqueueOptions,
+  ): Promise<BiographicalRebuildEnqueueResult[]>;
   listRebuilds(options: BiographicalRebuildListOptions): Promise<BiographicalRebuildRequest[]>;
   completeRebuild(
     id: string,

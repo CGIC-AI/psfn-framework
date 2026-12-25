@@ -44,6 +44,7 @@ import {
 import type { BiographicalProfileStorePort } from './store-port.js';
 import {
   resolveVerifiedCurrentAuthor,
+  sameSubject,
   selectCurrentAuthorClaims,
   type CurrentAuthorResolution,
 } from './current-author-selection.js';
@@ -60,6 +61,7 @@ import {
   type VerifiedExplicitSubject,
 } from './explicit-subject-selection.js';
 import type {
+  BiographicalRebuildEnqueueInput,
   BiographicalRebuildEnqueueResult,
   BiographicalRebuildReason,
   BiographicalSourceLifecycleReason,
@@ -276,26 +278,6 @@ export interface BiographicalProjectionDeps {
   };
 }
 
-async function queueClaimRebuild(input: {
-  readonly deps: BiographicalProjectionDeps;
-  readonly claim: BiographicalClaim;
-  readonly reason: BiographicalRebuildReason;
-  readonly now: Date;
-  readonly sourceRef?: string;
-  readonly currentSourceSetDigest?: string;
-}): Promise<BiographicalRebuildEnqueueResult> {
-  return await input.deps.store.enqueueRebuild({
-    claim: input.claim,
-    reason: input.reason,
-    ...(input.sourceRef !== undefined ? { sourceRef: input.sourceRef } : {}),
-    ...(input.currentSourceSetDigest !== undefined
-      ? { currentSourceSetDigest: input.currentSourceSetDigest }
-      : {}),
-    maxPending: input.deps.rebuildQueueMaxPending,
-    now: input.now,
-  });
-}
-
 interface ProjectionPresentation {
   readonly claim: BiographicalClaim;
   readonly sectionKey: string;
@@ -402,18 +384,7 @@ export async function projectBiographicalContext(
   const destinationChannelId = turn.conversationScope.channelId;
   const audienceChannelId = turn.conversationScope.audienceChannelId ?? destinationChannelId;
 
-  const selfClaims = await deps.store.listClaims({
-    subject: turn.companionSubject,
-    status: 'active',
-  });
   const currentAuthor = resolveVerifiedCurrentAuthor(turn);
-  const currentAuthorClaims = currentAuthor === undefined
-    ? []
-    : await selectCurrentAuthorClaims({
-      store: deps.store,
-      companionSubject: turn.companionSubject,
-      currentAuthor,
-    });
   const explicitSelection = deps.explicitAddressing === undefined
     ? {
       subjects: [],
@@ -439,31 +410,40 @@ export async function projectBiographicalContext(
     ...explicitSelection.subjects.map(subject => subject.subject.contactId),
     ...(turn.presentContactIds ?? []),
   ]);
-  const explicitClaimsBySubject = await Promise.all(explicitSelection.subjects.map(
-    async subject => ({
-      subject,
-      claims: await selectCurrentAuthorClaims({
-        store: deps.store,
-        companionSubject: turn.companionSubject,
-        currentAuthor: subject,
-      }),
+  // One list for the whole turn: every selection below is a view of it.
+  const claims = await deps.store.listClaims({
+    subjects: [
+      turn.companionSubject,
+      ...(currentAuthor !== undefined ? [currentAuthor.subject] : []),
+      ...explicitSelection.subjects.map(({ subject }) => subject),
+    ],
+    status: 'active',
+  });
+  const selfClaims = claims.filter(claim => sameSubject(claim.subject, turn.companionSubject));
+  const currentAuthorClaims = currentAuthor === undefined
+    ? []
+    : selectCurrentAuthorClaims({
+      claims,
+      companionSubject: turn.companionSubject,
+      currentAuthor,
+    });
+  const explicitClaimsBySubject = explicitSelection.subjects.map(subject => ({
+    subject,
+    claims: selectCurrentAuthorClaims({
+      claims,
+      companionSubject: turn.companionSubject,
+      currentAuthor: subject,
     }),
-  ));
+  }));
   // N-ary group claims (o61vb.15). Selected by canonical participant identity,
   // never by room membership: a group fact is a candidate only when someone
   // this turn can prove is present is one of its bound participants, and the
   // presence gate below still demands the whole set.
-  const groupClaims = presentContactIds.size === 0
-    ? []
-    : (await deps.store.listClaims({
-      subject: turn.companionSubject,
-      status: 'active',
-    })).filter(claim => (
-      claim.participants !== undefined
-      && claim.participants.some(
-        subject => subject.kind === 'contact' && presentContactIds.has(subject.contactId),
-      )
-    ));
+  const groupClaims = selfClaims.filter(claim => (
+    claim.participants?.some(
+      subject => subject.kind === 'contact' && presentContactIds.has(subject.contactId),
+    )
+  ));
 
   const candidates: ProjectionCandidate[] = [
     ...groupClaims.flatMap(claim => {
@@ -530,6 +510,15 @@ export async function projectBiographicalContext(
     considered.map(({ claim }) => claim.sources),
     now,
   );
+  const grantsByClaimDigest = Map.groupBy(
+    await deps.store.listGrants(considered.flatMap(({ claim }, index) => (
+      revalidations[index]?.status === 'valid' ? [claim.claimDigest] : []
+    ))),
+    grant => grant.claimDigest,
+  );
+  // Broken claims are queued together after the loop; each keeps the place of
+  // its withheld entry, which reports what became of its request.
+  const rebuilds: (BiographicalRebuildEnqueueInput & { readonly withheldIndex: number })[] = [];
 
   for (const [index, candidate] of considered.entries()) {
     const { claim } = candidate;
@@ -538,12 +527,11 @@ export async function projectBiographicalContext(
       throw new Error('biographical source revalidation left a claim unanswered');
     }
     if (revalidation.status === 'invalid') {
-      const rebuild = await queueClaimRebuild({
-        deps,
+      rebuilds.push({
         claim,
         reason: revalidation.reason,
         sourceRef: revalidation.sourceRef,
-        now,
+        withheldIndex: withheld.length,
       });
       withheld.push({
         claimId: claim.id,
@@ -552,7 +540,6 @@ export async function projectBiographicalContext(
         sourceLifecycleReason: revalidation.reason,
         sourceRef: revalidation.sourceRef,
         rebuildReason: revalidation.reason,
-        rebuildStatus: rebuild.status,
       });
       continue;
     }
@@ -570,7 +557,7 @@ export async function projectBiographicalContext(
       sources: currentSources,
       now,
     });
-    const grants = await deps.store.listGrantsForClaim(claim.id);
+    const grants = grantsByClaimDigest.get(claim.claimDigest) ?? [];
     const { effectiveSensitivity, appliedGrant } = applyLoweringGrant({
       claimDigest: claim.claimDigest,
       sourceSetDigest: currentSourceSetDigest,
@@ -592,12 +579,11 @@ export async function projectBiographicalContext(
             ? 'sensitivity-decreased'
             : undefined;
       const rebuildReason = sensitivityReason ?? 'source-set-drift';
-      const rebuild = await queueClaimRebuild({
-        deps,
+      rebuilds.push({
         claim,
         reason: rebuildReason,
         currentSourceSetDigest,
-        now,
+        withheldIndex: withheld.length,
       });
       withheld.push({
         claimId: claim.id,
@@ -609,7 +595,6 @@ export async function projectBiographicalContext(
             : 'source-set digest drifted and exact grants no longer apply',
         ...(sensitivityReason !== undefined ? { sourceLifecycleReason: sensitivityReason } : {}),
         rebuildReason,
-        rebuildStatus: rebuild.status,
       });
       continue;
     }
@@ -732,6 +717,15 @@ export async function projectBiographicalContext(
         ? { participationProofRef: candidate.currentParticipation.proofRef }
         : {}),
     });
+  }
+
+  const enqueued = await deps.store.enqueueRebuilds(rebuilds, {
+    maxPending: deps.rebuildQueueMaxPending,
+    now,
+  });
+  for (const [index, { withheldIndex }] of rebuilds.entries()) {
+    const entry = withheld[withheldIndex];
+    if (entry) withheld[withheldIndex] = { ...entry, rebuildStatus: enqueued[index]?.status };
   }
 
   // Deterministic order, then optional prompt-economy trimming.

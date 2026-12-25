@@ -15,6 +15,7 @@ import {
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
+import { hashFile } from '../../shared/utils/fs.js';
 import { isRecord } from '../../shared/utils/types.js';
 import { isStrictSubpath } from '../layout.js';
 import {
@@ -75,11 +76,14 @@ import {
   type FleetAuthFamilyDatabaseRoles,
 } from '../postgres/fleet-auth/schema.js';
 import {
-  restoreFleetAuthSnapshot,
-  verifyFleetAuthSnapshotRestore,
   verifyFleetAuthBackupManifest,
+  type FleetAuthBackupManifest,
 } from './fleet-auth-coordinator.js';
-import type { FleetAuthRestoreResult } from './fleet-auth-restore.js';
+import {
+  restoreVerifiedFleetAuthSnapshot,
+  verifyVerifiedFleetAuthSnapshotRestore,
+  type FleetAuthRestoreResult,
+} from './fleet-auth-restore.js';
 import { resolvePostgresUrlDatabaseName } from './postgres-restore.js';
 import {
   applyFleetAuthSchemaAccessContracts,
@@ -180,6 +184,8 @@ export interface FleetAuthConsistentFamilyRestoreResult {
 
 export interface FleetAuthConsistentFamilyRestoreVerificationOptions {
   manifestPath: string;
+  /** What {@link verifyFleetAuthBackupManifest} read there, compared with every artifact. */
+  manifest: FleetAuthBackupManifest;
   fleetManifestPath: string;
   scratchDatabaseUrl: string;
   scratchFleetAuthSchemaOwnerDatabaseUrl: string;
@@ -600,7 +606,7 @@ async function assertFleetAuthFamilyDumpScope(
   }
 }
 
-export async function restoreFleetAuthConsistentFamily(options: {
+interface FleetAuthConsistentFamilyRestoreOptions {
   manifestPath: string;
   backupRestoreDatabaseUrl: string;
   fleetAuthSchemaOwnerDatabaseUrl: string;
@@ -615,9 +621,22 @@ export async function restoreFleetAuthConsistentFamily(options: {
   faultInjection?: (
     stage: 'after_database_preflight' | 'after_fleet_auth_restore',
   ) => void | Promise<void>;
-}): Promise<FleetAuthConsistentFamilyRestoreResult> {
+}
+
+export async function restoreFleetAuthConsistentFamily(
+  options: FleetAuthConsistentFamilyRestoreOptions,
+): Promise<FleetAuthConsistentFamilyRestoreResult> {
+  return await restoreVerifiedFleetAuthFamily(
+    options,
+    await verifyFleetAuthBackupManifest(options.manifestPath),
+  );
+}
+
+async function restoreVerifiedFleetAuthFamily(
+  options: FleetAuthConsistentFamilyRestoreOptions,
+  manifest: FleetAuthBackupManifest,
+): Promise<FleetAuthConsistentFamilyRestoreResult> {
   const disposition = options.disposition ?? 'commit';
-  const manifest = verifyFleetAuthBackupManifest(options.manifestPath);
   const familyDir = dirname(resolve(options.manifestPath));
   const schemaArtifacts = manifest.artifacts.filter(
     (artifact): artifact is typeof artifact & { kind: 'companion' | 'shared'; postgresSchema: string } => (
@@ -768,6 +787,7 @@ export async function restoreFleetAuthConsistentFamily(options: {
 
       const fleetAuthRestoreOptions = {
         manifestPath: options.manifestPath,
+        manifest,
         databaseUrl: options.backupRestoreDatabaseUrl,
         schemaOwnerDatabaseUrl: options.fleetAuthSchemaOwnerDatabaseUrl,
         roles: options.roles,
@@ -776,8 +796,8 @@ export async function restoreFleetAuthConsistentFamily(options: {
         ...(options.restoredAt ? { restoredAt: options.restoredAt } : {}),
       };
       const fleetAuth = disposition === 'verify-rollback'
-        ? await verifyFleetAuthSnapshotRestore(fleetAuthRestoreOptions)
-        : await restoreFleetAuthSnapshot(fleetAuthRestoreOptions);
+        ? await verifyVerifiedFleetAuthSnapshotRestore(fleetAuthRestoreOptions)
+        : await restoreVerifiedFleetAuthSnapshot(fleetAuthRestoreOptions);
       await options.faultInjection?.('after_fleet_auth_restore');
       if (disposition === 'verify-rollback') {
         await rollbackFleetAuthOwnedSchemas({
@@ -827,13 +847,12 @@ function assertDedicatedRestoreVerificationDatabase(databaseUrl: string): string
 }
 
 async function verifyRecoveryFamilyExactlyMatchesCoordinator(options: {
-  coordinatorManifestPath: string;
+  coordinator: FleetAuthBackupManifest;
   recoveryManifest: ParsedFleetManifest;
   roles: FleetAuthFamilyDatabaseRoles;
   pgRestoreBinary?: string;
 }): Promise<void> {
-  const coordinator = verifyFleetAuthBackupManifest(options.coordinatorManifestPath);
-  const coordinatorArtifacts = coordinator.artifacts.filter(
+  const coordinatorArtifacts = options.coordinator.artifacts.filter(
     (artifact): artifact is typeof artifact & {
       kind: 'companion' | 'shared';
       postgresSchema: string;
@@ -912,10 +931,7 @@ async function verifyRecoveryFamilyExactlyMatchesCoordinator(options: {
     if (!expectedEntry) {
       throw new Error('Fleet auth coordinator and recovery schema families must match exactly');
     }
-    const recoveryDigest = createHash('sha256')
-      .update(readFileSync(actualEntry.dumpPath))
-      .digest('hex');
-    if (recoveryDigest !== expectedEntry.artifact.sha256) {
+    if ((await hashFile(actualEntry.dumpPath)).sha256 !== expectedEntry.artifact.sha256) {
       throw new Error(
         `Fleet auth recovery dump for ${actualEntry.schema} is not bound to the coordinator family`,
       );
@@ -940,7 +956,7 @@ export async function verifyFleetAuthConsistentFamilyRestore(
     throw new Error('Fleet auth restore verification requires schema-scoped recovery artifacts');
   }
   await verifyRecoveryFamilyExactlyMatchesCoordinator({
-    coordinatorManifestPath: options.manifestPath,
+    coordinator: options.manifest,
     recoveryManifest,
     roles: options.roles,
     ...(options.pgRestoreBinary ? { pgRestoreBinary: options.pgRestoreBinary } : {}),
@@ -954,7 +970,7 @@ export async function verifyFleetAuthConsistentFamilyRestore(
       join(floorRoot, FLEET_AUTH_AUTHORITY_FLOOR_FILE_NAME),
     );
     const scratchFloors = new FleetAuthAuthorityFloorStore(floorRoot);
-    await restoreFleetAuthConsistentFamily({
+    await restoreVerifiedFleetAuthFamily({
       manifestPath: options.manifestPath,
       backupRestoreDatabaseUrl: options.scratchDatabaseUrl,
       fleetAuthSchemaOwnerDatabaseUrl: options.scratchFleetAuthSchemaOwnerDatabaseUrl,
@@ -965,7 +981,7 @@ export async function verifyFleetAuthConsistentFamilyRestore(
       disposition: 'verify-rollback',
       ...(options.pgRestoreBinary ? { pgRestoreBinary: options.pgRestoreBinary } : {}),
       ...(options.psqlBinary ? { psqlBinary: options.psqlBinary } : {}),
-    });
+    }, options.manifest);
   } finally {
     rmSync(scratchRoot, { recursive: true, force: true });
   }

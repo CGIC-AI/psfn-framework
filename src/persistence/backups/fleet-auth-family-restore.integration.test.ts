@@ -30,6 +30,7 @@ import {
 } from '../postgres/fleet-auth/schema.js';
 import {
   runFleetAuthConsistentBackup as runFleetAuthConsistentBackupProduction,
+  verifyFleetAuthBackupManifest,
 } from './fleet-auth-coordinator.js';
 import {
   restoreFleetAuthConsistentFamily as restoreFleetAuthConsistentFamilyProduction,
@@ -114,12 +115,13 @@ function restoreFleetAuthConsistentFamily(
   });
 }
 
-function verifyFleetAuthConsistentFamilyRestore(
-  options: Parameters<typeof verifyFleetAuthConsistentFamilyRestoreProduction>[0],
+async function verifyFleetAuthConsistentFamilyRestore(
+  options: Omit<Parameters<typeof verifyFleetAuthConsistentFamilyRestoreProduction>[0], 'manifest'>,
 ) {
   const clients = requirePostgresClients();
-  return verifyFleetAuthConsistentFamilyRestoreProduction({
+  await verifyFleetAuthConsistentFamilyRestoreProduction({
     ...options,
+    manifest: await verifyFleetAuthBackupManifest(options.manifestPath),
     pgRestoreBinary: clients.pgRestoreBinary,
     psqlBinary: clients.psqlBinary,
   });

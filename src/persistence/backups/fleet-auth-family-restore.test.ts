@@ -10,7 +10,11 @@ import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { FleetAuthAuthorityFloorStore } from '../postgres/fleet-auth/authority-floor.js';
 import type { FleetAuthFamilyDatabaseRoles } from '../postgres/fleet-auth/schema.js';
-import type { FleetAuthBackupArtifact } from './fleet-auth-coordinator.js';
+import {
+  verifyFleetAuthBackupManifest,
+  type FleetAuthBackupArtifact,
+} from './fleet-auth-coordinator.js';
+import { restoreVerifiedFleetAuthSnapshot } from './fleet-auth-restore.js';
 import { restoreFleetAuthConsistentFamily } from './fleet-restore.js';
 
 vi.mock('./fleet-auth-schema-access.js', () => ({
@@ -174,6 +178,20 @@ describe('restoreFleetAuthConsistentFamily fail-closed orchestration', () => {
     await expect(restoreFleetAuthConsistentFamily(restoreOptions(manifestPath, stub.binary)))
       .rejects.toThrow(/digest mismatch/);
     expect(() => readFileSync(stub.logPath, 'utf8')).toThrow();
+  });
+
+  it('rejects a snapshot that changed after its manifest was verified', async () => {
+    const root = makeRoot();
+    const options = restoreOptions(writeFamily(root), writeRestoreStub(root).binary);
+    const manifest = await verifyFleetAuthBackupManifest(options.manifestPath);
+    writeFileSync(join(root, 'fleet-auth.snapshot.json'), 'tampered\n', 'utf8');
+
+    await expect(restoreVerifiedFleetAuthSnapshot({
+      ...options,
+      manifest,
+      databaseUrl: options.backupRestoreDatabaseUrl,
+      schemaOwnerDatabaseUrl: options.fleetAuthSchemaOwnerDatabaseUrl,
+    })).rejects.toThrow('Fleet auth backup artifact digest mismatch: fleet-auth.snapshot.json');
   });
 
   it('rejects an incomplete family before invoking pg_restore', async () => {

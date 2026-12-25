@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import type { Pool, PoolClient } from 'pg';
 import {
@@ -63,6 +64,7 @@ export interface VerifiedFleetAuthBackupManifest {
   artifacts: ReadonlyArray<{
     kind: 'companion' | 'shared' | 'fleet_auth' | 'fleet_auth_config';
     path: string;
+    sha256: string;
     runtimeRoles?: readonly string[];
   }>;
 }
@@ -204,12 +206,26 @@ function parseCollection(
   });
 }
 
-function parseSnapshot(path: string, manifest: VerifiedFleetAuthBackupManifest): FleetAuthSnapshot {
-  let value: unknown;
-  let content: string;
+async function readSnapshot(
+  backupDir: string,
+  manifest: VerifiedFleetAuthBackupManifest,
+): Promise<FleetAuthSnapshot> {
+  const artifact = manifest.artifacts.find(candidate => candidate.kind === 'fleet_auth');
+  if (!artifact) throw new Error('Verified fleet auth backup has no fleet_auth artifact');
+  let content: Buffer;
   try {
-    content = readFileSync(path, 'utf8');
-    value = JSON.parse(content);
+    content = await readFile(resolve(backupDir, artifact.path));
+  } catch (error) {
+    throw new Error(`Fleet auth snapshot is unavailable: ${String(error)}`);
+  }
+  const contentDigest = createHash('sha256').update(content).digest('hex');
+  // The dumps were restored between the check of the manifest and this read.
+  if (contentDigest !== artifact.sha256) {
+    throw new Error(`Fleet auth backup artifact digest mismatch: ${artifact.path}`);
+  }
+  let value: unknown;
+  try {
+    value = JSON.parse(content.toString('utf8'));
   } catch (error) {
     throw new Error(`Fleet auth snapshot is unavailable: ${String(error)}`);
   }
@@ -307,7 +323,7 @@ function parseSnapshot(path: string, manifest: VerifiedFleetAuthBackupManifest):
     capturedAt: value.capturedAt,
     postgresSnapshot: value.postgresSnapshot,
     authorityLineageId: value.authorityLineageId,
-    contentDigest: createHash('sha256').update(content).digest('hex'),
+    contentDigest,
     durable: parsed,
   };
 }
@@ -1186,12 +1202,7 @@ async function executeVerifiedFleetAuthSnapshot(
   if (!isCanonicalIsoTimestamp(restoredAt)) {
     throw new Error('Fleet auth restoredAt must be an ISO timestamp');
   }
-  const artifact = options.manifest.artifacts.find(candidate => candidate.kind === 'fleet_auth');
-  if (!artifact) throw new Error('Verified fleet auth backup has no fleet_auth artifact');
-  const snapshot = parseSnapshot(
-    resolve(dirname(resolve(options.manifestPath)), artifact.path),
-    options.manifest,
-  );
+  const snapshot = await readSnapshot(dirname(resolve(options.manifestPath)), options.manifest);
   const manifestDigest = createHash('sha256')
     .update(readFileSync(resolve(options.manifestPath)))
     .digest('hex');

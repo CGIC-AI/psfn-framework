@@ -357,6 +357,14 @@ Speech, gestures and touch reactions continue. Use **Left** or **Right** at the
 bottom to turn her 30° in place, even mid-walk. **Face me** turns her toward you
 without changing her spot. With reduced motion she moves directly to each spot.
 
+Tap the **camera button** next to **Right** to take a photo while she moves.
+It captures the current view of her in the room, without the controls or chat.
+Tap a thumbnail to select it, then **Save or share** (on iPhone, choose **Save
+Image**) or **Download**. The strip holds up to eight shots on this device.
+Use **Remove photo** to free a spot. Save pictures you want to keep before
+leaving Live AR or switching apps. The strip clears when the camera closes.
+Photos never go to chat automatically.
+
 The browser estimates a level floor. **Follow phone** can use motion permission
 to follow the angle of the phone. Use **Center** to bring her back in front of
 you after changing where you stand. The preview stays on this device. Starting

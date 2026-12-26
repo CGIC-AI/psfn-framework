@@ -715,8 +715,11 @@ test.describe('on a phone', () => {
             const context = scene.getContext('2d')!;
             const stream = scene.captureStream(12);
             const draw = () => {
-              context.fillStyle = 'teal';
+              // The red margins should be cropped out of both portrait previews and photos.
+              context.fillStyle = 'red';
               context.fillRect(0, 0, scene.width, scene.height);
+              context.fillStyle = 'teal';
+              context.fillRect(75, 0, 150, scene.height);
               if (stream.active) requestAnimationFrame(draw);
             };
             draw();
@@ -755,12 +758,74 @@ test.describe('on a phone', () => {
         }
         await canvas.tap({ position: { x: size.width * 0.8, y: size.height * 0.72 } });
         await expect.poll(across).toBeGreaterThan(0.69);
+        await page.evaluate(() => {
+          Object.defineProperties(navigator, {
+            canShare: { value: ({ files }: ShareData) => files?.[0]?.type === 'image/jpeg' },
+            share: { value: async ({ files }: ShareData) => {
+              if (!navigator.userActivation.isActive || files?.length !== 1) throw new Error('Invalid share');
+              if (!document.body.dataset.shared) {
+                document.body.dataset.shared = files[0]!.name;
+                throw new DOMException('Canceled', 'AbortError');
+              }
+              throw new DOMException('Unavailable', 'NotAllowedError');
+            } },
+          });
+        });
+        const shutter = button('Take photo');
+        await expect(shutter).toBeInViewport({ ratio: 1 });
+        await shutter.tap();
+        const first = button('Photo 1');
+        await expect(first).toHaveAttribute('aria-pressed', 'true');
+        const photo = await first.locator('img').evaluate(async node => {
+          const image = node as HTMLImageElement;
+          await image.decode();
+          const copy = document.createElement('canvas');
+          const w = copy.width = image.naturalWidth;
+          const h = copy.height = image.naturalHeight;
+          const context = copy.getContext('2d')!;
+          context.drawImage(image, 0, 0);
+          const pixels = context.getImageData(0, 0, w, h).data;
+          let sum = 0, count = 0;
+          for (let i = 0; i < pixels.length; i += 4) {
+            if (pixels[i]! > pixels[i + 1]! * 1.2 && pixels[i + 2]! > pixels[i + 1]! * 1.2 && pixels[i + 2]! > 80) {
+              sum += i / 4 % w;
+              count += 1;
+            }
+          }
+          return { aspect: w / h, avatar: sum / count / w, corner: [...pixels.slice(0, 3)], href: image.src };
+        });
+        expect(photo.aspect).toBeCloseTo(size.width / size.height, 2);
+        expect(photo.avatar).toBeGreaterThan(0.65);
+        expect(photo.corner[0]).toBeLessThan(8);
+        expect(photo.corner[1]).toBeGreaterThan(120);
+        expect(photo.corner[2]).toBeGreaterThan(120);
+        await button('Save or share').tap();
+        await expect(page.locator('body')).toHaveAttribute('data-shared', /^Live-AR-.*\.jpg$/u);
+        await expect(first).toHaveAttribute('aria-pressed', 'true');
         for (const turn of ['Turn left', 'Turn right', 'Face me']) {
           await expect(button(turn)).toBeInViewport({ ratio: 1 });
           await button(turn).tap();
         }
         await button('Center').tap();
         await expect.poll(across).toBeCloseTo(0.5, 1);
+        await shutter.tap();
+        await expect(button('Photo 2')).toHaveAttribute('aria-pressed', 'true');
+        await first.tap();
+        await button('Save or share').tap();
+        const download = page.getByRole('link', { name: 'Download', exact: true });
+        await expect(download).toHaveAttribute('href', photo.href);
+        const saving = page.waitForEvent('download');
+        await download.tap();
+        expect((await saving).suggestedFilename()).toMatch(/^Live-AR-.*\.jpg$/u);
+        await button('Remove photo').tap();
+        await expect(page.locator('.room-thumbnails img')).toHaveCount(1);
+        for (let i = 2; i <= 5; i++) {
+          await shutter.tap();
+          await expect(button(`Photo ${i}`)).toBeInViewport({ ratio: 1 });
+        }
+        await expect(button('Save or share')).toBeInViewport({ ratio: 1 });
+        await expect(button('Remove photo')).toBeInViewport({ ratio: 1 });
+        expect(await track.evaluate(value => value.readyState)).toBe('live');
         if (name === 'app') await button('Write a message').tap();
         await page.getByRole('textbox', { name: 'Write to Canopy' }).fill('Over here');
         await button(name === 'app' ? 'Send to Canopy' : 'Send').tap();
@@ -769,6 +834,8 @@ test.describe('on a phone', () => {
         expect(opened).toHaveLength(1);
         await button('Exit AR').tap();
         await expect(video).toHaveCount(0);
+        await expect(shutter).toHaveCount(0);
+        await expect(page.locator('.room-thumbnails')).toHaveCount(0);
         expect(await track.evaluate(value => value.readyState)).toBe('ended');
         await expect(page.getByRole('img', { name: /Canopy in 3D/u })).toBeVisible();
       });

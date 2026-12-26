@@ -1,0 +1,152 @@
+/** The browser can discard WebGL pixels on presentation. Copy both layers in
+ * the same animation frame as the avatar render, then encode asynchronously. */
+function photograph(video: HTMLVideoElement, avatar: HTMLCanvasElement): Promise<File> {
+  const { videoWidth, videoHeight } = video;
+  const { clientWidth: width, clientHeight: height } = avatar;
+  if (video.readyState < 2 || !videoWidth || !videoHeight || !width || !height || !avatar.width || !avatar.height) {
+    throw new Error('No picture yet');
+  }
+  // Match the centered object-fit: cover preview, including portrait crops of landscape video.
+  const cover = Math.max(width / videoWidth, height / videoHeight);
+  const w = width / cover;
+  const h = height / cover;
+  const photo = document.createElement('canvas');
+  // Keep the more detailed layer at its native resolution, within a phone-sized pixel budget.
+  const scale = Math.min(Math.max(avatar.width / width, 1 / cover), 2560 / Math.max(width, height));
+  photo.width = Math.round(width * scale);
+  photo.height = Math.round(height * scale);
+  const context = photo.getContext('2d', { alpha: false });
+  if (!context) throw new Error('No drawing surface');
+  context.drawImage(video, (videoWidth - w) / 2, (videoHeight - h) / 2, w, h, 0, 0, photo.width, photo.height);
+  context.drawImage(avatar, 0, 0, photo.width, photo.height);
+  const name = `Live-AR-${new Date().toISOString().replace(/[:.]/gu, '-')}.jpg`;
+  return new Promise((resolve, reject) => {
+    photo.toBlob(blob => {
+      // Release the backing store promptly on phones with limited canvas memory.
+      photo.width = photo.height = 0;
+      if (blob?.size) resolve(new File([blob], name, { type: blob.type }));
+      else reject(new Error('Photo encoding failed'));
+    }, 'image/jpeg', 0.94);
+  });
+}
+
+interface Shot {
+  readonly href: string;
+  readonly file: File;
+}
+
+export interface RoomPhotoControls {
+  readonly shots: readonly Shot[];
+  readonly selected?: Shot;
+  readonly busy: boolean;
+  readonly problem?: string;
+  readonly take: () => void;
+  readonly select: (shot: Shot) => void;
+  readonly remove: () => void;
+  readonly share?: () => Promise<void>;
+}
+
+/** A small, session-only roll. A new shot never silently replaces an unsaved one. */
+export class RoomPhotos {
+  private shots: Shot[] = [];
+  private selected?: Shot;
+  private busy = false;
+  private pending = false;
+  private problem?: string;
+  private downloadOnly = false;
+
+  constructor(
+    private readonly video: HTMLVideoElement,
+    private readonly canvas: HTMLCanvasElement,
+    private readonly signal: AbortSignal,
+    private readonly changed: () => void,
+  ) {
+    signal.addEventListener('abort', () => {
+      for (const shot of this.shots) URL.revokeObjectURL(shot.href);
+      this.shots = [];
+      this.selected = undefined;
+      this.pending = false;
+    }, { once: true });
+  }
+
+  get controls(): RoomPhotoControls {
+    return {
+      shots: this.shots, selected: this.selected, busy: this.busy, problem: this.problem,
+      take: this.take, select: this.select, remove: this.remove, share: this.downloadOnly ? undefined : this.share,
+    };
+  }
+
+  private readonly take = (): void => {
+    if (this.signal.aborted || this.busy) return;
+    if (this.shots.length >= 8) {
+      this.problem = 'Save and remove a photo to make room for another.';
+    } else {
+      this.problem = undefined;
+      this.busy = this.pending = true;
+    }
+    this.changed();
+  };
+
+  /** Called just after drawing. No extra canvas work unless the shutter was pressed. */
+  afterDraw(): void {
+    if (!this.pending) return;
+    this.pending = false;
+    void this.capture();
+  }
+
+  private async capture(): Promise<void> {
+    try {
+      const file = await photograph(this.video, this.canvas);
+      if (this.signal.aborted) return;
+      const shot = { file, href: URL.createObjectURL(file) };
+      this.shots = [shot, ...this.shots];
+      this.selected = shot;
+      this.downloadOnly = !supportsSharing(file);
+    } catch {
+      this.problem = 'Could not take a photo. Try again.';
+    } finally {
+      this.busy = false;
+      if (!this.signal.aborted) this.changed();
+    }
+  }
+
+  private readonly select = (shot: Shot): void => {
+    if (this.busy || !this.shots.includes(shot)) return;
+    this.selected = shot;
+    this.problem = undefined;
+    this.changed();
+  };
+
+  private readonly remove = (): void => {
+    if (!this.selected || this.busy) return;
+    URL.revokeObjectURL(this.selected.href);
+    this.shots = this.shots.filter(shot => shot !== this.selected);
+    this.selected = this.shots[0];
+    this.problem = undefined;
+    this.changed();
+  };
+
+  /** A fresh tap opens the system sheet. Cancel keeps the photo available. */
+  private readonly share = async (): Promise<void> => {
+    if (!this.selected || this.busy || this.downloadOnly) return;
+    this.busy = true;
+    this.problem = undefined;
+    this.changed();
+    try {
+      await navigator.share({ files: [this.selected.file] });
+    } catch (error) {
+      if (!(error instanceof DOMException && error.name === 'AbortError')) {
+        this.downloadOnly = true;
+        this.problem = 'Sharing unavailable. Download the photo instead.';
+      }
+    } finally {
+      this.busy = false;
+      if (!this.signal.aborted) this.changed();
+    }
+  };
+}
+
+function supportsSharing(file: File): boolean {
+  try { return typeof navigator.share === 'function' && !!navigator.canShare?.({ files: [file] }); }
+  catch { return false; }
+}

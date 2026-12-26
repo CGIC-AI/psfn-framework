@@ -1,10 +1,12 @@
 import type { Figure } from './framing.js';
+import { RoomPhotos, type RoomPhotoControls } from './room-photos.js';
 import { phoneRotation, RoomView } from './room-view.js';
 
 export interface LiveRoomState {
   readonly phase: 'ready' | 'opening' | 'active';
   readonly tracking?: 'off' | 'waiting' | 'on';
   readonly problem?: string;
+  readonly photos?: RoomPhotoControls;
 }
 
 type OrientationSource = typeof DeviceOrientationEvent & { requestPermission?: () => Promise<string> };
@@ -12,6 +14,8 @@ type OrientationSource = typeof DeviceOrientationEvent & { requestPermission?: (
 /** Own one local camera preview. Never register this video as a source for chat. */
 export class LiveRoom {
   view: RoomView | null = null;
+  private photos?: RoomPhotos;
+  private status: LiveRoomState = { phase: 'active' };
   private session?: AbortController;
   private tracking?: AbortController;
 
@@ -54,6 +58,7 @@ export class LiveRoom {
       video.srcObject = stream;
       await video.play();
       if (signal.aborted) return;
+      this.photos = new RoomPhotos(video, canvas, signal, () => this.report());
       this.view = new RoomView(figure, canvas.clientWidth / (canvas.clientHeight || 1));
       this.active();
     } catch (error) {
@@ -64,9 +69,16 @@ export class LiveRoom {
     }
   }
 
+  afterDraw(): void { this.photos?.afterDraw(); }
+
+  private report(): void {
+    this.changed({ ...this.status, photos: this.photos?.controls });
+  }
+
   private active(problem?: string): void {
     const available = typeof window.DeviceOrientationEvent !== 'undefined';
-    this.changed({ phase: 'active', tracking: available ? this.tracking ? 'on' : 'off' : undefined, problem });
+    this.status = { phase: 'active', tracking: available ? this.tracking ? 'on' : 'off' : undefined, problem };
+    this.report();
   }
 
   /** Request motion separately, in the tap handler. Denial leaves manual placement usable. */
@@ -82,7 +94,8 @@ export class LiveRoom {
     }
     const tracking = this.tracking = new AbortController();
     const { signal } = tracking;
-    this.changed({ phase: 'active', tracking: 'waiting' });
+    this.status = { phase: 'active', tracking: 'waiting' };
+    this.report();
     const unavailable = (): void => {
       if (signal.aborted) return;
       tracking.abort();
@@ -111,6 +124,7 @@ export class LiveRoom {
     this.tracking = undefined;
     this.session.abort();
     this.session = undefined;
+    this.photos = undefined;
     this.view = null;
     this.changed({ phase: 'ready', problem });
   }

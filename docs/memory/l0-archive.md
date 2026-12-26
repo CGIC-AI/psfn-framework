@@ -41,6 +41,21 @@ Owned by `src/persistence/sessions/store.ts` and
 `src/persistence/sessions/store/journal-runtime.ts`. Opened through
 `SessionJournalRuntime` / `createFilesystemSessionArchivePort`.
 
+`state/sessions/_channel_index.json` lists the conversations: the files of each
+one, how many messages it has, its last message, and the state the files were in
+when that was read. It is derived. An entry that is missing or does not describe
+its files as they are now is made again from them.
+
+- A process keeps the list in memory and reads the file again only when somebody
+  else has written it (`refreshChannelIndex` in
+  `src/persistence/sessions/store/channel-index-storage.ts`).
+- Several processes write the list. Each one holds `_channel_index.json.write-lock`,
+  reads the file, changes only its own entries and writes once. What it found out
+  without the lock of the conversation counts only while the files are still as
+  it saw them.
+- A question about all conversations takes one listing of the folder and one look
+  at the state of each file. It opens only the files that have changed since.
+
 Sealed JSONL segments follow `<stem>.NNNNN.jsonl` discovered from the directory
 listing — higher numbers are newer, there is **no manifest**, and scanners claim
 file identity (`dev:ino`) so a rotated file fails closed

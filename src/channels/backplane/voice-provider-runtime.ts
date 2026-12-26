@@ -251,7 +251,7 @@ const VOICE_SETTINGS: Readonly<Partial<Record<
 /**
  * The config of a connection that several companions share. Whoever answers there speaks with her own voice, but the
  * connection cannot be made without one. Where the companions share none, it gets the voice of one of them, which
- * nobody hears. Where nobody has one, speech is off, and the gateway starts all the same.
+ * nobody hears. Where nobody has one with the shared provider, speech is off there, and the gateway starts all the same.
  */
 export function withVoiceForSharedConnection(
   shared: SubstrateConfig,
@@ -270,7 +270,7 @@ export function withVoiceForSharedConnection(
     }
     if (voice) return { ...shared, [setting]: voice };
   }
-  log.warn('No companion of this gateway has a voice, so shared satellites are refused', { provider, setting });
+  log.warn('Nobody has a voice with the shared TTS provider, so shared satellites are refused', { provider, setting });
   return { ...shared, ttsProvider: 'disabled' };
 }
 

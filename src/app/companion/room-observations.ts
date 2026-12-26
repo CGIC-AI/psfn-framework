@@ -2,7 +2,7 @@
 // Its journal is canonical. The SQL receipts contain only hashes, sequence and
 // journal offsets so a retried delivery can recover without duplicating speech.
 import { createHash } from 'node:crypto';
-import type { AutomataBusSqlPool } from '../../faculties/automata/bus/postgres-store.js';
+import type { AutomataBusSqlQueryable } from '../../faculties/automata/bus/postgres-store.js';
 import type { SessionStore } from '../../persistence/sessions/store.js';
 import type { SessionManager } from '../../core/session/manager.js';
 import type { IntakeScreeningResult } from '../../core/cogsec/intake/screening.js';
@@ -27,7 +27,7 @@ export interface RoomObservations {
   recent(channelId: string, limit: number): Promise<HostRoomObservation[]>;
 }
 interface RoomObservationDependencies {
-  pool: AutomataBusSqlPool;
+  pool: AutomataBusSqlQueryable;
   manager: Pick<SessionManager, 'recordUserMessage' | 'isSessionRetiredOrQuarantined' | 'resolveSessionChannelId' | 'intakeScreening' | 'intakeSinkGate' | 'resolveRoomContentWindow'>;
   sessions: Pick<SessionStore, 'getLastEntry' | 'isJournalTurnTombstoned' | 'getEntriesInRange' | 'flushSessionJournal'>;
   classify(channelId: string, createdAtMs: number): Promise<unknown>;
@@ -110,61 +110,35 @@ export function createRoomObservations({ pool, manager, sessions, classify }: Ro
       await pool.query(`INSERT INTO host_room_observation_receipts
         (channel_id, source_hash, sequence, event_hash, after_entry) VALUES ($1,$2,$3,$4,$5)
         ON CONFLICT DO NOTHING`, [e.channelId, source, e.sequence, digest, after]);
-      const { rows: existing } = await pool.query<Receipt>(
-        'SELECT event_hash, journal_entry FROM host_room_observation_receipts WHERE channel_id=$1 AND source_hash=$2',
+      const { rows: [receipt] } = await pool.query<Receipt>(
+        'SELECT event_hash, after_entry, journal_entry FROM host_room_observation_receipts WHERE channel_id=$1 AND source_hash=$2',
         [e.channelId, source],
       );
-      if (!existing[0] || existing[0].event_hash !== digest) return 'conflict';
-      if (existing[0].journal_entry !== null) return 'replayed';
+      if (receipt?.event_hash !== digest) return 'conflict';
+      if (receipt.journal_entry !== null) return 'replayed';
       const turnId = deriveDeterministicTurnId(source);
       if (sessions.isJournalTurnTombstoned(e.channelId, turnId)) return 'replayed';
-      // Classification and screening can borrow from this same PostgreSQL pool.
-      // Complete these operations before holding a receipt lock or connection.
       const screened = await prepare(e, source);
-      const client = await pool.connect();
-      let committed = false;
-      try {
-        await client.query('BEGIN');
-        const { rows } = await client.query<Receipt>(`SELECT source_hash, sequence, event_hash, after_entry, journal_entry
-          FROM host_room_observation_receipts WHERE channel_id = $1 AND source_hash = $2 FOR UPDATE`, [e.channelId, source]);
-        const receipt = rows[0];
-        if (!receipt || receipt.event_hash !== digest || Number(receipt.sequence) !== e.sequence) {
-          await client.query('ROLLBACK');
-          return 'conflict';
-        }
-        if (receipt.journal_entry !== null) {
-          await client.query('COMMIT');
-          return 'replayed';
-        }
-        assertChannel(e.channelId);
-        if (sessions.isJournalTurnTombstoned(e.channelId, turnId)) {
-          await client.query('COMMIT');
-          return 'replayed';
-        }
-        const cursor = Number(receipt.after_entry);
-        const tail = sessions.getLastEntry(e.channelId)?.id ?? 0;
-        const end = Math.min(tail, cursor + RECOVERY_PAGE);
-        const recovered = end > cursor
-          ? sessions.getEntriesInRange(e.channelId, cursor + 1, end)
-            .find(entry => resolveSessionEntryTurnContext(entry).sourceMessageId === source)
-          : undefined;
-        if (!recovered && end < tail) {
-          await client.query('UPDATE host_room_observation_receipts SET after_entry=$3 WHERE channel_id=$1 AND source_hash=$2', [e.channelId, source, end]);
-          await client.query('COMMIT');
-          committed = true;
-          throw new Error('Room observation journal recovery is pending; retry delivery');
-        }
-        const id = recovered?.id ?? append(e, source, screened);
-        sessions.flushSessionJournal(e.channelId);
-        await client.query('UPDATE host_room_observation_receipts SET journal_entry=$3 WHERE channel_id=$1 AND source_hash=$2', [e.channelId, source, id]);
-        await client.query('COMMIT');
-        return recovered ? 'replayed' : 'recorded';
-      } catch (error) {
-        if (!committed) await client.query('ROLLBACK');
-        throw error;
-      } finally {
-        client.release();
+      assertChannel(e.channelId);
+      if (sessions.isJournalTurnTombstoned(e.channelId, turnId)) return 'replayed';
+      // Nothing is awaited from this look to the forced line, so that of two
+      // deliveries of one event the second finds the line of the first.
+      const cursor = Number(receipt.after_entry);
+      const tail = sessions.getLastEntry(e.channelId)?.id ?? 0;
+      const end = Math.min(tail, cursor + RECOVERY_PAGE);
+      const recovered = end > cursor
+        ? sessions.getEntriesInRange(e.channelId, cursor + 1, end)
+          .find(entry => resolveSessionEntryTurnContext(entry).sourceMessageId === source)
+        : undefined;
+      if (!recovered && end < tail) {
+        await pool.query('UPDATE host_room_observation_receipts SET after_entry=$3 WHERE channel_id=$1 AND source_hash=$2', [e.channelId, source, end]);
+        throw new Error('Room observation journal recovery is pending; retry delivery');
       }
+      const id = recovered?.id ?? append(e, source, screened);
+      // The receipt names the line only once it is safe on the disk.
+      sessions.flushSessionJournal(e.channelId);
+      await pool.query('UPDATE host_room_observation_receipts SET journal_entry=$3 WHERE channel_id=$1 AND source_hash=$2', [e.channelId, source, id]);
+      return recovered ? 'replayed' : 'recorded';
     },
     async recent(channelId, limit) {
       assertChannel(channelId);

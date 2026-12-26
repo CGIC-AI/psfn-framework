@@ -1,6 +1,5 @@
 import { existsSync, mkdirSync, statSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { fsyncDirectorySync, fsyncTreeSync } from '../../shared/utils/fs.js';
+import { join } from 'node:path';
 import type { SessionEntry, CompactionSummary, JournalEntry } from '../../core/session/types.js';
 import type { TurnRecord } from '../../shared/contracts/runtime.js';
 import { createComponentLogger } from '../../shared/logger.js';
@@ -82,6 +81,7 @@ import {
   resolvePrimarySessionId,
   type JournalSessionGroup,
 } from './store/session-index-keys.js';
+import { flushSessionJournalFiles, type FlushedFiles } from './store/session-journal-flush.js';
 import { withSessionJournalWriteLock } from './store/session-journal-write-lock.js';
 import { rollSessionArchiveIfNeeded } from './store/session-rollover.js';
 import {
@@ -191,6 +191,7 @@ export class SessionStore implements TranscriptSearchPort {
   }>();
   /** Declared bound on retained authority owners (settings.json sessionTombstoneAuthorityOwners). */
   private readonly turnTombstoneAuthorityOwnerLimit: number;
+  private readonly flushedFiles: FlushedFiles = new Map();
   /**
    * Active turn-tombstone ids as the persisted channel index carried them at
    * startup. Startup priming used to consume these before any later index
@@ -1012,14 +1013,13 @@ export class SessionStore implements TranscriptSearchPort {
   ): Promise<SessionEntry[] | null> {
     return this.tailOperations.fetchSessionTailWindow(channelId, options);
   }
-  /** Establish a disk durability boundary before an external ingestion receipt. */
+  /**
+   * Establish a disk durability boundary before an external ingestion receipt.
+   * The list of conversations is left out: a start makes it again from the files.
+   */
   flushSessionJournal(channelId: string): void {
     const flushed = this.withLockedExistingChannelWrite(channelId, cache => {
-      this.upsertChannelIndex(this.resolveCacheSessionKey(cache), snapshotIndexEntry(cache));
-      for (const filePath of [...cache.archivePaths, this.channelIndexPath]) {
-        fsyncTreeSync(filePath);
-        fsyncDirectorySync(dirname(filePath));
-      }
+      flushSessionJournalFiles(cache.archivePaths, this.flushedFiles);
       return true;
     });
     if (!flushed) throw new Error('Cannot flush a missing session journal');

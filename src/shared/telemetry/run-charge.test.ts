@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { RunChargeEvent } from '../contracts/runtime.js';
 import type { ChargePolicyConfig } from '../contracts/charge-policy.js';
+import { runWithRequestContext } from '../../primitives/llm/request-context.js';
 import {
   chargeSurface,
   getRunChargeRollingWindowSnapshot,
@@ -79,6 +80,22 @@ describe('run charge rolling window', () => {
       surface: 'externalModelConsult',
       chargeEventId: expect.any(String),
     });
+  });
+
+  it('does not keep which channels were one conversation with the turn that paid', async () => {
+    const event = await runWithRequestContext({
+      channelId: 'telegram:robin',
+      ownConversation: [
+        { channelId: 'telegram:robin', sessionIds: ['telegram:robin'] },
+        { channelId: 'signal:robin', sessionIds: ['signal:robin'] },
+      ],
+    }, async () => await runWithChargeContext(
+      { chargePolicy: makeChargePolicy(), lane: 'interactive' },
+      async () => chargeSurface('externalModelConsult'),
+    ));
+
+    expect(event).toMatchObject({ channelId: 'telegram:robin' });
+    expect(event).not.toHaveProperty('ownConversation');
   });
 
   it('can record a policy-owned zero-cost surface without consuming quota', async () => {

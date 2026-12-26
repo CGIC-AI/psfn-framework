@@ -7,6 +7,9 @@ import {
 } from '../../../system/trust/types.js';
 import { isRecord } from '../../../shared/utils/types.js';
 import {
+  AUTOMATA_BUS_SCHEMA_VERSION,
+  AUTOMATA_BUS_SUPPORTED_FEATURES,
+  automataBusSuccessionIssues,
   parseAutomataBusEvent,
   validateAutomataBusHistory,
   type AutomataBusEvent,
@@ -73,6 +76,19 @@ export interface AutomataBusEventReadScope extends AutomataBusReadScope {
   eventId: string;
 }
 
+export interface AutomataBusRunReadScope extends AutomataBusReadScope {
+  runId: string;
+}
+
+/** Review outcomes are findings of one source whose claim is a JSON document about one cluster. */
+export interface AutomataBusReviewOutcomeReadScope extends AutomataBusReadScope {
+  source: string;
+  /** The statuses an intact outcome can have. */
+  statuses: readonly string[];
+  /** Absent: the outcomes of every cluster. */
+  clusterIds?: readonly string[];
+}
+
 export interface AutomataBusCurrentFindingReadScope extends AutomataBusReadScope {
   eventIds: readonly string[];
 }
@@ -99,6 +115,19 @@ interface ParsedAutomataBusEventRow {
   audiences: AutomataBusAudience[];
   sensitivity: SensitivityLevel;
   event: AutomataBusEvent;
+}
+
+/** Where an event stands in the locked ledger: its own number, or the next free one. */
+interface LockedAutomataBusPlace {
+  sequence: number;
+  stored?: ParsedAutomataBusEventRow;
+}
+
+interface AutomataBusAppend {
+  companionId: string;
+  event: AutomataBusEvent;
+  audiences: AutomataBusAudience[];
+  sensitivity: SensitivityLevel;
 }
 
 const APPEND_INPUT_KEYS = new Set(['companionId', 'event', 'audiences', 'sensitivity']);
@@ -192,12 +221,7 @@ function parseEventRow(value: unknown): ParsedAutomataBusEventRow {
   return { companionId, eventId, sequence, audiences, sensitivity: row.sensitivity, event };
 }
 
-function parseAppendInput(input: AppendAutomataBusEventInput): {
-  companionId: string;
-  event: AutomataBusEvent;
-  audiences: AutomataBusAudience[];
-  sensitivity: SensitivityLevel;
-} {
+function parseAppendInput(input: AppendAutomataBusEventInput): AutomataBusAppend {
   if (!isRecord(input)) throw new Error('Automata Bus append input must be an object');
   assertExactKeys(input, APPEND_INPUT_KEYS, 'Automata Bus append input');
   const companionId = requireNonEmptyString(input.companionId, 'companionId');
@@ -314,16 +338,6 @@ async function withTransaction<T>(
   }
 }
 
-function requireValidHistoryRows(rows: readonly unknown[]): ParsedAutomataBusEventRow[] {
-  const parsedRows = rows.map(parseEventRow);
-  const events = parsedRows.map(row => row.event);
-  const validated = validateAutomataBusHistory(events);
-  if (validated.status !== 'accepted') {
-    throw new Error(`Invalid persisted Automata Bus history (${validated.status}): ${validated.issues.join('; ')}`);
-  }
-  return parsedRows;
-}
-
 function effectiveFindingFromProjectionRow(row: ParsedAutomataBusEventRow): AutomataBusEffectiveFinding {
   const { event } = row;
   if (event.type === 'finding') {
@@ -373,28 +387,67 @@ function assertRowWithinScope(
   }
 }
 
+/**
+ * Written by a newer release: a later schema generation, or a feature this
+ * release does not know. An event without a list of features asks for none.
+ */
+const NOT_UNDERSTOOD_SQL = `(
+  schema_version > ${AUTOMATA_BUS_SCHEMA_VERSION}
+  OR NOT (
+    COALESCE(event_json -> 'mustUnderstand', '[]'::jsonb)
+      <@ '${JSON.stringify(AUTOMATA_BUS_SUPPORTED_FEATURES)}'::jsonb
+  )
+)`;
+
+/**
+ * The ledger events a scope may see, in ledger order. `condition` narrows them
+ * further; its parameters start at $4.
+ */
+async function readVisibleEvents(
+  queryable: AutomataBusSqlQueryable,
+  scope: AutomataBusReadScope,
+  condition = 'TRUE',
+  parameters: readonly unknown[] = [],
+): Promise<AutomataBusEvent[]> {
+  const allowedSensitivities = SENSITIVITY_LEVELS.filter(level => (
+    sensitivityAtMost(level, scope.maxSensitivity)
+  ));
+  const rows = await queryable.query<AutomataBusEventRow & { run_id: unknown }>(`
+    SELECT companion_id, event_id, sequence, run_id, audiences, sensitivity, event_json
+    FROM automata_bus_events
+    WHERE companion_id = $1
+      AND $2 = ANY(audiences)
+      AND sensitivity = ANY($3::text[])
+      AND ${condition}
+    ORDER BY sequence ASC
+  `, [scope.companionId, scope.audience, allowedSensitivities, ...parameters]);
+  return rows.rows.map(stored => {
+    const row = parseEventRow(stored);
+    // The events of a run are found by this column. An event filed under
+    // another run is missed there, so whoever does read it stops, above all
+    // the custody check before a purge.
+    if (stored.run_id !== row.event.context.runId) {
+      throw new Error('Automata Bus row authority columns disagree with event_json');
+    }
+    assertRowWithinScope(row, scope);
+    return row.event;
+  });
+}
+
 export class PostgresAutomataBusStore {
+  /** The last sequence, per companion, up to which every stored event was found understandable. */
+  private readonly understoodThrough = new Map<string, number>();
+
   constructor(
     private readonly pool: AutomataBusSqlPool,
     private readonly options: PostgresAutomataBusStoreOptions = {},
   ) {}
 
   async append(input: AppendAutomataBusEventInput): Promise<AppendAutomataBusEventResult> {
-    const { companionId, event, audiences, sensitivity } = parseAppendInput(input);
+    const append = parseAppendInput(input);
     return withTransaction(this.pool, async (client) => {
-      await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [companionId]);
-      const incumbent = await client.query<AutomataBusEventRow>(`
-        SELECT companion_id, event_id, sequence, audiences, sensitivity, event_json
-        FROM automata_bus_events
-        WHERE companion_id = $1 AND event_id = $2
-        FOR UPDATE
-      `, [companionId, event.eventId]);
-      return await this.appendLocked(client, {
-        companionId,
-        event,
-        audiences,
-        sensitivity,
-      }, incumbent.rows[0]);
+      const place = await this.lockPlace(client, append.companionId, append.event.eventId);
+      return await this.appendLocked(client, append, place);
     });
   }
 
@@ -408,137 +461,200 @@ export class PostgresAutomataBusStore {
     const { companionId, eventId, createEvent, audiences, sensitivity } =
       parseAllocatedAppendInput(input);
     return withTransaction(this.pool, async (client) => {
-      await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [companionId]);
-      const incumbent = await client.query<AutomataBusEventRow>(`
-        SELECT companion_id, event_id, sequence, audiences, sensitivity, event_json
-        FROM automata_bus_events
-        WHERE companion_id = $1 AND event_id = $2
-        FOR UPDATE
-      `, [companionId, eventId]);
-      const incumbentRow = incumbent.rows[0];
-      const sequence = incumbentRow
-        ? parseEventRow(incumbentRow).sequence
-        : await this.nextSequenceLocked(client, companionId);
-      const event = acceptedEvent(createEvent(sequence), 'Automata Bus allocated event');
+      const place = await this.lockPlace(client, companionId, eventId);
+      const event = acceptedEvent(createEvent(place.sequence), 'Automata Bus allocated event');
       if (
         event.companionId !== companionId
         || event.eventId !== eventId
-        || event.sequence !== sequence
+        || event.sequence !== place.sequence
       ) {
         throw new Error('Automata Bus allocated event identity does not match its locked allocation');
       }
-      return await this.appendLocked(client, {
-        companionId,
-        event,
-        audiences,
-        sensitivity,
-      }, incumbentRow);
+      return await this.appendLocked(client, { companionId, event, audiences, sensitivity }, place);
     });
   }
 
-  private async nextSequenceLocked(
+  /**
+   * Takes the companion lock, which alone orders all writers of the ledger, and
+   * finds the place of the event.
+   */
+  private async lockPlace(
     client: AutomataBusSqlClient,
     companionId: string,
-  ): Promise<number> {
+    eventId: string,
+  ): Promise<LockedAutomataBusPlace> {
+    await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [companionId]);
+    const stored = await this.readStoredEvent(client, companionId, eventId);
+    if (stored) return { sequence: stored.sequence, stored };
     const next = await client.query<{ next_sequence: unknown }>(`
       SELECT (COALESCE(MAX(sequence), 0) + 1)::bigint AS next_sequence
       FROM automata_bus_events
       WHERE companion_id = $1
     `, [companionId]);
-    return positiveSafeInteger(next.rows[0]?.next_sequence, 'Automata Bus next sequence');
+    return {
+      sequence: positiveSafeInteger(next.rows[0]?.next_sequence, 'Automata Bus next sequence'),
+    };
+  }
+
+  private async readStoredEvent(
+    queryable: AutomataBusSqlQueryable,
+    companionId: string,
+    eventId: string,
+  ): Promise<ParsedAutomataBusEventRow | undefined> {
+    const rows = await queryable.query<AutomataBusEventRow>(`
+      SELECT companion_id, event_id, sequence, audiences, sensitivity, event_json
+      FROM automata_bus_events
+      WHERE companion_id = $1 AND event_id = $2
+    `, [companionId, eventId]);
+    return rows.rows[0] && parseEventRow(rows.rows[0]);
   }
 
   private async appendLocked(
     client: AutomataBusSqlClient,
-    input: {
-      companionId: string;
-      event: AutomataBusEvent;
-      audiences: AutomataBusAudience[];
-      sensitivity: SensitivityLevel;
-    },
-    incumbentRow: AutomataBusEventRow | undefined,
+    append: AutomataBusAppend,
+    place: LockedAutomataBusPlace,
   ): Promise<AppendAutomataBusEventResult> {
-    const { companionId, event, audiences, sensitivity } = input;
-    if (incumbentRow) {
-      const existing = parseEventRow(incumbentRow);
-      if (!samePersistedEvent(existing, event, audiences, sensitivity)) {
+    const { companionId, event, audiences, sensitivity } = append;
+    if (place.stored) {
+      if (!samePersistedEvent(place.stored, event, audiences, sensitivity)) {
         throw new Error(`Automata Bus eventId ${event.eventId} was reused with different content`);
       }
-      return { event: existing.event, inserted: false };
+      return { event: place.stored.event, inserted: false };
     }
 
     await this.options.authorizeAppend?.(event);
+    const lastSequence = place.sequence - 1;
+    await this.assertLedgerUnderstood(client, companionId, lastSequence);
+    await this.assertSuccession(client, append, lastSequence);
 
-      const historyRows = await client.query<AutomataBusEventRow>(`
-        SELECT companion_id, event_id, sequence, audiences, sensitivity, event_json
+    const inserted = await client.query<AutomataBusEventRow>(`
+      INSERT INTO automata_bus_events (
+        companion_id, event_id, sequence, schema_version, occurred_at, event_type,
+        automaton_class, run_id, task_id, parent_run_id, audiences, sensitivity, event_json
+      ) VALUES ($1, $2, $3, $4, $5::timestamptz, $6, $7, $8, $9, $10, $11::text[], $12, $13::jsonb)
+      RETURNING companion_id, event_id, sequence, audiences, sensitivity, event_json
+    `, [
+      companionId,
+      event.eventId,
+      event.sequence,
+      event.schemaVersion,
+      event.occurredAt,
+      event.type,
+      event.context.automatonClass,
+      event.context.runId,
+      event.context.taskId,
+      event.context.parentRunId ?? null,
+      audiences,
+      sensitivity,
+      event,
+    ]);
+    if (inserted.rowCount !== 1 || inserted.rows.length !== 1) {
+      throw new Error('Automata Bus append did not insert exactly one event');
+    }
+    if (event.type === 'relation') {
+      const deleted = await client.query<AutomataBusEventRow>(`
+        DELETE FROM automata_bus_current_findings
+        WHERE companion_id = $1 AND event_id = $2
+        RETURNING companion_id, event_id, sequence, audiences, sensitivity, event_json
+      `, [companionId, event.body.targetEventId]);
+      if (deleted.rowCount !== 1) {
+        throw new Error('Automata Bus current projection target was not current');
+      }
+    }
+    if (event.type === 'finding' || event.body.relation !== 'retracts') {
+      const current = await client.query<AutomataBusEventRow>(`
+        INSERT INTO automata_bus_current_findings (
+          companion_id, event_id, sequence, audiences, sensitivity, event_json
+        ) VALUES ($1, $2, $3, $4::text[], $5, $6::jsonb)
+        RETURNING companion_id, event_id, sequence, audiences, sensitivity, event_json
+      `, [companionId, event.eventId, event.sequence, audiences, sensitivity, event]);
+      if (current.rowCount !== 1) {
+        throw new Error('Automata Bus append did not materialize exactly one current finding');
+      }
+    }
+    return { event: parseEventRow(inserted.rows[0]).event, inserted: true };
+  }
+
+  /**
+   * Nothing is written behind an event of a newer release: it may have changed
+   * the lineage in a way this release cannot see. No index answers this, so
+   * asking about the whole ledger reads all of it. Stored events never change:
+   * each is asked about once.
+   */
+  private async assertLedgerUnderstood(
+    client: AutomataBusSqlClient,
+    companionId: string,
+    lastSequence: number,
+  ): Promise<void> {
+    const known = this.understoodThrough.get(companionId) ?? 0;
+    const newer = await client.query<AutomataBusEventRow>(`
+      SELECT companion_id, event_id, sequence, audiences, sensitivity, event_json
+      FROM automata_bus_events
+      WHERE companion_id = $1 AND sequence > $2 AND ${NOT_UNDERSTOOD_SQL}
+      ORDER BY sequence ASC
+      LIMIT 1
+    `, [
+      companionId,
+      // A number past the end was taken before the ledger was put back to an earlier state.
+      known <= lastSequence ? known : 0,
+    ]);
+    if (newer.rows.length > 0) {
+      // Parsing refuses first and says what is not understood.
+      const { eventId } = parseEventRow(newer.rows[0]);
+      throw new Error(`Automata Bus event ${eventId} is not understood by this release`);
+    }
+    this.understoodThrough.set(companionId, lastSequence);
+  }
+
+  /** Asks the rules of the contract's history validation of the rows they need. */
+  private async assertSuccession(
+    client: AutomataBusSqlClient,
+    { companionId, event, audiences, sensitivity }: AutomataBusAppend,
+    lastSequence: number,
+  ): Promise<void> {
+    const target = event.type === 'relation'
+      ? await this.readLineageEnd(client, companionId, event.body.targetEventId)
+      : undefined;
+    const issues = automataBusSuccessionIssues(event, lastSequence, target !== undefined);
+    if (issues.length > 0) {
+      const stored = await client.query<{ events: unknown }>(`
+        SELECT COUNT(*)::int AS events
         FROM automata_bus_events
         WHERE companion_id = $1
-        ORDER BY sequence ASC
-        FOR UPDATE
       `, [companionId]);
-      const historyRowsParsed = requireValidHistoryRows(historyRows.rows);
-      const history = historyRowsParsed.map(row => row.event);
-      const candidateHistory = validateAutomataBusHistory([...history, event]);
-      if (candidateHistory.status !== 'accepted') {
-        throw new Error(`Automata Bus append rejected: ${candidateHistory.issues.join('; ')}`);
-      }
-      if (event.type === 'relation') {
-        const target = historyRowsParsed.find(row => row.eventId === event.body.targetEventId);
-        if (
-          target === undefined
-          || target.sensitivity !== sensitivity
-          || JSON.stringify(target.audiences) !== JSON.stringify(audiences)
-        ) {
-          throw new Error('Automata Bus relation visibility must exactly match its target');
-        }
-      }
+      const position = `events[${String(stored.rows[0]?.events)}]`;
+      throw new Error(
+        `Automata Bus append rejected: ${issues.map(issue => `${position}: ${issue}`).join('; ')}`,
+      );
+    }
+    if (target && (
+      target.sensitivity !== sensitivity
+      || JSON.stringify(target.audiences) !== JSON.stringify(audiences)
+    )) {
+      throw new Error('Automata Bus relation visibility must exactly match its target');
+    }
+  }
 
-      const inserted = await client.query<AutomataBusEventRow>(`
-        INSERT INTO automata_bus_events (
-          companion_id, event_id, sequence, schema_version, occurred_at, event_type,
-          automaton_class, run_id, task_id, parent_run_id, audiences, sensitivity, event_json
-        ) VALUES ($1, $2, $3, $4, $5::timestamptz, $6, $7, $8, $9, $10, $11::text[], $12, $13::jsonb)
-        RETURNING companion_id, event_id, sequence, audiences, sensitivity, event_json
-      `, [
-        companionId,
-        event.eventId,
-        event.sequence,
-        event.schemaVersion,
-        event.occurredAt,
-        event.type,
-        event.context.automatonClass,
-        event.context.runId,
-        event.context.taskId,
-        event.context.parentRunId ?? null,
-        audiences,
-        sensitivity,
-        event,
-      ]);
-      if (inserted.rowCount !== 1 || inserted.rows.length !== 1) {
-        throw new Error('Automata Bus append did not insert exactly one event');
-      }
-      if (event.type === 'relation') {
-        const deleted = await client.query<AutomataBusEventRow>(`
-          DELETE FROM automata_bus_current_findings
-          WHERE companion_id = $1 AND event_id = $2
-          RETURNING companion_id, event_id, sequence, audiences, sensitivity, event_json
-        `, [companionId, event.body.targetEventId]);
-        if (deleted.rowCount !== 1) {
-          throw new Error('Automata Bus current projection target was not current');
-        }
-      }
-      if (event.type === 'finding' || event.body.relation !== 'retracts') {
-        const current = await client.query<AutomataBusEventRow>(`
-          INSERT INTO automata_bus_current_findings (
-            companion_id, event_id, sequence, audiences, sensitivity, event_json
-          ) VALUES ($1, $2, $3, $4::text[], $5, $6::jsonb)
-          RETURNING companion_id, event_id, sequence, audiences, sensitivity, event_json
-        `, [companionId, event.eventId, event.sequence, audiences, sensitivity, event]);
-        if (current.rowCount !== 1) {
-          throw new Error('Automata Bus append did not materialize exactly one current finding');
-        }
-      }
-      return { event: parseEventRow(inserted.rows[0]).event, inserted: true };
+  /** The stored event, unless it is a retraction or another relation already replaced it. */
+  private async readLineageEnd(
+    client: AutomataBusSqlClient,
+    companionId: string,
+    eventId: string,
+  ): Promise<ParsedAutomataBusEventRow | undefined> {
+    const rows = await client.query<AutomataBusEventRow>(`
+      SELECT companion_id, event_id, sequence, audiences, sensitivity, event_json
+      FROM automata_bus_events target
+      WHERE companion_id = $1 AND event_id = $2
+        AND event_json #>> '{body,relation}' IS DISTINCT FROM 'retracts'
+        AND NOT EXISTS (
+          SELECT 1
+          FROM automata_bus_events relation
+          WHERE relation.companion_id = target.companion_id
+            AND relation.event_type = 'relation'
+            AND relation.event_json #>> '{body,targetEventId}' = target.event_id
+        )
+    `, [companionId, eventId]);
+    return rows.rows[0] && parseEventRow(rows.rows[0]);
   }
 
   async readHistory(input: AutomataBusReadScope): Promise<AutomataBusEvent[]> {
@@ -550,20 +666,51 @@ export class PostgresAutomataBusStore {
     queryable: AutomataBusSqlQueryable,
     scope: AutomataBusReadScope,
   ): Promise<AutomataBusEvent[]> {
-    const allowedSensitivities = SENSITIVITY_LEVELS.filter(level => (
-      sensitivityAtMost(level, scope.maxSensitivity)
-    ));
-    const rows = await queryable.query<AutomataBusEventRow>(`
-      SELECT companion_id, event_id, sequence, audiences, sensitivity, event_json
-      FROM automata_bus_events
-      WHERE companion_id = $1
-        AND $2 = ANY(audiences)
-        AND sensitivity = ANY($3::text[])
-      ORDER BY sequence ASC
-    `, [scope.companionId, scope.audience, allowedSensitivities]);
-    const parsedRows = requireValidHistoryRows(rows.rows);
-    parsedRows.forEach(row => assertRowWithinScope(row, scope));
-    return parsedRows.map(row => row.event);
+    const events = await readVisibleEvents(queryable, scope);
+    const validated = validateAutomataBusHistory(events);
+    if (validated.status !== 'accepted') {
+      throw new Error(`Invalid persisted Automata Bus history (${validated.status}): ${validated.issues.join('; ')}`);
+    }
+    return events;
+  }
+
+  /**
+   * The events of one run. A relation may replace an event of another run, so
+   * the lineage cannot be checked here.
+   */
+  async readRunHistory(input: AutomataBusRunReadScope): Promise<AutomataBusEvent[]> {
+    const { runId, ...scope } = input;
+    requireNonEmptyString(runId, 'runId');
+    return await readVisibleEvents(
+      this.pool, parseReadScope(scope), 'run_id = $4', [runId],
+    );
+  }
+
+  /**
+   * The outcomes of the asked clusters. The reviewer stops at a damaged outcome
+   * document of any cluster and at any event of a newer release, so those come
+   * along.
+   */
+  async readReviewOutcomes(input: AutomataBusReviewOutcomeReadScope): Promise<AutomataBusEvent[]> {
+    const { source, statuses, clusterIds, ...scope } = input;
+    // OFFSET 0 keeps the claim from being parsed again for every field.
+    return await readVisibleEvents(this.pool, parseReadScope(scope), `(
+      ${NOT_UNDERSTOOD_SQL}
+      OR (
+        event_type = 'finding'
+        AND event_json #>> '{body,source}' = $4
+        AND CASE WHEN pg_input_is_valid(event_json #>> '{body,claim}', 'jsonb') THEN (
+          SELECT $6::text[] IS NULL
+            OR outcome ->> 'clusterId' = ANY($6::text[])
+            OR (
+              outcome ->> 'status' = ANY($5::text[])
+              AND jsonb_typeof(outcome -> 'eventIds') = 'array'
+              AND jsonb_typeof(outcome -> 'evidenceRefs') = 'array'
+            ) IS NOT TRUE
+          FROM (SELECT (event_json #>> '{body,claim}')::jsonb AS outcome OFFSET 0) claim
+        ) ELSE TRUE END
+      )
+    )`, [source, statuses, clusterIds ?? null]);
   }
 
   /**
@@ -576,19 +723,25 @@ export class PostgresAutomataBusStore {
    */
   async readEventById(input: AutomataBusEventReadScope): Promise<AutomataBusEvent | null> {
     const scope = parseEventReadScope(input);
-    const rows = await this.pool.query<AutomataBusEventRow>(`
-      SELECT companion_id, event_id, sequence, audiences, sensitivity, event_json
-      FROM automata_bus_events
-      WHERE companion_id = $1 AND event_id = $2
-    `, [scope.companionId, scope.eventId]);
-    const row = rows.rows[0];
-    if (!row) return null;
-    const parsed = parseEventRow(row);
-    assertRowWithinScope(parsed, scope);
-    if (parsed.eventId !== scope.eventId) {
+    const stored = await this.readStoredEvent(this.pool, scope.companionId, scope.eventId);
+    if (!stored) return null;
+    assertRowWithinScope(stored, scope);
+    if (stored.eventId !== scope.eventId) {
       throw new Error('Automata Bus database returned an unrequested event');
     }
-    return parsed.event;
+    return stored.event;
+  }
+
+  /**
+   * One event for a reader that may not see every event: null also when it
+   * exists out of the reader's sight, where `readEventById` refuses.
+   */
+  async readVisibleEventById(input: AutomataBusEventReadScope): Promise<AutomataBusEvent | null> {
+    const scope = parseEventReadScope(input);
+    const [event] = await readVisibleEvents(
+      this.pool, scope, 'event_id = $4', [scope.eventId],
+    );
+    return event ?? null;
   }
 
   async readCurrentFindingsByEventIds(

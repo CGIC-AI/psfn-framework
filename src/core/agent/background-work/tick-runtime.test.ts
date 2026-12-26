@@ -97,6 +97,14 @@ describe('recoverHistoricalBackgroundWorkHandoffs', () => {
 });
 
 describe('runBackgroundWorkTick', () => {
+  it('starts queued work while the recorded turns are still being read', () => {
+    const tick = vi.fn(async () => undefined);
+
+    void runBackgroundWorkTick({ recoverHandoffs: () => new Promise(() => undefined), tick });
+
+    expect(tick).toHaveBeenCalledOnce();
+  });
+
   it('ticks queued work even when pending handoff recovery fails', async () => {
     const recoveryError = new Error('handoff replay failed');
     const tick = vi.fn(async () => undefined);

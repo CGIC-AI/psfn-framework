@@ -44,6 +44,14 @@ import {
 } from './garden-request-context.js';
 import type { MemorySubjectClassification } from '../../shared/contracts/memory-subject.js';
 
+function requestedIds(input: MemorySubjectAuthorizedQuery): readonly string[] {
+  switch (input.selector.kind) {
+    case 'detail': return [input.selector.memoryId];
+    case 'details_batch': return input.selector.memoryIds;
+    default: return [];
+  }
+}
+
 function memory(contactId: string): PurrMemory {
   return {
     id: `memory-${contactId}`,
@@ -152,9 +160,8 @@ describe('request-bound Garden principal isolation', () => {
       queryAuthorizedMemorySubjects,
       aggregateAuthorizedMemorySubjects,
     } as unknown as MemoryStorePort;
-    rawStore.getMemorySubjectClassification = vi.fn(async memoryId => {
-      const contactId = memoryId.replace(/^memory-/u, '');
-      return {
+    rawStore.getMemorySubjectClassifications = vi.fn(async (memoryIds: readonly string[]) => new Map(
+      memoryIds.map((memoryId): [string, MemorySubjectClassification] => [memoryId, {
         memoryId,
         subjectClass: 'single_contact',
         status: 'current',
@@ -162,12 +169,12 @@ describe('request-bound Garden principal isolation', () => {
         memoryRevision: 1,
         evidenceDigest: 'a'.repeat(64),
         evidence: ['explicit_subject_contact'],
-        subjectContactIds: [contactId],
+        subjectContactIds: [memoryId.replace(/^memory-/u, '')],
         reasonClass: 'explicit_subject_contact',
         classifiedAt: 1,
         updatedAt: 1,
-      };
-    });
+      }]),
+    ));
     const service = new AdminMemoryDataService({
       memoryStore: rawStore,
       fleetMemoryStore: rawStore,
@@ -201,7 +208,7 @@ describe('request-bound Garden principal isolation', () => {
         memories: [{ ...memory('contact-a'), similarity: 1 }],
         total: 1,
       })),
-      getMemorySubjectClassification: vi.fn(async () => ({
+      getMemorySubjectClassifications: vi.fn(async () => new Map([['memory-contact-a', {
         memoryId: 'memory-contact-a',
         subjectClass: 'single_contact',
         status: 'current',
@@ -213,7 +220,7 @@ describe('request-bound Garden principal isolation', () => {
         reasonClass: 'explicit_subject_contact',
         classifiedAt: 1,
         updatedAt: 1,
-      })),
+      }]])),
     } as unknown as MemoryStorePort;
     const service = new AdminMemoryDataService({
       memoryStore: rawStore,
@@ -388,6 +395,7 @@ describe('request-bound Garden principal isolation', () => {
       listAdminMemories: rawAdminList,
       queryAuthorizedMemorySubjects,
       aggregateAuthorizedMemorySubjects,
+      getMemorySubjectClassifications: vi.fn(async () => new Map()),
     } as unknown as MemoryStorePort;
     const service = new AdminMemoryDataService({ memoryStore: rawStore, fleetMemoryStore: rawStore });
 
@@ -457,12 +465,10 @@ describe('request-bound Garden principal isolation', () => {
     ]);
     const rawStore = {
       queryAuthorizedMemorySubjects: vi.fn(async (input: MemorySubjectAuthorizedQuery) => {
-        const item = input.selector.kind === 'detail'
-          ? memories.get(input.selector.memoryId)
-          : undefined;
-        return { memories: item ? [item] : [], total: item ? 1 : 0 };
+        const found = requestedIds(input).flatMap(id => memories.get(id) ?? []);
+        return { memories: found, total: found.length };
       }),
-      getMemorySubjectClassification: vi.fn(async memoryId => classifications.get(memoryId)),
+      getMemorySubjectClassifications: vi.fn(async () => classifications),
     } as unknown as MemoryStorePort;
     const service = new AdminMemoryDataService({ memoryStore: rawStore, fleetMemoryStore: rawStore });
     const routine = service.forRequest(context('principal-a', 'contact-a'));
@@ -513,7 +519,7 @@ describe('request-bound Garden principal isolation', () => {
       updatedAt: 2,
     };
     const queryAuthorizedMemorySubjects = vi.fn(async (input: MemorySubjectAuthorizedQuery) => {
-      if (input.selector.kind !== 'detail' || input.selector.memoryId !== intimate.id
+      if (!requestedIds(input).includes(intimate.id)
         || !input.authorization.viewerContactIds.includes('contact-a')
         || !input.authorization.allowedSubjectClasses.includes('single_contact')) {
         return { memories: [], total: 0 };
@@ -529,6 +535,7 @@ describe('request-bound Garden principal isolation', () => {
     const rawStore = {
       queryAuthorizedMemorySubjects,
       getMemorySubjectClassification: vi.fn(async () => classification),
+      getMemorySubjectClassifications: vi.fn(async () => new Map([[intimate.id, classification]])),
     } as unknown as MemoryStorePort;
     const service = new AdminMemoryDataService({ memoryStore: rawStore, fleetMemoryStore: rawStore });
 
@@ -682,6 +689,7 @@ describe('request-bound Garden principal isolation', () => {
     const rawStore = {
       queryAuthorizedMemorySubjects: vi.fn(async () => ({ memories: [], total: 0 })),
       aggregateAuthorizedMemorySubjects,
+      getMemorySubjectClassifications: vi.fn(async () => new Map()),
     } as unknown as MemoryStorePort;
     const service = new AdminMemoryDataService({ memoryStore: rawStore, fleetMemoryStore: rawStore });
     await service.forRequest(context('principal-a', 'contact-a', {

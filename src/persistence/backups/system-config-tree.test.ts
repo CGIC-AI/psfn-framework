@@ -79,12 +79,16 @@ describe('system config backup topology fidelity', () => {
     }
   }
 
-  function captureFixture(): { root: string; backupDir: string; systemDataDir: string } {
+  async function captureFixture(): Promise<{
+    root: string;
+    backupDir: string;
+    systemDataDir: string;
+  }> {
     const root = makeRoot();
     const backupDir = join(root, 'backup');
     const systemDataDir = join(root, 'system-data');
     writeMandatorySystemOwners(systemDataDir);
-    captureSystemConfigSnapshot({ systemDataDir, backupDir, now: () => 0 });
+    await captureSystemConfigSnapshot({ systemDataDir, backupDir, now: () => 0 });
     return { root, backupDir, systemDataDir };
   }
 
@@ -103,8 +107,8 @@ describe('system config backup topology fidelity', () => {
     }
   });
 
-  it('captures, verifies, and restores exact companions.json bytes', () => {
-    const { root, backupDir } = captureFixture();
+  it('captures, verifies, and restores exact companions.json bytes', async () => {
+    const { root, backupDir } = await captureFixture();
     const manifest = JSON.parse(
       readFileSync(join(backupDir, SYSTEM_CONFIG_MANIFEST_NAME), 'utf8'),
     ) as MutableSystemConfigManifest;
@@ -115,11 +119,11 @@ describe('system config backup topology fidelity', () => {
       sizeBytes: Buffer.byteLength(COMPANIONS_BYTES),
       sha256: createHash('sha256').update(COMPANIONS_BYTES).digest('hex'),
     });
-    expect(verifySystemConfigSnapshot(backupDir).verifiedFileCount).toBe(manifest.fileCount);
+    expect((await verifySystemConfigSnapshot(backupDir)).verifiedFileCount).toBe(manifest.fileCount);
 
     const restoreDir = join(root, 'restored-system-data');
     mkdirSync(restoreDir);
-    restoreTreeSnapshotToEmptyDirectory({
+    await restoreTreeSnapshotToEmptyDirectory({
       backupDir,
       treeDirName: SYSTEM_CONFIG_DIR_NAME,
       manifestName: SYSTEM_CONFIG_MANIFEST_NAME,
@@ -129,34 +133,34 @@ describe('system config backup topology fidelity', () => {
     expect(readFileSync(join(restoreDir, 'companions.json'), 'utf8')).toBe(COMPANIONS_BYTES);
   });
 
-  it('fails capture when mandatory companions.json is missing or invalid', () => {
+  it('fails capture when mandatory companions.json is missing or invalid', async () => {
     const missingRoot = makeRoot();
     const missingSystemDataDir = join(missingRoot, 'system-data');
     writeMandatorySystemOwners(missingSystemDataDir, false);
-    expect(() => captureSystemConfigSnapshot({
+    await expect(captureSystemConfigSnapshot({
       systemDataDir: missingSystemDataDir,
       backupDir: join(missingRoot, 'backup'),
-    })).toThrow(/mandatory system config owner file missing.*companions\.json/i);
+    })).rejects.toThrow(/mandatory system config owner file missing.*companions\.json/i);
 
     const invalidRoot = makeRoot();
     const invalidSystemDataDir = join(invalidRoot, 'system-data');
     writeMandatorySystemOwners(invalidSystemDataDir);
     writeFileSync(join(invalidSystemDataDir, 'companions.json'), '{}\n');
-    expect(() => captureSystemConfigSnapshot({
+    await expect(captureSystemConfigSnapshot({
       systemDataDir: invalidSystemDataDir,
       backupDir: join(invalidRoot, 'backup'),
-    })).toThrow(/invalid companions config/i);
+    })).rejects.toThrow(/invalid companions config/i);
   });
 
-  it('fails verification when companions.json is corrupted or hidden from the manifest', () => {
-    const corrupted = captureFixture();
+  it('fails verification when companions.json is corrupted or hidden from the manifest', async () => {
+    const corrupted = await captureFixture();
     writeFileSync(
       join(corrupted.backupDir, SYSTEM_CONFIG_DIR_NAME, 'companions.json'),
       COMPANIONS_BYTES.replace('companion_alpha', 'companion_bravo'),
     );
-    expect(() => verifySystemConfigSnapshot(corrupted.backupDir)).toThrow(/hash mismatch.*companions\.json/i);
+    await expect(verifySystemConfigSnapshot(corrupted.backupDir)).rejects.toThrow(/hash mismatch.*companions\.json/i);
 
-    const omitted = captureFixture();
+    const omitted = await captureFixture();
     const manifestPath = join(omitted.backupDir, SYSTEM_CONFIG_MANIFEST_NAME);
     const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as MutableSystemConfigManifest;
     const entry = manifest.files.find(file => file.path === 'companions.json');
@@ -167,12 +171,12 @@ describe('system config backup topology fidelity', () => {
     unlinkSync(join(omitted.backupDir, SYSTEM_CONFIG_DIR_NAME, 'companions.json'));
     writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
 
-    expect(() => verifySystemConfigSnapshot(omitted.backupDir))
+    await expect(verifySystemConfigSnapshot(omitted.backupDir)).rejects
       .toThrow(/mandatory system config owner missing from manifest.*companions\.json/i);
   });
 
-  it('fails verification when companions.json manifest size coverage is corrupted', () => {
-    const { backupDir } = captureFixture();
+  it('fails verification when companions.json manifest size coverage is corrupted', async () => {
+    const { backupDir } = await captureFixture();
     const manifestPath = join(backupDir, SYSTEM_CONFIG_MANIFEST_NAME);
     const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as MutableSystemConfigManifest;
     const entry = manifest.files.find(file => file.path === 'companions.json');
@@ -180,7 +184,7 @@ describe('system config backup topology fidelity', () => {
     entry!.sizeBytes += 1;
     writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
 
-    expect(() => verifySystemConfigSnapshot(backupDir))
+    await expect(verifySystemConfigSnapshot(backupDir)).rejects
       .toThrow(/size mismatch.*companions\.json/i);
   });
 });

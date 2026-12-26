@@ -15,6 +15,22 @@ export interface MemorySessionQuarantineFilter {
   getRetiredLogicalSessionIds?(): ReadonlySet<string>;
 }
 
+/**
+ * One look at the retired conversations, for one phase of a search. The live filter reads the route file again for
+ * every single question, thousands of times per search. Every phase takes a look of its own, so that a conversation
+ * withdrawn meanwhile is still withheld. A filter that cannot list its conversations keeps being asked.
+ */
+export function snapshotSessionQuarantineFilter(
+  filter: MemorySessionQuarantineFilter | null,
+): MemorySessionQuarantineFilter | null {
+  if (!filter?.getRetiredLogicalSessionIds) return filter;
+  const retiredIds: ReadonlySet<string> = new Set(filter.getRetiredLogicalSessionIds());
+  return {
+    isSessionRetiredOrQuarantined: logicalSessionId => retiredIds.has(logicalSessionId.trim()),
+    getRetiredLogicalSessionIds: () => retiredIds,
+  };
+}
+
 export type MemoryQuarantineCandidate =
   Pick<PurrMemory, 'id' | 'sourceRef' | 'provenance' | 'provenanceRefs'>
   & { similarity?: number };

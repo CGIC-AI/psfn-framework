@@ -303,7 +303,7 @@ describe('createReflectionTemplateRuntime failure resilience', () => {
     const nowSpy = vi.spyOn(Date, 'now');
     nowSpy.mockReturnValue(1_700_000_000_000);
     const scheduler = createScheduler();
-    createReflectionTemplateRuntime({
+    await createReflectionTemplateRuntime({
       scheduler,
       agentLoop: {
         handleMessage: vi.fn(async () => {
@@ -311,7 +311,7 @@ describe('createReflectionTemplateRuntime failure resilience', () => {
         }),
       },
       dataDir: tempDir,
-    });
+    }).start();
 
     nowSpy.mockReturnValue(1_700_000_000_000 + (2 * 24 * 60 * 60_000));
     await scheduler.tick();
@@ -333,7 +333,7 @@ describe('createReflectionTemplateRuntime failure resilience', () => {
     nowSpy.mockReturnValue(1_700_000_000_000);
     const scheduler = createScheduler();
     const enqueue = vi.fn(() => 'queued' as const);
-    createReflectionTemplateRuntime({
+    await createReflectionTemplateRuntime({
       scheduler,
       agentLoop: {
         handleMessage: vi.fn<ReflectionAgent['handleMessage']>().mockRejectedValueOnce(
@@ -350,7 +350,7 @@ describe('createReflectionTemplateRuntime failure resilience', () => {
           registerHandler: vi.fn(() => () => undefined),
         } as never,
       },
-    });
+    }).start();
 
     nowSpy.mockReturnValue(1_700_000_000_000 + (2 * 24 * 60 * 60_000));
     await scheduler.tick();
@@ -385,7 +385,7 @@ describe('createReflectionTemplateRuntime failure resilience', () => {
     const nowSpy = vi.spyOn(Date, 'now');
     nowSpy.mockReturnValue(1_700_000_000_000);
     const scheduler = createScheduler();
-    createReflectionTemplateRuntime({
+    await createReflectionTemplateRuntime({
       scheduler,
       agentLoop: {
         handleMessage: vi.fn(async () => {
@@ -393,7 +393,7 @@ describe('createReflectionTemplateRuntime failure resilience', () => {
         }),
       },
       dataDir: tempDir,
-    });
+    }).start();
 
     nowSpy.mockReturnValue(1_700_000_000_000 + (2 * 24 * 60 * 60_000));
     await scheduler.tick();

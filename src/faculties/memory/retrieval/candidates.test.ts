@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
+import { fromPartial } from '@total-typescript/shoehorn';
 import { createDefaultMemoryRetrievalPolicy } from '../../../system/config/memory-retrieval-policy.js';
+import { toRecentMemoryText } from '../../../test-support/active-memory-pages.js';
 import type { MemoryStorePort } from '../memory-store-port.js';
 import type { PurrMemory } from '../types.js';
 import {
@@ -26,13 +28,14 @@ function makeMemory(id: string, overrides: Partial<PurrMemory> = {}): PurrMemory
   };
 }
 
-function makeStore(memories: PurrMemory[]): MemoryStorePort {
-  return {
-    listActiveMemories: async options => memories.slice(
-      options?.offset ?? 0,
-      (options?.offset ?? 0) + (options?.limit ?? memories.length),
-    ),
-  } as unknown as MemoryStorePort;
+/** `memories` newest first. */
+function makeStore(memories: PurrMemory[]) {
+  return fromPartial<MemoryStorePort>({
+    listRecentMemoryTexts: vi.fn(async (limit: number) => memories.slice(0, limit).map(toRecentMemoryText)),
+    getByIds: vi.fn(async (ids: readonly string[]) => (
+      ids.flatMap(id => memories.find(memory => memory.id === id) ?? [])
+    )),
+  });
 }
 
 describe('collectRecentLexicalMemoryCandidates only-scope filtering', () => {
@@ -105,7 +108,7 @@ describe('collectRecentLexicalMemoryCandidates only-scope filtering', () => {
   });
 });
 
-describe('collectRecentLexicalMemoryCandidates bounded pagination', () => {
+describe('collectRecentLexicalMemoryCandidates bounded scan', () => {
   const contextText = 'greenhouse irrigation schedule recalibrating';
 
   it('can recover a matching memory beyond the former newest-96 boundary', async () => {
@@ -126,19 +129,14 @@ describe('collectRecentLexicalMemoryCandidates bounded pagination', () => {
     expect(candidates.map(candidate => candidate.id)).toContain('memory-110');
   });
 
-  it('reads deterministic ordered pages and never exceeds the configured scan bound', async () => {
+  it('compares the configured number of memories in one read and loads only what it chose', async () => {
     const memories = Array.from({ length: 200 }, (_, index) => makeMemory(
       `ordered-${index}`,
-      index === 110
+      index === 110 || index === 120
         ? {}
         : { text: `Unrelated archive entry number ${index}`, tags: [] },
     ));
-    const listActiveMemories = vi.fn(async (options?: { limit?: number; offset?: number }) => (
-      memories.slice(
-        options?.offset ?? 0,
-        (options?.offset ?? 0) + (options?.limit ?? memories.length),
-      )
-    ));
+    const memoryStore = makeStore(memories);
     const policy = createDefaultMemoryRetrievalPolicy();
     policy.lexicalAugment = {
       pageSize: 50,
@@ -149,20 +147,43 @@ describe('collectRecentLexicalMemoryCandidates bounded pagination', () => {
     };
 
     const candidates = await collectRecentLexicalMemoryCandidates({
-      memoryStore: { listActiveMemories } as unknown as MemoryStorePort,
+      memoryStore,
       contextText,
       existingIds: new Set(),
       scopeQuery: undefined,
       memoryRetrievalPolicy: policy,
     });
 
-    expect(listActiveMemories.mock.calls.map(([options]) => options)).toEqual([
-      { limit: 50, offset: 0 },
-      { limit: 50, offset: 50 },
-      { limit: 20, offset: 100 },
-    ]);
-    expect(candidates.map(candidate => candidate.id)).toContain('ordered-110');
-    expect(listActiveMemories).not.toHaveBeenCalledWith(expect.objectContaining({ offset: 120 }));
+    expect(memoryStore.listRecentMemoryTexts).toHaveBeenCalledExactlyOnceWith(120);
+    expect(memoryStore.getByIds).toHaveBeenCalledExactlyOnceWith(['ordered-110']);
+    expect(candidates).toEqual([{
+      ...memories[110],
+      similarity: expect.any(Number),
+      retrievalChannel: 'lexical_augment',
+    }]);
+  });
+
+  it('takes the best of what no other list has and does not replace a memory that is gone', async () => {
+    const memories = ['taken', 'gone', 'second', 'third', 'fourth'].map((id, index) => (
+      makeMemory(id, { salience: 0.9 - index * 0.1 })
+    ));
+    const memoryStore = makeStore(memories);
+    vi.mocked(memoryStore.getByIds).mockImplementation(async ids => (
+      ids.filter(id => id !== 'gone').flatMap(id => memories.find(memory => memory.id === id) ?? [])
+    ));
+    const policy = createDefaultMemoryRetrievalPolicy();
+    policy.lexicalAugment = { ...policy.lexicalAugment, selectedLimit: 3 };
+
+    const candidates = await collectRecentLexicalMemoryCandidates({
+      memoryStore,
+      contextText,
+      existingIds: new Set(['taken']),
+      scopeQuery: undefined,
+      memoryRetrievalPolicy: policy,
+    });
+
+    expect(memoryStore.getByIds).toHaveBeenCalledExactlyOnceWith(['gone', 'second', 'third']);
+    expect(candidates.map(candidate => candidate.id)).toEqual(['second', 'third']);
   });
 
   it('calibrates lexical-augment similarity to embedding scale so augment hits do not outrank stronger semantic hits (d5e0p.19)', async () => {

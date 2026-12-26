@@ -6,7 +6,7 @@ import type { PurrMemory } from './types.js';
 import type { MemoryStorePort } from './memory-store-port.js';
 import { DEFAULT_EMBEDDING_CONFIG } from './embedding.js';
 import { InMemoryMemoryStore } from '../../test-support/in-memory-memory-store.js';
-import { computeRetrievalScore } from './retrieval/scoring.js';
+import { computeRetrievalScore, splitRetrievalContext } from './retrieval/scoring.js';
 import { createDefaultMemoryRetrievalPolicy } from '../../system/config/memory-retrieval-policy.js';
 
 const EMBEDDING_DIMS = DEFAULT_EMBEDDING_CONFIG.dims;
@@ -131,7 +131,7 @@ describe('SalienceDecay', () => {
     const reloaded = store.getById(memory.id)!;
     const retrievalScore = computeRetrievalScore(
       { ...reloaded, similarity: 0.9 },
-      'sweep then retrieve',
+      splitRetrievalContext('sweep then retrieve'),
       { moodCongruenceWeight: 0 },
     );
 

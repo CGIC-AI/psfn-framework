@@ -12,8 +12,8 @@ import {
 } from '../../test-support/postgres-test-harness.js';
 import { createPostgresMemoryStoreFromPool } from './postgres-store.js';
 import {
-  embeddingAnnOrderExpression,
   l2EmbeddingAnnIndexName,
+  nearestMemoriesSql,
 } from './postgres-store/embedding-index.js';
 import { MEMORY_SUBJECT_METADATA_SELECT_COLUMNS } from './postgres-store/subject-queries.js';
 import { buildMemorySubjectAuthorizationPredicate } from './postgres-store/subject-policy.js';
@@ -865,6 +865,19 @@ describe('postgres memory store integration', () => {
     });
   }, INTEGRATION_TIMEOUT_MS);
 
+  it('answers a list of classifications after the writes before it and never inside a transaction', async () => {
+    await withMemoryDatabase(async (pool) => {
+      const store = await createPostgresMemoryStoreFromPool(pool, 4);
+      const pending = store.insertMemory(makeMemory({ id: 'on-its-way' }), DEFAULT_EMBEDDING);
+      expect([...(await store.getMemorySubjectClassifications(['on-its-way', 'missing'])).keys()])
+        .toEqual(['on-its-way']);
+      await pending;
+      await expect(store.runInTransaction(
+        async () => await store.getMemorySubjectClassifications(['on-its-way']),
+      )).rejects.toThrow('unavailable inside a memory-store transaction');
+    });
+  }, INTEGRATION_TIMEOUT_MS);
+
   it('rolls back the memory row when classification persistence fails', async () => {
     await withMemoryDatabase(async (pool) => {
       // This test intentionally mutates the live schema. Let the factory's
@@ -1249,13 +1262,14 @@ describe('postgres memory store integration', () => {
       const fixture: PurrMemory[] = [
         makeMemory({
           id: 'a1', type: 'semantic', sensitivity: 'low', extractedAt: base + 50,
-          sourceRef: 'discord:general', tags: ['project'], salience: 0.2,
+          sourceRef: 'discord:general', tags: ['project'], scopeTags: ['PROJECT:Beta'], salience: 0.2,
           provenance: { subjectContactId: 'contact-a' },
         }),
         makeMemory({
           id: 'a2', type: 'episodic', sensitivity: 'intimate', extractedAt: base + 40,
           sourceRef: 'api:x', tags: ['preference', 'durable'], retentionClass: 'durable',
           contactId: 'contact-c', salience: 0.4, consentFlags: { allowRecall: false },
+          scopeRef: { kind: 'conversation', id: 'gamma' },
           provenance: { subjectContactId: 'contact-a' },
         }),
         makeMemory({
@@ -1274,13 +1288,14 @@ describe('postgres memory store integration', () => {
         }),
         makeMemory({
           id: 'a5', type: 'semantic', sensitivity: 'personal', extractedAt: base + 10,
-          sourceRef: 'discord:general', tags: ['preference:color'], retentionClass: 'standard',
+          sourceRef: 'discord:general', tags: ['preference:color'], scopeTags: ['project'], retentionClass: 'standard',
           salience: 0.5, provenance: { subjectContactId: 'contact-a' },
         }),
         // Unauthorized (subject contact-b) — must never appear or be counted.
         makeMemory({
           id: 'b1', type: 'semantic', sensitivity: 'intimate', extractedAt: base + 45,
           sourceRef: 'discord:general', tags: ['preference'], contactId: 'contact-d', salience: 0.9,
+          scopeTags: ['north_star:alpha'],
           provenance: { subjectContactId: 'contact-b' },
         }),
         // Unauthorized but contactId==contact-a: proves authorization is applied
@@ -1346,6 +1361,8 @@ describe('postgres memory store integration', () => {
         { retentionClass: 'durable' },
         { startDate: base + 25, endDate: base + 55 },
         { limit: 2, offset: 1 },
+        { scopeKindCandidates: ['project', 'north_star'] },
+        { scopeKindCandidates: ['conversation'] },
       ];
       for (const options of optionSets) {
         const result = await authorized.listAdminMemories(options);
@@ -1361,7 +1378,6 @@ describe('postgres memory store integration', () => {
         expect(result.total, JSON.stringify(options)).toBe(expectedFiltered.length);
         expect(result.withheldBySubjectAuthorizationCount, JSON.stringify(options))
           .toBe(expectedAllFiltered.length - expectedFiltered.length);
-        expect(result.privacySummary).toEqual(expectedPrivacy);
         assertNoLeak(result.memories.map(memory => memory.id), `listAdminMemories ${JSON.stringify(options)}`);
       }
 
@@ -1768,7 +1784,7 @@ describe('postgres memory store integration', () => {
       await expect(before.countActiveMemories()).resolves.toBe(0);
       await expect(createSubjectAuthorizedEpisodicStore(episodicStore, {
         viewerContactId: 'contact-current',
-      }).listEpisodes()).resolves.toEqual([]);
+      }).listEpisodePage()).resolves.toMatchObject({ episodes: [], total: 0 });
 
       const dryRun = await reattributePostgresMemorySubjects(pool, {
         mappings: [{ fromContactId: 'contact-before-cutover', toContactId: 'contact-current' }],
@@ -1820,12 +1836,13 @@ describe('postgres memory store integration', () => {
       }).countActiveMemories()).resolves.toBe(1);
       await expect(createSubjectAuthorizedEpisodicStore(episodicStore, {
         viewerContactId: 'contact-current',
-      }).listEpisodes()).resolves.toEqual([
-        expect.objectContaining({
+      }).listEpisodePage()).resolves.toMatchObject({
+        episodes: [{
           id: 'late-cutover-episode',
           participantContactIds: ['contact-current'],
-        }),
-      ]);
+        }],
+        total: 1,
+      });
     });
   }, INTEGRATION_TIMEOUT_MS);
 
@@ -2529,7 +2546,7 @@ describe('postgres memory store ANN embedding search (a27w.2)', () => {
       await client.query('SET LOCAL enable_seqscan = off');
       await client.query('SET LOCAL enable_sort = off');
       await client.query(`SELECT set_config('hnsw.ef_search', '200', true)`);
-      await client.query(`SELECT set_config('hnsw.iterative_scan', 'strict_order', true)`);
+      await client.query(`SELECT set_config('hnsw.iterative_scan', 'relaxed_order', true)`);
       const explained = await client.query(`EXPLAIN (FORMAT JSON) ${sql}`, [...params]);
       await client.query('COMMIT');
       return JSON.stringify(explained.rows);
@@ -2557,18 +2574,14 @@ describe('postgres memory store ANN embedding search (a27w.2)', () => {
       await createPostgresMemoryStoreFromPool(pool, 4, { awaitAnnIndexBuild: true });
       await bulkSeedNearMemories(pool, 500);
       await pool.query('ANALYZE l2_memories');
-      const orderExpr = embeddingAnnOrderExpression('embedding', '$1', 4);
-      const sql = `
-        SELECT id, 1 - (embedding <=> $1::vector) AS similarity
-        FROM l2_memories
-        WHERE embedding IS NOT NULL
-          AND vector_dims(embedding) = 4
-          AND superseded_by IS NULL
-          AND deleted_at IS NULL
-          AND 1 - (embedding <=> $1::vector) >= $2
-        ORDER BY ${orderExpr} ASC
-        LIMIT $3
-      `;
+      const sql = nearestMemoriesSql({
+        columns: 'memory.id',
+        where: 'memory.superseded_by IS NULL AND memory.deleted_at IS NULL',
+        embeddingDims: 4,
+        embeddingParameter: '$1',
+        thresholdParameter: '$2',
+        candidatePoolParameter: '$3',
+      });
       const plan = await explainPlan(pool, sql, [embeddingLiteral([...QUERY_VECTOR]), -1, 200]);
       expect(plan).toContain(l2EmbeddingAnnIndexName(4));
     });
@@ -2579,31 +2592,22 @@ describe('postgres memory store ANN embedding search (a27w.2)', () => {
       await createPostgresMemoryStoreFromPool(pool, 4, { awaitAnnIndexBuild: true });
       await bulkSeedNearMemories(pool, 500);
       await pool.query('ANALYZE l2_memories');
-      const embeddingParam = '$1';
-      const thresholdParam = '$2';
       const authorization = subjectAuthorization('contact-a', 'embedding');
       const predicate = buildMemorySubjectAuthorizationPredicate(authorization, {
         memoryAlias: 'memory',
         firstParameter: 3,
       });
-      const where = [
-        'memory.superseded_by IS NULL',
-        'memory.deleted_at IS NULL',
-        'memory.embedding IS NOT NULL',
-        'vector_dims(memory.embedding) = 4',
-        `1 - (memory.embedding <=> ${embeddingParam}::vector) >= ${thresholdParam}`,
-        predicate.sql,
-      ].join('\n AND ');
-      const orderExpr = embeddingAnnOrderExpression('memory.embedding', embeddingParam, 4);
       const values: unknown[] = [embeddingLiteral([...QUERY_VECTOR]), -1, ...predicate.values];
+      const nearest = nearestMemoriesSql({
+        columns: MEMORY_SUBJECT_METADATA_SELECT_COLUMNS,
+        where: ['memory.superseded_by IS NULL', 'memory.deleted_at IS NULL', predicate.sql].join('\n AND '),
+        embeddingDims: 4,
+        embeddingParameter: '$1',
+        thresholdParameter: '$2',
+        candidatePoolParameter: `$${values.length + 1}`,
+      });
       const sql = `
-        WITH authorized AS MATERIALIZED (
-          SELECT ${MEMORY_SUBJECT_METADATA_SELECT_COLUMNS}, 1 - (memory.embedding <=> ${embeddingParam}::vector) AS similarity
-          FROM l2_memories memory
-          WHERE ${where}
-          ORDER BY ${orderExpr} ASC
-          LIMIT $${values.length + 1}
-        )
+        WITH authorized AS MATERIALIZED (${nearest})
         SELECT page.*, totals.authorized_total
         FROM (SELECT COUNT(*) AS authorized_total FROM authorized) totals
         LEFT JOIN LATERAL (

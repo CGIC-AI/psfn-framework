@@ -760,7 +760,6 @@ describe('MemoryWriter', () => {
         accessCount: 3,
       });
 
-      // First searchByEmbedding call (dedup check) returns a match
       store.searchByEmbedding.mockReturnValueOnce([existing]);
 
       const result = await writer.write({
@@ -788,7 +787,7 @@ describe('MemoryWriter', () => {
         scopeRef: { kind: 'project', id: 'proj-a' },
       });
 
-      store.searchByEmbedding.mockReturnValueOnce([existing]).mockReturnValueOnce([existing]);
+      store.searchByEmbedding.mockReturnValueOnce([existing]);
 
       const result = await writer.write({
         text: 'Scoped memory',
@@ -835,7 +834,6 @@ describe('MemoryWriter', () => {
         contactId: 'contact-a',
       });
       store.searchByEmbedding.mockReturnValueOnce([existing]);
-      store.searchByEmbedding.mockReturnValueOnce([]);
 
       const result = await writer.write({
         text: 'An existing memory (rephrased)',
@@ -880,10 +878,7 @@ describe('MemoryWriter', () => {
         similarity: 0.96,
       });
 
-      // Dedup check returns a match but of different type
       store.searchByEmbedding.mockReturnValueOnce([emotionalMatch]);
-      // Contradiction check returns nothing
-      store.searchByEmbedding.mockReturnValueOnce([]);
 
       const result = await writer.write({
         text: 'New semantic memory',
@@ -901,7 +896,6 @@ describe('MemoryWriter', () => {
         confidence: 0.95,
       });
 
-      store.searchByEmbedding.mockReturnValueOnce([existing]);
       store.searchByEmbedding.mockReturnValueOnce([existing]);
 
       const result = await writer.write({
@@ -921,9 +915,6 @@ describe('MemoryWriter', () => {
         confidence: 0.6, // Lower confidence than the new one
       });
 
-      // No exact duplicates
-      store.searchByEmbedding.mockReturnValueOnce([]);
-      // Broader contradiction search returns the old memory
       store.searchByEmbedding.mockReturnValueOnce([oldMemory]);
 
       const result = await writer.write({
@@ -948,7 +939,6 @@ describe('MemoryWriter', () => {
         type: 'semantic',
         confidence: 0.6,
       });
-      store.searchByEmbedding.mockReturnValueOnce([]);
       store.searchByEmbedding.mockReturnValueOnce([oldMemory]);
 
       const result = await writer.write({
@@ -971,9 +961,6 @@ describe('MemoryWriter', () => {
         confidence: 0.95, // Higher than the new one
       });
 
-      // No exact duplicates
-      store.searchByEmbedding.mockReturnValueOnce([]);
-      // Broader contradiction search returns the old memory
       store.searchByEmbedding.mockReturnValueOnce([oldMemory]);
 
       const result = await writer.write({
@@ -997,7 +984,6 @@ describe('MemoryWriter', () => {
         tags: ['preference', 'tea'],
       });
 
-      store.searchByEmbedding.mockReturnValueOnce([]);
       store.searchByEmbedding.mockReturnValueOnce([oldMemory]);
 
       const result = await writer.write({
@@ -1026,7 +1012,6 @@ describe('MemoryWriter', () => {
         tags: ['current_state', 'workspace'],
       });
 
-      store.searchByEmbedding.mockReturnValueOnce([]);
       store.searchByEmbedding.mockReturnValueOnce([oldMemory]);
 
       const result = await writer.write({
@@ -1056,7 +1041,6 @@ describe('MemoryWriter', () => {
         tags: ['current_state', 'workspace'],
       });
 
-      store.searchByEmbedding.mockReturnValueOnce([]);
       store.searchByEmbedding.mockReturnValueOnce([oldMemory]);
       // The memory commits, then the evolution-link write fails.
       store.recordEvolutionLink.mockRejectedValueOnce(new Error('evolution link store unavailable'));
@@ -1087,7 +1071,6 @@ describe('MemoryWriter', () => {
         tags: ['relationship'],
       });
 
-      store.searchByEmbedding.mockReturnValueOnce([]);
       store.searchByEmbedding.mockReturnValueOnce([oldMemory]);
 
       const result = await writer.write({
@@ -1115,7 +1098,6 @@ describe('MemoryWriter', () => {
         tags: ['boundary'],
       });
 
-      store.searchByEmbedding.mockReturnValueOnce([]);
       store.searchByEmbedding.mockReturnValueOnce([oldMemory]);
 
       const result = await writer.write({
@@ -1135,21 +1117,10 @@ describe('MemoryWriter', () => {
       }));
     });
 
-    it('calls searchByEmbedding with correct thresholds', async () => {
-      store.searchByEmbedding.mockReturnValue([]);
-
+    it('asks once for similar memories, down to the contradiction threshold', async () => {
       await writer.write({ text: 'test', type: 'episodic' });
 
-      // First call: dedup threshold for episodic
-      expect(store.searchByEmbedding).toHaveBeenCalledWith(
-        expect.any(Float32Array),
-        DEDUP_THRESHOLD.episodic,
-        3,
-        undefined,
-        { authorization: 'bypass-system-internal' },
-      );
-
-      // Second call: contradiction threshold (dedup - offset)
+      expect(store.searchByEmbedding).toHaveBeenCalledTimes(1);
       expect(store.searchByEmbedding).toHaveBeenCalledWith(
         expect.any(Float32Array),
         DEDUP_THRESHOLD.episodic - MEMORY_CONFIG.contradictionThresholdOffset,
@@ -1157,6 +1128,23 @@ describe('MemoryWriter', () => {
         undefined,
         { authorization: 'bypass-system-internal' },
       );
+    });
+
+    it.each([
+      { place: 'third nearest, just at the duplicate threshold', nearer: 2, similarity: DEDUP_THRESHOLD.semantic, action: 'deduplicated' },
+      { place: 'fourth nearest above the duplicate threshold', nearer: 3, similarity: DEDUP_THRESHOLD.semantic, action: 'created' },
+      { place: 'nearest, but below the duplicate threshold', nearer: 0, similarity: DEDUP_THRESHOLD.semantic - 0.01, action: 'created' },
+    ])('takes the same text for a duplicate or not: $place', async ({ nearer, similarity, action }) => {
+      store.searchByEmbedding.mockReturnValueOnce([
+        ...Array.from({ length: nearer }, (_, index) => makeExistingMemory({
+          id: `nearer-${index}`, text: `Something else ${index}`, confidence: 1, similarity: 0.99,
+        })),
+        makeExistingMemory({ text: 'The same text', confidence: 1, similarity }),
+      ]);
+
+      const result = await writer.write({ text: 'The same text', type: 'semantic' });
+
+      expect(result.action).toBe(action);
     });
 
     it('sets extractedAt and lastAccessed to current time', async () => {
@@ -1210,8 +1198,7 @@ describe('MemoryWriter', () => {
     });
 
     it('rejects low-salience confidential writes without consent-deny override', async () => {
-      store.searchByEmbedding.mockReturnValueOnce([]); // dedup
-      store.searchByEmbedding.mockReturnValueOnce([]); // broader novelty
+      store.searchByEmbedding.mockReturnValueOnce([]);
 
       const written = vi.spyOn(logger, 'write');
       await expect(writer.write({
@@ -1237,8 +1224,7 @@ describe('MemoryWriter', () => {
         type: 'emotional',
         similarity: 0.9, // novelty = 0.1
       });
-      store.searchByEmbedding.mockReturnValueOnce([]); // dedup
-      store.searchByEmbedding.mockReturnValueOnce([similar]); // broader
+      store.searchByEmbedding.mockReturnValueOnce([similar]);
 
       await expect(writer.write({
         text: 'Near-duplicate intimate memory',
@@ -1252,8 +1238,7 @@ describe('MemoryWriter', () => {
     });
 
     it('allows low-threshold sensitive writes when allowRecall is explicitly denied', async () => {
-      store.searchByEmbedding.mockReturnValueOnce([]); // dedup
-      store.searchByEmbedding.mockReturnValueOnce([]); // broader novelty
+      store.searchByEmbedding.mockReturnValueOnce([]);
 
       const result = await writer.write({
         text: 'Consent denied confidential boundary',
@@ -1463,7 +1448,6 @@ describe('MemoryWriter', () => {
       };
 
       const searchSpy = vi.spyOn(realStore, 'searchByEmbedding')
-        .mockReturnValueOnce([])
         .mockReturnValueOnce([broaderCandidate]);
       const insertSpy = vi.spyOn(realStore, 'insertMemory').mockImplementation(() => {
         throw new Error('simulated insert failure');
@@ -1618,7 +1602,6 @@ describe('MemoryWriter', () => {
         consentFlags: { deleteOnRequest: true, allowAbstraction: true },
       });
       store.getById.mockReturnValue(source);
-      store.searchByEmbedding.mockReturnValueOnce([]);
       store.searchByEmbedding.mockReturnValueOnce([]);
       store.softDeleteMemory.mockReturnValue({
         deleteId: 'del-1',
@@ -1840,15 +1823,13 @@ describe('MemoryWriter', () => {
       const existingMemory = makeExistingMemory({ type: 'semantic', text: 'Duplicate fact' });
 
       // Record 1: no duplicates found → created
-      store.searchByEmbedding.mockReturnValueOnce([]); // dedup
-      store.searchByEmbedding.mockReturnValueOnce([]); // contradiction
+      store.searchByEmbedding.mockReturnValueOnce([]);
 
       // Record 2: duplicate found → deduplicated
-      store.searchByEmbedding.mockReturnValueOnce([existingMemory]); // dedup returns match
+      store.searchByEmbedding.mockReturnValueOnce([existingMemory]);
 
       // Record 3: no duplicates found → created
-      store.searchByEmbedding.mockReturnValueOnce([]); // dedup
-      store.searchByEmbedding.mockReturnValueOnce([]); // contradiction
+      store.searchByEmbedding.mockReturnValueOnce([]);
 
       const records: MemoryWriteOptions[] = [
         { text: 'New fact', type: 'semantic' },
@@ -1965,8 +1946,7 @@ describe('MemoryWriter', () => {
       const oldMemory = makeExistingMemory({ type: 'semantic', confidence: 0.3 });
 
       // Record 1: no dup, but contradiction found → superseded
-      store.searchByEmbedding.mockReturnValueOnce([]); // dedup: nothing
-      store.searchByEmbedding.mockReturnValueOnce([oldMemory]); // contradiction: found
+      store.searchByEmbedding.mockReturnValueOnce([oldMemory]);
 
       const records: MemoryWriteOptions[] = [
         { text: 'Updated fact', type: 'semantic', confidence: 0.9 },

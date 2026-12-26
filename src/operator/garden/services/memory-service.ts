@@ -34,6 +34,7 @@ import {
   buildManagedScopeEvidence,
   buildManagedScopeRepairPreview,
   collectManagedScopeDescriptors,
+  MANAGED_SCOPE_KINDS,
   parseManagedScopeParams,
   toManagedScopeDescriptor,
   type AdminMemoryManagedScopeKind,
@@ -353,22 +354,31 @@ export class AdminMemoryDataService implements AdminMemoryService {
     };
   }
 
+  private async toRequestMemoryViews(
+    sessionKey: AdminMemorySessionKey,
+    memories: readonly PurrMemory[],
+  ): Promise<Array<AdminMemoryDetailData['memory']>> {
+    if (this.requestContext?.kind !== 'fleet_principal') {
+      return memories.map(memory => this.bodyGate.toAdminView(sessionKey, memory));
+    }
+    const context = this.fleetBodyContext(this.requestContext);
+    const classifications = await this.deps.memoryStore.getMemorySubjectClassifications(
+      memories.map(memory => memory.id),
+    );
+    return memories.map((memory) => {
+      const classification = classifications.get(memory.id);
+      if (!classification) {
+        throw new Error('Memory subject projection changed during Garden view construction');
+      }
+      return this.bodyGate.toFleetAdminView(context, memory, classification);
+    });
+  }
+
   private async toRequestMemoryView(
     sessionKey: AdminMemorySessionKey,
     memory: PurrMemory,
   ): Promise<AdminMemoryDetailData['memory']> {
-    if (this.requestContext?.kind !== 'fleet_principal') {
-      return this.bodyGate.toAdminView(sessionKey, memory);
-    }
-    const classification = await this.deps.memoryStore.getMemorySubjectClassification(memory.id);
-    if (!classification) {
-      throw new Error('Memory subject projection changed during Garden view construction');
-    }
-    return this.bodyGate.toFleetAdminView(
-      this.fleetBodyContext(this.requestContext),
-      memory,
-      classification,
-    );
+    return (await this.toRequestMemoryViews(sessionKey, [memory]))[0]!;
   }
 
   private resolveCompanionName(): string {
@@ -411,6 +421,7 @@ export class AdminMemoryDataService implements AdminMemoryService {
     return map;
   }
 
+  /** The memories that may carry a managed scope; `collectManagedScopeDescriptors` decides which do. */
   private async listManagedScopeMemories(): Promise<PurrMemory[]> {
     // Stores clamp listAdminMemories page sizes (Postgres caps at 500), so a
     // single oversized request silently misses older memories. Page through
@@ -422,6 +433,7 @@ export class AdminMemoryDataService implements AdminMemoryService {
       const page = await this.deps.memoryStore.listAdminMemories({
         limit: MANAGED_SCOPE_MEMORY_PAGE_SIZE,
         offset,
+        scopeKindCandidates: [...MANAGED_SCOPE_KINDS],
       });
       total = page.total;
       if (page.memories.length === 0) break;
@@ -485,8 +497,9 @@ export class AdminMemoryDataService implements AdminMemoryService {
     });
     const memories = result.memories;
     const total = result.total;
+    const privacySummary = await this.deps.memoryStore.getAdminMemoryPrivacySummary();
     return {
-      memories: await Promise.all(memories.map(memory => this.toRequestMemoryView(sessionKey, memory))),
+      memories: await this.toRequestMemoryViews(sessionKey, memories),
       ...((this.requestContext === undefined
         || this.requestContext.kind === 'standalone_token'
         || (this.requestContext.kind === 'fleet_principal'
@@ -497,7 +510,7 @@ export class AdminMemoryDataService implements AdminMemoryService {
         }
         : {}),
       contactsById: await this.buildContactSummaryMap(),
-      privacySummary: buildPrivacySummary(result.privacySummary, total, memories.length),
+      privacySummary: buildPrivacySummary(privacySummary, total, memories.length),
       pagination: {
         limit,
         offset,
@@ -724,13 +737,13 @@ export class AdminMemoryDataService implements AdminMemoryService {
         descriptor.kind === scope.kind && descriptor.id === scope.id
       )))
       .sort(compareMemoryRecency);
-    const memories = await Promise.all(matchedMemories.map(async memory => ({
-        memory: await this.toRequestMemoryView(sessionKey, memory),
-        evidence: buildManagedScopeEvidence(memory, scope),
-        repair: this.buildScopeRepair(memory),
-      })));
-
-    if (memories.length === 0) return null;
+    if (matchedMemories.length === 0) return null;
+    const views = await this.toRequestMemoryViews(sessionKey, matchedMemories);
+    const memories = matchedMemories.map((memory, index) => ({
+      memory: views[index]!,
+      evidence: buildManagedScopeEvidence(memory, scope),
+      repair: this.buildScopeRepair(memory),
+    }));
 
     const labels = memories
       .map(item => toManagedScopeDescriptor(item.memory.scopeRef))
@@ -805,7 +818,7 @@ export class AdminMemoryDataService implements AdminMemoryService {
           : 'absent' as const;
     return {
       query,
-      results: await Promise.all(results.map(memory => this.toRequestMemoryView(sessionKey, memory))),
+      results: await this.toRequestMemoryViews(sessionKey, results),
       contactsById: await this.buildContactSummaryMap(),
       privacySummary: buildPrivacySummary(privacySummary, results.length, results.length),
       diagnostics: {
@@ -875,12 +888,14 @@ export class AdminMemoryDataService implements AdminMemoryService {
       { memoryStore: this.deps.memoryStore, contactStore },
       { contactAId, contactBId },
     );
-    const items = await Promise.all(union.candidates.slice(0, effectiveLimit).map(async candidate => ({
-      // Body redaction inherited from the E3.5 admin body gate.
-      memory: await this.toRequestMemoryView(sessionKey, candidate.memory),
+    const shown = union.candidates.slice(0, effectiveLimit);
+    // Body redaction inherited from the E3.5 admin body gate.
+    const views = await this.toRequestMemoryViews(sessionKey, shown.map(candidate => candidate.memory));
+    const items = shown.map((candidate, index) => ({
+      memory: views[index]!,
       sources: candidate.sources,
       score: candidate.score,
-    })));
+    }));
 
     return {
       contactAId: union.contactAId,

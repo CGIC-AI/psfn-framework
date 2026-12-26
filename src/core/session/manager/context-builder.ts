@@ -57,11 +57,13 @@ import {
   resolveMaxHistorySpanMs,
 } from '../manager-primitives.js';
 import {
-  isBondedForeignEntry,
+  describeEarlierConversation,
+  readOwnChannelLines,
   resolveBondedSessionTimeline,
   sortBondedTimelineEntries,
-  type TurnChannelBondInput,
+  type TurnChannelBond,
 } from '../channel-bond.js';
+import { isBondedForeignEntry } from '../channel-bond-entry.js';
 import type { PreCompactionExtractionHandler } from './contracts.js';
 import {
   countIntentionAppraisalArtifacts,
@@ -155,11 +157,8 @@ export interface CaptureTurnSessionContextParams {
   promptRegistry: PromptRegistryStatePort | null;
   /** Exact just-recorded turn entry to remove before merging or summarizing. */
   excludeSessionEntryId?: number;
-  /**
-   * Channel bonding opt-in for the turn, resolved from
-   * the author's contact record. Absent = no bond, byte-identical behavior.
-   */
-  channelBond?: TurnChannelBondInput;
+  /** Channel bonding for the turn. Absent = no bond, byte-identical behavior. */
+  channelBond?: TurnChannelBond;
   /**
    * Presence-windowed room content gate (bead s10rm). Absent or
    * `unwindowed` keeps every surface byte-identical; `windowed`/`closed`
@@ -249,17 +248,27 @@ export async function captureTurnSessionContext(
   // ever see own-channel entries. Presence-windowed rooms never bond (the
   // bond is a 1:1 continuity surface; a windowed room gate must not be
   // widened by foreign timelines). A null resolution changes nothing.
-  const bondedTimeline = params.channelBond && !roomWindowGated
+  const channelBond = roomWindowGated ? undefined : params.channelBond;
+  const ownChannelLines = channelBond
+    ? readOwnChannelLines({
+      bond: channelBond,
+      sourceChannelId: params.sourceChannelId,
+      estimatedCount: historyBudget.estimatedCount,
+      tokenBudget: historyBudget.tokenBudget,
+      maxHistorySpanMs,
+    })
+    : [];
+  const bondedTimeline = channelBond
     ? resolveBondedSessionTimeline({
-      bond: params.channelBond,
+      bond: channelBond,
       continuityUserId: params.userId,
-      channelId: params.channelId,
       sourceChannelId: params.sourceChannelId,
       channelMeta: params.channelMeta,
       ownEntries: recent,
+      ownChannelLines,
       crossChannelContinuity: params.crossChannelContinuity,
-      store: params.store,
       maxHistorySpanMs,
+      turnBudgetCharacteristics: params.turnBudgetCharacteristics,
     })
     : null;
   if (bondedTimeline) {
@@ -276,6 +285,9 @@ export async function captureTurnSessionContext(
     tokenBudget: historyBudget.tokenBudget,
   });
   recent = assembledHistory.verbatimEntries;
+  const historySummaryText = bondedTimeline
+    ? describeEarlierConversation(bondedTimeline, recent, ownChannelLines)
+    : assembledHistory.summaryText;
 
   const rawContinuityEntries = params.userId
     ? params.crossChannelContinuity.getMerged({
@@ -307,7 +319,7 @@ export async function captureTurnSessionContext(
       channelId: params.channelId,
       sourceChannelId: params.sourceChannelId,
       channelMeta: params.channelMeta,
-      recentEntries: presenceWindowEntries,
+      recentEntries: [...presenceWindowEntries, ...ownChannelLines.flatMap(({ entries }) => entries)],
       ...(params.excludeSessionEntryId !== undefined
         ? { currentTurnEntryId: params.excludeSessionEntryId }
         : {}),
@@ -329,9 +341,7 @@ export async function captureTurnSessionContext(
         roomWindowFilteredEntryCount,
       }
       : {}),
-    ...(assembledHistory.summaryText
-      ? { historySummaryText: assembledHistory.summaryText }
-      : {}),
+    ...(historySummaryText ? { historySummaryText } : {}),
     ...(assembledHistory.summarizedEntryCount > 0
       ? { historySummaryEntryCount: assembledHistory.summarizedEntryCount }
       : {}),
@@ -339,7 +349,6 @@ export async function captureTurnSessionContext(
       ? {
         bondedEntryCount: bondedTimeline.bondedEntryCount,
         bondedMemberChannelIds: [...bondedTimeline.memberChannelIds],
-        bondedEffectivePrivacy: bondedTimeline.effectivePrivacy,
       }
       : {}),
     compactionSummaryTexts: [...compactionSummaryTexts],
@@ -355,11 +364,11 @@ export async function captureTurnSessionContext(
       rolledOutSessionBoundary?.beforeMs,
       roomWindowGated ? `roomWindow:${roomWindowFloor}` : undefined,
       bondedTimeline
-        ? `bond:${bondedTimeline.effectivePrivacy}:${bondedTimeline.memberChannelIds.join(',')}:${bondedTimeline.bondedEntryCount}`
+        ? `bond:${bondedTimeline.memberChannelIds.join(',')}:${bondedTimeline.bondedEntryCount}`
         : undefined,
       recent.at(-1)?.id,
       recent.at(-1)?.timestamp,
-      assembledHistory.summaryText,
+      historySummaryText,
       assembledHistory.summarizedEntryCount,
       compactionSummaryTexts.join('\n'),
       effectiveFocusKnowledgeTexts.join('\n'),
@@ -507,7 +516,7 @@ export async function buildSessionContext(params: BuildSessionContextParams): Pr
   // Channel bonding: foreign bonded entries carry namespaced negative ids and
   // are never compacted (compaction coverage is keyed on own-channel ids). The
   // compaction TRIGGER and the compactor must both run on own-channel entries
-  // only — otherwise up to 40 pulled-in foreign entries inflate the token total,
+  // only — otherwise the pulled-in foreign entries inflate the token total,
   // force foreground compaction, and summarize away the user's OWN DM history
   // while the foreign entries bypass compaction entirely (net: enabling bonding
   // degrades own history). The bond marker is authoritative for this split.

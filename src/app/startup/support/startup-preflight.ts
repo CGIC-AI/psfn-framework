@@ -70,6 +70,7 @@ export function resolveStartupPreflightBundle(
   const startupHydration = hydrateCanonicalStartupConfig(config, {
     env,
     secretAuthority: options.secretAuthority,
+    settingsOf: options.settingsOf,
   });
 
   if (

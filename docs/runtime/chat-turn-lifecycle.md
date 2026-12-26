@@ -180,12 +180,14 @@ repeated warnings, never silent loss (`promptWhenIdle`,
 `src/app/agent/gateway-message-handlers.ts#L699-L724`; covered by tests at
 `src/app/agent/gateway-message-handlers.test.ts#L819-L863`).
 
-**A message over the API waits before it is recorded.** `AgentApiBackend` hands its
-turns over with `waitWhileBusy`, and `SubstrateAgent.handleMessage` begins such a turn
-only when no other one is under way, for as long as the request may take. Those who wait
-are answered in the order in which they came. A message from another channel can still
-come first while the turn is being prepared. Then the turn is tried once more, and only
-after that the answer is `503 agent_busy`.
+**A message from Discord or over the API waits before it is recorded.** The Discord
+pump and `AgentApiBackend` hand their turns over with `waitWhileBusy`, and
+`SubstrateAgent.handleMessage` begins such a turn only when no other one is under way,
+for as long as an API request may take. It logs a warning for a message it holds. Those
+who wait are answered in the order in which they came. A message from another channel can
+still come first while the turn is being prepared, and what was recorded for it is then
+recorded again. The Discord pump goes on trying as above. Over the API the turn is tried
+once more, and only after that the answer is `503 agent_busy`.
 
 **Background turns never make a person's chat busy** (bead
 `psfn-framework-z4vhu`). Sleeptime review, dream-pass, heartbeat and other
@@ -280,6 +282,17 @@ stages:
    recorded reply and its pending fatigue spend
    (`turn-execution-runtime.ts#L1500-L1608`).
 
+In the global CogSec mode `shadow` hardly any stage waits for a part of the
+firewall that only observes. In line stays the agent's own scan of a message or a
+tool result, which takes about a millisecond for 2,000 characters; if it breaks,
+the error is logged and the text goes on. Beside the turn, in one queue per agent
+process, run the writes of admission receipts and delivery records, the admission
+of skills and wiki pages, and the gateway's check of pictures. Two writes the turn
+still waits for between stages 7 and 8, half a second each at most: its custody
+snapshot and its context manifest, because the TurnRecord that follows says
+whether they exist. In `boundary` and `strict` it waits for every verdict and
+every record ([cognitive-security.md](../security/cognitive-security.md), §8).
+
 ```mermaid
 flowchart TD
     M["Inbound SubstrateMessage"] --> ID["Turn identity (UUIDv7 / deterministic ICP)"]
@@ -330,6 +343,10 @@ embeddings are stripped, withheld memory candidates are filtered, and the
 rendered prompt strings live on the schema-versioned `PromptPlan` because the
 persisted snapshot **is** the plan (`src/core/turns/observability.ts#L104-L133`,
 `L217-L240`; `src/core/turns/snapshot.ts#L198-L222`).
+
+The record is appended to its file first and copied into
+`session_turn_records` right after it; everything that later asks about the turn
+reads the copy ([L0 archive](../memory/l0-archive.md#turn-records)).
 
 Ordering matters: the TurnRecord is persisted **before** background work is
 enqueued, so no queue row can outlive its canonical source, and startup replay
@@ -387,6 +404,23 @@ same conversation too, while they run beside it. Only `auto_compaction` waits fo
 a live turn of its own conversation. Heavier memory passes
 (sleep consolidation, arc weaving, dream meaning, orientation rewrite) are
 rest-window only.
+
+A conversation runs one job at a time. An extraction can take minutes, and in a
+lively conversation every turn adds one, so waiting extractions come after the
+other jobs of their conversation (`claimNext`,
+`src/persistence/postgres/background-work-store.ts`): the next prompts need the
+summary of a compaction that is due and the mood that has changed. Between
+conversations the one with the oldest waiting job goes first.
+
+At the provider a turn meets the model calls of these jobs. `providers.json` says
+how many calls a provider takes at once: `capacity` (default 1) counts all calls,
+`reservedForegroundSlots` (default 0) keeps some of the slots free for chat turns.
+On a single slot a turn waits for the call of a hook, for a summary, and for an
+extraction that has given way too often before. Any other job's call it breaks
+off, and that job has to ask again later. The OpenRouter entry of a new
+installation has 4 and 1; an existing `providers.json` stays as it is. Give both
+to every other provider that serves several calls at once. A local endpoint that
+serves only one keeps the defaults.
 
 ## 8. Deferred post-turn actions and the post-turn appraisal lanes
 

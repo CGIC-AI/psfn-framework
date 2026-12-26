@@ -1175,7 +1175,14 @@ export interface EventMap {
     minimumTier?: string;
   } & EventCorrelationFields;
   'schedule.healthcheck': { timestamp: number; taskCount: number };
-  'backup.failed': { taskId: string; taskName: string; error: string; timestamp: number };
+  'backup.failed': {
+    taskId: string;
+    taskName: string;
+    error: string;
+    timestamp: number;
+    /** The backup itself is complete, only its copy on the mirror failed. */
+    mirrorOnly?: boolean;
+  };
   'intake.quarantine.expired': {
     envelopeId: string;
     sourceChannelId?: string;

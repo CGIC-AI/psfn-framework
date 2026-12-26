@@ -35,7 +35,7 @@ import {
 } from '../../primitives/voice/policy/security.js';
 import { serializeVoiceWireFrame } from '../../primitives/voice/transports/websocket/serializer.js';
 import { WebSocketVoiceRuntime } from '../../primitives/voice/transports/websocket/runtime.js';
-import type { WebSocketVoiceAssistantStream } from '../../primitives/voice/transports/websocket/types.js';
+import type { WebSocketVoiceAssistantReply, WebSocketVoiceAssistantStream } from '../../primitives/voice/transports/websocket/types.js';
 import {
   createAgentReplyStreamBridge,
   type AgentReplyDeltaSource,
@@ -109,11 +109,13 @@ interface ApiVoiceWebSocketRuntimeConfig {
   agentLoop?: SubstrateAgent;
   eventBus?: EventBus;
   config: SubstrateConfig;
+  /** The companion whose settings these are, and whose right to use the providers counts. */
+  companionId?: string;
   gateway?: GatewayVoiceHttpClient;
   channelPrefix?: string;
   serverOptions?: Partial<WebSocketVoiceServerOptions>;
   eligibilityGate?: EligibilityGate;
-  handleAssistantTurn?: (input: ApiVoiceAssistantTurnInput) => Promise<string>;
+  handleAssistantTurn?: (input: ApiVoiceAssistantTurnInput) => Promise<string | WebSocketVoiceAssistantReply>;
 }
 
 interface VoiceActor {
@@ -771,6 +773,7 @@ export function createApiVoiceWebSocketRuntime(
   const ttsProvider = providerGate.ttsProvider;
   if (!providerGate.sttEnabled || !providerGate.ttsEnabled) {
     log.warn('API voice websocket runtime disabled: missing STT/TTS provider credentials', {
+      companionId: options.companionId,
       sttProvider,
       ttsProvider,
       sttEnabled: providerGate.sttEnabled,
@@ -816,6 +819,7 @@ export function createApiVoiceWebSocketRuntime(
       ...providerGateOptions,
       provider: ttsProvider,
       eligibilityGate: options.eligibilityGate,
+      companionId: options.companionId,
       ...(gatewayFetch ? { fetchImpl: gatewayFetch } : {}),
     });
   } catch (error) {
@@ -823,6 +827,7 @@ export function createApiVoiceWebSocketRuntime(
       throw error;
     }
     log.warn('API voice websocket runtime disabled by eligibility gate', {
+      companionId: options.companionId,
       sttProvider,
       ttsProvider,
       error: error.message,
@@ -834,6 +839,7 @@ export function createApiVoiceWebSocketRuntime(
       ...providerGateOptions,
       provider: sttProvider,
       eligibilityGate: options.eligibilityGate,
+      companionId: options.companionId,
     });
   }
   if (!sttBinding || !ttsBinding) {

@@ -1,5 +1,6 @@
 import { getRequestContext, resolveAudienceChannelId } from '../../primitives/llm/request-context.js';
 import { isCompanionDmChannel } from '../../shared/contracts/companion-channels.js';
+import { isOwnChannel, isOwnSession, type OwnConversation } from '../../shared/contracts/own-conversation.js';
 import {
   morePrivateChannelPrivacy,
   normalizeChannelPrivacy,
@@ -19,6 +20,8 @@ export interface SessionSearchViewerContext {
   isDirectMessage?: boolean;
   trustLevel?: TrustLevel;
   channelVisibility?: ChannelPrivacy;
+  /** The private channels that are one conversation with this turn; readable whatever the trust. */
+  ownConversation?: OwnConversation;
 }
 
 /**
@@ -61,6 +64,7 @@ export function resolveViewerContextFromRequest(): SessionSearchViewerContext {
     ...(typeof requestContext?.viewerIsDirectMessage === 'boolean'
       ? { isDirectMessage: requestContext.viewerIsDirectMessage }
       : {}),
+    ...(requestContext?.ownConversation ? { ownConversation: requestContext.ownConversation } : {}),
   };
 }
 
@@ -118,6 +122,11 @@ function resolveSessionSearchViewerVisibility(
   return 'public';
 }
 
+/** A companion DM admits material by its source alone, so nothing counts as the reader's own there. */
+function ownConversationOf(viewer: SessionSearchViewerContext | undefined): OwnConversation | undefined {
+  return viewer && !isCompanionDmChannel(resolveAudienceChannelId(viewer)) ? viewer.ownConversation : undefined;
+}
+
 function canViewerAccessSessionHit(
   viewer: SessionSearchViewerContext | undefined,
   hit: {
@@ -140,13 +149,17 @@ function canViewerAccessSessionHit(
   })) {
     return false;
   }
+  // The reader's own channel alone is not enough: in a room with a presence
+  // window it would show what was said before they came in.
+  if (isOwnSession(ownConversationOf(viewer), hit.channelId)) return true;
   const hitVisibility = resolveSessionSearchHitVisibility(hit.channelVisibility, hit.channelId);
   return allowedSensitivities.has(visibilityToSensitivity(hitVisibility));
 }
 
 /**
  * Whether the viewer may read content derived from `channelId`. The viewer's
- * own conversation is always readable (it is already in the turn's context);
+ * own conversation is always readable (it is already in the turn's context),
+ * the person's other private channels included where they are one conversation;
  * every other channel goes through the transcript disclosure policy. A
  * persisted session passes its stored privacy (the most private stamp its
  * entries carry), so a human DM whose id carries no private prefix is gated
@@ -204,6 +217,10 @@ export function canViewerReadStoredSession(
   channelId: string,
 ): boolean {
   if (viewer.channelId !== undefined && viewer.channelId === channelId) return true;
+  // Asked about the id as given: the lookup below names the channel for every
+  // session of it, the ones the owner has retired included.
+  const own = ownConversationOf(viewer);
+  if (isOwnChannel(own, channelId) || isOwnSession(own, channelId)) return true;
   if (!sessions) return canViewerReadSessionChannel(viewer, channelId, 'private');
   const stored = sessions.getSessionStoredPrivacy(channelId);
   return canViewerReadSessionChannel(viewer, stored?.channelId ?? channelId, stored?.storedChannelPrivacy ?? undefined);

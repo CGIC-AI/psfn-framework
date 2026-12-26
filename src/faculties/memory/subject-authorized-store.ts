@@ -18,6 +18,7 @@ import type {
   MemoryStorePort,
   MemorySubjectAdminQuery,
   MemorySubjectAdminResult,
+  RecentMemoryText,
 } from './memory-store-port.js';
 import type { PurrMemory } from './types.js';
 import {
@@ -169,21 +170,24 @@ function deniedMutation(): never {
 }
 
 /**
- * Prove one memory is visible to this authorization. When `supersededBy` is
- * given, a memory archived by exactly that newer memory also qualifies — the
- * subject predicate still applies unchanged.
+ * Prove one memory is visible to this authorization. When `findSuperseder` is
+ * given, a memory archived by exactly the newer memory it names also qualifies —
+ * the subject predicate still applies unchanged. It runs only after the memory was
+ * not found active: run before, it would miss a write that supersedes the memory
+ * between the two reads.
  */
 async function requireVisible(
   store: MemoryStorePort,
   auth: MemorySubjectQueryAuthorization,
   memoryId: string,
-  supersededBy?: string,
+  findSuperseder?: () => Promise<string | undefined>,
 ): Promise<void> {
   const active = await store.queryAuthorizedMemorySubjects({
     authorization: auth,
     selector: { kind: 'detail', memoryId },
   });
   if (active.total === 1) return;
+  const supersededBy = await findSuperseder?.();
   if (supersededBy !== undefined) {
     const superseded = await store.queryAuthorizedMemorySubjects({
       authorization: auth,
@@ -211,6 +215,35 @@ async function listAllAuthorized(
     offset += page.memories.length;
     if (page.memories.length === 0 || offset >= page.total) return memories;
   }
+}
+
+/**
+ * The authorized subset of these ids in the caller's order; misses are silently
+ * absent. Each bounded batch routes through the same hard-WHERE authorization
+ * primitive as getById, so a memory the caller is not authorized for is
+ * excluded identically — batching never widens access. A batch query failure
+ * propagates (no fallback to raw/unauthorized reads): fail closed.
+ */
+async function getAuthorizedByIds(
+  store: MemoryStorePort,
+  context: MemorySubjectAccessContext,
+  ids: readonly string[],
+): Promise<PurrMemory[]> {
+  const auth = authorization(context, 'detail');
+  if (!auth) return [];
+  const normalized = [...new Set(ids.map(id => id.trim()).filter(Boolean))];
+  const authorizedById = new Map<string, PurrMemory>();
+  for (let start = 0; start < normalized.length; start += MEMORY_SUBJECT_DETAILS_BATCH_MAX) {
+    const page = await store.queryAuthorizedMemorySubjects({
+      authorization: auth,
+      selector: {
+        kind: 'details_batch',
+        memoryIds: normalized.slice(start, start + MEMORY_SUBJECT_DETAILS_BATCH_MAX),
+      },
+    });
+    for (const memory of page.memories) authorizedById.set(memory.id, memory);
+  }
+  return normalized.flatMap(id => authorizedById.get(id) ?? []);
 }
 
 function emptyPrivacySummary(): MemoryAdminPrivacySummary {
@@ -244,6 +277,8 @@ function emptyAdminResult(
     case 'admin_stats':
     case 'stats':
       return { kind: 'stats', stats: emptyStats() };
+    case 'recent_texts':
+      return { kind: 'recent_texts', texts: [] };
     default:
       return { kind: 'memories', memories: [], total: 0 };
   }
@@ -299,6 +334,7 @@ export const MEMORY_STORE_METHOD_POLICY: Record<keyof MemoryStorePort, SubjectPr
   getAllActiveMemories: 'authorized',
   listMemories: 'authorized',
   listActiveMemories: 'authorized',
+  listRecentMemoryTexts: 'authorized',
   listActiveMemoriesInWindow: 'authorized',
   listAdminMemories: 'authorized',
   getAdminMemoryPrivacySummary: 'authorized',
@@ -316,6 +352,7 @@ export const MEMORY_STORE_METHOD_POLICY: Record<keyof MemoryStorePort, SubjectPr
   getEvolutionLinksForTargetMemory: 'authorized',
   getStats: 'authorized',
   getMemoriesByChannel: 'authorized',
+  listRoomScopedMemoriesSince: 'authorized',
   getMemoriesByContact: 'authorized',
   getRecentlyAccessedMemories: 'authorized',
   linkMemories: 'authorized',
@@ -340,6 +377,7 @@ export const MEMORY_STORE_METHOD_POLICY: Record<keyof MemoryStorePort, SubjectPr
   softDeleteAuthorizedMemorySubject: 'authorized',
   undoAuthorizedMemorySubjectDelete: 'authorized',
   getMemorySubjectClassification: 'authorized',
+  getMemorySubjectClassifications: 'authorized',
   backfillMemorySubjectClassifications: 'authorized',
   // --- pass-through-safe: exposes no contact-subject rows ---
   // Process-local monotonic counters (retrieval-cache / salience-decay
@@ -347,6 +385,8 @@ export const MEMORY_STORE_METHOD_POLICY: Record<keyof MemoryStorePort, SubjectPr
   // by their consumers; the bead requires the retrieval-cache getter keep working.
   getSalienceMaintenanceRevision: 'pass-through-safe',
   getRetrievalCorpusVersion: 'pass-through-safe',
+  // Whether the database answers; reads no table.
+  ping: 'pass-through-safe',
   // Startup aggregate counts only; no memory identity, body, or subject rows.
   getStartupMemorySubjectClassificationCoverage: 'pass-through-safe',
   // Capability-free transaction boundary. Used by MemoryWriter.patch/patchMemory
@@ -536,35 +576,7 @@ export function createSubjectAuthorizedMemoryStore(
         };
       }
       if (property === 'getByIds') {
-        return async (ids: readonly string[]) => {
-          const auth = authorization(currentContext(), 'detail');
-          if (!auth) return [];
-          const normalized = [...new Set(
-            ids.map(id => id.trim()).filter(Boolean),
-          )];
-          if (normalized.length === 0) return [];
-          // Resolve the authorized subset in bounded batches. Each batch routes
-          // through the same hard-WHERE authorization primitive as getById, so a
-          // memory the caller is not authorized for is excluded identically —
-          // batching never widens access. A batch query failure propagates (no
-          // fallback to raw/unauthorized reads): fail closed.
-          const authorizedById = new Map<string, PurrMemory>();
-          for (let start = 0; start < normalized.length; start += MEMORY_SUBJECT_DETAILS_BATCH_MAX) {
-            const chunk = normalized.slice(start, start + MEMORY_SUBJECT_DETAILS_BATCH_MAX);
-            const page = await target.queryAuthorizedMemorySubjects({
-              authorization: auth,
-              selector: { kind: 'details_batch', memoryIds: chunk },
-            });
-            for (const memory of page.memories) authorizedById.set(memory.id, memory);
-          }
-          // Preserve the caller's requested order; misses are silently absent.
-          const result: PurrMemory[] = [];
-          for (const id of normalized) {
-            const memory = authorizedById.get(id);
-            if (memory) result.push(memory);
-          }
-          return result;
-        };
+        return async (ids: readonly string[]) => await getAuthorizedByIds(target, currentContext(), ids);
       }
       if (property === 'getAllActiveMemories') {
         return async (limit = 10_000) => (await listAllAuthorized(target, currentContext())).slice(0, limit);
@@ -579,41 +591,48 @@ export function createSubjectAuthorizedMemoryStore(
           })).memories;
         };
       }
-      if (property === 'listActiveMemoriesInWindow') {
-        // This window primitive is owned by companion-internal background
-        // reflection. Product/tool callers must not inherit its raw cross-subject
-        // scope through this proxy; no authorized projection exists here.
+      if (property === 'listRecentMemoryTexts') {
+        return async (limit: number): Promise<RecentMemoryText[]> => {
+          const auth = authorization(currentContext(), 'list');
+          if (!auth) return [];
+          const result = await target.aggregateAuthorizedMemorySubjects({
+            authorization: auth,
+            selector: { kind: 'recent_texts', limit },
+          });
+          if (result.kind !== 'recent_texts') {
+            throw new Error('Unexpected subject admin aggregate result shape');
+          }
+          return result.texts;
+        };
+      }
+      if (property === 'listActiveMemoriesInWindow' || property === 'listRoomScopedMemoriesSince') {
+        // These primitives are owned by companion-internal background work
+        // (reflection, the social-graph builder). Product/tool callers must not
+        // inherit their raw cross-subject scope through this proxy; no authorized
+        // projection exists here.
         return async () => {
           throw new Error(
-            'subject-authorized-memory-proxy: listActiveMemoriesInWindow is companion-internal only',
+            `subject-authorized-memory-proxy: ${property} is companion-internal only`,
           );
         };
       }
       if (property === 'listAdminMemories') {
-        // a27w.5: page + filtered total + privacy summary computed in Postgres
-        // with the subject authorization predicate applied inside each query,
-        // instead of hydrating the whole authorized corpus and filtering in JS.
+        // a27w.5: page + filtered total computed in Postgres with the subject
+        // authorization predicate applied inside the query, instead of
+        // hydrating the whole authorized corpus and filtering in JS.
         return async (options: MemoryAdminListOptions = {}) => {
-          const listAuth = authorization(currentContext(), 'list');
-          const countAuth = authorization(currentContext(), 'count');
-          if (!listAuth || !countAuth) {
-            return { memories: [], total: 0, privacySummary: emptyPrivacySummary() };
-          }
+          const auth = authorization(currentContext(), 'list');
+          if (!auth) return { memories: [], total: 0 };
           const page = await target.aggregateAuthorizedMemorySubjects({
-            authorization: listAuth,
+            authorization: auth,
             selector: { kind: 'admin_page', options },
           });
-          const summary = await target.aggregateAuthorizedMemorySubjects({
-            authorization: countAuth,
-            selector: { kind: 'privacy_summary' },
-          });
-          if (page.kind !== 'memories' || summary.kind !== 'privacy_summary') {
+          if (page.kind !== 'memories') {
             throw new Error('Unexpected subject admin aggregate result shape');
           }
           return {
             memories: page.memories,
             total: page.total,
-            privacySummary: summary.privacySummary,
             ...(currentContext().reportWithheldByAuthorization
               ? {
                 withheldBySubjectAuthorizationCount:
@@ -858,7 +877,7 @@ export function createSubjectAuthorizedMemoryStore(
             // superseded-by-this-source detail under the same authorization.
             const link = args[0] as { sourceMemoryId: string; targetMemoryId: string };
             await requireVisible(target, auth, link.sourceMemoryId);
-            await requireVisible(target, auth, link.targetMemoryId, link.sourceMemoryId);
+            await requireVisible(target, auth, link.targetMemoryId, async () => link.sourceMemoryId);
             return await target.recordEvolutionLink(
               args[0] as Parameters<MemoryStorePort['recordEvolutionLink']>[0],
             );
@@ -904,14 +923,15 @@ export function createSubjectAuthorizedMemoryStore(
           // The review is queued after the write, so the next write may have
           // superseded its subject by the time it lands; prove it through its
           // actual superseder rather than failing a legitimate review.
-          const subjectRow = await target.getById(review.subjectMemoryId);
-          await requireVisible(target, auth, review.subjectMemoryId, subjectRow?.supersededBy);
+          await requireVisible(target, auth, review.subjectMemoryId, async () => (
+            (await target.getById(review.subjectMemoryId))?.supersededBy
+          ));
           const candidateIds = new Set([
             ...(review.candidateMemoryIds ?? []),
             ...review.state.candidateMemoryIds,
           ]);
           for (const candidateId of candidateIds) {
-            await requireVisible(target, auth, candidateId, review.subjectMemoryId);
+            await requireVisible(target, auth, candidateId, async () => review.subjectMemoryId);
           }
           return await upsert.call(target, review);
         };
@@ -946,6 +966,12 @@ export function createSubjectAuthorizedMemoryStore(
           return selected.total === 1
             ? await target.getMemorySubjectClassification(memoryId)
             : undefined;
+        };
+      }
+      if (property === 'getMemorySubjectClassifications') {
+        return async (memoryIds: readonly string[]) => {
+          const visible = await getAuthorizedByIds(target, currentContext(), memoryIds);
+          return await target.getMemorySubjectClassifications(visible.map(memory => memory.id));
         };
       }
       if (property === 'backfillMemorySubjectClassifications') {

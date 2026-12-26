@@ -168,6 +168,35 @@ the API voice websocket and the browser app.
 | `pipecat` | yes | no | `speechServerUrl`, `speechServerSttModel` | `SPEECH_SERVER_API_KEY`, optional |
 | `echo` | no | yes | `echoTtsUrl`, `echoTtsVoice`, `echoTtsPreset`, `echoTtsModel` | none |
 
+### What each companion of a gateway chooses
+
+Where one gateway serves several companions, each is spoken with by her own
+settings: what her `settings.overlay.json` says, and `settings.json` for the
+rest. She may choose the provider, her voice, the models and addresses of
+Deepgram and ElevenLabs and the address of Echo, and switch hearing or speech on
+or off for herself with `sttProvider` and `ttsProvider`. That counts for her
+Discord account, for the browser app and for `/v1/voice/ws`. The keys are shared,
+and so are the address and the models of the speech server. An address of
+Deepgram or ElevenLabs in her overlay gets the shared key, so nobody should be
+able to write to that file who may not have the key.
+
+The gateway reads the overlays when it starts, so restart it after a change. With
+a broken overlay a companion cannot be heard, cannot speak and is not on
+Discord. She never gets the voice of another companion, nor the shared one. The
+gateway logs it as an error, `npm run preflight:startup-owner-files` says what is
+wrong with the file, and the others go on. The preflight does not know the
+providers: an overlay whose `sttProvider` or `ttsProvider` is none of those above
+nor `disabled` passes it, and counts as broken here.
+
+On `/v1/voice/ws` a connection is with the companion of the API channel and uses
+her settings. On a satellite nobody knows who will answer before the words are
+there. It is heard with `settings.json`, and whoever answers speaks with her own
+voice, in the format of the `ttsProvider` of `settings.json`. The turn is an error
+where she has speech switched off, and she is not asked. It is an error as well
+where her provider cannot make that format: the speech server makes no MP3. A
+connection whose settings do not have both hearing and speech is closed with code
+1011.
+
 ### Your own speech server
 
 `speech_server` is a server you run yourself, with NVIDIA Parakeet for STT and
@@ -489,7 +518,9 @@ gateway's `webRequestBinary` (no direct network egress from the API voice
 runtime): `GatewayBufferedDeepgramSttConnector` buffers PCM, converts to WAV,
 and calls `transcribeWav` through the gateway-proxied fetch. The runtime
 disables itself (returns `undefined`) when STT/TTS are not both enabled or the
-eligibility gate denies the providers.
+eligibility gate denies the providers. A gateway with several companions has two
+of them, one with the settings of the companion of the API channel and one with
+the shared settings for satellites (`src/app/gateway/fleet-voice-websocket.ts`).
 
 ### Voice security and reliability policy
 
@@ -552,9 +583,9 @@ check is `npm run verify:satellite-hub` (no live devices or paid providers).
   `elevenLabsVoiceId`, `elevenLabsModelId`, `elevenLabsSttModelId`,
   `elevenLabsEndpointBase`, `speechServerApiKey`, `speechServerUrl`,
   `speechServerSttModel`, `speechServerTtsModel`, `speechServerVoice` (all
-  secret-bearing keys are excluded from the sanitized core config). A companion
-  overlay may choose `speechServerVoice`; the address and the models are shared,
-  because all companions share the one key.
+  secret-bearing keys are excluded from the sanitized core config). What a
+  companion may choose for herself is
+  [above](#what-each-companion-of-a-gateway-chooses).
 - Operator tasks (firmware compilation, physical-hardware validation,
   live-device deployment, provider-backed calls) are separate from the
   default gate; pinned convenience tasks live behind `mise run hub:*`.

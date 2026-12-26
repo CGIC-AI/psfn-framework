@@ -82,6 +82,7 @@ describe('reasoning tokens in the usage ledger', () => {
       expect(reported.usageDetails).toMatchObject({ output: 600, reasoning: 450 });
       expect(bodies.map(body => body.reasoning_effort)).toEqual(['high', 'low']);
 
+      await store.finishOpenBookings();
       const rows = (await pool.query<LedgerRow>(
         `SELECT output_tokens, estimated_output_cost_usd, estimated_cost_usd, metadata_json
            FROM model_usage_events ORDER BY recorded_at_ms, attempt`,

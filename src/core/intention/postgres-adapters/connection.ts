@@ -1,6 +1,5 @@
 import type { Pool } from 'pg';
-import { createPostgresPool, ensurePostgresSchema, queryOne, queryRows } from '../../../persistence/postgres.js';
-import { POSTGRES_INTENTION_MIGRATIONS } from './schema.js';
+import { createPostgresPool, queryOne, queryRows } from '../../../persistence/postgres.js';
 
 export { queryOne, queryRows };
 
@@ -14,8 +13,4 @@ export function createIntentionPostgresPool(
     schema: options.schema,
     role: options.role,
   });
-}
-
-export async function ensureIntentionPostgresSchema(pool: Pool): Promise<void> {
-  await ensurePostgresSchema(pool, POSTGRES_INTENTION_MIGRATIONS);
 }

@@ -25,8 +25,10 @@ import {
 } from '../journals/journal/port.js';
 import type { JournalBoundedReadStats } from '../journals/journal/types.js';
 import type { SessionHmacKeyring } from '../journals/journal/types.js';
+import { createInMemoryTurnRecordStore } from '../../test-support/in-memory-turn-record-rows.js';
 import { SessionStore } from './store.js';
 import { makeRolledFilePath } from './store/channel-filenames.js';
+import { appendTurnRecordWithRotation, TURN_RECORD_SEGMENT_MAX_BYTES } from './turn-records.js';
 
 interface BoundedReadFixture {
   dir: string;
@@ -34,9 +36,9 @@ interface BoundedReadFixture {
   filePaths: [string, string, string];
   keyring: SessionHmacKeyring;
   messageTurnIds: TurnID[];
-  records: TurnRecord[];
   store: SessionStore;
   fullReadPaths: () => string[];
+  searchedPaths: () => string[];
 }
 
 const dirs: string[] = [];
@@ -132,18 +134,23 @@ function createBoundedReadFixture(): BoundedReadFixture {
   writeEntries(secondPath, secondEntries);
   writeEntries(thirdPath, thirdEntries);
 
-  const records = messageTurnIds.map((turnId, index) => buildTurnRecord(channelId, turnId, index + 1));
+  for (const [index, turnId] of messageTurnIds.entries()) {
+    appendTurnRecordWithRotation(
+      dir,
+      buildTurnRecord(channelId, turnId, index + 1),
+      TURN_RECORD_SEGMENT_MAX_BYTES,
+    );
+  }
   const archivePort = createFilesystemSessionArchivePort();
   const readJournalFile = vi.spyOn(archivePort, 'readJournalFile');
+  const searchJournalFile = vi.spyOn(archivePort, 'readJournalMatchingEntriesBackward');
   const store = new SessionStore(dir, {
     integrityKeyring: keyring,
     sessionArchivePort: archivePort,
-    turnRecordStore: {
-      appendTurnRecord: vi.fn(),
-      readRecentTurnRecords: (_sessionId, limit) => records.slice(-limit),
-    },
+    turnRecordStore: createInMemoryTurnRecordStore(dir),
   });
   readJournalFile.mockClear();
+  searchJournalFile.mockClear();
 
   return {
     dir,
@@ -151,9 +158,9 @@ function createBoundedReadFixture(): BoundedReadFixture {
     filePaths: [rootPath, secondPath, thirdPath],
     keyring,
     messageTurnIds,
-    records,
     store,
     fullReadPaths: () => readJournalFile.mock.calls.map(([archive]) => archivePort.resolveArchivePath(archive)),
+    searchedPaths: () => searchJournalFile.mock.calls.map(([archive]) => archivePort.resolveArchivePath(archive)),
   };
 }
 
@@ -291,7 +298,7 @@ describe('SessionStore bounded logical-archive reads', () => {
     expect(fixture.fullReadPaths()).toEqual([]);
   });
 
-  it('reads all compaction summaries without replaying message-only segments', () => {
+  it('finds all compaction summaries without replaying or searching message-only segments', () => {
     const fixture = createBoundedReadFixture();
 
     expect(fixture.store.getCompactionSummaries(fixture.channelId)).toEqual([{
@@ -301,7 +308,8 @@ describe('SessionStore bounded logical-archive reads', () => {
       coveredUpTo: 4,
       createdAt: 5_000,
     }]);
-    expect(fixture.fullReadPaths()).toEqual([fixture.filePaths[1]]);
+    expect(fixture.fullReadPaths()).toEqual([]);
+    expect(fixture.searchedPaths()).toEqual([fixture.filePaths[1]]);
   });
 
   it('fills a tombstoned recent window from older segments without a full replay', () => {
@@ -313,10 +321,10 @@ describe('SessionStore bounded logical-archive reads', () => {
     expect(fixture.fullReadPaths()).toEqual([]);
   });
 
-  it('filters recent turn records from indexed tombstone authority without replaying L0', () => {
+  it('filters recent turn records from indexed tombstone authority without replaying L0', async () => {
     const fixture = createBoundedReadFixture();
 
-    expect(fixture.store.getRecentTurnRecords(fixture.channelId, 3).map(record => record.turnId))
+    expect((await fixture.store.getRecentTurnRecords(fixture.channelId, 3)).map(record => record.turnId))
       .toEqual([
         fixture.messageTurnIds[4],
         fixture.messageTurnIds[5],
@@ -325,7 +333,7 @@ describe('SessionStore bounded logical-archive reads', () => {
     expect(fixture.fullReadPaths()).toEqual([]);
   });
 
-  it('keeps journal redactions authoritative when index-only corruption removes every tombstone', () => {
+  it('keeps journal redactions authoritative when index-only corruption removes every tombstone', async () => {
     const fixture = createBoundedReadFixture();
     const indexPath = join(fixture.dir, '_channel_index.json');
     const index = JSON.parse(readFileSync(indexPath, 'utf8')) as {
@@ -341,17 +349,14 @@ describe('SessionStore bounded logical-archive reads', () => {
 
     const reloaded = new SessionStore(fixture.dir, {
       integrityKeyring: fixture.keyring,
-      turnRecordStore: {
-        appendTurnRecord: vi.fn(),
-        readRecentTurnRecords: (_sessionId, limit) => fixture.records.slice(-limit),
-      },
+      turnRecordStore: createInMemoryTurnRecordStore(fixture.dir),
     });
 
     expect(reloaded.getRecent(fixture.channelId, 8).map(message => message.id))
       .toEqual([1, 3, 4, 6, 7, 9]);
     expect(reloaded.getEntriesInRange(fixture.channelId, 1, 9).map(message => message.id))
       .toEqual([1, 3, 4, 6, 7, 9]);
-    expect(reloaded.getRecentTurnRecords(fixture.channelId, 8).map(record => record.turnId))
+    expect((await reloaded.getRecentTurnRecords(fixture.channelId, 8)).map(record => record.turnId))
       .toEqual([
         fixture.messageTurnIds[0],
         fixture.messageTurnIds[2],

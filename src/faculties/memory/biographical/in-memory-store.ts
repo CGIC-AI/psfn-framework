@@ -4,11 +4,13 @@ import type {
   BiographicalSensitivityGrant,
 } from './types.js';
 import {
-  computeBiographicalRebuildId,
   deserializeBiographicalRebuildRequest,
+  prepareBiographicalRebuilds,
+  settleBiographicalRebuilds,
 } from './lifecycle.js';
 import type {
   BiographicalRebuildEnqueueInput,
+  BiographicalRebuildEnqueueOptions,
   BiographicalRebuildEnqueueResult,
   BiographicalRebuildListOptions,
   BiographicalRebuildRequest,
@@ -242,7 +244,7 @@ export class InMemoryBiographicalProfileStore implements BiographicalProfileStor
       .filter(candidate => (
         (options.stages === undefined || options.stages.includes(candidate.stage))
         && (options.claimDigest === undefined || candidate.claimDigest === options.claimDigest)
-        && (options.claimId === undefined || candidate.claimId === options.claimId)
+        && (options.claimIds === undefined || options.claimIds.includes(candidate.claimId))
         && (options.automataRunId === undefined
           || candidate.automataRunId === options.automataRunId)
       ))
@@ -298,12 +300,6 @@ export class InMemoryBiographicalProfileStore implements BiographicalProfileStor
       .filter(
         grant => grant.claimDigest === claimDigest && grant.sourceSetDigest === sourceSetDigest,
       );
-  }
-
-  private grantsByClaimDigest(claimDigest: string): BiographicalSensitivityGrant[] {
-    return [...this.grants.values()]
-      .map(row => deserializeGrant(row.grantJson))
-      .filter(grant => grant.claimDigest === claimDigest);
   }
 
   private projectClaimAtReadTime(claim: BiographicalClaim, now: Date): BiographicalClaim {
@@ -374,6 +370,10 @@ export class InMemoryBiographicalProfileStore implements BiographicalProfileStor
     for (const storedClaim of ordered) {
       const claim = this.projectClaimAtReadTime(storedClaim, readAt);
       if (options.subject !== undefined && !matchesSubject(options.subject, claim)) continue;
+      if (
+        options.subjects !== undefined
+        && !options.subjects.some(subject => sameSubjectRef(subject, claim.subject))
+      ) continue;
       if (
         options.anySubjectIdentity !== undefined
         && ![claim.subject, claim.relatedSubject].some(
@@ -480,9 +480,10 @@ export class InMemoryBiographicalProfileStore implements BiographicalProfileStor
     return fullGrant;
   }
 
-  async listGrantsForClaim(claimId: string): Promise<BiographicalSensitivityGrant[]> {
-    const claim = this.readClaim(claimId);
-    return this.grantsByClaimDigest(claim.claimDigest);
+  async listGrants(claimDigests: readonly string[]): Promise<BiographicalSensitivityGrant[]> {
+    return [...this.grants.values()]
+      .map(row => deserializeGrant(row.grantJson))
+      .filter(grant => claimDigests.includes(grant.claimDigest));
   }
 
   async revokeGrant(
@@ -513,65 +514,47 @@ export class InMemoryBiographicalProfileStore implements BiographicalProfileStor
     return row ? deserializeGrant(row.grantJson) : undefined;
   }
 
-  async enqueueRebuild(
-    input: BiographicalRebuildEnqueueInput,
-  ): Promise<BiographicalRebuildEnqueueResult> {
-    if (!Number.isSafeInteger(input.maxPending) || input.maxPending < 1) {
-      throw new Error('biographical rebuild maxPending must be a positive integer');
-    }
-    const id = computeBiographicalRebuildId({
-      claimId: input.claim.id,
-      reason: input.reason,
-      ...(input.sourceRef !== undefined ? { sourceRef: input.sourceRef } : {}),
-      priorSourceSetDigest: input.claim.sourceSetDigest,
-      ...(input.currentSourceSetDigest !== undefined
-        ? { currentSourceSetDigest: input.currentSourceSetDigest }
-        : {}),
-      ...(input.targetSubject !== undefined ? { targetSubject: input.targetSubject } : {}),
-    });
-    const existing = this.rebuilds.get(id);
-    if (existing !== undefined) {
-      return {
-        status: 'coalesced',
-        request: deserializeBiographicalRebuildRequest(JSON.parse(existing.rebuildJson) as unknown),
-      };
-    }
-    const pending = [...this.rebuilds.values()].filter(row =>
-      deserializeBiographicalRebuildRequest(JSON.parse(row.rebuildJson) as unknown).status === 'pending'
-    ).length;
-    if (pending >= input.maxPending) return { status: 'capacity-exhausted' };
-    const request: BiographicalRebuildRequest = {
+  async enqueueRebuilds(
+    rebuilds: readonly BiographicalRebuildEnqueueInput[],
+    options: BiographicalRebuildEnqueueOptions,
+  ): Promise<BiographicalRebuildEnqueueResult[]> {
+    if (rebuilds.length === 0) return [];
+    const known = new Map([...this.rebuilds].map(([id, row]) => [
       id,
-      claimId: input.claim.id,
-      subject: input.claim.subject,
-      kind: input.claim.kind,
-      reason: input.reason,
-      ...(input.sourceRef !== undefined ? { sourceRef: input.sourceRef } : {}),
-      priorSourceSetDigest: input.claim.sourceSetDigest,
-      ...(input.currentSourceSetDigest !== undefined
-        ? { currentSourceSetDigest: input.currentSourceSetDigest }
-        : {}),
-      ...(input.targetSubject !== undefined ? { targetSubject: input.targetSubject } : {}),
-      status: 'pending',
-      queuedAt: input.now.toISOString(),
-    };
-    this.rebuilds.set(id, { rebuildJson: JSON.stringify(request) });
-    return { status: 'queued', request };
+      deserializeBiographicalRebuildRequest(JSON.parse(row.rebuildJson) as unknown),
+    ]));
+    const settled = settleBiographicalRebuilds({
+      requests: prepareBiographicalRebuilds(rebuilds, options),
+      known,
+      pending: [...known.values()].filter(request => request.status === 'pending').length,
+      maxPending: options.maxPending,
+    });
+    for (const { status, request } of settled) {
+      if (status !== 'queued' || request === undefined) continue;
+      this.rebuilds.set(request.id, { rebuildJson: JSON.stringify(request) });
+    }
+    return settled;
   }
 
   async listRebuilds(options: BiographicalRebuildListOptions): Promise<BiographicalRebuildRequest[]> {
     if (!Number.isSafeInteger(options.limit) || options.limit < 1) {
       throw new Error('biographical rebuild list limit must be a positive integer');
     }
-    return [...this.rebuilds.values()]
+    const requests = [...this.rebuilds.values()]
       .map(row => deserializeBiographicalRebuildRequest(JSON.parse(row.rebuildJson) as unknown))
       .filter(request => options.status === undefined || request.status === options.status)
-      .filter(request => options.claimId === undefined || request.claimId === options.claimId)
+      .filter(request => options.claimIds === undefined || options.claimIds.includes(request.claimId))
       .sort((left, right) => {
         const queuedOrder = left.queuedAt.localeCompare(right.queuedAt);
         return queuedOrder !== 0 ? queuedOrder : left.id.localeCompare(right.id);
-      })
-      .slice(0, options.limit);
+      });
+    if (options.claimIds === undefined) return requests.slice(0, options.limit);
+    const taken = new Map<string, number>();
+    return requests.filter(({ claimId }) => {
+      const position = (taken.get(claimId) ?? 0) + 1;
+      taken.set(claimId, position);
+      return position <= options.limit;
+    });
   }
 
   async completeRebuild(

@@ -5,6 +5,7 @@ export {
 export {
   appendJournalEntry,
   fingerprintJournalArchive,
+  listJournalFolder,
   parseJournalText,
   persistQuarantinedEntries,
   quarantineSidecarPath,
@@ -17,12 +18,14 @@ export {
   scanJournalFileMetadata,
   writeJournalFileAtomic,
 } from './journal/file-io.js';
+export type { JournalFolderListing } from './journal/file-io.js';
 
 export {
   buildSessionHmacKeyring,
   computeJournalEntryHmac,
   resolveJournalIntegrityChainCandidates,
   signJournalEntry,
+  unwrapUnverifiedHistory,
   verifyJournalEntryIntegrity,
   wrapUnverifiedHistory,
 } from './journal/integrity.js';

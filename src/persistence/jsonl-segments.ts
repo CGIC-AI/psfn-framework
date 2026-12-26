@@ -76,6 +76,24 @@ export function listNumberedJsonlSegments(activePath: string): NumberedJsonlSegm
   }
   return segments;
 }
+
+/** What listNumberedJsonlSegments finds for every active file of a folder, by its name, from one listing. */
+export function groupNumberedJsonlSegments(
+  directory: string,
+  filenames: readonly string[],
+): Map<string, NumberedJsonlSegment[]> {
+  const segmentsByActiveName = new Map<string, NumberedJsonlSegment[]>();
+  for (const name of filenames) {
+    const match = /^(.+)\.(\d{5,})(\.[^.]+)$/u.exec(name);
+    if (!match) continue;
+    const activeName = `${match[1]}${match[3]}`;
+    const segments = segmentsByActiveName.get(activeName) ?? [];
+    segments.push({ segmentNumber: Number(match[2]), path: join(directory, name) });
+    segmentsByActiveName.set(activeName, segments);
+  }
+  return segmentsByActiveName;
+}
+
 function recordFileRead(stats: JsonlReadStats | undefined): void {
   if (stats?.filesRead !== undefined) stats.filesRead += 1;
 }

@@ -9,7 +9,6 @@ import type {
 } from '../../../faculties/memory/episodic/store-port.js';
 import {
   createSubjectAuthorizedEpisodicStore,
-  isEpisodeVisibleToSubject,
   type EpisodicSubjectAccessContext,
 } from '../../../faculties/memory/episodic/subject-authorized-store.js';
 import type {
@@ -33,9 +32,9 @@ export type AdminEpisodicStore = Pick<
   | 'getEpisodesByIds'
   | 'listEpisodeArcsForEpisode'
   | 'listEpisodeArcsForEpisodes'
-  | 'listEpisodes'
+  | 'listEpisodePage'
+  | 'listEpisodeThreads'
   | 'searchByThread'
-  | 'searchByTime'
 >;
 
 const DEFAULT_EPISODE_LIST_LIMIT = 50;
@@ -109,11 +108,6 @@ function compareEpisodeChronology(left: Episode, right: Episode): number {
   return left.id.localeCompare(right.id);
 }
 
-function compareThreadRecency(left: AdminEpisodicThreadSummary, right: AdminEpisodicThreadSummary): number {
-  if (right.endedAt !== left.endedAt) return right.endedAt.localeCompare(left.endedAt);
-  return left.threadId.localeCompare(right.threadId);
-}
-
 function topThemes(episodes: readonly Episode[]): string[] {
   const counts = new Map<string, number>();
   for (const episode of episodes) {
@@ -185,11 +179,11 @@ export class AdminEpisodicMemoryDataService implements AdminEpisodicMemoryServic
     context: GardenRequestContext | undefined,
   ): AdminEpisodicMemoryDataService | null {
     const fleetContext = this.subjectContext(context);
-    if (!fleetContext) return null;
-    return new AdminEpisodicMemoryDataService(createSubjectAuthorizedEpisodicStore(
-      this.store,
-      episodicSubjectAccessContext(fleetContext),
-    ));
+    return fleetContext ? new AdminEpisodicMemoryDataService(this.subjectStore(fleetContext)) : null;
+  }
+
+  private subjectStore(context: FleetGardenRequestContext): AdminEpisodicStore {
+    return createSubjectAuthorizedEpisodicStore(this.store, episodicSubjectAccessContext(context));
   }
 
   async listEpisodes(
@@ -211,23 +205,19 @@ export class AdminEpisodicMemoryDataService implements AdminEpisodicMemoryServic
       throw new Error('from must be before or equal to to');
     }
 
-    const candidates = await this.loadEpisodeCandidates({ threadId, from, to });
-    const accessContext = fleetContext
-      ? episodicSubjectAccessContext(fleetContext)
-      : undefined;
-    const episodes = (accessContext
-      ? candidates.filter(episode => (
-        isEpisodeVisibleToSubject(episode, accessContext)
-      ))
-      : candidates)
-      .sort(compareEpisodeRecency);
-    const page = episodes.slice(offset, offset + limit);
+    const filters = {
+      ...(threadId ? { threadId } : {}),
+      ...(from ? { from } : {}),
+      ...(to ? { to } : {}),
+    };
+    const store = fleetContext ? this.subjectStore(fleetContext) : this.store;
+    const page = await store.listEpisodePage({ ...filters, limit, offset });
 
     return {
-      episodes: page,
+      episodes: page.episodes,
       ...(fleetContext && reportsWithheldEpisodes(fleetContext)
         ? {
-          withheldBySubjectAuthorizationCount: candidates.length - episodes.length,
+          withheldBySubjectAuthorizationCount: page.withheld,
         }
         : context === undefined || context.kind === 'standalone_token'
           ? { withheldBySubjectAuthorizationCount: 0 }
@@ -235,15 +225,11 @@ export class AdminEpisodicMemoryDataService implements AdminEpisodicMemoryServic
       pagination: {
         limit,
         offset,
-        total: episodes.length,
+        total: page.total,
         hasPrevious: offset > 0,
-        hasNext: offset + page.length < episodes.length,
+        hasNext: offset + page.episodes.length < page.total,
       },
-      filters: {
-        ...(threadId ? { threadId } : {}),
-        ...(from ? { from } : {}),
-        ...(to ? { to } : {}),
-      },
+      filters,
     };
   }
 
@@ -311,9 +297,12 @@ export class AdminEpisodicMemoryDataService implements AdminEpisodicMemoryServic
       MAX_EPISODIC_SCAN_LIMIT,
       'limit',
     );
-    const threads = (await this.buildThreadSummaries(await this.store.listEpisodes({ limit })))
-      .sort(compareThreadRecency);
-    return { threads };
+    const threads = await this.store.listEpisodeThreads({ limit });
+    return {
+      threads: threads.map(({ threadId, episodeCount, startedAt, endedAt, latestEpisodeTitle }) => (
+        { threadId, episodeCount, startedAt, endedAt, latestEpisodeTitle }
+      )),
+    };
   }
 
   async getThreadDetail(
@@ -337,29 +326,6 @@ export class AdminEpisodicMemoryDataService implements AdminEpisodicMemoryServic
       arcs,
       relatedArcs: await this.buildThreadRelatedArcViews(new Set(episodes.map(episode => episode.id)), arcs),
     };
-  }
-
-  private async loadEpisodeCandidates(options: {
-    threadId?: string;
-    from?: string;
-    to?: string;
-  }): Promise<Episode[]> {
-    const hasTimeFilter = options.from !== undefined || options.to !== undefined;
-    if (options.threadId && !hasTimeFilter) {
-      return await this.store.searchByThread(options.threadId, { limit: MAX_EPISODIC_SCAN_LIMIT });
-    }
-
-    const timeMatches = hasTimeFilter
-      ? await this.store.searchByTime({
-        ...(options.from ? { from: options.from } : {}),
-        ...(options.to ? { to: options.to } : {}),
-        limit: MAX_EPISODIC_SCAN_LIMIT,
-      })
-      : await this.store.listEpisodes({ limit: MAX_EPISODIC_SCAN_LIMIT });
-
-    return options.threadId
-      ? timeMatches.filter(episode => episode.threadId === options.threadId)
-      : timeMatches;
   }
 
   private toProvenanceData(episode: Episode): AdminEpisodicEpisodeProvenanceData {
@@ -409,23 +375,6 @@ export class AdminEpisodicMemoryDataService implements AdminEpisodicMemoryServic
     return direction === 'outgoing' ? arc.targetEpisodeId : arc.sourceEpisodeId;
   }
 
-  private async buildThreadSummaries(episodes: readonly Episode[]): Promise<AdminEpisodicThreadSummary[]> {
-    const byThread = new Map<string, Episode[]>();
-    for (const episode of episodes) {
-      if (!episode.threadId) continue;
-      const group = byThread.get(episode.threadId) ?? [];
-      group.push(episode);
-      byThread.set(episode.threadId, group);
-    }
-
-    const arcsByThread = await this.collectArcsByThread(byThread);
-    return [...byThread.entries()].map(([threadId, threadEpisodes]) => {
-      const sorted = [...threadEpisodes].sort(compareEpisodeChronology);
-      const arcs = arcsByThread.get(threadId) ?? [];
-      return this.summarizeThread(threadId, sorted, arcs);
-    });
-  }
-
   private summarizeThread(
     threadId: string,
     episodes: readonly Episode[],
@@ -454,24 +403,6 @@ export class AdminEpisodicMemoryDataService implements AdminEpisodicMemoryServic
       limit: MAX_EPISODIC_SCAN_LIMIT,
     });
     return this.sortAndDeduplicateArcs(arcs);
-  }
-
-  private async collectArcsByThread(
-    byThread: ReadonlyMap<string, readonly Episode[]>,
-  ): Promise<Map<string, EpisodeArc[]>> {
-    const allThreadEpisodes = [...byThread.values()].flat();
-    const allArcs = await this.collectArcsForEpisodes(allThreadEpisodes);
-    const result = new Map<string, EpisodeArc[]>();
-    for (const [threadId, episodes] of byThread.entries()) {
-      const episodeIds = new Set(episodes.map(episode => episode.id));
-      result.set(
-        threadId,
-        allArcs.filter(arc => (
-          episodeIds.has(arc.sourceEpisodeId) || episodeIds.has(arc.targetEpisodeId)
-        )),
-      );
-    }
-    return result;
   }
 
   private sortAndDeduplicateArcs(arcs: readonly EpisodeArc[]): EpisodeArc[] {

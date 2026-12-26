@@ -34,9 +34,9 @@ export const EVALS_INPUT_PATTERNS = Object.freeze([
 
 export const ROOT_DTS_ENTRYPOINTS = Object.freeze([
   'src/app/startup/index.ts',
-  'src/app/gateway/main.ts',
-  'src/app/agent/main.ts',
-  'src/app/operator/main.ts',
+  'src/app/gateway/entry.ts',
+  'src/app/agent/entry.ts',
+  'src/app/operator/entry.ts',
   'src/app/cert-manager/main.ts',
   'src/app/maintenance/migrate-scheduler-owner.ts',
   'src/app/maintenance/migrate-required-settings-blocks.ts',

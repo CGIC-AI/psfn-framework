@@ -36,9 +36,14 @@ class FakePostgresPool {
       normalized === 'begin'
       || normalized === 'commit'
       || normalized === 'rollback'
+      || normalized.startsWith('set local lock_timeout')
       || normalized.startsWith('create table')
       || normalized.startsWith('create index')
       || normalized.startsWith('alter table')
+      // Texts of recorded turns leave the database with their message; this
+      // chat has no recorded turns.
+      || normalized.startsWith('lock table session_messages_projection ')
+      || normalized.startsWith('update session_turn_records set')
     ) {
       return { rows: [], command: 'OK', rowCount: 0, oid: 0, fields: [] } as QueryResult;
     }

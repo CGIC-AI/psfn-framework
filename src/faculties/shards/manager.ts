@@ -948,13 +948,12 @@ export class ShardManager implements ShardExecutionPort {
         };
 
         const response = await agentLoop.handleMessage(turnMessage);
-        try {
-          await this.deps.compressionGuidelineEvolution?.captureAndReview({
-            sessionManager,
-            message: turnMessage,
-            response,
-          });
-        } catch (error) {
+        // Can take a whole model call. Only this shard's next compaction waits for it, not the result.
+        const guidelineReview = this.deps.compressionGuidelineEvolution?.captureAndReview({
+          sessionManager,
+          message: turnMessage,
+          response,
+        }).catch((error: unknown) => {
           log.error('Shard compression-guideline evolution failed', {
             shardId,
             channelId,
@@ -967,7 +966,7 @@ export class ShardManager implements ShardExecutionPort {
             sourceMessageId: turnMessage.id,
             error: toErrorMessage(error),
           });
-        }
+        });
         const shardArtifactReturn = this.artifactReturnPort.collectArtifactReturn({
           lineage,
           turnIndex: turn + 1,
@@ -1022,14 +1021,15 @@ export class ShardManager implements ShardExecutionPort {
         // worker. For a bounded multi-turn shard, the manager therefore owns
         // compaction between turns so the next turn sees a committed summary
         // and compression-guideline review retains the exact shard trajectory.
-        const recordedTurn = response.metadata.turnId
-          ? sessionManager.findRecordedTurn(channelId, response.metadata.turnId)
+        const effectiveMaxTurns = this.configurationRegistry
+          .effectiveWorkerBudgetIfAvailable(shardId)?.maxTurns ?? turn + 1;
+        const recordedTurn = turn + 1 < effectiveMaxTurns && response.metadata.turnId
+          ? await sessionManager.findRecordedTurn(channelId, response.metadata.turnId)
           : null;
         const autoCompactionEligible = recordedTurn?.observability
           ?.snapshot?.sessionContext?.autoCompactionEligible === true;
-        const effectiveMaxTurns = this.configurationRegistry
-          .effectiveWorkerBudgetIfAvailable(shardId)?.maxTurns ?? turn + 1;
         if (turn + 1 < effectiveMaxTurns && autoCompactionEligible) {
+          await guidelineReview;
           await sessionManager.scheduleAutoCompactionBetweenTurns({
             channelId,
             systemPrompt,

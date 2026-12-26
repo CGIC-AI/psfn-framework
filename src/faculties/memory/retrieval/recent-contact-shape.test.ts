@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { fromPartial } from '@total-typescript/shoehorn';
 
 import { createGroupConversationScope } from '../../../core/session/conversation-scope.js';
@@ -42,16 +42,16 @@ function shape(overrides: Partial<RecentContactShapeArtifact> = {}): RecentConta
 function store(memories: readonly PurrMemory[]): MemoryStorePort {
   return fromPartial<MemoryStorePort>({
     getById: async (id: string) => memories.find(memory => memory.id === id),
-    getMemorySubjectClassification: async (id: string) => {
-      const memory = memories.find(candidate => candidate.id === id);
-      return memory
-        ? classifyMemorySubject(memory, {
-            memoryRevision: 1,
-            now: NOW,
-            validSubjectContactIds: new Set(['contact-1', 'contact-2']),
-          })
-        : undefined;
-    },
+    getMemorySubjectClassifications: async (ids: readonly string[]) => new Map(
+      memories.filter(memory => ids.includes(memory.id)).map(memory => [
+        memory.id,
+        classifyMemorySubject(memory, {
+          memoryRevision: 1,
+          now: NOW,
+          validSubjectContactIds: new Set(['contact-1', 'contact-2']),
+        }),
+      ]),
+    ),
   });
 }
 
@@ -75,6 +75,22 @@ describe('Recent Contact Shape access', () => {
 
     expect(result.recentContactShape?.summary).toBe('A recent, bounded impression.');
     expect(result.withheldSourceMemoryIds).toEqual([]);
+  });
+
+  it('asks once for the subjects of all sources', async () => {
+    const sourceMemoryIds = Array.from({ length: 16 }, (_, index) => `memory-${index}`);
+    const memoryStore = store(sourceMemoryIds.map(id => source(id)));
+    const classifications = vi.spyOn(memoryStore, 'getMemorySubjectClassifications');
+    const result = await resolveRecentContactShapeAccess({
+      memoryStore,
+      sessionQuarantineFilter: null,
+      recentContactShape: shape({ sourceMemoryIds }),
+      options,
+      now: NOW,
+    });
+
+    expect(result.recentContactShape?.sourceMemoryIds).toEqual(sourceMemoryIds);
+    expect(classifications).toHaveBeenCalledExactlyOnceWith(sourceMemoryIds);
   });
 
   it.each([

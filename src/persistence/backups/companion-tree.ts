@@ -1,22 +1,23 @@
-import { createHash } from 'node:crypto';
-import {
-  copyFileSync,
-  constants,
-  existsSync,
-  lstatSync,
-  mkdirSync,
-  readFileSync,
-  readdirSync,
-  realpathSync,
-} from 'node:fs';
+import { existsSync, lstatSync, realpathSync, type Dirent } from 'node:fs';
+import { lstat, mkdir, readdir, readFile, realpath } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
 import { isStrictSubpath } from '../layout.js';
-import { fsyncTreeSync, writeJsonAtomic } from '../../shared/utils/fs.js';
+import {
+  copyFileWithDigest,
+  fsyncTreeSync,
+  hashFile,
+  writeJsonAtomic,
+  type FileDigest,
+} from '../../shared/utils/fs.js';
 
 export const COMPANION_TREE_DIR_NAME = 'companion-tree';
 export const COMPANION_TREE_MANIFEST_NAME = 'companion-tree-manifest.json';
 export const WORKSPACE_TREE_DIR_NAME = 'workspace-tree';
 export const WORKSPACE_TREE_MANIFEST_NAME = 'workspace-tree-manifest.json';
+
+/** The paths of a manifest are checked in memory; after so many of them other work gets its turn. */
+const ENTRIES_PER_TURN = 250;
 
 const DEFAULT_WORKSPACE_EXCLUDED_DIR_NAMES = new Set([
   '.cache',
@@ -138,6 +139,12 @@ function normalizeExcludePaths(
   return normalized;
 }
 
+function isMissingPathError(error: unknown, path: string): error is NodeJS.ErrnoException {
+  return error instanceof Error
+    && (error as NodeJS.ErrnoException).code === 'ENOENT'
+    && (error as NodeJS.ErrnoException).path === path;
+}
+
 function isExcludedPath(relativePath: string, excludedPaths: Set<string>): boolean {
   const manifestPath = toManifestPath(relativePath);
   for (const excludedPath of excludedPaths) {
@@ -167,32 +174,60 @@ function resolveManifestEntryPath(treeDir: string, manifestPath: string, label: 
   return capturedPath;
 }
 
-function hashFile(path: string): { sha256: string; sizeBytes: number } {
-  const bytes = readFileSync(path);
-  return {
-    sha256: createHash('sha256').update(bytes).digest('hex'),
-    sizeBytes: bytes.length,
-  };
+async function readTreeManifest(
+  manifestPath: string,
+  treeDir: string,
+  label: string,
+): Promise<TreeSnapshotManifest> {
+  const manifest = JSON.parse(await readFile(manifestPath, 'utf-8')) as TreeSnapshotManifest;
+  // No file of the tree is touched before every path has proved to stay inside it.
+  for (const [index, entry] of manifest.files.entries()) {
+    if (index % ENTRIES_PER_TURN === 0) await yieldToEventLoop();
+    resolveManifestEntryPath(treeDir, entry.path, label);
+  }
+  return manifest;
 }
 
-function hashVerifiedManifestFile(
+/** Everything below a directory that is not a directory itself, links and special files included. */
+async function listTreePaths(
+  rootDir: string,
+  relativeDir = '',
+  paths: string[] = [],
+): Promise<string[]> {
+  for (const entry of await readdir(join(rootDir, relativeDir), { withFileTypes: true })) {
+    const manifestPath = relativeDir ? `${relativeDir}/${entry.name}` : entry.name;
+    if (entry.isDirectory()) await listTreePaths(rootDir, manifestPath, paths);
+    else paths.push(manifestPath);
+  }
+  return paths;
+}
+
+async function hashVerifiedManifestFile(
   capturedPath: string,
   treeRealPath: string,
   manifestPath: string,
   label: string,
-): { sha256: string; sizeBytes: number } {
-  const canonicalPath = realpathSync(capturedPath);
+): Promise<FileDigest> {
+  const canonicalPath = await realpath(capturedPath).catch(() => undefined);
+  if (canonicalPath === undefined) {
+    throw new Error(`Manifested file missing from ${label.toLowerCase()} capture: ${manifestPath}`);
+  }
   if (!isStrictSubpath(canonicalPath, treeRealPath)) {
     throw new Error(`${label} manifest entry escapes the capture root: ${manifestPath}`);
   }
-  const stats = lstatSync(capturedPath);
-  if (!stats.isFile()) {
+  if (!(await lstat(capturedPath)).isFile()) {
     throw new Error(`${label} manifest entry is not a regular file: ${manifestPath}`);
   }
-  return hashFile(capturedPath);
+  return await hashFile(capturedPath);
 }
 
-export function captureTreeSnapshot(options: CaptureTreeSnapshotOptions): TreeSnapshotCaptureResult {
+/**
+ * Takes the files one after the other: the gateway goes on answering
+ * meanwhile, and no more than one of the few threads for file work is in use.
+ */
+export async function captureTreeSnapshot(
+  options: CaptureTreeSnapshotOptions,
+): Promise<TreeSnapshotCaptureResult> {
   const sourceDir = options.sourceDir.trim();
   if (!sourceDir) {
     throw new Error(`captureTreeSnapshot requires ${options.sourceDescription}`);
@@ -206,43 +241,62 @@ export function captureTreeSnapshot(options: CaptureTreeSnapshotOptions): TreeSn
   const excluded = normalizeExcludePaths(sourceDir, options.excludePaths ?? []);
   const files: TreeSnapshotManifestEntry[] = [];
   const skippedSpecialPaths: string[] = [];
+  const capturedPaths = new Set<string>();
   let totalBytes = 0;
 
-  const walk = (relativeDir: string): void => {
-    const currentSourceDir = relativeDir ? join(sourceDir, relativeDir) : sourceDir;
-    const entries = readdirSync(currentSourceDir, { withFileTypes: true })
-      .sort((a, b) => a.name.localeCompare(b.name));
-    for (const entry of entries) {
-      const relativePath = relativeDir ? join(relativeDir, entry.name) : entry.name;
-      const manifestRelativePath = toManifestPath(relativePath);
-      if (isExcludedPath(relativePath, excluded)) continue;
-      if (entry.isDirectory() && options.excludeDirNames?.has(entry.name)) {
-        excluded.add(manifestRelativePath);
-        continue;
-      }
-
-      const sourcePath = join(sourceDir, relativePath);
-      const stats = lstatSync(sourcePath);
-      if (stats.isDirectory()) {
-        walk(relativePath);
-        continue;
-      }
-      if (!stats.isFile()) {
-        skippedSpecialPaths.push(manifestRelativePath);
-        continue;
-      }
-
-      const destinationPath = join(treeDir, relativePath);
-      mkdirSync(dirname(destinationPath), { recursive: true });
-      copyFileSync(sourcePath, destinationPath);
-      const { sha256, sizeBytes } = hashFile(destinationPath);
-      files.push({ path: manifestRelativePath, sizeBytes, sha256 });
-      totalBytes += sizeBytes;
+  const captureEntry = async (entry: Dirent, relativePath: string): Promise<void> => {
+    const manifestRelativePath = toManifestPath(relativePath);
+    if (entry.isDirectory()) {
+      if (options.excludeDirNames?.has(entry.name)) excluded.add(manifestRelativePath);
+      else await captureDirectory(relativePath);
+      return;
     }
+    if (!entry.isFile()) {
+      skippedSpecialPaths.push(manifestRelativePath);
+      return;
+    }
+    const { sha256, sizeBytes } = await copyFileWithDigest(
+      join(sourceDir, relativePath),
+      join(treeDir, relativePath),
+    );
+    files.push({ path: manifestRelativePath, sizeBytes, sha256 });
+    totalBytes += sizeBytes;
   };
 
-  mkdirSync(treeDir, { recursive: true });
-  walk('');
+  const captureDirectory = async (relativeDir: string): Promise<void> => {
+    const captureListedEntries = async (): Promise<Error | undefined> => {
+      const entries = (await readdir(join(sourceDir, relativeDir), { withFileTypes: true }))
+        .filter(entry => !capturedPaths.has(join(relativeDir, entry.name))
+          && !isExcludedPath(join(relativeDir, entry.name), excluded))
+        // Directories come last: the longer a listed file waits, the sooner it
+        // is gone when its turn comes.
+        .sort((a, b) => Number(a.isDirectory()) - Number(b.isDirectory())
+          || (a.name < b.name ? -1 : 1));
+      if (entries.some(entry => entry.isFile())) {
+        await mkdir(join(treeDir, relativeDir), { recursive: true });
+      }
+      let vanished: Error | undefined;
+      for (const entry of entries) {
+        const relativePath = join(relativeDir, entry.name);
+        try {
+          await captureEntry(entry, relativePath);
+          capturedPaths.add(relativePath);
+        } catch (error) {
+          if (!isMissingPathError(error, join(sourceDir, relativePath))) throw error;
+          vanished = error;
+        }
+      }
+      return vanished;
+    };
+
+    // The companion goes on working meanwhile, and an atomic write renames its
+    // file within milliseconds. A second look takes what lies there now.
+    const vanished = (await captureListedEntries()) && (await captureListedEntries());
+    if (vanished) throw vanished;
+  };
+
+  await mkdir(treeDir, { recursive: true });
+  await captureDirectory('');
 
   const manifest: TreeSnapshotManifest = {
     schemaVersion: 1,
@@ -271,10 +325,10 @@ export function captureTreeSnapshot(options: CaptureTreeSnapshotOptions): TreeSn
  * per-file sha256 manifest. The walk is exhaustive by construction: only the
  * explicitly listed exclusions are skipped.
  */
-export function captureCompanionTree(
+export async function captureCompanionTree(
   options: CaptureCompanionTreeOptions,
-): CompanionTreeCaptureResult {
-  return captureTreeSnapshot({
+): Promise<CompanionTreeCaptureResult> {
+  return await captureTreeSnapshot({
     sourceDir: options.companionDataDir,
     backupDir: options.backupDir,
     treeDirName: COMPANION_TREE_DIR_NAME,
@@ -289,10 +343,10 @@ export function captureCompanionTree(
  * Captures personal workspace files, including workspace-backed wiki documents,
  * into a dedicated backup snapshot with a per-file sha256 manifest.
  */
-export function captureWorkspaceTree(
+export async function captureWorkspaceTree(
   options: CaptureWorkspaceTreeOptions,
-): WorkspaceTreeCaptureResult {
-  return captureTreeSnapshot({
+): Promise<WorkspaceTreeCaptureResult> {
+  return await captureTreeSnapshot({
     sourceDir: options.workspacePath,
     backupDir: options.backupDir,
     treeDirName: WORKSPACE_TREE_DIR_NAME,
@@ -307,12 +361,12 @@ export function captureWorkspaceTree(
   });
 }
 
-export function verifyTreeSnapshot(
+export async function verifyTreeSnapshot(
   backupDir: string,
   treeDirName: string,
   manifestName: string,
   label: string,
-): TreeSnapshotVerificationResult {
+): Promise<TreeSnapshotVerificationResult> {
   const treeDir = join(backupDir, treeDirName);
   const manifestPath = join(backupDir, manifestName);
   if (!existsSync(manifestPath)) {
@@ -321,29 +375,11 @@ export function verifyTreeSnapshot(
   if (!existsSync(treeDir)) {
     throw new Error(`${label} capture missing: ${treeDir}`);
   }
-  const treeRealPath = realpathSync(treeDir);
+  const treeRealPath = await realpath(treeDir);
 
-  const manifest = JSON.parse(readFileSync(manifestPath, 'utf-8')) as TreeSnapshotManifest;
-  for (const entry of manifest.files) {
-    resolveManifestEntryPath(treeDir, entry.path, label);
-  }
+  const manifest = await readTreeManifest(manifestPath, treeDir, label);
   const manifestPaths = new Set(manifest.files.map(entry => entry.path));
-
-  const presentPaths: string[] = [];
-  const walk = (relativeDir: string): void => {
-    const dir = relativeDir ? join(treeDir, relativeDir) : treeDir;
-    for (const entry of readdirSync(dir, { withFileTypes: true })) {
-      const relativePath = relativeDir ? join(relativeDir, entry.name) : entry.name;
-      if (entry.isDirectory()) {
-        walk(relativePath);
-        continue;
-      }
-      presentPaths.push(toManifestPath(relativePath));
-    }
-  };
-  walk('');
-
-  for (const presentPath of presentPaths) {
+  for (const presentPath of await listTreePaths(treeDir)) {
     if (!manifestPaths.has(presentPath)) {
       throw new Error(`Unmanifested file present in ${label.toLowerCase()} capture: ${presentPath}`);
     }
@@ -351,12 +387,8 @@ export function verifyTreeSnapshot(
 
   let totalBytes = 0;
   for (const entry of manifest.files) {
-    const capturedPath = resolveManifestEntryPath(treeDir, entry.path, label);
-    if (!existsSync(capturedPath)) {
-      throw new Error(`Manifested file missing from ${label.toLowerCase()} capture: ${entry.path}`);
-    }
-    const { sha256, sizeBytes } = hashVerifiedManifestFile(
-      capturedPath,
+    const { sha256, sizeBytes } = await hashVerifiedManifestFile(
+      resolveManifestEntryPath(treeDir, entry.path, label),
       treeRealPath,
       entry.path,
       label,
@@ -378,14 +410,14 @@ export function verifyTreeSnapshot(
  * The caller must discard that destination if this throws: the no-overwrite
  * contract makes a partially restored fresh PVC unambiguously unusable.
  */
-export function restoreTreeSnapshotToEmptyDirectory(input: {
+export async function restoreTreeSnapshotToEmptyDirectory(input: {
   backupDir: string;
   treeDirName: string;
   manifestName: string;
   label: string;
   destinationDir: string;
-}): TreeSnapshotVerificationResult {
-  verifyTreeSnapshot(
+}): Promise<TreeSnapshotVerificationResult> {
+  await verifyTreeSnapshot(
     input.backupDir,
     input.treeDirName,
     input.manifestName,
@@ -397,46 +429,37 @@ export function restoreTreeSnapshotToEmptyDirectory(input: {
     || realpathSync(destinationDir) !== destinationDir) {
     throw new Error(`${input.label} restore destination must be a pre-existing directory without symlinks: ${destinationDir}`);
   }
-  if (readdirSync(destinationDir).length > 0) {
+  if ((await readdir(destinationDir)).length > 0) {
     throw new Error(`${input.label} restore destination must be empty: ${destinationDir}`);
   }
 
   const treeDir = join(input.backupDir, input.treeDirName);
-  const manifest = JSON.parse(
-    readFileSync(join(input.backupDir, input.manifestName), 'utf8'),
-  ) as TreeSnapshotManifest;
+  const manifest = await readTreeManifest(
+    join(input.backupDir, input.manifestName),
+    treeDir,
+    input.label,
+  );
   try {
     for (const entry of manifest.files) {
-      const sourcePath = resolveManifestEntryPath(treeDir, entry.path, input.label);
       const destinationPath = resolveManifestEntryPath(destinationDir, entry.path, input.label);
-      mkdirSync(dirname(destinationPath), { recursive: true });
-      copyFileSync(sourcePath, destinationPath, constants.COPYFILE_EXCL);
+      await mkdir(dirname(destinationPath), { recursive: true });
+      await copyFileWithDigest(
+        resolveManifestEntryPath(treeDir, entry.path, input.label),
+        destinationPath,
+      );
     }
     fsyncTreeSync(destinationDir);
     const expectedPaths = new Set(manifest.files.map(entry => entry.path));
-    const presentPaths: string[] = [];
-    const walk = (relativeDir: string): void => {
-      const current = relativeDir ? join(destinationDir, relativeDir) : destinationDir;
-      for (const entry of readdirSync(current, { withFileTypes: true })) {
-        const relativePath = relativeDir ? join(relativeDir, entry.name) : entry.name;
-        if (entry.isDirectory()) {
-          walk(relativePath);
-        } else {
-          presentPaths.push(toManifestPath(relativePath));
-        }
-      }
-    };
-    walk('');
+    const presentPaths = await listTreePaths(destinationDir);
     if (presentPaths.some(path => !expectedPaths.has(path))
       || presentPaths.length !== expectedPaths.size) {
       throw new Error(`${input.label} restored destination does not match its manifest`);
     }
     let totalBytes = 0;
     for (const entry of manifest.files) {
-      const restoredPath = resolveManifestEntryPath(destinationDir, entry.path, input.label);
-      const actual = hashVerifiedManifestFile(
-        restoredPath,
-        realpathSync(destinationDir),
+      const actual = await hashVerifiedManifestFile(
+        resolveManifestEntryPath(destinationDir, entry.path, input.label),
+        destinationDir,
         entry.path,
         input.label,
       );
@@ -458,10 +481,10 @@ export function restoreTreeSnapshotToEmptyDirectory(input: {
  * entry must exist with a matching sha256, and no unmanifested files may be
  * present in the captured tree.
  */
-export function verifyCompanionTreeSnapshot(
+export async function verifyCompanionTreeSnapshot(
   backupDir: string,
-): CompanionTreeVerificationResult {
-  return verifyTreeSnapshot(
+): Promise<CompanionTreeVerificationResult> {
+  return await verifyTreeSnapshot(
     backupDir,
     COMPANION_TREE_DIR_NAME,
     COMPANION_TREE_MANIFEST_NAME,
@@ -472,10 +495,10 @@ export function verifyCompanionTreeSnapshot(
 /**
  * Verifies a captured workspace tree against its manifest.
  */
-export function verifyWorkspaceTreeSnapshot(
+export async function verifyWorkspaceTreeSnapshot(
   backupDir: string,
-): WorkspaceTreeVerificationResult {
-  return verifyTreeSnapshot(
+): Promise<WorkspaceTreeVerificationResult> {
+  return await verifyTreeSnapshot(
     backupDir,
     WORKSPACE_TREE_DIR_NAME,
     WORKSPACE_TREE_MANIFEST_NAME,

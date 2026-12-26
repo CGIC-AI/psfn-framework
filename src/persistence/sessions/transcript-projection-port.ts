@@ -51,6 +51,14 @@ export interface TranscriptSearchOptions {
   lastMessageId?: number;
 }
 
+/** Who wrote the user lines of a stored conversation, over all of them. */
+export interface UserLineSpeakers {
+  /** `null` stands for a line that names no author. */
+  readonly authorIds: ReadonlySet<string | null>;
+  /** Whether at least one of these lines was said to a group. */
+  readonly saidInGroup: boolean;
+}
+
 export interface TranscriptProjectionPort {
   upsertSessionEntry(entry: SessionEntry, options?: { channelId?: string }): void;
   replaceChannelEntries(
@@ -59,6 +67,11 @@ export interface TranscriptProjectionPort {
     options?: ReplaceChannelEntriesOptions,
   ): void;
   countProjectedMessages(channelId: string): number;
+  /**
+   * Over every stored user line of these conversations, not a recent window.
+   * Undefined when lines may be missing, so whoever needs the proof refuses.
+   */
+  readUserLineSpeakers?(channelIds: readonly string[]): Promise<UserLineSpeakers | undefined>;
   markProjectionDrift(channelId: string, reason?: string, kind?: TranscriptProjectionDriftKind): void;
   clearProjectionDrift(channelId: string): void;
   listProjectionDrift(): TranscriptProjectionDrift[];

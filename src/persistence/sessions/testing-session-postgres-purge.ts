@@ -1,5 +1,6 @@
 import type { Pool, PoolClient } from 'pg';
 import { withPostgresClient } from '../postgres.js';
+import { eraseWithdrawnTurnRecordTexts } from './postgres-turn-record-rows.js';
 
 export interface SessionDatabasePurgeInput {
   sessionId: string;
@@ -113,6 +114,7 @@ export async function purgeTestingSessionPostgresData(
       DELETE FROM session_projection_drift
       WHERE channel_id = $1
     `, [input.channelId]);
+    await eraseWithdrawnTurnRecordTexts(client, input.channelId, true);
 
     return {
       removedProjectionRows: (projection.rowCount ?? 0)

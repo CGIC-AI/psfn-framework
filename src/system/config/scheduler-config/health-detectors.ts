@@ -63,7 +63,10 @@ export interface StuckJobDetectorConfig {
    * still queued, was registered) and a terminal status.
    */
   automataRunBudgetMs: number;
-  /** Budget for a scheduler task between entering its handler and leaving it. */
+  /**
+   * Budget for a scheduler task between entering its handler and leaving it. The
+   * mirror copy of a backup, for which no handler waits, has the same time.
+   */
   schedulerTaskBudgetMs: number;
 }
 

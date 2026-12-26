@@ -42,7 +42,6 @@ import type { SchedulerRuntimeConfig } from '../../../system/config/scheduler-co
 import { buildApiHealthChecks, resolveAgentApiSurfaceBindings } from '../api-surface.js';
 import type { AgentCoreRuntime } from '../core-runtime.js';
 import { createAgentFleetPostureProvider } from '../fleet-posture.js';
-import { reconcileIcpAppraisalFailureClosures } from '../icp-appraisal-failure-reconciliation.js';
 import {
   startIcpRuntimeAvailability,
   type AgentIcpRuntimeAvailability,
@@ -74,7 +73,6 @@ interface AgentApiBackendWiringDeps {
   intakeScreening: ReturnType<typeof maybeCreateIntakeScreeningService>;
   icpRuntimeEnablement: { isEnabled(): boolean };
   runtimeStatusMeta: Parameters<typeof buildApiHealthChecks>[0]['runtimeStatusMeta'];
-  log: { error(message: string, payload?: Record<string, unknown>): void };
 }
 
 interface AgentApiBackendRuntime {
@@ -117,7 +115,6 @@ export async function wireAgentApiBackend(
     intakeScreening,
     icpRuntimeEnablement,
     runtimeStatusMeta,
-    log,
   } = deps;
 
   const { apiHost, apiPort, adminPort } = resolveAgentApiSurfaceBindings(env);
@@ -199,16 +196,6 @@ export async function wireAgentApiBackend(
       fatigueHistory: fatigueLedger,
     });
     await gateway.startFleetPostureReporting(fleetPostureProvider);
-    void reconcileIcpAppraisalFailureClosures({
-      sessions: sessionManager,
-      endEpisodeActivity: endInput => gateway.companionEndIcpEpisodeActivity(endInput),
-      windowMs: config.chargePolicy.fatigue.socialRegulation.relationshipPressureWindowMs,
-      nowMs: Date.now(),
-    }).catch((error: unknown) => {
-      log.error('ICP appraisal-failure closure reconciliation failed', {
-        error: error instanceof Error ? error.message : String(error),
-      });
-    });
     icpRuntimeAvailabilityLane = {
       gateway,
       isEnabled: () => icpRuntimeEnablement.isEnabled()
@@ -250,6 +237,7 @@ export async function wireAgentApiBackend(
         }
       : {}),
     onStreamDelta: (requestId, text) => gateway.notifyApiStreamDelta(requestId, text),
+    notifyOperator: notice => gateway.notifyOperator(notice),
     documentIngest: {
       personalFilesDir: workspaceRoot,
       intakeScreening,

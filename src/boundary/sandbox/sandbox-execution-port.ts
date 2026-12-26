@@ -310,7 +310,7 @@ async function executeCodeInChildProcess(
         serialization: 'advanced',
       },
     );
-    const stderrChunks: string[] = [];
+    let stderr = '';
     let settled = false;
 
     const settle = (result: SandboxCodeExecutionResponse): void => {
@@ -330,8 +330,8 @@ async function executeCodeInChildProcess(
       settle(createChildProcessFailure(`Execution timed out after ${timeoutMs}ms`));
     }, Math.max(timeoutMs + 1_000, timeoutMs * 2));
 
-    child.stderr?.on('data', (chunk: Buffer) => {
-      stderrChunks.push(chunk.toString('utf8'));
+    child.stderr?.setEncoding('utf8').on('data', (text: string) => {
+      stderr += text;
     });
 
     child.on('message', (rawMessage: unknown) => {
@@ -362,8 +362,7 @@ async function executeCodeInChildProcess(
 
     child.on('exit', (code: number | null, signal: NodeJS.Signals | null) => {
       if (settled) return;
-      const stderr = stderrChunks.join('').trim();
-      const suffix = stderr ? `: ${stderr}` : '';
+      const suffix = stderr.trim() ? `: ${stderr.trim()}` : '';
       settle(createChildProcessFailure(
         `child process sandbox exited before returning a result (code=${String(code)}, signal=${String(signal)})${suffix}`,
       ));

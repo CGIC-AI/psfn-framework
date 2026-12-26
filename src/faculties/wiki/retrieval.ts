@@ -314,11 +314,12 @@ export interface WikiRetrievalServiceDeps {
    * Returns the admitted content hash rather than a boolean (ccgdz.4) so the
    * block's source manifest can name the exact bytes that were cleared. One
    * resolver, not a boolean gate plus a parallel hash lookup that could
-   * disagree about which version was admitted.
+   * disagree about which version was admitted. In global shadow a document the
+   * check could not read is served without a hash.
    */
   resolvePersonalDocumentAdmission?: (
     documentId: string,
-  ) => { contentSha256: string } | null;
+  ) => { contentSha256?: string } | null;
   searchLimit?: number;
 }
 
@@ -593,7 +594,10 @@ export class WikiRetrievalService {
       matches = matches.flatMap((match) => {
         const admission = resolvePersonalDocumentAdmission(match.documentId);
         if (!admission) return [];
-        return [{ ...match, admittedContentSha256: admission.contentSha256 }];
+        return [{
+          ...match,
+          ...(admission.contentSha256 ? { admittedContentSha256: admission.contentSha256 } : {}),
+        }];
       });
       if (matches.length !== candidateCount) {
         log.warn('Wiki retrieval withheld unadmitted personal documents from the prompt', {

@@ -59,6 +59,7 @@ export interface BackupRunOptions {
   memoriesJournalPath?: string;
   characterCardPath?: string;
   characterCardHistoryPath?: string;
+  /** Kept out of the captured trees; a cycle touches nothing there. */
   mirrorDir?: string;
   verifyRestore?: boolean;
   encryption?: BackupEncryptionRuntimeConfig;
@@ -93,7 +94,6 @@ export interface BackupRunResult {
   l0JournalVerification?: { lineCount: number };
   encryptedBackup?: EncryptedBackupPackageResult;
   tieredRetention?: TieredRetentionResult;
-  mirrorDir?: string;
 }
 
 export interface FleetBackupCompanionUnit {
@@ -122,6 +122,7 @@ export interface FleetBackupRunOptions {
   maxDailyBackups?: number;
   maxWeeklyBackups?: number;
   maxMonthlyBackups?: number;
+  /** Kept out of the captured trees; a cycle touches nothing there. */
   mirrorDir?: string;
   verifyRestore?: boolean;
   encryption?: BackupEncryptionRuntimeConfig;
@@ -162,8 +163,14 @@ export interface FleetBackupRunResult {
 export class FleetBackupPartialFailureError extends Error {
   readonly fleetManifestPath: string;
   readonly units: FleetBackupUnitOutcome[];
+  /** The backups that are complete all the same. */
+  readonly results: BackupRunResult[];
 
-  constructor(fleetManifestPath: string, units: FleetBackupUnitOutcome[]) {
+  constructor(
+    fleetManifestPath: string,
+    units: FleetBackupUnitOutcome[],
+    results: BackupRunResult[] = [],
+  ) {
     const failed = units.filter(unit => unit.status === 'failure');
     const summary = failed
       .map(unit => `${unit.kind}${unit.companionId ? `(${unit.companionId})` : ''}: ${unit.error ?? 'unknown error'}`)
@@ -175,5 +182,6 @@ export class FleetBackupPartialFailureError extends Error {
     this.name = 'FleetBackupPartialFailureError';
     this.fleetManifestPath = fleetManifestPath;
     this.units = units;
+    this.results = results;
   }
 }

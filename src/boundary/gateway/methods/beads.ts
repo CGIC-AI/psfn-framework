@@ -3,7 +3,6 @@ import { JSONRPCErrorException } from 'json-rpc-2.0';
 import type {
   BeadsAction,
   BeadsActionResult,
-  BeadsExternalSyncResult,
   BeadsCloseParams,
   BeadsCreateParams,
   BeadsIssueStatus,
@@ -11,11 +10,13 @@ import type {
   BeadsShowParams,
   BeadsSyncParams,
   BeadsUpdateParams,
+  GitHubProjectBulkSyncResult,
 } from '../protocol.js';
 import { GatewayErrors } from '../protocol.js';
 import { type GatewayMethodRuntime, defineGatedMethod } from './types.js';
 import { registerGatedDescriptors } from './register.js';
 import { gatewayMethodParamDecoders } from './params.js';
+import { createComponentLogger } from '../../../shared/logger.js';
 import { toErrorMessage } from '../../../shared/utils/errors.js';
 import { isRecord } from '../../../shared/utils/types.js';
 import { PROCESS_TERMINATION_GRACE_TIMEOUT_MS } from '../../../shared/process-termination-policy.js';
@@ -24,6 +25,8 @@ import {
   syncAllBeadsToGitHubProject,
   syncMutatedBeadToGitHubProject,
 } from './beads-github-project-sync.js';
+
+const log = createComponentLogger('GatewayBeads');
 
 const DEFAULT_BD_TIMEOUT_MS = 12_000;
 const MAX_BD_OUTPUT_CHARS = 250_000;
@@ -230,10 +233,7 @@ async function runBdCommand(
       fn();
     };
 
-    const append = (target: 'stdout' | 'stderr', chunk: Buffer | string): void => {
-      const text = typeof chunk === 'string' ? chunk : chunk.toString('utf8');
-      if (!text) return;
-
+    const append = (target: 'stdout' | 'stderr', text: string): void => {
       const remaining = MAX_BD_OUTPUT_CHARS - totalChars;
       if (remaining <= 0) {
         truncated = true;
@@ -255,8 +255,8 @@ async function runBdCommand(
       setTimeout(() => child.kill('SIGKILL'), PROCESS_TERMINATION_GRACE_TIMEOUT_MS).unref();
     }, DEFAULT_BD_TIMEOUT_MS);
 
-    child.stdout.on('data', (chunk) => append('stdout', chunk));
-    child.stderr.on('data', (chunk) => append('stderr', chunk));
+    child.stdout.setEncoding('utf8').on('data', (text: string) => append('stdout', text));
+    child.stderr.setEncoding('utf8').on('data', (text: string) => append('stderr', text));
 
     child.once('error', (error) => {
       finalize(() => {
@@ -317,21 +317,67 @@ async function recordBeadsAudit(
   });
 }
 
+/** The action is done: a lost audit line is reported, but it must not make the caller do it again. */
+async function recordSucceededAction(
+  runtime: GatewayMethodRuntime,
+  action: BeadsAction,
+  actor: string,
+  target: string,
+  durationMs: number,
+): Promise<void> {
+  try {
+    await recordBeadsAudit(runtime, { actor, action, target, result: 'success' }, durationMs);
+  } catch (error) {
+    log.error('Issue tracker action succeeded, but its audit record was not written', {
+      action,
+      taskId: target,
+      error,
+    });
+  }
+}
+
+let lastMirrorWork: Promise<unknown> = Promise.resolve();
+
+/** One after the other: an update or a close needs the project item that mirroring the creation makes. */
+function inMirrorOrder<T>(work: () => Promise<T>): Promise<T> {
+  const result = lastMirrorWork.then(work);
+  lastMirrorWork = result.catch(() => undefined);
+  return result;
+}
+
+/** Mirror a change beside its result. The caller only needs the change itself. */
+function mirrorChange(
+  runtime: GatewayMethodRuntime,
+  action: 'create' | 'update' | 'close',
+  target: string,
+  payload: unknown,
+): void {
+  inMirrorOrder(async () => await syncMutatedBeadToGitHubProject(runtime.workspacePath, action, target, payload))
+    .then((mirrored) => {
+      if (mirrored?.state !== 'error') return;
+      log.warn('Issue change did not reach the GitHub project', {
+        action,
+        taskId: mirrored.issueId,
+        error: mirrored.reason,
+      });
+    })
+    .catch((error: unknown) => {
+      log.warn('Issue change did not reach the GitHub project', { action, error });
+    });
+}
+
 async function executeBeadsAction(
   runtime: GatewayMethodRuntime,
   action: BeadsAction,
   actor: string,
   target: string,
   buildArgs: () => string[],
-  afterSuccess?: (payload: unknown) => Promise<BeadsExternalSyncResult | undefined>,
 ): Promise<BeadsActionResult> {
   const startedAt = Date.now();
   let payload: unknown;
-  let sync: BeadsExternalSyncResult | undefined;
   try {
     const args = buildArgs();
     payload = await runBdCommand(action, args, runtime);
-    sync = afterSuccess ? await afterSuccess(payload) : undefined;
   } catch (error) {
     const message = toErrorMessage(error);
     try {
@@ -350,31 +396,11 @@ async function executeBeadsAction(
     }
     throw error;
   }
-  // Success audit stays outside the action try: an audit-store fault after a
-  // completed mutation must not masquerade as an action failure or write a
-  // contradictory 'error' audit record for an action that succeeded.
-  try {
-    await recordBeadsAudit(runtime, {
-      actor,
-      action,
-      target,
-      result: 'success',
-    }, Date.now() - startedAt);
-  } catch (auditError) {
-    throw new AggregateError(
-      [auditError],
-      `Beads action "${action}" succeeded but its success audit record could not be persisted; do not retry the action`,
-      { cause: auditError },
-    );
+  if (action === 'create' || action === 'update' || action === 'close') {
+    mirrorChange(runtime, action, target, payload);
   }
-  return {
-    actor,
-    action,
-    target,
-    result: 'success',
-    payload,
-    ...(sync ? { sync: [sync] } : {}),
-  };
+  await recordSucceededAction(runtime, action, actor, target, Date.now() - startedAt);
+  return { actor, action, target, result: 'success', payload };
 }
 
 const DEFAULT_READY_LIMIT = 20;
@@ -487,12 +513,6 @@ const beadsDescriptors = [
           }
           return args;
         },
-        async (payload) => await syncMutatedBeadToGitHubProject(
-          runtime.workspacePath,
-          'create',
-          'new',
-          payload,
-        ),
       );
     },
     summary: (params: BeadsCreateParams) => ({
@@ -535,12 +555,6 @@ const beadsDescriptors = [
           }
           return args;
         },
-        async (payload) => await syncMutatedBeadToGitHubProject(
-          runtime.workspacePath,
-          'update',
-          id,
-          payload,
-        ),
       );
     },
     summary: (params: BeadsUpdateParams) => ({
@@ -576,12 +590,6 @@ const beadsDescriptors = [
           const reason = parseCloseReason(params.reason);
           return [id, '--reason', reason];
         },
-        async (payload) => await syncMutatedBeadToGitHubProject(
-          runtime.workspacePath,
-          'close',
-          id,
-          payload,
-        ),
       );
     },
     summary: (params: BeadsCloseParams) => ({
@@ -600,9 +608,9 @@ const beadsDescriptors = [
     handler: async (params: BeadsSyncParams, runtime) => {
       const actor = normalizeActor(params.actor);
       const startedAt = Date.now();
-      let sync: BeadsExternalSyncResult;
+      let sync: GitHubProjectBulkSyncResult;
       try {
-        sync = await syncAllBeadsToGitHubProject(runtime.workspacePath);
+        sync = await inMirrorOrder(async () => await syncAllBeadsToGitHubProject(runtime.workspacePath));
       } catch (error) {
         const message = toErrorMessage(error);
         try {
@@ -621,20 +629,7 @@ const beadsDescriptors = [
         }
         throw error;
       }
-      try {
-        await recordBeadsAudit(runtime, {
-          actor,
-          action: 'sync',
-          target: 'sync',
-          result: 'success',
-        }, Date.now() - startedAt);
-      } catch (auditError) {
-        throw new AggregateError(
-          [auditError],
-          'Beads sync succeeded but its success audit record could not be persisted; do not retry the action',
-          { cause: auditError },
-        );
-      }
+      await recordSucceededAction(runtime, 'sync', actor, 'sync', Date.now() - startedAt);
       return {
         actor,
         action: 'sync',

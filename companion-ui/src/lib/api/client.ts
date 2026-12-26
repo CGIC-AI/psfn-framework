@@ -59,6 +59,8 @@ export interface SatelliteHubInboundEvent {
 export interface SatelliteHubErrorEvent {
   message: string;
   recoverable: boolean;
+  /** The account is linked to no contact here. The connection is as good as before. */
+  scope?: 'contact';
   cause?: unknown;
 }
 

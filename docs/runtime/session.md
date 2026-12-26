@@ -121,12 +121,13 @@ A physical source channel maps to exactly one active logical session id through
 versioned atomic JSON snapshot (`SESSION_ROUTE_STATE_VERSION = 1`).
 
 - **Refresh-on-read.** Gateway, agent, and Garden are separate processes over the
-  same owner file, so every route read reloads the atomic snapshot instead of
-  trusting the constructor-time copy; otherwise Garden could append released
-  intake to a session the agent already retired (`session-routes.ts#L260-L268`).
+  same owner file, so every route read asks whether the atomic snapshot has
+  changed and loads it again if so, instead of trusting the constructor-time
+  copy; otherwise Garden could append released intake to a session the agent
+  already retired (`session-routes.ts#L263-L275`).
 - **Strict parse.** Route state with unknown fields, key mismatches, invalid
   versions, or malformed retired entries throws; the store fails closed on any
-  shape it does not understand (`session-routes.ts#L191-L211`).
+  shape it does not understand (`session-routes.ts#L192-L212`).
 - **Reset.** `resetSourceChannel` retires the current logical session and creates
   a fresh id (`<sourceChannelId>:session:<compact-time>-<uuid8>`), increments the
   route generation, and records a `RetiredSessionRoute` with the reason, actor,
@@ -134,7 +135,7 @@ versioned atomic JSON snapshot (`SESSION_ROUTE_STATE_VERSION = 1`).
   `break_glass_quarantine`), and the fixed `SESSION_QUARANTINE_EXCLUDED_CONTEXT_CLASSES`
   list (recent entries, compaction summaries, focus knowledge, cross-channel
   continuity, session mirrors, memory retrieval, and others) — the classes a
-  quarantined session may no longer contribute to context (`session-routes.ts#L329-L384`).
+  quarantined session may no longer contribute to context (`session-routes.ts#L336-L391`).
 - **Manager-side effect.** `SessionManager.resetSourceChannelSession` clears focus
   session state and pending auto-compactions for both old and new ids and emits a
   `session.route.reset` event on the event bus (`manager.ts#L586-L605`).
@@ -205,7 +206,7 @@ rebind an in-flight row.
   fires, `system`), appends to cross-channel continuity, and mirrors to active
   sessions unless the authorship guard re-tagged the message.
 - **Authorship integrity guard.** `detectInternalOriginForUserAttribution`
-  (`entry-attribution.ts#L382-L408`) refuses user attribution at append time for
+  (`entry-attribution.ts#L390-L414`) refuses user attribution at append time for
   internal-origin entries: `scheduler` author, `system:`/`internal:` author
   prefixes, intention-appraisal artifacts, and internal reflection requests.
   `recordUserMessage` re-tags the entry to role `system`, logs, and emits
@@ -266,7 +267,7 @@ wired port:
   of the same `api:`/`telegram:`/`discord:` base) is rejected
   (`cross-channel-continuity-port.ts#L88-L153`);
 - resolves frozen continuity copies against their immutable L0 origin rows:
-  `resolveContinuityEntryContent` (`continuity-redaction.ts#L94-L160`) re-reads
+  `resolveContinuityEntryContent` (`continuity-redaction.ts#L124-L200`) re-reads
   the exact source entries by id range and serves the LIVE content; every
   unprovable state — missing source ref, resolver error, absent source, identity
   mismatch, or a redacted source — heals to the `[redacted: source entry removed
@@ -301,50 +302,146 @@ branch. `SessionManager.buildContext` captures inline for direct callers
 context messages: minute-resolution `[Weekday MM-DD-YY HH:MM]` stamps wrap
 user/system content (never the companion's own assistant turns, which would make
 the model mimic the prefix — psfn-framework-2x37.10), mirror notes render as
-`[Mirror note from <channel>]`, bonded foreign entries render as
-`[via <sourceChannelId>]` (suppressed when the intake gate has withheld the
-content, and never on assistant turns), and public-visibility content is wrapped
+`[Mirror note from <channel>]`, bonded foreign entries render with the place they
+were said in, as `[via Discord]` or `[via the app]` (suppressed when the intake
+gate has withheld the content, and never on assistant turns; nothing reads it
+back), and public-visibility content is wrapped
 as structurally untrusted context. Leading assistant responses without preceding
 user/system context are dropped.
 
 ## 6. Channel bonding
 
-Channel bonding (`src/core/session/channel-bond.ts`) makes explicitly opted-in
-contact identities operate as ONE logical conversation while physical session
-logs stay split per channel: the bond is a read-time interleave of bonded member
-channels' conversational entries into the current channel's context timeline,
-ordered by timestamp and annotated with the source channel.
+Channel bonding (`src/core/session/channel-bond.ts`) makes the channels of a
+contact operate as ONE logical conversation once the owner has marked their
+identities as `bonded`, which the Garden's contact page calls "Cross-channel
+capable". Physical session logs stay split per channel: the bond is a read-time
+interleave of the other channels' conversational lines into the current channel's
+timeline, ordered by time and annotated with the place they were said in. It moves
+no message and no session, and replies go where the question came from.
 
-- **Activation.** The current turn's identity must itself carry the `bonded`
-  flag; member discovery scans the continuity Partner's active channels (default
-  7-day window, per-member cap 40 entries). A physical channel joins only when
-  every Partner speaker in its retained history is one of the exact bonded
-  identities for that platform — same-platform alternate accounts and mixed group
-  logs are rejected, and an assistant-only log cannot prove ownership.
-- **Privacy.** Member privacy is determined STRICTLY from the member's own
-  persisted visibility labels; no label means the member's privacy is
-  undeterminable and the whole bond stays down. The effective disclosure is the
-  lowest-common (most restrictive) member under the active trust policy, and a
-  foreign entry crosses only when its source disclosure flows into BOTH the
-  bond's effective disclosure and the current channel's disclosure, with the
-  trust/memory policy allowing it (`channel-bond.ts#L301-L372`).
+### 6.1 The own conversation
+
+Someone who writes private messages on Discord and also talks in the app has one
+conversation with the companion, not two. For a turn in a private one-to-one
+channel of a contact, that contact's other private one-to-one channels therefore
+count as this conversation. `OwnConversationResolver`
+(`src/core/session/own-conversation.ts`) decides which ones, once per turn, and the
+answer travels on as data: `OwnConversation`
+(`src/shared/contracts/own-conversation.ts`) lists each channel with the ids its
+current session is stored under. No model, no request header and no part of an id
+has a say in it.
+
+A channel is an own channel only when all of this holds. Otherwise it stays a
+conversation of its own, one channel at a time:
+
+1. The turn was written by a `bonded` identity of the contact, on the platform of
+   its channel, and belongs to the current session of that channel. The channel is
+   private and one to one: no group, no room with a presence window, no companion DM.
+2. The platform of the other channel has a `bonded` identity of the same contact.
+   So at least two identities are marked, and at least one of them is not the app,
+   whose mark the sign-in sets by itself. An archived contact has no identities.
+3. The other conversation is stored as `private`. Its own persisted labels say so,
+   and a classifier default does not replace a missing one.
+4. A bonded identity of this contact on that platform wrote every line with the role
+   `user` that is stored in it, not only the lines that are shown, and there is at
+   least one. All ids the search index keeps the conversation under count, archives
+   included. Lines with an author id of the runtime itself (`scheduler`, `system:…`,
+   `internal:…`) prove nothing either way: older conversations keep a few of them
+   with the role `user`, from before the authorship guard (§3).
+5. It is one to one as well. Companion DMs are never an own channel, and the rules
+   for reading in a companion DM are asked first and win.
+
+Rules 4 and 5 are asked of the turn's own conversation too: a platform may call a
+chat one to one that somebody else has joined. Only its first message need not find
+a line of the person there.
+
+If no other channel passes, the turn has no own conversation and is handled as if
+the others did not exist.
+
+- **Which channels are asked.** The channels in the contact's own record, however
+  long ago they were used. Each is read through its current logical session (§2):
+  what the owner has reset is not part of the conversation.
+- **Cost of rule 4.** The search index remembers for each conversation who wrote
+  these lines (`readUserLineSpeakers`,
+  `src/persistence/sessions/postgres-user-line-speakers.ts`). It asks the database
+  once per conversation after a start, with one indexed query, and adds the author
+  of every line it stores after that. A conversation whose lines may be missing in
+  the index is not proven until the index is repaired.
+- **Finding out why a channel stays apart.** `Channel stays a conversation of its
+  own` is logged with the channel and the rule that refused it, once per process
+  until the reason changes: at debug level, or at info level when it was an own
+  channel before.
+
+An own channel counts as "the same channel" wherever something is readable because
+it was said or lived in the channel of the turn:
+
+- the timeline (§6.2), and how long ago somebody spoke: the temporal frame and the
+  last-message block of the prompt;
+- transcripts, in `list`, `resume`, `search` and `grep` of the session tool
+  (`src/core/session/session-viewer-access.ts`). The readable ids are those of the
+  current session and its archives, never those of a retired session;
+- remembered episodes (`isEpisodeVisibleForTurn`), when all of their spans come from
+  own channels, and facts, origin-only claims and scratchpad notes that were made in
+  one of them.
+
+The audience is exactly the same person, so trust is not asked between own
+channels. It decides everything else as before. The set is not persisted: it is a
+field of the request context beside `viewerTrustLevel`. A subagent that answers the
+turn's conversation inherits it, and it is checked against the session routes again
+each time that subagent runs. A shard has a chat of its own and gets none.
+
+### 6.2 The merged timeline
+
+- **What is read.** From an own channel the newest lines, as many as the history
+  budget of the current channel estimates for itself, and never more than fit into
+  the token budget. Tool lines stay where they are, but a message that she answered
+  with a movement alone says so. Lines that the channel's latest compaction summary
+  covers are left out. A bonded channel that is not an own one, such as an
+  invite-only room only this person wrote in, is found among the Partner's recent
+  activity (§4) if its last line is at most 7 days old, and contributes at most 40
+  lines.
+- **What came before.** The latest summary of each own channel stands in front of the
+  history, as untrusted derived context without a time, also when the token budget
+  leaves none of that channel's lines. Lines that the budget cuts off can be in no
+  summary yet, because each channel is summarized by its own size alone. The prompt
+  says about how many there are, and that search finds them.
+- **How far back.** Both reach back as far as the history of the current channel does:
+  36 hours by default, or the newest five lines if fewer are that young. Of an own
+  channel nothing older than 7 days is shown even then. Search and episodes have no
+  such limit. A word of time in the message (§5, step 3) narrows the own conversation
+  as a whole: all of its channels begin at the same point, and the floor of 12 entries
+  counts the entries of all of them.
+- **Privacy.** Every line is judged on its own, by its persisted label against the
+  current channel. A line of higher privacy never renders in a channel of lower
+  privacy, and a line without a readable label never crosses. One room or one
+  unlabelled channel therefore affects its own lines only. Lines of a channel that
+  is not an own one also need the consent of the trust and memory policy, and with
+  two bonded identities none of its private lines cross. While nothing is joined
+  (rule 2), marking a single identity does not bring its rooms together either: the
+  least private of them decides for all, and one without a readable label shuts all
+  of them out.
 - **Foreign entry identity.** Merged foreign entries get namespaced negative ids
   (`-Math.abs(id) - 1`, so the "foreign ids are always negative" contract holds
   even for a source id of 0) so id-keyed machinery — current-turn exclusion, leak
   guard, compaction coverage — can never bind them to own-channel entries. They
   carry a `channelBond` metadata marker (source channel + parsed source
   visibility); entries whose metadata envelope cannot be preserved never cross.
-- **Mirror suppression.** Own-log mirror notes whose source conversation is now
+- **Redaction.** A turn record keeps where a foreign line was said, not its words.
+  They are read again from there, under the rules of §4. When a line has been
+  redacted or removed there since, the record shows neither it nor any foreign text
+  in the messages of the prompt, and withholds the captured provider request.
+  Summaries stay in the record as they were shown, like those of the own channel.
+- **Mirror suppression.** Own-log mirror notes whose source conversation is
   interleaved directly are dropped — the originals supersede the truncated mirror
-  copies (`channel-bond.ts#L375-L392`).
+  copies.
 - **Ordering.** `sortBondedTimelineEntries` orders by timestamp, own-before-foreign
   at the same instant, then id, then source channel — also used to re-interleave
   after compaction.
-- **Compaction isolation.** The compaction trigger and compactor run on
-  own-channel entries only; bonded foreign entries are excluded (they would
+- **Compaction isolation.** The compaction trigger and compactor run on the current
+  channel's entries only; bonded foreign entries are excluded (they would
   inflate the token total, force foreground compaction, and summarize away the
   Partner's own history while bypassing compaction) and are re-interleaved afterward
-  (`manager/context-builder.ts#L507-L601`).
+  (`manager/context-builder.ts`).
 
 ## 7. Presence-windowed room content
 
@@ -477,9 +574,10 @@ and `*` glob prefixes) and globally via `sessionMirrorEnabled`
 
 ## 12. Fail-closed invariants
 
-- A bond never widens anything it cannot prove safe: undeterminable member
-  privacy, an unmatchable channel, or no lowest-common disclosure resolves
-  nothing.
+- A bond never widens anything it cannot prove safe: a channel becomes part of the
+  own conversation only when all five rules hold for it, and a line without a
+  readable privacy label or of higher privacy than the current channel stays where
+  it was said.
 - A `closed` or undeterminable room window serves nothing; windowed channels drop
   untimestamped derived content wholesale.
 - Malformed `intakeScreening` metadata withholds content in enforce mode and logs

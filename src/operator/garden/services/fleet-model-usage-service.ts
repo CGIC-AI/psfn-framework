@@ -12,6 +12,7 @@ import {
   resolveModelUsageRange,
 } from '../../../shared/telemetry/model-usage-range.js';
 import {
+  FLEET_MODEL_USAGE_PARTS,
   buildFleetModelUsageInternalRequestTarget,
   requireBoundedFleetModelUsageQuery,
   resolveAuthorizedFleetModelUsageRange,
@@ -473,7 +474,10 @@ export class SingleCompanionFleetModelUsageService {
       nowMs: this.options.nowMs?.() ?? Date.now(),
     });
     const response = parseModelUsageResponse(
-      await this.options.modelUsage.getModelUsageData(buildUpstreamQuery(resolvedRange)),
+      await this.options.modelUsage.getModelUsageData(
+        buildUpstreamQuery(resolvedRange),
+        FLEET_MODEL_USAGE_PARTS,
+      ),
       resolvedRange,
     );
     return {

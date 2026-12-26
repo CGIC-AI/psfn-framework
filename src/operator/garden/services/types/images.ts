@@ -9,6 +9,7 @@ import type {
 import type {
   ArtifactSensitivityClassification,
 } from '../../../../shared/contracts/artifact-sensitivity.js';
+import type { OpenedContainedFile } from '../../../../shared/utils/contained-file.js';
 import type { SensitivityLevel } from '../../../../system/trust/types.js';
 
 export interface AdminGeneratedImageRootView {
@@ -105,12 +106,20 @@ export interface AdminGeneratedImageMeaningfulMoment {
   conversation?: AdminGeneratedImageConversationLink;
 }
 
+/** The last image of a page. */
+export interface AdminGeneratedImagePosition {
+  createdAt: string;
+  id: string;
+}
+
 export interface AdminGeneratedImageListQuery {
   tags?: string[];
   favorite?: boolean;
   meaningful?: boolean;
   milestone?: boolean;
   search?: string;
+  /** Where the page before has ended. */
+  after?: AdminGeneratedImagePosition;
 }
 
 /**
@@ -153,13 +162,18 @@ export interface AdminGeneratedImageUpdateInput {
 
 export interface AdminGeneratedImageListData {
   roots: AdminGeneratedImageRootView[];
+  /** All images the query matches; `images` is one page of them, newest first. */
+  total: number;
   images: AdminGeneratedImageView[];
+  /** Asks for the page behind this one. Missing on the last page. */
+  nextCursor?: string;
 }
 
-export interface AdminImageBlob {
+/** Whoever asked for it closes the file. */
+export interface AdminOpenedGeneratedImage {
   fileName: string;
   contentType: string;
-  data: Buffer;
+  file: OpenedContainedFile;
 }
 
 export interface AdminPromoteReferenceInput {
@@ -171,7 +185,7 @@ export interface AdminPromoteReferenceInput {
 
 export interface AdminImagesService {
   listGeneratedImages(query?: AdminGeneratedImageListQuery): Promise<AdminGeneratedImageListData>;
-  getGeneratedImageBlob(id: string): Promise<AdminImageBlob | null>;
+  openGeneratedImage(id: string): Promise<AdminOpenedGeneratedImage | null>;
   updateGeneratedImage(id: string, input: AdminGeneratedImageUpdateInput): Promise<AdminGeneratedImageView>;
   promoteGeneratedImageToReference(id: string, input: AdminPromoteReferenceInput): Promise<ImageReferencePhoto>;
   listReferencePhotos(): Promise<ImageReferenceListData>;

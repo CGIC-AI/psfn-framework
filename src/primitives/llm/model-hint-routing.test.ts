@@ -702,7 +702,7 @@ describe('resolveCandidates hinted slot attribution (iu5dw)', () => {
       purpose: 'chat',
       service: 'chat',
       process: 'agent.turn.prompt',
-      estimatedInputTokens: 1_000_000,
+      estimatedInputTokens: () => 1_000_000,
       estimatedOutputTokens: 0,
       nowMs: Date.parse('2026-03-06T10:00:00.000Z'),
     });

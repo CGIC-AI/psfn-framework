@@ -412,10 +412,10 @@ export class AdminDashboardDataService implements AdminDashboardService {
         ...range,
         bucket: resolveDashboardCostWindowBucket(selected),
         limit: 1,
-      });
+      }, ['totalsAndTimeSeries', 'recentEvents']);
       const snapshot: CachedDashboardModelUsage = {
-        usage: mapModelUsageTotalsToDashboardUsage(data.totals),
-        sparkline: mapModelUsageTimeSeriesToDashboardSparkline(data.timeSeries),
+        usage: mapModelUsageTotalsToDashboardUsage(data.totalsAndTimeSeries.totals),
+        sparkline: mapModelUsageTimeSeriesToDashboardSparkline(data.totalsAndTimeSeries.timeSeries),
         sinceMs: range.sinceMs,
         refreshedAtMs: this.now(),
         dataThroughMs,

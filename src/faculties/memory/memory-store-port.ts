@@ -13,7 +13,9 @@ import type {
   CoreMemorySnapshot,
 } from '../core-memory/store.js';
 import type {
+  GroupMemoryAddressMode,
   MemoryProvenance,
+  MemoryScopeKind,
   MemoryScopeQuery,
   MemorySourceType,
   PurrMemory,
@@ -224,6 +226,12 @@ export interface MemoryMaintenanceDiagnosticsOptions {
 
 export type MemorySearchResult = PurrMemory & { similarity: number };
 
+/** What a word search over the recent memories compares; the rest of a memory is loaded only when it matches. */
+export type RecentMemoryText = Pick<
+  PurrMemory,
+  'id' | 'text' | 'tags' | 'sourceRef' | 'scopeRef' | 'scopeTags' | 'salience' | 'importance' | 'extractedAt'
+>;
+
 /**
  * Explicit authorization stance every caller of the raw `searchByEmbedding`
  * path must declare. There is no default: a call cannot silently pick a stance.
@@ -285,6 +293,7 @@ export type MemorySubjectAdminSelector =
   | { kind: 'channel_prefix'; channelId: string; limit: number }
   | { kind: 'contact_filter'; contactId: string; limit: number }
   | { kind: 'recently_accessed'; limit: number }
+  | { kind: 'recent_texts'; limit: number }
   | { kind: 'privacy_summary' }
   | { kind: 'stats' };
 
@@ -300,6 +309,7 @@ export type MemorySubjectAdminResult =
     total: number;
     withheldBySubjectAuthorizationCount?: number;
   }
+  | { kind: 'recent_texts'; texts: RecentMemoryText[] }
   | { kind: 'privacy_summary'; privacySummary: MemoryAdminPrivacySummary }
   | { kind: 'stats'; stats: MemoryStoreStats };
 
@@ -429,6 +439,15 @@ export interface ActiveMemoryWindowResult {
   saturated: boolean;
 }
 
+export interface RoomScopedMemoryQuery {
+  roomChannelIds: readonly string[];
+  addressModes: readonly GroupMemoryAddressMode[];
+  /** The last memory already read, by (extractedAt, id). Without an id its whole millisecond counts as read. */
+  sinceMs: number;
+  sinceId?: string;
+  limit: number;
+}
+
 export interface MemoryAdminListOptions extends MemoryListOptions {
   type?: PurrMemory['type'];
   sensitivity?: PurrMemory['sensitivity'];
@@ -436,6 +455,11 @@ export interface MemoryAdminListOptions extends MemoryListOptions {
   preferenceOnly?: boolean;
   startDate?: number;
   endDate?: number;
+  /**
+   * Only memories whose scope reference or a scope tag may name one of these
+   * kinds. Odd spellings pass, so the reader still decides what counts.
+   */
+  scopeKindCandidates?: readonly MemoryScopeKind[];
 }
 
 export interface MemoryAdminPrivacySummary {
@@ -452,7 +476,6 @@ export interface MemoryAdminPrivacySummary {
 export interface MemoryAdminListResult {
   memories: PurrMemory[];
   total: number;
-  privacySummary: MemoryAdminPrivacySummary;
   /** Present only when an authorized owner-facing projection requested it. */
   withheldBySubjectAuthorizationCount?: number;
 }
@@ -581,6 +604,8 @@ interface MemoryStorePortBackend extends ScratchpadProvider {
   getAllActiveMemories(limit?: number): Awaitable<PurrMemory[]>;
   listMemories(options?: MemoryListOptions): Awaitable<PurrMemory[]>;
   listActiveMemories(options?: ActiveMemoryListOptions): Awaitable<PurrMemory[]>;
+  /** The newest `limit` active memories in the order of {@link listActiveMemories}, all of them in one read. */
+  listRecentMemoryTexts(limit: number): Awaitable<RecentMemoryText[]>;
   listActiveMemoriesInWindow?(options: ActiveMemoryWindowOptions): Awaitable<ActiveMemoryWindowResult>;
   listAdminMemories(options?: MemoryAdminListOptions): Awaitable<MemoryAdminListResult>;
   getAdminMemoryPrivacySummary(): Awaitable<MemoryAdminPrivacySummary>;
@@ -618,8 +643,15 @@ interface MemoryStorePortBackend extends ScratchpadProvider {
     targetMemoryId: string,
     relation?: MemoryEvolutionRelation,
   ): Awaitable<MemoryEvolutionLink[]>;
+  /** Asks the database behind the store for an answer, without reading a table. Rejects when none comes. */
+  ping(): Awaitable<void>;
   getStats(): Awaitable<MemoryStoreStats>;
   getMemoriesByChannel(channelId: string, limit: number): Awaitable<PurrMemory[]>;
+  /**
+   * Active memories from any of the rooms, after the cursor and oldest first.
+   * Ids of one millisecond are ordered by code point, as `<` orders them.
+   */
+  listRoomScopedMemoriesSince(query: RoomScopedMemoryQuery): Awaitable<PurrMemory[]>;
   getMemoriesByContact(contactId: string, limit: number): Awaitable<PurrMemory[]>;
   /**
    * The `limit` most recently accessed active memories, excluding internal
@@ -679,6 +711,10 @@ interface MemoryStorePortBackend extends ScratchpadProvider {
   softDeleteAuthorizedMemorySubject(input: MemorySubjectAuthorizedDelete): Awaitable<MemoryDeleteVersion | null>;
   undoAuthorizedMemorySubjectDelete(input: MemorySubjectAuthorizedRestore): Awaitable<MemoryDeleteVersion | null>;
   getMemorySubjectClassification(memoryId: string): Awaitable<MemorySubjectClassification | undefined>;
+  /** Batch counterpart to {@link getMemorySubjectClassification}; misses are absent, never disclosed. */
+  getMemorySubjectClassifications(
+    memoryIds: readonly string[],
+  ): Awaitable<ReadonlyMap<string, MemorySubjectClassification>>;
   backfillMemorySubjectClassifications(options?: MemorySubjectBackfillOptions): Awaitable<MemorySubjectBackfillResult>;
 }
 
@@ -715,6 +751,8 @@ export interface MemoryStorePort extends ScratchpadProvider {
   getAllActiveMemories(limit?: number): Promise<PurrMemory[]>;
   listMemories(options?: MemoryListOptions): Promise<PurrMemory[]>;
   listActiveMemories(options?: ActiveMemoryListOptions): Promise<PurrMemory[]>;
+  /** See MemoryStorePortBackend.listRecentMemoryTexts. */
+  listRecentMemoryTexts(limit: number): Promise<RecentMemoryText[]>;
   listActiveMemoriesInWindow?(options: ActiveMemoryWindowOptions): Promise<ActiveMemoryWindowResult>;
   listAdminMemories(options?: MemoryAdminListOptions): Promise<MemoryAdminListResult>;
   getAdminMemoryPrivacySummary(): Promise<MemoryAdminPrivacySummary>;
@@ -746,8 +784,10 @@ export interface MemoryStorePort extends ScratchpadProvider {
     targetMemoryId: string,
     relation?: MemoryEvolutionRelation,
   ): Promise<MemoryEvolutionLink[]>;
+  ping(): Promise<void>;
   getStats(): Promise<MemoryStoreStats>;
   getMemoriesByChannel(channelId: string, limit: number): Promise<PurrMemory[]>;
+  listRoomScopedMemoriesSince(query: RoomScopedMemoryQuery): Promise<PurrMemory[]>;
   getMemoriesByContact(contactId: string, limit: number): Promise<PurrMemory[]>;
   getRecentlyAccessedMemories(limit: number): Promise<PurrMemory[]>;
   linkMemories(id1: string, id2: string, linkType?: string): Promise<MemoryLink | null>;
@@ -788,6 +828,10 @@ export interface MemoryStorePort extends ScratchpadProvider {
   softDeleteAuthorizedMemorySubject(input: MemorySubjectAuthorizedDelete): Promise<MemoryDeleteVersion | null>;
   undoAuthorizedMemorySubjectDelete(input: MemorySubjectAuthorizedRestore): Promise<MemoryDeleteVersion | null>;
   getMemorySubjectClassification(memoryId: string): Promise<MemorySubjectClassification | undefined>;
+  /** Batch counterpart to {@link getMemorySubjectClassification}; misses are absent, never disclosed. */
+  getMemorySubjectClassifications(
+    memoryIds: readonly string[],
+  ): Promise<ReadonlyMap<string, MemorySubjectClassification>>;
   backfillMemorySubjectClassifications(options?: MemorySubjectBackfillOptions): Promise<MemorySubjectBackfillResult>;
 }
 
@@ -842,6 +886,7 @@ export function createMemoryStorePort(store: MemoryStorePortBackend): MemoryStor
     getAllActiveMemories: async (limit) => await store.getAllActiveMemories(limit),
     listMemories: async (options) => await store.listMemories(options),
     listActiveMemories: async (options) => await store.listActiveMemories(options),
+    listRecentMemoryTexts: async (limit) => await store.listRecentMemoryTexts(limit),
     ...(store.listActiveMemoriesInWindow
       ? {
         listActiveMemoriesInWindow: async (options) => (
@@ -871,8 +916,12 @@ export function createMemoryStorePort(store: MemoryStorePortBackend): MemoryStor
     getEvolutionLinksForTargetMemory: async (targetMemoryId, relation) => (
       await store.getEvolutionLinksForTargetMemory(targetMemoryId, relation)
     ),
+    ping: async () => {
+      await store.ping();
+    },
     getStats: async () => await store.getStats(),
     getMemoriesByChannel: async (channelId, limit) => await store.getMemoriesByChannel(channelId, limit),
+    listRoomScopedMemoriesSince: async (query) => await store.listRoomScopedMemoriesSince(query),
     getMemoriesByContact: async (contactId, limit) => await store.getMemoriesByContact(contactId, limit),
     getRecentlyAccessedMemories: async limit => await store.getRecentlyAccessedMemories(limit),
     linkMemories: async (id1, id2, linkType) => await store.linkMemories(id1, id2, linkType),
@@ -933,6 +982,7 @@ export function createMemoryStorePort(store: MemoryStorePortBackend): MemoryStor
     softDeleteAuthorizedMemorySubject: async input => await store.softDeleteAuthorizedMemorySubject(input),
     undoAuthorizedMemorySubjectDelete: async input => await store.undoAuthorizedMemorySubjectDelete(input),
     getMemorySubjectClassification: async memoryId => await store.getMemorySubjectClassification(memoryId),
+    getMemorySubjectClassifications: async memoryIds => await store.getMemorySubjectClassifications(memoryIds),
     backfillMemorySubjectClassifications: async options => (
       await store.backfillMemorySubjectClassifications(options)
     ),

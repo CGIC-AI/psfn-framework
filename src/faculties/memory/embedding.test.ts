@@ -15,15 +15,20 @@ import {
 const fetchMock = vi.fn();
 const originalEnv = { ...process.env };
 
-// Mock for @huggingface/transformers
-const mockExtractor = vi.fn();
-const mockPipeline = vi.fn();
-const mockEnv = { cacheDir: './.cache' };
+// The model in its thread: what it is started with and what it is asked.
+const startModel = vi.fn();
+const askModel = vi.fn();
 
-vi.mock('@huggingface/transformers', () => ({
-  pipeline: (...args: unknown[]) => mockPipeline(...args),
-  env: mockEnv,
+vi.mock('../../shared/model-thread.js', () => ({
+  createModelThread: (options: unknown) => {
+    startModel(options);
+    return askModel;
+  },
 }));
+
+function vectorOutput(...numbers: number[]): { data: Float32Array; dims: number[] } {
+  return { data: Float32Array.from(numbers), dims: [1, numbers.length] };
+}
 
 function restoreEnv(): void {
   for (const key of Object.keys(process.env)) {
@@ -56,9 +61,8 @@ describe('embedding providers', () => {
     restoreEnv();
     vi.stubGlobal('fetch', fetchMock);
     fetchMock.mockReset();
-    mockPipeline.mockReset();
-    mockExtractor.mockReset();
-    mockEnv.cacheDir = './.cache';
+    startModel.mockReset();
+    askModel.mockReset();
   });
 
   afterEach(() => {
@@ -105,175 +109,119 @@ describe('embedding providers', () => {
     });
   });
 
-  it('selects transformers provider and runs in-process inference', async () => {
+  it('selects the transformers provider and computes in this process', async () => {
     process.env.EMBEDDING_PROVIDER = 'transformers';
     process.env.TRANSFORMERS_MODEL = 'Xenova/all-MiniLM-L6-v2';
     process.env.TRANSFORMERS_EMBEDDING_DIMS = '2';
-
-    // Mock pipeline: returns a callable extractor
-    const tensorData = new Float32Array([0.5, 0.6, 0.7, 0.8]);
-    mockExtractor.mockResolvedValue({
-      data: tensorData,
-      dims: [2, 2],
-    });
-    mockPipeline.mockResolvedValue(mockExtractor);
+    delete process.env.TRANSFORMERS_CACHE_DIR;
+    askModel.mockResolvedValueOnce(vectorOutput(0.5, 0.6)).mockResolvedValueOnce(vectorOutput(0.7, 0.8));
 
     const provider = createEmbeddingProviderFromEnv();
 
     expect(provider.kind).toBe('transformers');
     expect(provider.dims).toBe(2);
-
-    const vectors = await provider.embedBatch(['alpha', 'beta']);
-    expect(vectors[0]).toEqual(new Float32Array([0.5, 0.6]));
-    expect(vectors[1]).toEqual(new Float32Array([0.7, 0.8]));
-
-    // Should NOT have called fetch — this is in-process
+    await expect(provider.embedBatch(['alpha', 'beta'])).resolves.toEqual([
+      Float32Array.of(0.5, 0.6), Float32Array.of(0.7, 0.8),
+    ]);
     expect(fetchMock).not.toHaveBeenCalled();
-
-    // Should have called pipeline() for initialization
-    expect(mockPipeline).toHaveBeenCalledWith(
-      'feature-extraction',
-      'Xenova/all-MiniLM-L6-v2',
-      expect.objectContaining({ dtype: 'fp32' }),
-    );
-
-    // Should have called the extractor with pooling and normalize
-    expect(mockExtractor).toHaveBeenCalledWith(
-      ['alpha', 'beta'],
-      { pooling: 'mean', normalize: true },
-    );
-  });
-
-  it('copies transformer tensor rows so returned vectors are detached from backing buffer', async () => {
-    process.env.EMBEDDING_PROVIDER = 'transformers';
-    process.env.TRANSFORMERS_MODEL = 'Xenova/all-MiniLM-L6-v2';
-    process.env.TRANSFORMERS_EMBEDDING_DIMS = '2';
-
-    const tensorData = new Float32Array([0.5, 0.6, 0.7, 0.8]);
-    mockExtractor.mockResolvedValue({
-      data: tensorData,
-      dims: [2, 2],
+    expect(startModel).toHaveBeenCalledExactlyOnceWith({
+      task: 'feature-extraction', model: 'Xenova/all-MiniLM-L6-v2', dtype: 'fp32',
+      cacheDir: DEFAULT_PROJECT_TRANSFORMERS_CACHE_DIR,
     });
-    mockPipeline.mockResolvedValue(mockExtractor);
-
-    const provider = createEmbeddingProviderFromEnv();
-    const vectors = await provider.embedBatch(['alpha', 'beta']);
-
-    tensorData[0] = 9.9;
-    tensorData[2] = 8.8;
-
-    expect(vectors[0]).toEqual(new Float32Array([0.5, 0.6]));
-    expect(vectors[1]).toEqual(new Float32Array([0.7, 0.8]));
-    expect(vectors[0].buffer).not.toBe(tensorData.buffer);
-    expect(vectors[1].buffer).not.toBe(tensorData.buffer);
+    expect(askModel.mock.calls).toEqual([
+      ['alpha', { pooling: 'mean', normalize: true }],
+      ['beta', { pooling: 'mean', normalize: true }],
+    ]);
   });
 
-  it('lazily initializes the pipeline on first embed call', async () => {
-    const tensorData = new Float32Array([1, 2, 3]);
-    mockExtractor.mockResolvedValue({
-      data: tensorData,
-      dims: [1, 3],
+  it('lets a message wait for one text of a batch, not for the whole batch', async () => {
+    const asked: Array<PromiseWithResolvers<unknown>> = [];
+    askModel.mockImplementation(async () => {
+      const text = Promise.withResolvers<unknown>();
+      asked.push(text);
+      return await text.promise;
     });
-    mockPipeline.mockResolvedValue(mockExtractor);
+    const provider = new TransformersEmbeddingProvider({ dims: 1 });
 
-    const provider = new TransformersEmbeddingProvider({ model: 'test-model', dims: 3 });
+    const batch = provider.embedBatch(['one', 'two', 'three']);
+    const message = provider.embed('a message');
+    expect(askModel.mock.calls.map(([text]) => text)).toEqual(['one', 'a message']);
 
-    // Pipeline not created yet
-    expect(mockPipeline).not.toHaveBeenCalled();
-
-    // First call initializes
-    await provider.embed('hello');
-    expect(mockPipeline).toHaveBeenCalledTimes(1);
-
-    // Second call reuses the cached pipeline
-    await provider.embed('world');
-    expect(mockPipeline).toHaveBeenCalledTimes(1);
-    expect(mockExtractor).toHaveBeenCalledTimes(2);
+    asked[1]!.resolve(vectorOutput(9));
+    await expect(message).resolves.toEqual(Float32Array.of(9));
+    asked[0]!.resolve(vectorOutput(1));
+    await vi.waitFor(() => { expect(asked).toHaveLength(3); });
+    asked[2]!.resolve(vectorOutput(2));
+    await vi.waitFor(() => { expect(asked).toHaveLength(4); });
+    asked[3]!.resolve(vectorOutput(3));
+    await expect(batch).resolves.toEqual([Float32Array.of(1), Float32Array.of(2), Float32Array.of(3)]);
   });
 
-  it('uses TRANSFORMERS_MODEL env var for model name', async () => {
+  it('computes no further text of a batch whose caller has gone', async () => {
+    const controller = new AbortController();
+    askModel.mockImplementation(async () => {
+      controller.abort();
+      return vectorOutput(1);
+    });
+    const provider = new TransformersEmbeddingProvider({ dims: 1 });
+
+    await expect(provider.embedBatch(['one', 'two'], { signal: controller.signal }))
+      .rejects.toThrow('Embedding aborted');
+    expect(askModel).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses an answer of the model that is not one vector', async () => {
+    askModel.mockResolvedValue({ data: Float32Array.of(1, 2, 3, 4), dims: [2, 2] });
+    const provider = new TransformersEmbeddingProvider({ dims: 2 });
+
+    await expect(provider.embed('one')).rejects.toThrow(/shape \[2, 2\]/);
+  });
+
+  it('uses TRANSFORMERS_MODEL env var for model name', () => {
     process.env.EMBEDDING_PROVIDER = 'transformers';
     process.env.TRANSFORMERS_MODEL = 'custom/my-embedding-model';
 
-    const tensorData = new Float32Array([1]);
-    mockExtractor.mockResolvedValue({ data: tensorData, dims: [1, 1] });
-    mockPipeline.mockResolvedValue(mockExtractor);
+    createEmbeddingProviderFromEnv();
 
-    const provider = createEmbeddingProviderFromEnv();
-    await provider.embed('test');
-
-    expect(mockPipeline).toHaveBeenCalledWith(
-      'feature-extraction',
-      'custom/my-embedding-model',
-      expect.any(Object),
-    );
+    expect(startModel).toHaveBeenCalledWith(expect.objectContaining({ model: 'custom/my-embedding-model' }));
   });
 
-  it('sets cacheDir from TRANSFORMERS_CACHE_DIR env var', async () => {
-    process.env.EMBEDDING_PROVIDER = 'transformers';
-    process.env.TRANSFORMERS_CACHE_DIR = '/tmp/hf-cache';
-    mockEnv.cacheDir = './.cache'; // Reset
-
-    const tensorData = new Float32Array([1]);
-    mockExtractor.mockResolvedValue({ data: tensorData, dims: [1, 1] });
-    mockPipeline.mockResolvedValue(mockExtractor);
-
-    const provider = createEmbeddingProviderFromEnv();
-    await provider.embed('test');
-
-    expect(mockEnv.cacheDir).toBe('/tmp/hf-cache');
-  });
-
-  it('defaults transformers cacheDir to the project-local models directory', async () => {
+  it.each([
+    ['takes cacheDir from TRANSFORMERS_CACHE_DIR', '/tmp/hf-cache', '/tmp/hf-cache'],
+    ['defaults cacheDir to the project-local models directory', undefined, DEFAULT_PROJECT_TRANSFORMERS_CACHE_DIR],
+    ['resolves a relative TRANSFORMERS_CACHE_DIR to an absolute project-local path',
+      'models/custom-transformers-cache', path.resolve(process.cwd(), 'models/custom-transformers-cache')],
+  ])('%s', (_name, configured, expected) => {
     process.env.EMBEDDING_PROVIDER = 'transformers';
     delete process.env.TRANSFORMERS_CACHE_DIR;
-    mockEnv.cacheDir = './.cache';
+    if (configured) process.env.TRANSFORMERS_CACHE_DIR = configured;
 
-    const tensorData = new Float32Array([1]);
-    mockExtractor.mockResolvedValue({ data: tensorData, dims: [1, 1] });
-    mockPipeline.mockResolvedValue(mockExtractor);
+    createEmbeddingProviderFromEnv();
 
-    const provider = createEmbeddingProviderFromEnv();
-    await provider.embed('test');
-
-    expect(mockEnv.cacheDir).toBe(DEFAULT_PROJECT_TRANSFORMERS_CACHE_DIR);
-  });
-
-  it('resolves relative TRANSFORMERS_CACHE_DIR to an absolute project-local path', async () => {
-    process.env.EMBEDDING_PROVIDER = 'transformers';
-    process.env.TRANSFORMERS_CACHE_DIR = 'models/custom-transformers-cache';
-    mockEnv.cacheDir = './.cache';
-
-    const tensorData = new Float32Array([1]);
-    mockExtractor.mockResolvedValue({ data: tensorData, dims: [1, 1] });
-    mockPipeline.mockResolvedValue(mockExtractor);
-
-    const provider = createEmbeddingProviderFromEnv();
-    await provider.embed('test');
-
-    expect(mockEnv.cacheDir).toBe(path.resolve(process.cwd(), 'models/custom-transformers-cache'));
+    expect(startModel).toHaveBeenCalledWith(expect.objectContaining({ cacheDir: expected }));
   });
 
   it('accepts HUGGINGFACE_HUB_TOKEN as an HF auth token alias', async () => {
     process.env.EMBEDDING_PROVIDER = 'transformers';
     delete process.env.HF_TOKEN;
     process.env.HUGGINGFACE_HUB_TOKEN = 'hf_alias_token';
+    // The thread takes over the environment as it is when the first text starts it.
+    let found: string | undefined;
+    askModel.mockImplementation(async () => {
+      found = process.env.HF_TOKEN;
+      return vectorOutput(1);
+    });
 
-    const tensorData = new Float32Array([1]);
-    mockExtractor.mockResolvedValue({ data: tensorData, dims: [1, 1] });
-    mockPipeline.mockResolvedValue(mockExtractor);
+    await createEmbeddingProviderFromEnv().embed('test');
 
-    const provider = createEmbeddingProviderFromEnv();
-    await provider.embed('test');
-
-    expect(process.env.HF_TOKEN).toBe('hf_alias_token');
+    expect(found).toBe('hf_alias_token');
   });
 
   it('returns empty array for empty batch', async () => {
     const provider = new TransformersEmbeddingProvider({ dims: 3 });
     const result = await provider.embedBatch([]);
     expect(result).toEqual([]);
-    expect(mockPipeline).not.toHaveBeenCalled();
+    expect(askModel).not.toHaveBeenCalled();
   });
 
   it('throws on AbortSignal already aborted', async () => {

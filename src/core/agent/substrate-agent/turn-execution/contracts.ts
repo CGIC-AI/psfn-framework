@@ -43,6 +43,7 @@ import type {
   SubstrateMessage,
   TurnCustodySnapshotOutcome,
   TurnID,
+  TurnModelLane,
   TurnRecord,
   TurnUsage,
 } from '../../../../shared/contracts/runtime.js';
@@ -75,6 +76,7 @@ import type { ApprovalQueuePort } from '../../../../system/capabilities/approval
 import type { NotificationPort } from '../../../../shared/contracts/notification-port.js';
 import type { TurnCallOffReason } from '../../../../shared/contracts/turn-call-off.js';
 import type { ArtifactEgressDestination } from '../../../artifacts/sensitivity-egress.js';
+import type { OwnConversation } from '../../../../shared/contracts/own-conversation.js';
 import type { PromptCacheTurnRuntime } from './prompt-cache-runtime.js';
 import type { CompletionNoticeBuffer } from '../../completion-notices.js';
 import type { ProviderRuntime } from '../../../../primitives/llm/provider-runtime.js';
@@ -93,7 +95,6 @@ export interface TurnSessionIdentity {
 export type TurnSessionManager = Pick<
   SessionManager,
   | 'findUniqueSourceRecordedTurn'
-  | 'findSourceRecordedTurn'
   | 'recordTurn'
   | 'deferBackgroundWorkHandoffRecovery'
   | 'appendSystemNote'
@@ -271,7 +272,8 @@ export interface TurnExecutionRuntime {
     continuityUserId?: string,
   ) => number | null;
   resolveChannelType: (message: SubstrateMessage) => string | undefined;
-  ensureModel: (message?: SubstrateMessage) => void;
+  /** Mounts the model of a turn, or of chat without a message, and names the lane that answers with it. */
+  ensureModel: (message?: SubstrateMessage) => TurnModelLane | undefined;
   captureTurnPromptSnapshot: (ctx: ComposeContext) => TurnPromptSnapshot;
   captureAuthoritativeSystemPrompt?: (systemPrompt: string) => void;
   buildScratchpadContextBlock: (viewer: ScratchpadViewer) => string;
@@ -313,6 +315,7 @@ export interface TurnExecutionRuntime {
     // raw SessionManager: it runs inside the captured owner scope where mutable
     // reads fail closed (assertMutableSessionReadAllowed).
     capturedSessionReads: CapturedSessionReads,
+    ownConversation: OwnConversation | undefined,
   ) => Promise<Record<string, string>>;
   setCurrentSelfModelState: (
     state: InternalState,
@@ -486,6 +489,8 @@ export interface TurnExecutionRuntime {
     internalStateSnapshotRef?: string;
     persistedUserMessageContent?: string;
     custodySnapshotRef?: string;
+    custodySnapshotAbsence?: TurnRecord['custodySnapshotAbsence'];
+    contextManifestRef?: string;
     toolResultCustody?: ReadonlyMap<string, TurnToolResultCustodyRecord>;
   }, sessionReads: CapturedSessionReads) => TurnRecord;
   emitTelemetry: (event: string, payload: Record<string, unknown>) => void;

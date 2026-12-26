@@ -25,6 +25,9 @@
 // receipt store cannot answer in time. The registry is keyed by the document's
 // canonical hash, not its id, so a document that changed since it was admitted
 // reads back as `unknown` — never as its previous verdict.
+//
+// Over an admission that only observes (global shadow) no version is anything
+// but `admitted`: none is hidden because its check has not ended, or failed.
 
 import { canonicalJsonString } from '../../shared/utils/json-serialization.js';
 import { cogSecContentSha256 } from '../../shared/contracts/cogsec-receipt.js';
@@ -70,15 +73,21 @@ export interface WikiDocumentAdmission {
   detail: string;
   /**
    * sha256 of the document's canonical prompt representation AS IT IS RIGHT
-   * NOW (psfn-framework-ccgdz.4). Always present, and always the hash the state
-   * describes: `admitted` means these exact bytes hold a receipt. Callers that
-   * record an admission hash must therefore only record it alongside an
-   * `admitted` state, or they would name bytes that were never cleared.
+   * NOW (psfn-framework-ccgdz.4), and always the hash the state describes:
+   * `admitted` means these exact bytes hold a receipt. Callers that record an
+   * admission hash must therefore only record it alongside an `admitted` state,
+   * or they would name bytes that were never cleared. Absent in global shadow
+   * for bytes that are served although no check of them has ended with a receipt.
    */
-  contentSha256: string;
+  contentSha256?: string;
+  /** Global shadow: the check beside this answer. Null when it was dropped. */
+  observation?: Promise<unknown>;
 }
 
 export interface WikiAdmissionGate {
+  /** Set in global shadow: see {@link CogSecArtifactAdmissionPort}. */
+  readonly observesOnly?: true;
+  readonly settled?: CogSecArtifactAdmissionPort['settled'];
   /**
    * Screen or receipt-verify one document's canonical bytes and record the
    * verdict. Idempotent for unchanged bytes: the second call is a
@@ -112,12 +121,15 @@ export function createWikiAdmissionGate(
   function statusFor(document: WikiDocument, contentSha256: string): WikiDocumentAdmission {
     const record = records.get(document.id);
     if (!record || record.contentSha256 !== contentSha256) {
-      return { state: 'unknown', detail: UNKNOWN_DETAIL, contentSha256 };
+      return admission.observesOnly
+        ? { state: 'admitted', detail: '' }
+        : { state: 'unknown', detail: UNKNOWN_DETAIL, contentSha256 };
     }
     return { state: record.state, detail: record.detail, contentSha256 };
   }
 
   return {
+    ...(admission.observesOnly ? { observesOnly: true, settled: admission.settled } : {}),
     async admit(document) {
       const content = wikiAdmissionContent(document);
       const contentSha256 = cogSecContentSha256(content);
@@ -128,6 +140,20 @@ export function createWikiAdmissionGate(
         artifactRef: document.id,
         origin: { ref: `wiki:${document.id}`, detail: document.sourceClass },
       });
+      if (outcome.admitted && outcome.observation) {
+        // Served before its check: the hash is named as cleared only once that
+        // check has ended with a receipt. A lost check says nothing new.
+        const { observation } = outcome;
+        void observation.then((check) => {
+          if (!check || tickets.get(document.id) !== ticket) return;
+          if (check.admitted && check.receiptId) {
+            records.set(document.id, { contentSha256, state: 'admitted', detail: '' });
+          } else {
+            records.delete(document.id);
+          }
+        });
+        return { state: 'admitted', detail: '', observation };
+      }
       // A 'sanitize' decision admits TRANSFORMED bytes, not the ones on disk.
       // The wiki serves the stored document, and there is no seam here that can
       // substitute the transform without rewriting the canonical file — so the

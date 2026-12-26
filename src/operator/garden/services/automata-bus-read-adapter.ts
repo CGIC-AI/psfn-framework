@@ -199,7 +199,9 @@ function appendFilters(
     predicates.push(`${alias}.event_json #>> '{context,automatonClass}' = ${parameters.add(input.classId)}`);
   }
   if (input.runId !== undefined) {
-    predicates.push(`${alias}.event_json #>> '{context,runId}' = ${parameters.add(input.runId)}`);
+    // In both lists `e` is the ledger: only it has a column for the run, and an
+    // index that also gives the order of the lists.
+    predicates.push(`e.run_id = ${parameters.add(input.runId)}`);
   }
   if (input.taskId !== undefined) {
     predicates.push(`${alias}.event_json #>> '{context,taskId}' = ${parameters.add(input.taskId)}`);
@@ -296,6 +298,7 @@ export class PostgresAdminAutomataBusReadAdapter implements
       this.options.pool.query<EventJsonRow>(`
         SELECT c.event_json
         FROM automata_bus_current_findings c
+        ${input.runId === undefined ? '' : 'JOIN automata_bus_events e USING (companion_id, event_id, sequence)'}
         WHERE ${currentPredicates.join('\n          AND ')}
         ORDER BY c.sequence DESC, c.event_id ASC
         LIMIT ${currentLimit}

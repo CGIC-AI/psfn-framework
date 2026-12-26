@@ -150,6 +150,7 @@ import type {
   GatewayFleetSsoRouter,
 } from '../../boundary/gateway/fleet-sso-router.js';
 import type { CompanionAvatarRoute } from '../../boundary/gateway/companion-avatar-route.js';
+import type { CompanionPictureRoute } from '../../boundary/gateway/companion-picture-route.js';
 
 const log = createComponentLogger('ApiServer');
 const API_DYNAMIC_JSON_HEADERS = { 'Cache-Control': 'no-store' } as const;
@@ -504,6 +505,8 @@ export interface ApiServerConfig {
   fleetSsoRouter?: GatewayFleetSsoRouter;
   /** Private avatar files for a browser that may use the companion. */
   companionAvatars?: CompanionAvatarRoute;
+  /** The pictures she has made, for a browser that may see them. */
+  companionPictures?: CompanionPictureRoute;
   /**
    * Multi-companion gateways: the ADMIN_TOKEN confirmation-operator route must
    * name the owning companion so the approval is resolved owner-scoped. Single
@@ -578,6 +581,7 @@ export class ApiServer implements ChannelAdapterPort {
   private fleetAuthConfirmationRoute?: FleetAuthConfirmationResolutionHttpRoute;
   private fleetSsoRouter?: GatewayFleetSsoRouter;
   private companionAvatars?: CompanionAvatarRoute;
+  private companionPictures?: CompanionPictureRoute;
   private confirmationOperatorRequiresCompanionId: boolean;
   private hubDeviceIngress?: GatewayHubDeviceIngressService;
   private hubDeviceCompanionId?: string;
@@ -633,6 +637,7 @@ export class ApiServer implements ChannelAdapterPort {
       : undefined;
     this.fleetSsoRouter = config.fleetSsoRouter;
     this.companionAvatars = config.companionAvatars;
+    this.companionPictures = config.companionPictures;
     this.confirmationOperatorRequiresCompanionId = config.confirmationOperatorRequiresCompanionId === true;
     this.hubDeviceIngress = config.hubDeviceIngress;
     this.hubDeviceCompanionId = config.hubDeviceCompanionId;
@@ -796,6 +801,11 @@ export class ApiServer implements ChannelAdapterPort {
       void this.fleetSsoRouter.handle(req, res);
       return;
     }
+    if (this.companionPictures?.matches(req.url ?? '/')) {
+      void this.companionPictures.handle(req, res);
+      return;
+    }
+    // Claims every other address of a companion.
     if (this.companionAvatars?.matches(req.url ?? '/')) {
       void this.companionAvatars.handle(req, res);
       return;

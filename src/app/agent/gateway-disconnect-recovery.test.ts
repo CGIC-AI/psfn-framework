@@ -156,16 +156,14 @@ describe('createGatewayDisconnectRecovery', () => {
 });
 
 describe('agent gateway-disconnect wiring', () => {
-  it('registers recovery before the identity handshake can observe a one-shot close', () => {
+  it('registers recovery before anything else is awaited once the gateway has let the agent in', () => {
     const mainSource = readFileSync(new URL('./main.ts', import.meta.url), 'utf8');
-    const registrationIndex = mainSource.indexOf(
-      'gateway.onDisconnect(gatewayDisconnectRecovery)',
-    );
-    const identifyIndex = mainSource.indexOf('await gateway.identifyAsAgent()');
+    // The loss of the connection is told once: while nobody listens it would go unheard.
+    const between = /await connectAsAgent\(\{[\s\S]*?\n {2}\}\);\n([\s\S]*?)gateway\.onDisconnect\(gatewayDisconnectRecovery\)/u
+      .exec(mainSource)?.[1];
 
-    expect(registrationIndex).toBeGreaterThanOrEqual(0);
-    expect(identifyIndex).toBeGreaterThanOrEqual(0);
-    expect(registrationIndex).toBeLessThan(identifyIndex);
+    expect(between).toBeDefined();
+    expect(between).not.toContain('await');
   });
 
   it('declares gateway readiness only after inbound message handlers are registered', () => {

@@ -1,15 +1,19 @@
 import type { Pool } from 'pg';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { parseEpisode, type Episode } from '../../../shared/contracts/episodic-memory.js';
 import { FakeEpisodicPool } from '../../../test-support/fake-postgres-episodic-pool.js';
 import { PostgresEpisodicStore } from '../episodic/postgres-store.js';
 import {
   type EpisodeCreateInput,
 } from '../episodic/store-port.js';
+import type { OwnConversation } from '../../../shared/contracts/own-conversation.js';
 import { classifyChannelDisclosure } from '../../../system/trust/policy.js';
 import {
   buildEpisodicChainFromRoot,
+  type EpisodicTimelineInput,
   listEpisodeArcMemberships,
   retrieveEpisodicChains,
+  retrieveEpisodicTimeline,
   searchEpisodicEpisodesLexically,
 } from './episodic.js';
 
@@ -448,6 +452,44 @@ describe('retrieveEpisodicChains rolled-out session breadcrumbs', () => {
       .toEqual(['visible-latest', 'visible-older']);
   });
 
+  /** Twelve evenings of one finished session, the newest first; `hidden` of them belong to another room. */
+  async function recallAfterLongSession(hidden: number) {
+    const store = makeStore();
+    for (let index = 0; index < 12; index += 1) {
+      const day = String(20 - index).padStart(2, '0');
+      await createEpisode(store, {
+        id: `evening-${String(index).padStart(2, '0')}`,
+        title: `Evening ${index}`,
+        landmark: 'An ordinary evening.',
+        startedAt: `2026-05-${day}T18:00:00.000Z`,
+        endedAt: `2026-05-${day}T20:00:00.000Z`,
+        ...(index < hidden ? { channelId: 'discord:other' } : {}),
+      });
+    }
+    const read = vi.spyOn(store, 'searchByTime');
+    const chains = await retrieveEpisodicChains(store, {
+      contextText: '',
+      channelId: 'discord:current',
+      audienceChannelId: undefined,
+      trustLevel: 'regular',
+      channelDisclosure: classifyChannelDisclosure('discord:current', { isDirectMessage: true }),
+      rolledOutSessionBoundary: { sessionId: 'session:current', beforeMs: NOW.getTime() },
+      maxChains: 2,
+    });
+    const pages = await Promise.all(read.mock.results.map(async result => (await result.value as Episode[]).length));
+    return { roots: chains.map(chain => chain.rootEpisodeId), pages };
+  }
+
+  it('reads the newest few episodes of a finished session, not all of them', async () => {
+    expect(await recallAfterLongSession(0)).toEqual({ roots: ['evening-00', 'evening-01'], pages: [8] });
+    expect(await recallAfterLongSession(6)).toEqual({ roots: ['evening-06', 'evening-07'], pages: [8] });
+  });
+
+  it('reads the whole session when the newest few hide too many', async () => {
+    expect(await recallAfterLongSession(7)).toEqual({ roots: ['evening-07', 'evening-08'], pages: [8, 12] });
+    expect(await recallAfterLongSession(11)).toEqual({ roots: ['evening-11'], pages: [8, 12] });
+  });
+
   it('returns every independent ranked chain up to the cap when no breadcrumbs exist', async () => {
     const store = makeStore();
     for (const [id, day] of [['kiln-first', '05'], ['kiln-second', '06'], ['kiln-third', '07']] as const) {
@@ -542,5 +584,144 @@ describe('retrieveEpisodicChains rolled-out session breadcrumbs', () => {
     expect(chains).toHaveLength(3);
     expect(chains.flatMap(chain => chain.episodes.map(episode => episode.id)))
       .toContain('referenced-violin');
+  });
+});
+
+describe('episodes of a person\'s own channels', () => {
+  const APP = 'companion-ui-thread:of-robin';
+  const MESSAGES = '900100200300400500';
+  const TODAY = `${MESSAGES}:session:20260601T090000Z-aaaaaaaa`;
+  const ROOM = '900100200300400600';
+  const COMPANION_DM = 'companion-dm:aaaaaaaa-0000-4000-8000-00000000000a:bbbbbbbb-0000-4000-8000-00000000000b';
+  const OWN: OwnConversation = [
+    { channelId: APP, sessionIds: [APP] },
+    { channelId: MESSAGES, sessionIds: [TODAY] },
+  ];
+  /** Where each was lived; none of them names a person, like most of the older ones. */
+  const LIVED_IN: Record<string, string[]> = {
+    'in the app': [APP],
+    'in private messages': [TODAY],
+    'in both': [TODAY, APP],
+    'in private messages and a room': [TODAY, ROOM],
+    'in private messages before the reset': [MESSAGES],
+    'with somebody else': ['900100200300400700'],
+    'in a room': [ROOM],
+    'between companions': [COMPANION_DM],
+  };
+  const inTheApp = {
+    channelId: APP,
+    audienceChannelId: undefined,
+    trustLevel: 'trusted' as const,
+    channelDisclosure: classifyChannelDisclosure(APP, { isDirectMessage: true }),
+    canonicalContactId: 'contact:robin',
+    ownConversation: OWN,
+  };
+
+  async function recall(overrides: Partial<EpisodicTimelineInput>): Promise<Record<string, string[]>> {
+    let sequence = 0;
+    const store = new PostgresEpisodicStore(new FakeEpisodicPool() as unknown as Pool, {
+      now: () => NOW,
+      idFactory: () => `own-${++sequence}`,
+    });
+    for (const [id, channelIds] of Object.entries(LIVED_IN)) {
+      await store.createCompanionAuthoredEpisode({
+        id,
+        title: 'The lighthouse',
+        landmark: 'We talked about the lighthouse.',
+        startedAt: '2026-06-08T18:00:00.000Z',
+        endedAt: '2026-06-08T20:00:00.000Z',
+        threadId: `thread-${id}`,
+        channelId: channelIds[0]!,
+        participantContactIds: [],
+        salience: { score: 0.6 },
+        affect: { labels: ['warm'] },
+        themes: ['shared-life'],
+        spanRefs: channelIds.map(channelId => ({ spanId: `span-${id}-${channelId}`, channelId, sessionId: channelId })),
+        artifactRefs: [],
+        provenanceRefs: [{ kind: 'l0_span', refId: `span-${id}` }],
+      });
+    }
+    const input = { ...inTheApp, ...overrides };
+    const chains = await retrieveEpisodicChains(store, { ...input, contextText: 'lighthouse', maxChains: 10 });
+    const found = await searchEpisodicEpisodesLexically(store, { ...input, query: 'lighthouse', limit: 10 });
+    const timeline = await retrieveEpisodicTimeline(store, { ...input, limit: 10 });
+    return {
+      remembered: chains.map(chain => chain.rootEpisodeId).sort(),
+      found: found.map(result => result.episode.id).sort(),
+      timeline: timeline.map(entry => entry.episode.id).sort(),
+    };
+  }
+
+  const everywhere = (...ids: string[]): Record<string, string[]> => ({
+    remembered: [...ids].sort(), found: [...ids].sort(), timeline: [...ids].sort(),
+  });
+
+  it.each(['trusted', 'regular'] as const)('are recalled in each of them by a %s person, and nothing else is', async (trustLevel) => {
+    expect(await recall({ trustLevel })).toEqual(everywhere('in the app', 'in private messages', 'in both'));
+  });
+
+  it('stay with the channel they were lived in when the channels are not one conversation', async () => {
+    expect(await recall({ ownConversation: undefined })).toEqual(everywhere('in the app'));
+  });
+
+  it('never reach a companion DM', async () => {
+    expect(await recall({ audienceChannelId: COMPANION_DM })).toEqual(everywhere());
+  });
+});
+
+describe('the work of one recall', () => {
+  /** Calls of the string searches that comparing two words is made of. */
+  async function countStringSearches(run: () => Promise<unknown>): Promise<number> {
+    const searches = (['includes', 'indexOf', 'startsWith', 'endsWith'] as const)
+      .map(method => vi.spyOn(String.prototype, method));
+    try {
+      await run();
+      return searches.reduce((sum, search) => sum + search.mock.calls.length, 0);
+    } finally {
+      for (const search of searches) search.mockRestore();
+    }
+  }
+
+  function words(prefix: string, count: number): string[] {
+    return Array.from({ length: count }, (_, index) => `${prefix}${index.toString(36).padStart(4, '0')}`);
+  }
+
+  it('grows with the words of the episodes and of the conversation, not with their product', async () => {
+    const perEpisode = 20;
+    const episodes = Array.from({ length: 30 }, (_, index) => parseEpisode({
+      schemaVersion: 2,
+      id: `episode-${index}`,
+      title: `Evening ${index}`,
+      landmark: words(`evening${index}x`, perEpisode).join(' '),
+      startedAt: '2026-06-01T18:00:00.000Z',
+      endedAt: '2026-06-01T20:00:00.000Z',
+      channelId: 'discord:current',
+      participantContactIds: [],
+      salience: { score: 0.6 },
+      affect: { labels: [] },
+      themes: [],
+      spanRefs: [{ spanId: `span-${index}` }],
+      artifactRefs: [],
+      provenanceRefs: [],
+      createdAt: '2026-06-01T20:00:00.000Z',
+      updatedAt: '2026-06-01T20:00:00.000Z',
+    }));
+    const recall = (contextText: string) => retrieveEpisodicChains({
+      listEpisodes: () => episodes,
+      searchByTime: () => [],
+      getEpisode: id => episodes.find(episode => episode.id === id),
+      listEpisodeArcsForEpisode: () => [],
+    }, {
+      contextText,
+      channelId: 'discord:current',
+      audienceChannelId: undefined,
+      trustLevel: 'regular',
+      channelDisclosure: classifyChannelDisclosure('discord:current', { isDirectMessage: true }),
+    });
+
+    const conversation = words('spoken', 300);
+    const searches = await countStringSearches(() => recall(conversation.join(' ')));
+
+    expect(searches).toBeLessThan(10 * (episodes.length * perEpisode + conversation.length));
   });
 });

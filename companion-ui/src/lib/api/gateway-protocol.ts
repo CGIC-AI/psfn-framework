@@ -42,8 +42,7 @@ export type CompanionUiResource =
   | 'shards.history'
   | 'shards.interact'
   | 'shards.interrupt'
-  | 'confirmations.resolve'
-  | 'artifact.preview';
+  | 'confirmations.resolve';
 
 export interface AttachmentReady {
   readonly device: Readonly<{ id: string; label: string }>;
@@ -55,9 +54,18 @@ export interface AttachmentReady {
 
 /**
  * `denied`: an authority/protocol refusal; `internal_error`: a server fault;
- * `cancelled`: an interrupted turn's terminal (the socket stays open).
+ * `cancelled`: an interrupted turn's terminal; `contact_unlinked`: the account
+ * is linked to no contact here. The socket stays open for the last two.
  */
-export type GatewayFailureCode = 'denied' | 'internal_error' | 'cancelled';
+export type GatewayFailureCode = 'denied' | 'internal_error' | 'cancelled' | 'contact_unlinked';
+
+const FAILURE_CODES: ReadonlySet<unknown> = new Set<GatewayFailureCode>([
+  'denied', 'internal_error', 'cancelled', 'contact_unlinked',
+]);
+
+function isFailureCode(value: unknown): value is GatewayFailureCode {
+  return FAILURE_CODES.has(value);
+}
 
 /** One correlated reply chunk; the terminal `result` carries the authoritative text. */
 export interface GatewayReplyDelta {
@@ -161,8 +169,7 @@ export function parseGatewayResult(value: unknown): GatewayResult | undefined {
     || typeof value.requestId !== 'string'
     || (value.requestId !== '' && !REQUEST_ID.test(value.requestId))
     || !isRecord(value.error) || !hasExactKeys(value.error, ['code'])
-    || (value.error.code !== 'denied' && value.error.code !== 'internal_error'
-      && value.error.code !== 'cancelled')) return undefined;
+    || !isFailureCode(value.error.code)) return undefined;
   return { requestId: value.requestId, ok: false, failure: value.error.code };
 }
 
@@ -347,20 +354,6 @@ export function parseConfirmationResolution(value: unknown): { id: string; statu
           ? 'blocked'
           : undefined;
   return status ? { id: value.id, status } : undefined;
-}
-
-export function parseArtifactPreview(
-  value: unknown,
-  expectedArtifactId: string | undefined,
-): { artifactId: string; mediaType: string; dataBase64: string } | undefined {
-  if (!isRecord(value) || !hasExactKeys(value, ['artifactId', 'mediaType', 'sizeBytes', 'dataBase64'])
-    || value.artifactId !== expectedArtifactId || typeof value.artifactId !== 'string'
-    || typeof value.mediaType !== 'string' || value.mediaType.length === 0 || value.mediaType.length > 256
-    || !Number.isSafeInteger(value.sizeBytes) || Number(value.sizeBytes) < 0
-    || typeof value.dataBase64 !== 'string' || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/u.test(value.dataBase64)) {
-    return undefined;
-  }
-  return { artifactId: value.artifactId, mediaType: value.mediaType, dataBase64: value.dataBase64 };
 }
 
 export function mapCapabilities(

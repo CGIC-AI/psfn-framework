@@ -109,7 +109,9 @@ state and runs them on a **self-rescheduling timer**, not a blind poll loop.
   (`attachToolAvailability`). The jobs after an answer (memory extraction,
   compaction, mood, hooks) are **not** protected: they run beside chat turns, and only
   compaction yields to a live turn of its own conversation. See
-  [post-turn work](chat-turn-lifecycle.md#7-post-turn-work-and-background-lanes).
+  [post-turn work](chat-turn-lifecycle.md#7-post-turn-work-and-background-lanes). The
+  sleep and dream passes of the rest window are not protected either: a message that
+  arrives during one starts its turn at once, beside the pass.
 - **Lifecycle.** `updateConfig` re-arms on cadence changes; `requestWake` pulls an
   earlier wake forward for near-term one-shots; `stop()` clears the timer, sets
   `stopping`, and **drains** any in-flight tick before resolving (concurrent `stop()`
@@ -177,14 +179,14 @@ disabled by default so a blind cadence cannot manufacture a divergence.
 
 **createReflectionTemplateRuntime** (`reflection-template-runtime.ts`) wires each enabled
 template as an `every` scheduler task (id `reflection:<templateId>`, availability
-`do_not_disturb`). `syncReflectionTasks()` unregisters stale `reflection:` tasks and
-recovers each template's last-run anchor from the metacognition journal's
-`reflection_run` entries and from the scheduled starts in the reflection process log, so a
+`do_not_disturb`). `start()` recovers each template's last-run anchor from the
+`reflection_run` rows of the `reflections` table and from its newest scheduled run in the
+reflection process log; `syncReflectionTasks()` then replaces the `reflection:` tasks. So a
 restart after a missed wall-clock slot fires the missed slot exactly once (`lastRunAt`) or
 falls back to `skipFirstRun`. A slot counts as used once its run has started. After a
 restart, a run whose process was killed goes on through the durable queue; a run that failed,
-or that the operator cancelled while it waited there, is over until the next slot. Execution
-guards:
+or that the operator cancelled while it waited there, is over until the next slot. When the
+table cannot be asked, no run is repeated. Execution guards:
 
 - **Rapid-fire loop guard**: non-manual runs are limited to 4 executions per 60 s window;
   exceeding it throws `ReflectionTemplateLoopGuardError` and suppresses the template for a
@@ -224,8 +226,8 @@ two modes:
   the role `user`. This saves money on providers that cache prefixes on their own. Claude
   caches only up to a marked block; the system prompt is one, the reflection context is not.
 
-Outputs persist durably: reflection journal, daily journal, metacognition journal
-(`reflection_run` rows that double as cadence anchors), discrepancy journal (verbatim,
+Outputs persist durably: reflection journal, daily journal, metacognition journal and its
+`reflections` table (`reflection_run` rows double as cadence anchors), discrepancy journal (verbatim,
 unresolved cross-family divergences), values journal (weekly templates), optional memory
 write and vault publish. A group `ConversationScope` makes the reflection reflect on a
 room instead of a single canonical contact.
@@ -367,6 +369,14 @@ frame forward on two complementary paths:
   last wake note". The durable note is persisted **only after an actual wake model turn
   completes** (at most one, only for warm channels within `fullTurnMaxIdleHours`);
   outward content rides the existing proactive-outbound dispatcher and quiet-hours gate.
+  The gate is asked before the turn. When quiet hours cover the slot and end later on the
+  same day, and the dispatcher serves the target channel, the whole wake moves to their end
+  through the durable queue that also keeps a preempted wake (`preempted-task-retry.ts`):
+  the text is written when it is sent, every check runs again then, and a person who has
+  written since the slot, whatever the channel, is not greeted any more. A speaker without a
+  known contact may be that person in a one-to-one conversation, but not in a room. In every
+  other case the wake runs at its slot, its text is not sent, and a warning says that quiet
+  hours cover the wake-up time.
   Fan-out enumerates recently-active live channels (group/DM/satellite), each gated by
   its own eligibility and anti-loop state; the single outward target is the most
   recently active channel, so idle scheduler ticks never fan rows out. A channel whose
@@ -558,6 +568,8 @@ scheduler instance.
   fail-closed destinations.
 - `temporal-wakeup.test.ts` / `wake-window-estimator.test.ts` / `wake-window-snapshot.test.ts` —
   eligibility denials, anti-loop guards, habit estimation and fallback, fan-out gating.
+- `temporal-wakeup-quiet-hours.test.ts` — a wake slot inside quiet hours: moved, restarted,
+  overtaken by the person, or kept inward.
 - `weighted-thought-outreach-lane.test.ts` / `social-desire-outreach-lane.test.ts` /
   `scheduled-prompts.test.ts` / `schedule-tool.test.ts` — lane registration and tick
   telemetry, consent binding, prompt rehydration and late delivery.

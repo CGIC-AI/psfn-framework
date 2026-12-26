@@ -180,20 +180,17 @@ describe('PostgresEpisodicStore episode embedding index', () => {
   });
 
   it('returns bounded semantic candidates only from the exact current index profile', async () => {
-    const query = vi.fn(async () => queryResult([{
-      id: EPISODE.id,
-      episode_json: serializeEpisode(EPISODE),
-      similarity: '0.875',
-    }]));
+    const query = vi.fn(async () => queryResult([{ id: EPISODE.id, similarity: '0.875' }]));
     const store = new PostgresEpisodicStore({ query } as unknown as Pool);
 
     await expect(store.searchEpisodesByEmbedding({
       profile: PROFILE,
       queryEmbedding: new Float32Array([0.2, 0.3, 0.4]),
       limit: 6,
-    })).resolves.toEqual([{ episode: EPISODE, similarity: 0.875 }]);
+    })).resolves.toEqual([{ episodeId: EPISODE.id, similarity: 0.875 }]);
 
     const [sql, values] = query.mock.calls[0] ?? [];
+    expect(String(sql)).not.toContain('episode_json');
     expect(String(sql)).toContain('embedding_document_schema = $2');
     expect(String(sql)).toContain('embedding_last_error IS NULL');
     expect(String(sql)).toContain('embedding_source_updated_at = updated_at');

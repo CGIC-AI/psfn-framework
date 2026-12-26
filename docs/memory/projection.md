@@ -33,6 +33,8 @@ sources:
     resource: repo://src/faculties/memory/retrieval/active-state.ts
   - id: openwiki-source-3bc6ebbe8e4f935ee1d5cd99
     resource: repo://src/faculties/memory/retrieval/compositional.ts
+  - id: openwiki-source-e5df767b43e51d4920e4b795
+    resource: repo://src/faculties/memory/retrieval/episode-scoring.ts
   - id: openwiki-source-f1e5723e2264433ed84f39ff
     resource: repo://src/faculties/memory/retrieval/episodic-resolution.ts
   - id: openwiki-source-68adf4562d48e659315422e2
@@ -124,19 +126,22 @@ the always-injected landmark view for a turn. When the query tokenizes to
 nothing and there is no scope query, it returns rolled-out-session breadcrumbs;
 otherwise it ranks episodes and expands arcs:
 
-- **Root scoring** — `scoreEpisode` matches query tokens against weighted
-  fields: themes × 2.4, title + companion meaning × 2.0, landmark × 1.3, affect
-  labels × 0.8, plus a phrase boost, salience (× 0.22), and a scope-match bonus
-  (× 0.18). An episode with no matched terms and no scope match is dropped;
-  roots must clear `minRootMatchScore` (default 0.18).
+- **Root scoring** — `createEpisodeScorer`
+  (`src/faculties/memory/retrieval/episode-scoring.ts`) matches query tokens
+  against weighted fields: themes × 2.4, title + companion meaning × 2.0,
+  landmark × 1.3, affect labels × 0.8, plus a phrase boost, salience (× 0.22),
+  and a scope-match bonus (× 0.18). An episode with no matched terms and no
+  scope match is dropped; roots must clear `minRootMatchScore` (default 0.18).
 - **Arc expansion** — `buildEpisodeChain` walks `listEpisodeArcsForEpisode`
   through `maxDepth` (default 2) and `maxEpisodesPerChain` (default 5); a
   related episode is useful when it scores above `minRelatedMatchScore` (0.08),
   shares query themes, shares a root theme with a confident arc, or is a
   `continuation` / `causal` / `resolution` arc at sufficient confidence. The
   scan is bounded by `arcScanLimit` (8) and `scanLimit` (1,000).
-- **Visibility gate** — `isEpisodeVisibleForTurn` admits same-channel episodes
-  outright; a cross-channel episode requires the canonical contact among its
+- **Visibility gate** — `isEpisodeVisibleForTurn` admits episodes of the same
+  channel outright, and those lived entirely in the person's [own
+  channels](../runtime/session.md#6-channel-bonding); any other episode requires the
+  canonical contact among its
   participants **and** a non-broadcast channel **and** at least `trusted` trust
   (the retired broadcast check is now the envelope flag, E3.3). A
   `companion_self_reflection` access scope bypasses the channel/contact checks
@@ -187,6 +192,14 @@ already matches, marks the entry `refreshing`, runs a full retrieval with a
 captured turn snapshot, and on failure marks the entry `degraded` while keeping
 the previous snapshot (`markActiveMemoryDegraded` — last-good, never empty-on-
 error).
+
+`captureTurnMemorySnapshot` (`src/faculties/memory/retrieval/turn-snapshot.ts`)
+loads in two lanes: the embedding and the search by meaning in one, all other
+reads one after the other in the second, so a refresh uses at most two database
+connections at once. When one lane fails, the other starts no further read. The
+optional `memory.query_intent` decision is asked beside the loading. Retrieval
+telemetry reports the loading as the `loading` stage; `total` covers the
+retrieval after it.
 
 ### Retention with miss decay, and ranked capped selection
 
@@ -304,6 +317,52 @@ After `computeRetrievalScore` ranks candidates, `applyCompositionalRetrievalRank
   score by a relevance and finalist-position multiplier, re-sorts, and reports
   `mode: 'applied'` plus candidate/finalist/batch counts into telemetry.
 
+### The two decision steps of a search
+
+Two optional steps ask a typed question about the search
+(`src/faculties/memory/retrieval/decision-routing.ts`). Each is off until the
+owner enables its site under `decisionBackend.sites` in `settings.json`:
+
+- `memory.query_intent` asks whether the message is about a period of time.
+  Above the owner's threshold the search scores in `temporal` mode.
+- `memory.rerank` asks which of the best `topN` memories help with the message,
+  and blends the answers into their scores.
+
+**The backend chosen for the site answers, or nobody does.** With mode `jev` a
+failed, refused, late or oversized answer ends the step at once and the search
+keeps its own ranking; no language model is asked in place of Jev. Mode `local`
+means the companion's configured background model, which may itself be hosted.
+
+The search for a reflection or for a turn in the companion's free time is
+companion-private. Others that can be about her own life are not, see "Private
+decisions and Jev" in [cognitive security](../security/cognitive-security.md).
+`decisionBackend.privateMemorySearch` says who may answer the two steps of a
+private search:
+
+| Mode of the site | `local`, or no key | `configured` |
+| --- | --- | --- |
+| `local` | background model | background model |
+| `shadow` | background model, no comparison | background model, no comparison |
+| `jev` | nobody, the step is skipped | Jev |
+
+With `configured`, Jev receives what the step is about: the text of the search,
+which for a reflection is its task and the recent messages, and for the
+re-ranking also type and text of the `topN` memories. The gateway sends it to
+OpenRouter with the demand for a provider that retains and collects nothing. No
+id of the companion, session, turn or channel goes along. No other decision and
+nothing that creates memories follows this key.
+
+The agent and the gateway each obey their own copy of the settings, so the key
+takes effect after both restart. An older release refuses a `settings.json` that
+contains it: take the key out before going back.
+
+A search text that makes the request longer than `jev.maxRequestChars` loses its
+middle; its beginning and its newest lines stay. In a request of more than about
+32,000 tokens it is shortened too, but not to less than 6,000 characters. The
+tokens are only estimated, so they never stop a request. The memories are sent
+whole. If they alone are longer than `jev.maxRequestChars`, the step ends without
+an answer.
+
 The context block's telemetry becomes the `ContextManifestMemorySeed`
 (`buildManifestSeedFromTelemetry`) — reason, retrieval source, candidate and
 rejection counts, withheld summaries, selected types, and compositional mode —
@@ -407,6 +466,7 @@ retrieval, while the specific source stays in history with provenance.
 | Presentation of the block | `memoryPresentationProfile` — `sectionOrder`, `episodeCap` (5), headings, valence markers, recency labels, display caps, withheld wording |
 | Selection caps and episodic depth | `memoryRetrievalPolicy` — `episodic` (`maxChains` 3, `maxDepth` 2, `maxEpisodesPerChain` 5, `scanLimit` 1,000, `arcScanLimit` 8, `minRootMatchScore` 0.18, `minRelatedMatchScore` 0.08), `selectionCaps`, `scoreGuaranteeMinK` |
 | Compositional rerank | `compositionalPolicy` (per-channel, purpose `retrieval`); constants `RETRIEVAL_COMPOSITION_BATCH_SIZE` 4 / `MAX_CANDIDATES` 12 / `FINALIST_LIMIT` 6 |
+| Decision steps of a search | `settings.json` `decisionBackend`: `sites` `memory.query_intent` and `memory.rerank`, `privateMemorySearch` (`local` or `configured`) |
 | Active-context cache | constants `ACTIVE_MEMORY_ENTRY_MIN_LIMIT` 12, `ACTIVE_MEMORY_ENTRY_LIMIT_MULTIPLIER` 2, `ACTIVE_MEMORY_MISS_LIMIT` 3, `ACTIVE_MEMORY_MISS_DECAY` 0.72 |
 | Near-turn cadence | `scheduler.json` `nearTurnMemory.direct.cadenceTurns`, `nearTurnMemory.group.minIntervalMinutes` + `minNewEntries` (validated fail-closed at construction) |
 | Startup hydration | `hydrateStartupActiveMemoryContexts` (4 recent sessions, 18 messages, 6,000-char context cap) |

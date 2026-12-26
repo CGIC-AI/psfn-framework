@@ -51,7 +51,7 @@ import {
   resolveModelUsagePrice,
 } from './model-budget.js';
 import type { ModelBudgetReservation } from './model-budget-reservations.js';
-import { countMessageTokens } from './tokens.js';
+import { countMessageTokens, TOKENS_PER_PICTURE } from './tokens.js';
 import type { LLMProviderPort, LLMProviderStreamOptions } from '../../core/agent/contracts.js';
 import {
   FOREGROUND_CHAT_RUNTIME_CLASS,
@@ -65,6 +65,7 @@ import type {
   ModelUsageRecorder,
 } from '../../shared/telemetry/model-usage.js';
 import { resolveModelUsageChargeLane } from '../../shared/telemetry/model-usage-attribution.js';
+import { bookModelUsage } from '../../shared/telemetry/model-usage-booking.js';
 import {
   estimateConservativeModelUsageCostUsd,
   reconcileModelUsageAccounting,
@@ -175,6 +176,7 @@ export interface LLMClientRuntimeOptions {
   onBudgetBlocked?: (event: ModelBudgetBlockedEvent) => void;
   onBudgetThresholdExceeded?: (event: ModelBudgetThresholdExceededEvent) => void;
   usageRecorder?: ModelUsageRecorder;
+  /** It must count a row from the moment `usageRecorder` was given it, written or not. */
   usageBudgetQuery?: ModelUsageBudgetQueryPort;
   icpConversationCostAccounting?: IcpConversationCostAccountingPort;
   onIcpConversationCostDecision?: (event: IcpConversationCostBreakerEvent) => void;
@@ -254,8 +256,15 @@ export class LLMClient {
     return resolveModelHintCandidates(this.config, purpose, modelHint);
   }
 
+  /** The request's input tokens, counted at the first question and once: most calls never ask. */
+  private inputTokenCount(context: PiContext): () => number {
+    let counted: number | undefined;
+    return () => counted ??= this.estimateBudgetInputTokens(context);
+  }
+
   private estimateBudgetInputTokens(context: PiContext): number {
     const budgetMessages = [];
+    let pictures = 0;
     if (context.systemPrompt) {
       budgetMessages.push({
         role: 'system',
@@ -263,27 +272,17 @@ export class LLMClient {
       });
     }
     for (const message of context.messages) {
+      if (typeof message.content !== 'string') {
+        pictures += message.content.filter(block => block.type === 'image').length;
+      }
       budgetMessages.push({
         role: message.role,
         content: typeof message.content === 'string'
           ? message.content
-          : JSON.stringify(message.content),
+          : JSON.stringify(message.content.filter(block => block.type !== 'image')),
       });
     }
-    return Math.max(1, countMessageTokens(budgetMessages));
-  }
-
-  private resolveEstimatedBudgetInputTokens(
-    context: PiContext,
-    correlation: ResolvedCorrelationMetadata | undefined,
-  ): number | undefined {
-    if (
-      !this.budgetController.requiresPreflightEstimate()
-      && !this.icpConversationCostBreaker.requiresInputEstimate(correlation)
-    ) {
-      return undefined;
-    }
-    return this.estimateBudgetInputTokens(context);
+    return Math.max(1, countMessageTokens(budgetMessages) + pictures * TOKENS_PER_PICTURE);
   }
 
   private resolveBudgetService(purpose: RoutingPurpose, correlation: ResolvedCorrelationMetadata | undefined): string {
@@ -497,13 +496,13 @@ export class LLMClient {
 
   /**
    * Admit a candidate against the model budget. The returned reservation holds
-   * the call's worst case until the caller releases it after the call's usage
-   * is booked (psfn-framework-z18rx).
+   * the call's worst case until the caller releases it, once the booking of the
+   * call's usage has begun (psfn-framework-z18rx).
    */
   private async admitBudget(
     purpose: RoutingPurpose,
     candidate: RoutingCandidate,
-    estimatedInputTokens: number,
+    requestInputTokens: () => number,
     correlation: ResolvedCorrelationMetadata | undefined,
   ): Promise<ModelBudgetReservation | null> {
     const service = this.resolveBudgetService(purpose, correlation);
@@ -511,7 +510,7 @@ export class LLMClient {
     const preflight = await this.budgetController.admit({
       candidate,
       purpose,
-      estimatedInputTokens: capInputTokensToContextWindow(estimatedInputTokens, candidate),
+      estimatedInputTokens: () => capInputTokensToContextWindow(requestInputTokens(), candidate),
       service,
       process,
       correlation,
@@ -549,7 +548,7 @@ export class LLMClient {
   private async reserveIcpConversationCost(
     purpose: RoutingPurpose,
     candidate: RoutingCandidate,
-    estimatedInputTokens: number,
+    estimatedInputTokens: () => number,
     correlation: ResolvedCorrelationMetadata | undefined,
     logicalCallId: string,
     attempt: number,
@@ -591,7 +590,8 @@ export class LLMClient {
     ].join(':');
   }
 
-  private async recordUsage(
+  /** Books an attempt beside its answer. Builds the row at once, while the call's context still holds. */
+  private recordUsage(
     purpose: RoutingPurpose,
     callKind: 'chat' | 'completion',
     candidate: RoutingCandidate,
@@ -614,11 +614,11 @@ export class LLMClient {
       providerObservability?: LLMProviderObservability;
       metadata?: Record<string, unknown>;
       /** The request's input token estimate, charged when a dispatched attempt ends unreported (lomm1). */
-      requestInputTokens?: number;
+      requestInputTokens?: () => number;
       /** Dispatch and cancellation evidence that settles an unreported attempt's charge (ge9w7). */
       attemptOutcome?: UnreportedAttemptOutcome;
     },
-  ): Promise<void> {
+  ): void {
     const companionPrivate = correlation?.telemetryVisibility === 'companion_private';
     const service = this.resolveBudgetService(purpose, correlation);
     const process = this.resolveBudgetProcess(purpose, correlation);
@@ -671,14 +671,14 @@ export class LLMClient {
       capturedProviderCost?.providerCostEvidenceConflict,
     );
     const providerCost = providerCostReconciliation.providerCost;
+    const requestInputTokens = options.requestInputTokens;
     const unreportedCharge = resolveUnreportedAttemptCharge({
       status: options.status,
       error: options.error,
       reportedTokens: (usageDetails?.input ?? inputTokens) + (usageDetails?.output ?? outputTokens)
         + (usageDetails?.cacheRead ?? 0) + (usageDetails?.cacheWrite ?? 0),
-      requestInputTokens: options.requestInputTokens !== undefined
-        ? capInputTokensToContextWindow(options.requestInputTokens, candidate)
-        : undefined,
+      requestInputTokens: requestInputTokens
+        && (() => capInputTokensToContextWindow(requestInputTokens(), candidate)),
       outcome: options.attemptOutcome,
     });
     // A never-dispatched attempt is a known $0 even on an unpriced model; any
@@ -761,8 +761,7 @@ export class LLMClient {
     };
 
     if (!this.usageRecorder) return;
-    try {
-      await this.usageRecorder.recordUsageEvent({
+    bookModelUsage(this.usageRecorder, {
       logicalCallId: options.logicalCallId,
       attempt: options.attempt,
       recordedAtMs: options.completedAtMs,
@@ -843,20 +842,7 @@ export class LLMClient {
         ? { errorCode: options.error.name, errorMessage: options.error.message }
         : {}),
       metadata,
-      });
-    } catch (error) {
-      log.warn('Failed to persist model usage event', {
-        error: error instanceof Error ? error.message : String(error),
-        provider: candidate.provider,
-        model: candidate.model,
-        purpose,
-        ...correlation,
-      });
-      throw markErrorAsNonRetryable(new Error(
-        `Failed to persist model usage event: ${error instanceof Error ? error.message : String(error)}`,
-        { cause: error },
-      ));
-    }
+    });
   }
 
   async stream(context: LLMContext, callbacks?: StreamCallbacks, options?: LLMProviderStreamOptions): Promise<LLMResponse> {
@@ -879,8 +865,7 @@ export class LLMClient {
       this.validateWorkSpecForCall(streamPurpose, streamRoutingPurpose, streamWorkSpec, correlation);
     }
     this.assertAutonomousCallAccountable(streamRoutingPurpose, correlation, Boolean(streamWorkSpec));
-    const estimatedInputTokens = this.resolveEstimatedBudgetInputTokens(piContext, correlation);
-    const accountingInputTokens = estimatedInputTokens ?? this.estimateBudgetInputTokens(piContext);
+    const requestInputTokens = this.inputTokenCount(piContext);
     const modelHint = mergeModelHints(context.modelHint, undefined);
     const externalAccounting = normalizeLLMCallAccountingContext(context.accounting);
     const logicalCallId = externalAccounting?.logicalCallId
@@ -960,15 +945,18 @@ export class LLMClient {
           const providerObservability = this.requestCapability.buildProviderObservability(
             candidateTarget,
             model,
-            requestPiContext,
             correlation,
             promptCaching ?? undefined,
           );
-          this.requestCapability.attachWirePayloadCapture(
-            requestOptions,
-            providerObservability,
-            model,
-          );
+          // A turn's record keeps the request that opened it. A round that goes on
+          // after a tool result is in no record, so it is not copied either.
+          if (requestPiContext.messages.at(-1)?.role !== 'toolResult') {
+            this.requestCapability.attachWirePayloadCapture(
+              requestOptions,
+              providerObservability,
+              model,
+            );
+          }
           const dispatchTracker = trackAttemptDispatch(requestOptions, transportSignal);
 
           const retried = await retryCompletionOnMissingRequiredToolCall({
@@ -1001,7 +989,7 @@ export class LLMClient {
                   requestOptions,
                   candidate: candidateTarget,
                   callbacks: buffered.callbacks,
-                  accountingInputTokens,
+                  accountingInputTokens: requestInputTokens,
                   transportSignal,
                   attemptIndex,
                   usageAttempt,
@@ -1016,13 +1004,13 @@ export class LLMClient {
                   reserveCost: async () => await this.reserveIcpConversationCost(
                     streamRoutingPurpose,
                     candidateTarget,
-                    accountingInputTokens,
+                    requestInputTokens,
                     correlation,
                     logicalCallId,
                     usageAttempt,
                     promptCaching?.engaged === true,
                   ),
-                  recordUsage: async (record: StreamUsageRecord) => await this.recordUsage(
+                  recordUsage: (record: StreamUsageRecord) => this.recordUsage(
                     streamRoutingPurpose,
                     'chat',
                     candidateTarget,
@@ -1032,7 +1020,7 @@ export class LLMClient {
                     record.usageDetails,
                     {
                       ...record.options,
-                      requestInputTokens: accountingInputTokens,
+                      requestInputTokens,
                       attemptOutcome: { dispatch },
                     },
                   ),
@@ -1068,7 +1056,7 @@ export class LLMClient {
         {
           modelHint,
           correlation,
-          estimatedInputTokens,
+          requestInputTokens,
           signal: options?.signal,
           ...(options?.eligibilityCompanionId
             ? { eligibilityCompanionId: options.eligibilityCompanionId }
@@ -1120,8 +1108,7 @@ export class LLMClient {
       this.validateWorkSpecForCall(purpose, routingPurpose, options.workSpec, correlation);
     }
     this.assertAutonomousCallAccountable(routingPurpose, correlation, Boolean(options.workSpec));
-    const estimatedInputTokens = this.resolveEstimatedBudgetInputTokens(piContext, correlation);
-    const worstCaseInputTokens = estimatedInputTokens ?? this.estimateBudgetInputTokens(piContext);
+    const requestInputTokens = this.inputTokenCount(piContext);
     const modelHint = mergeModelHints(context.modelHint, options.modelHint);
     const externalAccounting = normalizeLLMCallAccountingContext(context.accounting);
     const logicalCallId = externalAccounting?.logicalCallId
@@ -1198,14 +1185,8 @@ export class LLMClient {
         const providerObservability = this.requestCapability.buildProviderObservability(
           candidateTarget,
           model,
-          requestPiContext,
           correlation,
           promptCaching ?? undefined,
-        );
-        this.requestCapability.attachWirePayloadCapture(
-          requestOptions,
-          providerObservability,
-          model,
         );
         const dispatchTracker = trackAttemptDispatch(requestOptions, transportSignal);
 
@@ -1219,7 +1200,7 @@ export class LLMClient {
           await this.reserveIcpConversationCost(
             routingPurpose,
             candidateTarget,
-            estimatedInputTokens ?? 0,
+            requestInputTokens,
             correlation,
             logicalCallId,
             attempt,
@@ -1234,7 +1215,7 @@ export class LLMClient {
             );
           } catch (error) {
             const err = error instanceof Error ? error : new Error(String(error));
-            await this.recordUsage(
+            this.recordUsage(
               routingPurpose,
               'completion',
               candidateTarget,
@@ -1253,7 +1234,7 @@ export class LLMClient {
                 settlement: 'unknown',
                 error: err,
                 providerObservability,
-                requestInputTokens: worstCaseInputTokens,
+                requestInputTokens,
                 attemptOutcome: { dispatch },
                 metadata: { completionPurpose: purpose, routingPurpose, emptyArgsRetries },
               },
@@ -1265,8 +1246,8 @@ export class LLMClient {
           }
           // i24ax: do NOT discard a resolved-under-abort provider result. The
           // provider already produced (and billed) tokens, so the usage event
-          // must be recorded and the ICP reservation settled BEFORE we surface
-          // the abort — otherwise the spend is lost to the budget SUM and the
+          // must be booked BEFORE we surface the abort: the row also settles the
+          // ICP reservation. Otherwise the spend is lost to the budget SUM and the
           // pre-taken reservation strands pending forever (no sweeper).
           const cancelledAfterCompletion = transportSignal.aborted;
           providerObservability.providerResponse = extractProviderResponseMetadata({
@@ -1294,7 +1275,7 @@ export class LLMClient {
             );
           } catch (error) {
             const err = error instanceof Error ? error : new Error(String(error));
-            await this.recordUsage(
+            this.recordUsage(
               routingPurpose,
               'completion',
               candidateTarget,
@@ -1344,9 +1325,9 @@ export class LLMClient {
               ? completionPartialOutput(response.content)
               : '';
             const settledUsage = partialOutput
-              ? estimatePartialAttemptUsage(partialOutput, worstCaseInputTokens)
+              ? estimatePartialAttemptUsage(partialOutput, requestInputTokens())
               : usageDetails;
-            await this.recordUsage(
+            this.recordUsage(
               routingPurpose,
               'completion',
               candidateTarget,
@@ -1366,7 +1347,7 @@ export class LLMClient {
                 stopReason: response.stopReason,
                 error: err,
                 providerObservability,
-                requestInputTokens: worstCaseInputTokens,
+                requestInputTokens,
                 attemptOutcome: { dispatch },
                 metadata: {
                   completionPurpose: purpose,
@@ -1379,7 +1360,7 @@ export class LLMClient {
             );
             throw err;
           }
-          await this.recordUsage(
+          this.recordUsage(
             routingPurpose,
             'completion',
             candidateTarget,
@@ -1407,8 +1388,8 @@ export class LLMClient {
               },
             },
           );
-          // i24ax: usage now durably recorded and the reservation settled; surface
-          // the cancellation to the caller exactly as the pre-fix code did.
+          // i24ax: the usage is on its way to the ledger; surface the
+          // cancellation to the caller exactly as the pre-fix code did.
           throwIfTransportAborted(transportSignal);
           return response;
         };
@@ -1476,7 +1457,7 @@ export class LLMClient {
         {
           modelHint,
           correlation,
-          estimatedInputTokens,
+          requestInputTokens,
           signal: options.signal,
           ...(options.eligibilityCompanionId
             ? { eligibilityCompanionId: options.eligibilityCompanionId }
@@ -1595,13 +1576,13 @@ export class LLMClient {
     options: {
       modelHint?: LLMCompletionModelHint;
       correlation?: ResolvedCorrelationMetadata;
-      estimatedInputTokens?: number;
+      requestInputTokens: () => number;
       signal?: AbortSignal;
       outputTokenCap?: number;
       preemptionProtected?: boolean;
       onCandidateSelected?: (candidate: RoutingCandidate) => void;
       eligibilityCompanionId?: string;
-    } = {},
+    },
   ): Promise<{ result: T; candidate: RoutingCandidate; attempts: number }> {
     if (this.eligibilityGate) {
       // an52.3: gate the purpose against the *authenticated* companion's tier,
@@ -1647,13 +1628,14 @@ export class LLMClient {
         const budgetReservation = await this.admitBudget(
           purpose,
           effectiveCandidate,
-          options.estimatedInputTokens ?? 0,
+          options.requestInputTokens,
           options.correlation,
         );
         try {
           enforceImportRoutingPolicy(this.config, purpose, effectiveCandidate);
-          // `execute` books every attempt's usage before it settles, so the
-          // hold is released only once the ledger carries the call.
+          // `execute` begins to book every attempt's usage before it settles,
+          // and a spend read counts a row from then on: the hold is released
+          // only once later admissions see the call there.
           const result = await this.runWithModelCallGate(
             purpose,
             effectiveCandidate,

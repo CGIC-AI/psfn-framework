@@ -8,6 +8,8 @@ import {
   resolveRuntimeLayoutMode,
 } from '../shared/runtime-layout-mode.js';
 import { readJournalFirstEntry } from './journals/journal-utils.js';
+import { withChannelIndexWriteLock } from './sessions/store/channel-index-write-lock.js';
+import { sessionFilenameChannelSlug } from './sessions/store-file-contracts.js';
 import { sanitizeChannelId } from './sessions/store-primitives.js';
 import { writeJsonAtomic } from '../shared/utils/fs.js';
 
@@ -500,6 +502,12 @@ function isInternalReflectionChannel(channelId: string | undefined): boolean {
   return typeof channelId === 'string' && channelId.startsWith('internal:reflection:');
 }
 
+/** Every start asks this about every saved conversation, so the name has to do where it says enough. */
+function mayHoldReflections(filename: string): boolean {
+  const channelSlug = sessionFilenameChannelSlug(filename);
+  return channelSlug === null || channelSlug.startsWith('internal-reflection');
+}
+
 function buildUniquePath(dir: string, preferredFilename: string): string {
   const preferred = join(dir, preferredFilename);
   if (!existsSync(preferred)) return preferred;
@@ -516,7 +524,8 @@ function migrateReflectionSessionFiles(dataDir: string): void {
   mkdirSync(reflectionsDir, { recursive: true });
 
   const movedChannels = new Set<string>();
-  const files = readdirSync(sessionsDir).filter(file => file.endsWith('.jsonl') && !file.startsWith('user_'));
+  const files = readdirSync(sessionsDir)
+    .filter(file => file.endsWith('.jsonl') && !file.startsWith('user_') && mayHoldReflections(file));
 
   for (const filename of files) {
     const sourcePath = join(sessionsDir, filename);
@@ -549,22 +558,24 @@ function migrateReflectionSessionFiles(dataDir: string): void {
   if (!existsSync(channelIndexPath)) return;
 
   try {
-    const payload = JSON.parse(readFileSafely(channelIndexPath)) as ChannelIndexPayload;
-    if (!payload.channels || typeof payload.channels !== 'object') {
-      return;
-    }
-
-    let changed = false;
-    for (const channelId of movedChannels) {
-      if (channelId in payload.channels) {
-        delete payload.channels[channelId];
-        changed = true;
+    withChannelIndexWriteLock(channelIndexPath, () => {
+      const payload = JSON.parse(readFileSafely(channelIndexPath)) as ChannelIndexPayload;
+      if (!payload.channels || typeof payload.channels !== 'object') {
+        return;
       }
-    }
 
-    if (changed) {
-      writeJsonAtomic(channelIndexPath, payload);
-    }
+      let changed = false;
+      for (const channelId of movedChannels) {
+        if (channelId in payload.channels) {
+          delete payload.channels[channelId];
+          changed = true;
+        }
+      }
+
+      if (changed) {
+        writeJsonAtomic(channelIndexPath, payload);
+      }
+    });
   } catch (error) {
     log.warn('Failed to prune migrated reflection channels from session index', {
       channelIndexPath,

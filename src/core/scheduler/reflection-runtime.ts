@@ -90,6 +90,8 @@ export async function wireReflectionRuntime(
     scheduledPromptStore: runtimeOptions.scheduledPromptStore ?? null,
   }), 'core');
 
+  await templateRuntime.start();
+
   const activeCount = templateRuntime.initialPolicy.templates.filter(t => t.enabled).length;
   log.info(`Reflection runtime wired (${templateRuntime.initialPolicy.templates.length} templates, ${activeCount} active)`);
 }

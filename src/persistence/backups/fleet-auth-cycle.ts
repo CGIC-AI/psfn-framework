@@ -2,17 +2,16 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
-  readFileSync,
-  rmSync,
 } from 'node:fs';
-import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
-import { basename, join, resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 import type { Scheduler } from '../../core/scheduler/scheduler.js';
 import { recordBackupDiagnosticOutcome } from '../../shared/diagnostics/runtime-diagnostics.js';
 import { createComponentLogger } from '../../shared/logger.js';
+import { hashFile, removeTree } from '../../shared/utils/fs.js';
 import type { FleetAuthFamilyDatabaseRoles } from '../postgres/fleet-auth/schema.js';
 import type { FleetAuthAuthorityFloorStore } from '../postgres/fleet-auth/authority-floor.js';
+import { startMirrorCopy } from './backup-mirror.js';
 import type { BackupRuntimeConfig } from './config.js';
 import {
   assertBackupRootWritable,
@@ -34,15 +33,12 @@ import {
   FLEET_AUTH_BACKUP_MANIFEST_NAME,
   runFleetAuthConsistentBackup,
   verifyFleetAuthBackupManifest,
+  type FleetAuthBackupManifest,
   type FleetAuthConsistentBackupResult,
 } from './fleet-auth-coordinator.js';
 import { applyTieredRetention } from './retention.js';
 
 const log = createComponentLogger('FleetAuthBackupCycle');
-
-function sha256(path: string): string {
-  return createHash('sha256').update(readFileSync(path)).digest('hex');
-}
 
 export interface FleetAuthConsistentBackupCycleOptions {
   backupRestoreDatabaseUrl: string;
@@ -75,13 +71,14 @@ export interface FleetAuthConsistentBackupCycleResult {
   manifestVerified: boolean;
   encrypted: boolean;
   prunedBackupDirs: string[];
-  mirrorDir?: string;
   recoveryUnitCount: number;
   familyRestoreVerified: boolean;
 }
 
 export interface FleetAuthFamilyRestoreVerificationOptions {
   manifestPath: string;
+  /** What {@link verifyFleetAuthBackupManifest} read there, compared with every artifact. */
+  manifest: FleetAuthBackupManifest;
   fleetManifestPath: string;
   scratchDatabaseUrl: string;
   scratchFleetAuthSchemaOwnerDatabaseUrl: string;
@@ -96,6 +93,8 @@ export interface RegisterScheduledFleetAuthBackupTaskOptions {
   scheduler: Scheduler;
   cycleOptions: FleetAuthConsistentBackupCycleOptions;
   config: BackupRuntimeConfig;
+  /** How long the copy to the mirror may take. */
+  mirrorBudgetMs: number;
   onBackupFailure?: (error: unknown) => Promise<void> | void;
   runCycle?: (
     options: FleetAuthConsistentBackupCycleOptions,
@@ -104,7 +103,6 @@ export interface RegisterScheduledFleetAuthBackupTaskOptions {
 
 export interface FleetAuthBackupCycleDependencies {
   formatTimestamp(timestampMs: number): string;
-  mirrorBackup(backupDir: string, mirrorRootDir: string): void;
   runFleetBackup(options: FleetBackupRunOptions): Promise<FleetBackupRunResult>;
 }
 
@@ -143,7 +141,7 @@ export async function runFleetAuthConsistentBackupCycleImplementation(
     // This is the post-dump proof, independent of optional restore
     // verification: every manifested artifact must exist, be a regular
     // non-empty file, and still match the digest recorded by the coordinator.
-    verifyFleetAuthBackupManifest(expectedManifestPath);
+    const manifest = await verifyFleetAuthBackupManifest(expectedManifestPath);
 
     if (options.fleetBackupOptions.groupMode) {
       throw new Error(
@@ -166,7 +164,6 @@ export async function runFleetAuthConsistentBackupCycleImplementation(
       groupMode: false,
       consistentSnapshotDumpPaths: coordinatorResult.schemaDumpPaths,
       verifyRestore: false,
-      mirrorDir: undefined,
       encryption: undefined,
       now: () => cycleTimestamp,
     });
@@ -179,9 +176,9 @@ export async function runFleetAuthConsistentBackupCycleImplementation(
     for (const [index, unit] of fleetResult.units.entries()) {
       const schema = unit.postgresSchema;
       const recoveryDumpPath = fleetResult.results[index]?.postgresDumpPath;
-      const snapshotDumpPath = schema ? coordinatorResult.schemaDumpPaths[schema] : undefined;
-      if (!schema || !recoveryDumpPath || !snapshotDumpPath
-        || sha256(recoveryDumpPath) !== sha256(snapshotDumpPath)) {
+      const snapshotDump = manifest.artifacts.find(artifact => artifact.postgresSchema === schema);
+      if (!schema || !recoveryDumpPath || !snapshotDump
+        || (await hashFile(recoveryDumpPath)).sha256 !== snapshotDump.sha256) {
         throw new Error(
           'Fleet auth recovery database artifact is not bound to the exported snapshot family',
         );
@@ -201,6 +198,7 @@ export async function runFleetAuthConsistentBackupCycleImplementation(
       }
       await options.verifyFamilyRestore({
         manifestPath: expectedManifestPath,
+        manifest,
         fleetManifestPath: fleetResult.fleetManifestPath,
         scratchDatabaseUrl,
         scratchFleetAuthSchemaOwnerDatabaseUrl: options.restoreVerifySchemaOwnerDatabaseUrl,
@@ -222,36 +220,15 @@ export async function runFleetAuthConsistentBackupCycleImplementation(
       encryption: options.config.encryption,
       now,
     });
-    assertEncryptedBackupPackage(finalBackupDir);
+    await assertEncryptedBackupPackage(finalBackupDir);
     const encrypted = true;
 
-    const retention = applyTieredRetention(options.backupRootDir, {
+    const retention = await applyTieredRetention(options.backupRootDir, {
       maxRotatingBackups: options.config.maxRotatingBackups,
       maxDailyBackups: options.config.maxDailyBackups,
       maxWeeklyBackups: options.config.maxWeeklyBackups,
       maxMonthlyBackups: options.config.maxMonthlyBackups,
     });
-
-    const effectiveMirrorDir = options.config.mirrorDir.trim();
-    let mirrorDir: string | undefined;
-    if (effectiveMirrorDir && existsSync(finalBackupDir)) {
-      try {
-        mkdirSync(effectiveMirrorDir, { recursive: true });
-        dependencies.mirrorBackup(finalBackupDir, effectiveMirrorDir);
-        for (const pruned of retention.prunedBackupDirs) {
-          const mirrorPruned = join(effectiveMirrorDir, basename(pruned));
-          if (existsSync(mirrorPruned)) {
-            rmSync(mirrorPruned, { recursive: true, force: true });
-          }
-        }
-        mirrorDir = effectiveMirrorDir;
-      } catch (error) {
-        log.warn('Fleet auth backup mirror failed — local backup is intact', {
-          mirrorDir: effectiveMirrorDir,
-          error: String(error),
-        });
-      }
-    }
 
     return {
       backupDir: finalBackupDir,
@@ -260,10 +237,9 @@ export async function runFleetAuthConsistentBackupCycleImplementation(
       prunedBackupDirs: retention.prunedBackupDirs,
       recoveryUnitCount: fleetResult.units.length,
       familyRestoreVerified,
-      ...(mirrorDir ? { mirrorDir } : {}),
     };
   } finally {
-    rmSync(stagingRootDir, { recursive: true, force: true });
+    await removeTree(stagingRootDir);
   }
 }
 
@@ -407,7 +383,6 @@ export function registerScheduledFleetAuthBackupTaskImplementation(
             recoveryUnitCount: result.recoveryUnitCount,
             encrypted: result.encrypted,
             prunedBackupDirs: result.prunedBackupDirs.length,
-            mirrored: Boolean(result.mirrorDir),
           },
         });
         log.info('Scheduled fleet auth consistent backup completed', {
@@ -417,7 +392,14 @@ export function registerScheduledFleetAuthBackupTaskImplementation(
           recoveryUnitCount: result.recoveryUnitCount,
           encrypted: result.encrypted,
           prunedBackupDirs: result.prunedBackupDirs.length,
-          mirrored: Boolean(result.mirrorDir),
+        });
+        startMirrorCopy({
+          taskId: dependencies.taskId,
+          taskName: dependencies.taskName,
+          mirrorDir: options.config.mirrorDir,
+          backups: [result],
+          budgetMs: options.mirrorBudgetMs,
+          onBackupFailure: options.onBackupFailure,
         });
       },
       state: 'idle',

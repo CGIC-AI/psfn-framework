@@ -1,11 +1,13 @@
 // settings.json `decisionBackend` (epic psfn-framework-4lf3r).
 //
-// Selects which backend answers typed decisions: the local background model
-// (the default, and the only backend a fully local install ever needs), the
-// optional remote Jev model through the OpenRouter Decisions API, or shadow
-// mode (both run, the local answer is acted on, and a content-free comparison
-// record is written). Per-site entries override the global mode and carry the
-// knobs of opt-in sites. An absent block means every site stays local.
+// Selects which backend answers typed decisions: `local`, the background model
+// the companion is configured with (the default, and the only backend a fully
+// local install ever needs; it is as local as that model is, and many installs
+// use a hosted one), the optional remote Jev model through the OpenRouter
+// Decisions API, or shadow mode (both run, the local answer is acted on, and a
+// content-free comparison record is written). Per-site entries override the
+// global mode and carry the knobs of opt-in sites. An absent block means every
+// site stays local.
 
 import {
   assertNoUnknownKeys,
@@ -17,6 +19,8 @@ export type DecisionBackendMode = typeof DECISION_BACKEND_MODES[number];
 
 const DECISION_LOCAL_QUESTION_MODES = ['combined', 'per_question'] as const;
 export type DecisionLocalQuestionMode = typeof DECISION_LOCAL_QUESTION_MODES[number];
+
+const PRIVATE_MEMORY_SEARCH_VALUES = ['local', 'configured'] as const;
 
 /** Stable decision-site ids. Unknown ids in settings reject (fail closed). */
 export const DECISION_SITE_IDS = [
@@ -65,13 +69,14 @@ export interface DecisionSiteSettings {
   blendWeight?: number;
 }
 
+/** A call that Jev refuses or fails is answered locally; a memory search goes on without an answer. */
 interface JevDecisionSettings {
   /** Pinned Jev release id, e.g. `typesafe/jev-1.13`. Aliases are rejected. */
   model: string;
   /**
    * Dated snapshot the response `model` must name, e.g.
    * `typesafe/jev-1.13-20260917`. Null accepts any snapshot of `model`.
-   * A mismatch is treated as drift and answered locally.
+   * A mismatch is treated as drift: the call has failed.
    */
   expectedSnapshot: string | null;
   /** Hard timeout for one Decisions API request. */
@@ -83,16 +88,16 @@ interface JevDecisionSettings {
    * before dispatch at its worst case (request bytes as input tokens plus
    * `maxOutputTokens`), so an aborted or timed-out call is never unknown cost.
    * Null means unpriced: with an enabled model budget the gateway then refuses
-   * Jev calls (the site answers locally) rather than risk unknown spend.
+   * Jev calls rather than risk unknown spend.
    */
   pricing: JevDecisionPricing | null;
   /**
    * Per-companion ceiling on remote decision spend for one UTC day, in USD.
    * Before dispatch the gateway adds the call's worst-case price to the
    * companion's Jev spend already ledgered today; a call that would cross the
-   * ceiling is refused (the site answers locally) and a health event reports
-   * it once per companion per day. Requires `pricing`, so every call has a
-   * known worst case. Null means no Jev-specific ceiling.
+   * ceiling is refused and a health event reports it once per companion per
+   * day. Requires `pricing`, so every call has a known worst case. Null means
+   * no Jev-specific ceiling.
    */
   dailyBudgetUsd: number | null;
 }
@@ -107,11 +112,21 @@ export interface JevDecisionPricing {
 export interface DecisionBackendSettings {
   mode: DecisionBackendMode;
   localQuestionMode: DecisionLocalQuestionMode;
+  /**
+   * Who may answer the two steps of a memory search (`memory.query_intent`,
+   * `memory.rerank`) when the companion searches for herself, in a reflection
+   * or her free time. `local`, also when absent: never Jev. Where their mode is
+   * `jev` the steps are left out, and the search keeps its own order.
+   * `configured`: Jev too, where their mode is `jev`. Her question and the
+   * memories found then go to the Jev provider. Shadow mode still sends nothing.
+   * Kept absent when unset: an older release refuses a block with the key.
+   */
+  privateMemorySearch?: typeof PRIVATE_MEMORY_SEARCH_VALUES[number];
   jev: JevDecisionSettings;
   sites: Partial<Record<DecisionSiteId, DecisionSiteSettings>>;
 }
 
-const DECISION_BACKEND_KEYS = ['mode', 'localQuestionMode', 'jev', 'sites'] as const;
+const DECISION_BACKEND_KEYS = ['mode', 'localQuestionMode', 'privateMemorySearch', 'jev', 'sites'] as const;
 const JEV_KEYS = ['model', 'expectedSnapshot', 'timeoutMs', 'maxRequestChars', 'pricing', 'dailyBudgetUsd'] as const;
 const JEV_PRICING_KEYS = ['inputPer1MUsd', 'outputPer1MUsd', 'maxOutputTokens'] as const;
 const SITE_KEYS = ['mode', 'enabled', 'threshold', 'topN', 'latencyBudgetMs', 'blendWeight'] as const;
@@ -281,6 +296,15 @@ export function normalizeDecisionBackendSettings(
       `${fieldPath}.localQuestionMode`,
       DECISION_LOCAL_QUESTION_MODES,
     ),
+    ...(value.privateMemorySearch !== undefined
+      ? {
+        privateMemorySearch: expectEnum(
+          value.privateMemorySearch,
+          `${fieldPath}.privateMemorySearch`,
+          PRIVATE_MEMORY_SEARCH_VALUES,
+        ),
+      }
+      : {}),
     jev: normalizeJevSettings(value.jev, `${fieldPath}.jev`),
     sites,
   };

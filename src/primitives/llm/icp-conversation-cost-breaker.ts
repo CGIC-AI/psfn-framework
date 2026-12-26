@@ -15,7 +15,8 @@ import type { RoutingCandidate, RoutingPurpose } from './routing.js';
 export interface IcpConversationCostPhysicalAttempt {
   candidate: RoutingCandidate;
   purpose: RoutingPurpose;
-  estimatedInputTokens: number;
+  /** Asked only when the conversation has a cost breaker: counting a long request blocks the process. */
+  estimatedInputTokens: () => number;
   promptCacheEngaged?: boolean;
   logicalCallId: string;
   attempt: number;
@@ -90,11 +91,6 @@ export class IcpConversationCostBreaker {
     private readonly resolveChargePolicy?: IcpConversationChargePolicyResolver,
   ) {}
 
-  requiresInputEstimate(correlation: Partial<CorrelationMetadata> | undefined): boolean {
-    if (correlation?.icpCorrelation === undefined) return false;
-    return this.policyForCorrelation(correlation).icpCostBreaker.enabled === true;
-  }
-
   async reservePhysicalAttempt(
     input: IcpConversationCostPhysicalAttempt,
   ): Promise<IcpConversationCostReservationResult | undefined> {
@@ -109,7 +105,7 @@ export class IcpConversationCostBreaker {
     const attempt = normalizeTokenCount(input.attempt, 'attempt');
     if (attempt < 1) throw new Error('attempt must be at least 1');
     const estimatedInputTokens = normalizeTokenCount(
-      input.estimatedInputTokens,
+      input.estimatedInputTokens(),
       'estimatedInputTokens',
     );
     const estimatedOutputTokens = normalizeTokenCount(

@@ -19,8 +19,26 @@ To enable eligible Jev sites, pass `remoteDecisionBackend` to
 for OpenRouter's Decisions endpoint. It takes the substrate config, companion
 ID, host-resolved API key and base URL, and the host's model usage recorder.
 A daily Jev spend ceiling requires a durable `budgetQuery`. Private decisions
-stay local, and remote failures fall back to the local background model.
+(those marked companion-private, and all in a reflection or a free-time session)
+do not go to Jev, except the companion's own memory searches where the owner sets
+`privateMemorySearch` to `configured`. Where Jev may not or does not answer, the
+background model does, but a memory search goes on without an answer.
 The free-time chooser and automata reviewer use the host's ordinary model.
+
+## Model usage
+
+An answer does not wait for its usage row. The runtime gives the row to the
+host's recorder when the provider call is over, and goes on. That leaves three
+duties to a host with its own ledger:
+
+- The recorder tries a failed write again itself. When it rejects, the row is
+  lost, and the runtime only logs that.
+- A budget query (`budgetQuery` of `createCompanionJevDecisionBackend`,
+  `usageBudgetQuery` in the `llmOptions` of `startCompanionRuntime`) counts a
+  row from the moment the recorder was given it, written or not. A query that
+  counts written rows only lets calls through a limit that is used up already.
+- After `stop()` the host waits for the writes its recorder has begun, and only
+  then closes its database or ends the process.
 
 ## Dependencies
 

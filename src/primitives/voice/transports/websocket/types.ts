@@ -138,7 +138,13 @@ export interface WebSocketVoiceRuntimeAssistantRequest {
 
 export type WebSocketVoiceRuntimeAssistantHandler = (
   request: WebSocketVoiceRuntimeAssistantRequest,
-) => Promise<string>;
+) => Promise<string | WebSocketVoiceAssistantReply>;
+
+/** What is said, and the voice that says it where it is not the one of the runtime. */
+export interface WebSocketVoiceAssistantReply {
+  readonly text: string;
+  readonly tts?: StreamingTtsConnector;
+}
 
 /** One speakable, already-committed reply segment (psfn-framework-mmo9.8.3). */
 export interface WebSocketVoiceAssistantSegment {

@@ -6,7 +6,7 @@ import type { SubstrateConfig } from '../../system/config/runtime-config-contrac
 import { SessionStore } from '../../persistence/sessions/store.js';
 import { SessionManager } from '../session/manager.js';
 import { runWithRequestContext } from '../../primitives/llm/request-context.js';
-import { fromPartial } from '@total-typescript/shoehorn';
+import { fromAny, fromPartial } from '@total-typescript/shoehorn';
 import { createSessionTool } from './session.js';
 import { buildCompactionSourceHashTag } from '../session/compaction-audit.js';
 import type { TranscriptSearchOptions } from '../../persistence/sessions/transcript-projection-port.js';
@@ -722,6 +722,36 @@ describe('session search tools', () => {
     expect(payload.hits[0]?.channelId).toBe('api:public-session');
     expect(payload.hits[0]?.authorName).toBe('Companion');
     expect(payload.hits[0]?.snippet).toContain('Orion launch date');
+  });
+
+  it.each(['search', 'grep'] as const)('%s keeps hiding what was said in the reader\'s room before they came in', async (action) => {
+    const room = 'discord-voice:900100200300400800';
+    manager.setRoomContentWindowPort({ resolveWindow: () => ({ kind: 'windowed', floorMs: 2_000 }) });
+    const line = {
+      channelId: room,
+      role: 'user' as const,
+      content: 'needle before they came in',
+      timestamp: 1_000,
+      channelVisibility: 'private' as const,
+    };
+    const id = store.append(line);
+    const tool = makeTool(fromPartial({ complete: vi.fn() }), async () => ({
+      matches: [{ filePath: 'room.jsonl', lineNumber: 1, lineText: JSON.stringify({ type: 'message', id, ...line }) }],
+      truncated: false,
+    }));
+
+    const result = await runWithRequestContext(
+      {
+        callType: 'tool',
+        purpose: 'agent.turn.prompt',
+        channelId: room,
+        viewerTrustLevel: 'trusted',
+        viewerChannelPrivacy: 'private',
+      },
+      () => tool.execute('in-the-room', { action, query: 'needle', pattern: 'needle' }),
+    );
+
+    expect(JSON.parse(toolText(fromAny(result)))).toMatchObject({ hits: [], gatedOutCount: 1 });
   });
 
   it('session_grep excludes CogSec tombstone rows from normal companion results', async () => {

@@ -1,7 +1,7 @@
 import type { ContactStorePort } from '../contact-store-port.js';
-import { createPostgresPool } from '../../../persistence/postgres.js';
+import { createPostgresPool, ensurePostgresSchema } from '../../../persistence/postgres.js';
+import { POSTGRES_CONTACT_MIGRATIONS } from '../../../persistence/postgres/migrations.js';
 import type { PostgresContactStoreOptions } from './options.js';
-import { ensurePostgresContactSchema } from './schema.js';
 import { PostgresContactStore } from './store.js';
 
 export async function createPostgresContactStore(
@@ -17,7 +17,7 @@ export async function createPostgresContactStore(
     role: options.role,
   });
   try {
-    await ensurePostgresContactSchema(pool);
+    await ensurePostgresSchema(pool, POSTGRES_CONTACT_MIGRATIONS);
     const store = new PostgresContactStore(
       pool,
       primaryUserId,

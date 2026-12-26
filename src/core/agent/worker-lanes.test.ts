@@ -105,6 +105,9 @@ describe('worker lanes', () => {
     expect(resolveRuntimeLaneClassForPostTurnActionKind('memory.external.process')).toBe(
       MAINTENANCE_REFLECTION_RUNTIME_CLASS,
     );
+    expect(resolveRuntimeLaneClassForPostTurnActionKind('scheduler.preempted_retry:free_time')).toBe(
+      MAINTENANCE_REFLECTION_RUNTIME_CLASS,
+    );
   });
 
   it('keeps a scheduled heartbeat or reflection turn in maintenance for its chat-purpose model calls (22ovy)', () => {

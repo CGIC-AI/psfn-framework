@@ -827,4 +827,9 @@ export const POSTGRES_MEMORY_MIGRATIONS = [
       OR (source_scope IN ('companion_global', 'unknown') AND source_channel_id IS NULL)
     );
   `,
+  // Every message asks for the newest active memories with one contact. The
+  // index has them in that order, so the read ends with the last one it needs;
+  // idx_l2_memories_contact does not, because PostgreSQL does not take
+  // deleted_at IS NULL for a constant when it looks for a sort order.
+  `CREATE INDEX IF NOT EXISTS idx_l2_memories_contact_newest ON l2_memories(contact_id, extracted_at DESC, id DESC) WHERE superseded_by IS NULL AND deleted_at IS NULL;`,
 ];

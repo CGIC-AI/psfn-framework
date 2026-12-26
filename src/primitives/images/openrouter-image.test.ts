@@ -94,6 +94,21 @@ describe('OpenRouter image provider', () => {
     expect(attempts).toMatchObject([{ provider: 'openrouter', model: IMAGE_MODEL, status: 'success' }]);
   });
 
+  it('decodes a picture that comes as text once on its way into the file', async () => {
+    vi.stubEnv('OPENROUTER_API_KEY', 'test-openrouter-key');
+    dir = mkdtempSync(join(tmpdir(), 'openrouter-image-once-'));
+    const service = new ImageService(config(), (async () => new Response(
+      JSON.stringify({ data: [{ b64_json: PNG_BASE64, media_type: 'image/png' }] }),
+    )) as unknown as typeof fetch, { generatedImagesDir: dir });
+
+    const from = vi.spyOn(Buffer, 'from');
+    const result = await service.create({ prompt: 'a lighthouse', provider: 'openrouter' });
+    const decoded = from.mock.calls.filter(call => call[0] as unknown === PNG_BASE64);
+    from.mockRestore();
+    expect(decoded).toEqual([[PNG_BASE64, 'base64']]);
+    expect(readFileSync(result.images[0]!.localPath!, 'utf8')).toBe('fake-png-bytes');
+  });
+
   it.each([
     'http://openrouter.ai/api/v1',
     'https://openrouter.example.test/api/v1',

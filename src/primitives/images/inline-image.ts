@@ -29,18 +29,22 @@ export function normalizeSupportedRasterImageContentType(
   return SUPPORTED_INLINE_IMAGE_TYPES.has(normalized) ? normalized : null;
 }
 
-export function decodeInlineImageDataUrl(url: string): RemoteImageBinary {
-  const match = url.match(/^data:([^;,]+)(;base64)?,([\s\S]*)$/u);
-  if (!match) {
+/** What a data URL says about the picture in it, and the text of the picture as it came. */
+export function parseInlineImageDataUrl(
+  url: string,
+): Readonly<{ contentType: string; base64: boolean; encoded: string }> {
+  const comma = url.indexOf(',');
+  const head = /^data:([^;,]+)(;base64)?,$/u.exec(url.slice(0, comma + 1));
+  const contentType = normalizeSupportedRasterImageContentType(head?.[1]);
+  if (!head || !contentType) {
     throw new Error('Invalid inline image data URL');
   }
+  return { contentType, base64: head[2] !== undefined, encoded: url.slice(comma + 1) };
+}
 
-  const contentType = normalizeSupportedRasterImageContentType(match[1]);
-  if (!contentType) {
-    throw new Error('Invalid inline image data URL');
-  }
-  const encoded = match[3] ?? '';
-  const bytes = match[2]
+export function decodeInlineImageDataUrl(url: string): RemoteImageBinary {
+  const { contentType, base64, encoded } = parseInlineImageDataUrl(url);
+  const bytes = base64
     ? decodeStrictBase64Image(encoded)
     : decodeStrictPercentImage(encoded);
   return { bytes, contentType, finalUrl: url };
@@ -50,53 +54,19 @@ export function normalizeContentType(value: string | null | undefined): string {
   return ((value ?? '').split(';')[0] ?? '').trim().toLowerCase();
 }
 
+/** Strict means: exactly the text these bytes are written as. */
 function decodeStrictBase64Image(encoded: string): Uint8Array {
-  if (
-    encoded.length === 0
-    || encoded.length > MAX_BASE64_IMAGE_CHARS
-    || !isStrictBase64Shape(encoded)
-  ) {
-    if (encoded.length > MAX_BASE64_IMAGE_CHARS) {
-      throw new Error('Remote image inline payload is too large');
-    }
-    throw new Error('Invalid inline image data URL');
-  }
-  const paddingBytes = encoded.endsWith('==') ? 2 : encoded.endsWith('=') ? 1 : 0;
-  const decodedBytes = (encoded.length / 4) * 3 - paddingBytes;
-  if (decodedBytes > DEFAULT_REMOTE_IMAGE_MAX_BYTES) {
+  if (encoded.length > MAX_BASE64_IMAGE_CHARS) {
     throw new Error('Remote image inline payload is too large');
   }
   const bytes = Buffer.from(encoded, 'base64');
-  if (bytes.byteLength !== decodedBytes) {
+  if (bytes.byteLength === 0 || bytes.toString('base64') !== encoded) {
     throw new Error('Invalid inline image data URL');
   }
   if (bytes.byteLength > DEFAULT_REMOTE_IMAGE_MAX_BYTES) {
     throw new Error('Remote image inline payload is too large');
   }
   return bytes;
-}
-
-function isStrictBase64Shape(encoded: string): boolean {
-  if (encoded.length % 4 !== 0) return false;
-  const paddingBytes = encoded.endsWith('==') ? 2 : encoded.endsWith('=') ? 1 : 0;
-  const payloadLength = encoded.length - paddingBytes;
-  if (payloadLength === 0) return false;
-  for (let index = 0; index < payloadLength; index += 1) {
-    if (base64Value(encoded.charCodeAt(index)) < 0) return false;
-  }
-  const finalValue = base64Value(encoded.charCodeAt(payloadLength - 1));
-  if (paddingBytes === 2) return (finalValue & 0b1111) === 0;
-  if (paddingBytes === 1) return (finalValue & 0b11) === 0;
-  return encoded.indexOf('=') === -1;
-}
-
-function base64Value(code: number): number {
-  if (code >= 65 && code <= 90) return code - 65;
-  if (code >= 97 && code <= 122) return code - 71;
-  if (code >= 48 && code <= 57) return code + 4;
-  if (code === 43) return 62;
-  if (code === 47) return 63;
-  return -1;
 }
 
 function projectPercentDecodedBytes(encoded: string): number {

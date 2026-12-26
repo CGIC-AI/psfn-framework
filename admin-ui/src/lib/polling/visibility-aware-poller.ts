@@ -58,7 +58,8 @@ export function createVisibilityAwarePoller(
 
   function ensurePollingInterval(): void {
     if (!running || !pollingEnabled || isHidden() || interval !== undefined) return;
-    interval = setInterval(() => requestRefresh(), options.intervalMs);
+    // A tick during a refresh is not made up for: a server slower than the interval would be asked without a pause.
+    interval = setInterval(() => { if (!refreshInFlight) requestRefresh(); }, options.intervalMs);
   }
 
   function finishRefresh(): void {

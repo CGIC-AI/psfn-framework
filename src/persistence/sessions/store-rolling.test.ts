@@ -158,6 +158,34 @@ describe('SessionStore file rolling', () => {
     expect(recoveredIndex.channels[channelId].filenames).toEqual(filenames);
   }, 60_000);
 
+  it('takes a missing preview from an earlier file when the newest one holds no conversation', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'psfn-session-rolled-preview-'));
+    dirs.push(dir);
+    const channelId = 'api:rolled-preview';
+    const rootPath = join(dir, '20260325_api-rolled-preview_user_000001.jsonl');
+    const line = (id: number, role: 'user' | 'assistant' | 'system', content: string) => (
+      `${JSON.stringify(buildMessageJournalEntry(id, { channelId, role, content, timestamp: id * 1_000 }))}\n`
+    );
+    writeFileSync(rootPath, line(1, 'user', 'root prompt') + line(2, 'assistant', 'root reply'), 'utf8');
+    writeFileSync(makeRolledFilePath(rootPath, 2), line(3, 'system', 'a note'), 'utf8');
+    const store = new SessionStore(dir);
+
+    // Another process writes an entry without the preview; the files are the same.
+    const indexPath = join(dir, '_channel_index.json');
+    const index = JSON.parse(readFileSync(indexPath, 'utf8')) as {
+      channels: Record<string, Record<string, unknown>>;
+    };
+    const { lastMessageTimestamp: _at, lastMessageRole: _role, lastMessagePreview: _preview, ...rest } = index.channels[channelId]!;
+    writeFileSync(indexPath, JSON.stringify({ ...index, channels: { [channelId]: rest } }), 'utf8');
+
+    expect(store.getRecent(channelId, 3)).toHaveLength(3);
+    expect(store.getSessionActivity(channelId)).toMatchObject({
+      lastActivityAt: 2_000,
+      lastRole: 'assistant',
+      lastMessagePreview: 'root reply',
+    });
+  });
+
   it('reloads a changed earlier segment before a stale integrity-disabled writer appends', () => {
     const dir = mkdtempSync(join(tmpdir(), 'psfn-session-stale-chain-'));
     dirs.push(dir);

@@ -96,6 +96,8 @@ export interface CompanionUiAudioSocketOptions {
   readonly interactions: CompanionUiInteractions;
   /** Her voice on the surrounding socket, where she has one. */
   readonly speech?: CompanionUiSpeechSession;
+  /** Tells the page why a turn has failed, where the stream can go on after that. False where it cannot. */
+  readonly reportTurnFailure: (error: unknown) => boolean;
   readonly terminateSocket: (reason: string) => void;
 }
 
@@ -251,6 +253,11 @@ export class CompanionUiAudioSocketSession {
           // Its turn begins later. Until then this line tells the page that the stream did not end in silence.
           if (this.active?.stopping) this.sendConversation('user', text, { live: true });
           this.turns = this.turns.then(() => this.deliver(requestId, text, said)).catch(error => {
+            if (this.options.reportTurnFailure(error)) {
+              // The page has said that these words were refused. They do not go out with the next ones.
+              this.owed = [];
+              return;
+            }
             log.warn('Companion UI spoken turn failed', { error: toErrorMessage(error) });
             this.failSocket();
           });

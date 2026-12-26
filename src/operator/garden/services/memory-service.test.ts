@@ -1,4 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
+import { fromPartial } from '@total-typescript/shoehorn';
+import {
+  MEMORY_SUBJECT_CLASSIFIER_VERSION,
+  type MemorySubjectClassification,
+} from '../../../shared/contracts/memory-subject.js';
 import type { EmbeddingProviderPort } from '../../../shared/contracts/embedding-provider.js';
 import type {
   MemoryAdminPrivacySummary,
@@ -91,8 +96,8 @@ describe('AdminMemoryDataService', () => {
       listAdminMemories: vi.fn(async () => ({
         memories: [memory],
         total: 12,
-        privacySummary: makePrivacySummary(),
       })),
+      getAdminMemoryPrivacySummary: vi.fn(async () => makePrivacySummary()),
       getAllActiveMemories: vi.fn(async () => {
         throw new Error('Garden list should not scan active memories');
       }),
@@ -247,7 +252,6 @@ describe('AdminMemoryDataService', () => {
     const listAdminMemories = vi.fn(async (options: { limit: number; offset: number }) => ({
       memories: scoped.slice(options.offset, options.offset + Math.min(options.limit, clampedPageSize)),
       total: scoped.length,
-      privacySummary: makePrivacySummary(),
     }));
     const memoryStore = { listAdminMemories } as unknown as MemoryStorePort;
     const service = new AdminMemoryDataService({ memoryStore });
@@ -304,7 +308,6 @@ describe('AdminMemoryDataService high-intimacy body gate', () => {
       listAdminMemories: vi.fn(async () => ({
         memories,
         total: memories.length,
-        privacySummary: makePrivacySummary(),
       })),
       getAdminMemoryPrivacySummary: vi.fn(async () => makePrivacySummary()),
       searchByEmbedding: vi.fn(async () => memories.map(memory => ({ ...memory, similarity: 0.9 }))),
@@ -514,7 +517,6 @@ describe('AdminMemoryDataService high-intimacy body gate', () => {
       listAdminMemories: vi.fn(async () => ({
         memories: [intimate],
         total: 1,
-        privacySummary: makePrivacySummary(),
       })),
     } as unknown as MemoryStorePort;
     const service = new AdminMemoryDataService({ memoryStore });
@@ -596,9 +598,9 @@ describe('AdminMemoryDataService fleet escalation-only elevation signal', () => 
       listAdminMemories: vi.fn(async () => ({
         memories: [],
         total: 0,
-        privacySummary: makePrivacySummary(),
       })),
       getAdminMemoryPrivacySummary: vi.fn(async () => makePrivacySummary()),
+      getMemorySubjectClassifications: vi.fn(async () => new Map()),
     } as unknown as MemoryStorePort;
     const service = new AdminMemoryDataService({ memoryStore }, undefined, fleetContext());
 
@@ -610,11 +612,39 @@ describe('AdminMemoryDataService fleet escalation-only elevation signal', () => 
     expect(list.elevation).toEqual({ elevated: false, ttlMs: 0 });
   });
 
+  it('refuses a list as soon as one memory on it has no classification', async () => {
+    const memories = [makeMemory('first'), makeMemory('second')];
+    const classifications = new Map(memories.map(({ id }): [string, MemorySubjectClassification] => [id, {
+      memoryId: id,
+      subjectClass: 'single_contact',
+      status: 'current',
+      classifierVersion: MEMORY_SUBJECT_CLASSIFIER_VERSION,
+      memoryRevision: 1,
+      evidenceDigest: 'a'.repeat(64),
+      evidence: ['explicit_subject_contact'],
+      subjectContactIds: ['contact-a'],
+      reasonClass: 'explicit_subject_contact',
+      classifiedAt: 1,
+      updatedAt: 1,
+    }]));
+    const memoryStore = fromPartial<MemoryStorePort>({
+      listAdminMemories: async () => ({ memories, total: memories.length }),
+      getAdminMemoryPrivacySummary: async () => makePrivacySummary(),
+      getMemorySubjectClassifications: async () => classifications,
+    });
+    const service = new AdminMemoryDataService({ memoryStore }, undefined, fleetContext());
+
+    expect((await service.listMemories(null)).memories.map(memory => memory.id)).toEqual(['first', 'second']);
+    classifications.delete('second');
+    await expect(service.listMemories(null)).rejects.toThrow('Memory subject projection changed');
+  });
+
   it('reports privacy-withheld matches only to an owner diagnostic projection and returns no body', async () => {
     const protectedMemory = makeMemory('privacy-hidden', { text: 'Protected owner-only body' });
     const projectedStore = {
       getAdminMemoryPrivacySummary: vi.fn(async () => makePrivacySummary()),
       searchByEmbedding: vi.fn(async () => []),
+      getMemorySubjectClassifications: vi.fn(async () => new Map()),
     } as unknown as MemoryStorePort;
     const fleetMemoryStore = {
       searchByEmbedding: vi.fn(async () => [{ ...protectedMemory, similarity: 0.99 }]),
@@ -653,7 +683,6 @@ describe('AdminMemoryDataService fleet escalation-only elevation signal', () => 
       listAdminMemories: vi.fn(async () => ({
         memories: [],
         total: 0,
-        privacySummary: makePrivacySummary(),
       })),
       getAdminMemoryPrivacySummary: vi.fn(async () => makePrivacySummary()),
     } as unknown as MemoryStorePort;

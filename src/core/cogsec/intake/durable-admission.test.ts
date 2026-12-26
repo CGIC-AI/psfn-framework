@@ -20,8 +20,10 @@ import type {
   CogSecReceiptLookupQuery,
   CogSecReceiptStorePort,
 } from '../receipts/contracts.js';
+import { createObservationQueue } from '../observation-queue.js';
 import {
   createCogSecArtifactAdmission,
+  createObservingArtifactAdmission,
   type CogSecArtifactAdmissionEvent,
 } from './durable-admission.js';
 import { createIntakeL1Scanner, type IntakeL1Scanner } from './scanners/index.js';
@@ -333,6 +335,51 @@ describe('durable-artifact CogSec admission', () => {
     await admission.admit(request(CLEAN_SKILL));
     await admission.admit(request(CLEAN_SKILL));
     expect(counter.scans).toBe(2);
+  });
+});
+
+describe('admission that only observes', () => {
+  const queue = () => createObservationQueue({ maxItems: 10, maxBytes: 1_000_000 });
+
+  it('releases the bytes although the admission never ends', async () => {
+    const { admission } = harnessFor('shadow', {
+      receipts: { ...memoryReceiptStore(), findLatestForContent: () => new Promise(() => undefined) },
+    });
+
+    const outcome = await createObservingArtifactAdmission(admission, queue())
+      .admit(request(HOSTILE_SKILL));
+
+    expect(outcome).toMatchObject({ admitted: true, content: HOSTILE_SKILL, via: 'observation' });
+  });
+
+  it('runs the whole admission beside: scan, receipt, reuse and event', async () => {
+    const { admission, receipts, counter, events } = harnessFor('shadow');
+    const observing = createObservingArtifactAdmission(admission, queue());
+
+    const first = await observing.admit(request(CLEAN_SKILL));
+    expect(events).toEqual([]);
+    if (!first.admitted) throw new Error('unreachable');
+    expect(await first.observation).toMatchObject({ admitted: true, via: 'screening' });
+    expect(receipts.recorded).toHaveLength(1);
+
+    const second = await observing.admit(request(CLEAN_SKILL));
+    if (!second.admitted) throw new Error('unreachable');
+    expect(await second.observation).toMatchObject({ admitted: true, via: 'receipt' });
+    expect(counter.scans).toBe(1);
+    expect(events.map(event => event.outcome)).toEqual(['screened_admitted', 'receipt_reused']);
+  });
+
+  it('releases the bytes also when there is no room for their check', async () => {
+    const { admission, events } = harnessFor('shadow');
+    const observations = createObservationQueue({ maxItems: 10, maxBytes: 1 });
+
+    const outcome = await createObservingArtifactAdmission(admission, observations)
+      .admit(request(CLEAN_SKILL));
+
+    expect(outcome).toMatchObject({ admitted: true, content: CLEAN_SKILL });
+    if (!outcome.admitted) throw new Error('unreachable');
+    expect(await outcome.observation).toBeNull();
+    expect(events).toEqual([]);
   });
 });
 

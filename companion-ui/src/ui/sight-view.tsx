@@ -40,7 +40,11 @@ export function SightButton({ sight, disabled }: { sight: SightController; disab
   const [open, setOpen] = useState(false);
   const on = Object.keys(sight.feeds).length > 0;
   return (
-    <div className="sight-choice" onKeyDown={(event) => { if (event.key === 'Escape') setOpen(false); }}>
+    <div className="sight-choice" onKeyDown={(event) => {
+      if (event.key !== 'Escape' || !open) return;
+      event.preventDefault();
+      setOpen(false);
+    }}>
       <button type="button" className={on ? 'active' : ''} aria-label="Show her something" title="Show her something" aria-expanded={open}
         disabled={disabled && !on} onClick={() => { setOpen(!open); }}><Eye aria-hidden /></button>
       {open && (

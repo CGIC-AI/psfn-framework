@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { DiscoveredModel } from '../../../primitives/llm/discovery.js';
 import type { GatewayMethodRuntime } from './types.js';
 import { registerLLMMethods } from './llm.js';
-import type { ModelUsageEventInput } from '../../../shared/telemetry/model-usage.js';
+import type { ModelUsageEventInput, ModelUsageRecorder } from '../../../shared/telemetry/model-usage.js';
 import type { IcpConversationCorrelation } from '../../../shared/contracts/icp-autonomy.js';
 import { IcpConversationCostBreakerError } from '../../../primitives/llm/icp-conversation-cost-breaker.js';
 import { GatewayErrors } from '../protocol.js';
@@ -32,6 +32,7 @@ function createHarness(options: {
     embedBatchWithUsage?: (texts: string[]) => Promise<unknown>;
   };
   usageEvents?: ModelUsageEventInput[];
+  modelUsageRecorder?: ModelUsageRecorder;
   authorizeIcpConversationCorrelation?: GatewayMethodRuntime['authorizeIcpConversationCorrelation'];
   llmProvider?: GatewayMethodRuntime['llmProvider'];
   audited?: GatewayMethodRuntime['audited'];
@@ -117,6 +118,7 @@ function createHarness(options: {
         },
       },
     } : {}),
+    ...(options.modelUsageRecorder ? { modelUsageRecorder: options.modelUsageRecorder } : {}),
     modelDiscovery,
     discordAdapter: fromPartial<Record<string, unknown>>({}),
     policyConfig: { workspacePath: process.cwd() },
@@ -1297,6 +1299,27 @@ describe('registerLLMMethods', () => {
     ]) {
       expect(usageEvents[0]?.attribution).not.toHaveProperty(field);
     }
+  });
+
+  it.each([
+    ['is still being written', () => new Promise<void>(() => undefined)],
+    ['cannot be written', async () => { throw new Error('the ledger is away'); }],
+  ])('hands over an embedding, or its failure, while the usage row %s', async (_how, recordUsageEvent) => {
+    const modelUsageRecorder = { recordUsageEvent: vi.fn(recordUsageEvent) };
+    const embedBatch = vi.fn(async () => [new Float32Array([1, 2, 3])]);
+    const harness = createHarness({
+      embeddingService: fromAny({ kind: 'api', model: 'text-embedding-3-small', dims: 3, embed: vi.fn(), embedBatch }),
+      modelUsageRecorder,
+    });
+
+    await expect(harness.invoke('llm.embed', { texts: ['first'] })).resolves.toEqual({ embeddings: [[1, 2, 3]] });
+    embedBatch.mockRejectedValueOnce(new Error('the provider is away'));
+    await expect(harness.invoke('llm.embed', { texts: ['second'] })).rejects.toThrow('the provider is away');
+
+    expect(modelUsageRecorder.recordUsageEvent.mock.calls.map(([event]) => event)).toMatchObject([
+      { status: 'success', callKind: 'embedding' },
+      { status: 'failure', callKind: 'embedding' },
+    ]);
   });
 
   it('records direct gateway embedding cost conflicts as partially settled', async () => {

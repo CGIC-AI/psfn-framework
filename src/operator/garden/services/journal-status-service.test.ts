@@ -1,29 +1,23 @@
 import { describe, expect, it, vi } from 'vitest';
-import { buildAdminJournalStatus } from './journal-status-service.js';
+import { buildAdminJournalStatus, countJournalsNeedingAttention } from './journal-status-service.js';
 
 const NOW_MS = Date.parse('2026-08-10T16:00:00.000Z');
 
 describe('buildAdminJournalStatus', () => {
-  it('reports content-free counts and latest timestamps without exposing journal bodies', () => {
-    const status = buildAdminJournalStatus({
+  it('takes counts and latest times from the reflections table and opens no reflection', async () => {
+    const listRecent = vi.fn(() => { throw new Error('a journal was read for its count'); });
+    const status = await buildAdminJournalStatus({
       now: () => NOW_MS,
       valuesJournal: {
         list: () => [{ createdAt: '2026-08-09T12:00:00.000Z', reflection: 'private values' }] as never,
       },
       reflectionMetacognitionJournal: {
-        listRecent: () => [{ occurredAt: '2026-08-10T10:00:00.000Z', reflection: 'private metacognition' }] as never,
-      },
-      reflectionDailyJournal: {
-        listRecent: () => [
-          { createdAt: '2026-08-08T10:00:00.000Z', reflection: 'private daily' },
-          { createdAt: '2026-08-07T10:00:00.000Z', reflection: 'older private daily' },
-        ] as never,
-      },
-      reflectionJournal: {
-        listRecent: vi.fn(() => [
-          { templateId: 'musing', createdAt: '2026-08-10T11:00:00.000Z', reflection: 'private reflection' },
-          { templateId: 'concern_route', createdAt: '2026-08-09T11:00:00.000Z', reflection: 'private concern' },
-        ] as never),
+        listRecent,
+        readActivity: async () => ({
+          metacognition: { count: 3, latestAt: '2026-08-10T10:00:00.000Z' },
+          daily: { count: 2, latestAt: '2026-08-08T10:00:00.000Z' },
+          reflection: { count: 1, latestAt: '2026-08-07T11:00:00.000Z' },
+        }),
       },
       scheduler: {
         listTasks: () => [
@@ -45,19 +39,19 @@ describe('buildAdminJournalStatus', () => {
       },
     });
 
-    expect(status.streams).toMatchObject({
-      values: { count: 1, latestAt: '2026-08-09T12:00:00.000Z' },
-      metacognition: { count: 1, latestAt: '2026-08-10T10:00:00.000Z' },
-      daily: { count: 2, latestAt: '2026-08-08T10:00:00.000Z' },
-      reflection: { count: 1, latestAt: '2026-08-10T11:00:00.000Z' },
-      concerns: { count: 1, latestAt: '2026-08-09T11:00:00.000Z' },
+    expect(status.streams).toEqual({
+      values: { available: true, count: 1, latestAt: '2026-08-09T12:00:00.000Z' },
+      metacognition: { available: true, count: 3, latestAt: '2026-08-10T10:00:00.000Z' },
+      daily: { available: true, count: 2, latestAt: '2026-08-08T10:00:00.000Z' },
+      reflection: { available: true, count: 1, latestAt: '2026-08-07T11:00:00.000Z' },
     });
+    expect(listRecent).not.toHaveBeenCalled();
     expect(JSON.stringify(status)).not.toContain('private');
     expect(status.attentionCount).toBe(0);
   });
 
-  it('makes missed, failed, paused, and unavailable schedules attention-visible', () => {
-    const missed = buildAdminJournalStatus({
+  it('makes missed, failed, paused, and unavailable schedules attention-visible', async () => {
+    const missed = await buildAdminJournalStatus({
       now: () => NOW_MS,
       scheduler: {
         listTasks: () => [
@@ -83,14 +77,14 @@ describe('buildAdminJournalStatus', () => {
     expect(missed.tasks.weekly.health).toBe('failed');
     expect(missed.attentionCount).toBe(2);
 
-    const unavailable = buildAdminJournalStatus({ now: () => NOW_MS });
+    const unavailable = await buildAdminJournalStatus({ now: () => NOW_MS });
     expect(unavailable.tasks.daily.health).toBe('unavailable');
     expect(unavailable.tasks.weekly.health).toBe('unavailable');
     expect(unavailable.streams.daily.count).toBeNull();
   });
 
-  it('reports an in-progress reflection without raising a false missed-run alert', () => {
-    const status = buildAdminJournalStatus({
+  it('reports an in-progress reflection without raising a false missed-run alert', async () => {
+    const status = await buildAdminJournalStatus({
       now: () => NOW_MS,
       scheduler: {
         listTasks: () => [
@@ -103,5 +97,17 @@ describe('buildAdminJournalStatus', () => {
     expect(status.tasks.daily.health).toBe('running');
     expect(status.tasks.weekly.health).toBe('running');
     expect(status.attentionCount).toBe(0);
+  });
+
+  it('counts what the menu shows from the scheduler alone', () => {
+    const scheduler = {
+      listTasks: () => [
+        { id: 'reflection:daily-review', state: 'paused' },
+        { id: 'reflection:weekly-review', state: 'active' },
+      ] as never,
+    };
+
+    expect(countJournalsNeedingAttention(scheduler, NOW_MS)).toBe(1);
+    expect(countJournalsNeedingAttention(null, NOW_MS)).toBe(2);
   });
 });

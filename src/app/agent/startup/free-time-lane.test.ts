@@ -120,7 +120,7 @@ describe('registerFreeTimeLane production composition', () => {
       append(channelId, 'system', note);
     });
     const sessionManager: FreeTimeLaneDeps['sessionManager'] = {
-      resolveSessionOfSourceChannel: channelId => (
+      resolveSessionOfSourceChannel: async channelId => (
         channelId === CONTACT_DM_CHANNEL ? CONTACT_DM_SESSION : channelId
       ),
       listRecentlyActiveChannels: () => [],
@@ -128,9 +128,9 @@ describe('registerFreeTimeLane production composition', () => {
         channelId === partnerEntry.channelId ? [partnerEntry] : recent(channelId, limit)
       ),
       getRecentSessionEntries: recent,
-      findAssistantEntryForSourceMessage: (channelId, sourceMessageId) => (
+      findAssistantEntryForSourceMessage: (channelId, sourceMessageId, sinceMs) => (
         [...(entries.get(channelId) ?? [])].reverse().find(entry => (
-          entry.role === 'assistant' && entry.metadata === sourceMessageId
+          entry.role === 'assistant' && entry.metadata === sourceMessageId && entry.timestamp >= sinceMs
         )) ?? null
       ),
       appendSystemNote: (channelId, note) => append(channelId, 'system', note),
@@ -170,6 +170,12 @@ describe('registerFreeTimeLane production composition', () => {
           firstSeen: '2026-01-01T00:00:00.000Z',
           lastSeen: '2026-08-30T00:00:00.000Z',
           conversationChannels: [{
+            channel: 'discord',
+            channelId: '200000000000000002',
+            privacyLevel: 'private' as const,
+            firstSeen: '2026-01-01T00:00:00.000Z',
+            lastSeen: '2026-08-29T00:00:00.000Z',
+          }, {
             channel: 'api',
             channelId: CONTACT_DM_CHANNEL,
             privacyLevel: 'private' as const,
@@ -302,7 +308,7 @@ describe('registerFreeTimeLane production composition', () => {
     registerFreeTimeLane({
       scheduler,
       sessionManager: {
-        resolveSessionOfSourceChannel: channelId => channelId,
+        resolveSessionOfSourceChannel: async channelId => channelId,
         listRecentlyActiveChannels: () => [],
         getRecentMessages: () => [],
         getRecentSessionEntries: () => [],

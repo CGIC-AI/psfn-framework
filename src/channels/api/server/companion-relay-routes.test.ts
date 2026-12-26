@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import http from 'node:http';
 import net from 'node:net';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { EventBus } from '../../../shared/event-bus.js';
@@ -285,7 +285,6 @@ describe('companion relay routes', () => {
       // current-companion approvals route through the relay's routing guard.
       approvalBindingOf: (id) => queue.getApprovalOwner(id) ?? { companionId: DEFAULT_COMPANION_ID },
       previewRoots: [tempDir],
-      maxPreviewBytes: 1_000,
     });
 
     server = new ApiServer({
@@ -1021,10 +1020,19 @@ describe('companion relay routes', () => {
       const unknown = await request(port, 'GET', `/v1/companion/artifacts/art-missing/preview?${HUB_QUERY}`, undefined, AUTH);
       expect(unknown.status).toBe(404);
 
-      await announceArtifact('art-big', 'big.png', 5_000);
+      await announceArtifact('art-big', 'big.png', 5 * 1024 * 1024 + 1);
       const oversized = await request(port, 'GET', `/v1/companion/artifacts/art-big/preview?${HUB_QUERY}`, undefined, AUTH);
       expect(oversized.status).toBe(403);
       expect(oversized.body).toContain('artifact_preview_denied');
+    });
+
+    it('404s for an artifact whose file was replaced since it was announced', async () => {
+      const filePath = await announceArtifact('art-replaced', 'replaced.png', 128);
+      writeFileSync(`${filePath}.new`, Buffer.alloc(128, 8));
+      renameSync(`${filePath}.new`, filePath);
+      const res = await request(port, 'GET', `/v1/companion/artifacts/art-replaced/preview?${HUB_QUERY}`, undefined, AUTH);
+      expect(res.status).toBe(404);
+      expect(res.body).toContain('artifact_not_found');
     });
   });
 

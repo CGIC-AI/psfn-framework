@@ -152,8 +152,8 @@ describe('reconcileChargeCosts', () => {
     expect(data.breakdowns.byLane[0]).toMatchObject({
       key: 'interactive', chargeUnits: 4, calls: 2, effectiveCostUsd: 0.3,
     });
-    expect(data.breakdowns.byModel[0]).toMatchObject({
-      key: 'provider-a:model-a', chargeUnits: 4, calls: 2, effectiveCostUsd: 0.3,
+    expect(data.breakdowns.bySurface[0]).toMatchObject({
+      key: 'externalModelConsult', chargeUnits: 4, calls: 2, effectiveCostUsd: 0.3,
     });
   });
 
@@ -294,7 +294,7 @@ describe('reconcileChargeCosts', () => {
     ]));
     expect(data.buckets.attributable).toMatchObject({ chargeUnits: 6, calls: 2, effectiveCostUsd: 3 });
     expect(data.buckets.chargedWithoutUsage).toMatchObject({ chargeUnits: 8, calls: 0, effectiveCostUsd: 0 });
-    expect(data.breakdowns.byRootRun[0]).toMatchObject({ key: 'root-shards', chargeUnits: 6, calls: 2 });
+    expect(data.breakdowns.byLane[0]).toMatchObject({ key: 'shard', chargeUnits: 6, calls: 2 });
   });
 
   it('fails closed when a source event crosses the Garden tenant boundary', () => {

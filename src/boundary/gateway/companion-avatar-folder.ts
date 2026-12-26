@@ -9,41 +9,15 @@ import {
   type OperatorAvatarManifest,
 } from '../../shared/contracts/avatar-manifest.js';
 import {
+  contentOf,
   openContainedFile,
+  reasonWithoutPath,
   sameFile,
   type OpenedContainedFile,
 } from '../../shared/utils/contained-file.js';
-import { toErrorMessage } from '../../shared/utils/errors.js';
 
-const PIECE_BYTES = 64 * 1024;
 /** File times move in steps, on some file systems of a whole second. */
 const SETTLED_AFTER_MS = 1_000;
-
-/**
- * The content of an opened file, piece by piece. The last piece comes only if
- * nobody has written to the file since it was opened, so no reader ever gets a
- * complete mixture of two versions.
- */
-export async function* contentOf({ handle, stats }: OpenedContainedFile): AsyncGenerator<Buffer> {
-  let position = 0;
-  while (position < stats.size) {
-    const { bytesRead, buffer } = await handle.read({
-      buffer: Buffer.allocUnsafe(Math.min(PIECE_BYTES, stats.size - position)),
-      position,
-    });
-    position += bytesRead;
-    if (bytesRead === 0 || (position === stats.size && !sameFile(stats, await handle.stat()))) {
-      throw new Error('it changed while it was being read');
-    }
-    yield buffer.subarray(0, bytesRead);
-  }
-}
-
-/** An fs error names the path in its message. Only its code may travel on, never the error itself. */
-function reasonOf(error: unknown): string {
-  const { code } = error as NodeJS.ErrnoException;
-  return typeof code === 'string' ? code : toErrorMessage(error);
-}
 
 /**
  * The avatar folder of one companion. Nothing a caller sends ever becomes a
@@ -63,7 +37,7 @@ export class CompanionAvatarFolder {
       opened = await this.open('manifest.json');
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
-      throw new Error(`avatar manifest: ${reasonOf(error)}`);
+      throw new Error(`avatar manifest: ${reasonWithoutPath(error)}`);
     }
     try {
       if (opened.stats.size > AVATAR_MANIFEST_BYTES) throw new Error('avatar manifest: it is larger than 256 KiB');
@@ -89,7 +63,7 @@ export class CompanionAvatarFolder {
       return opened;
     } catch (error) {
       await opened?.handle.close();
-      throw new Error(`avatar file ${listed.id}: ${reasonOf(error)}`);
+      throw new Error(`avatar file ${listed.id}: ${reasonWithoutPath(error)}`);
     }
   }
 

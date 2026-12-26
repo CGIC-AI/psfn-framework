@@ -1,6 +1,5 @@
 import { isRecord } from '../../shared/utils/types.js';
 import type { LLMCapturedProviderWirePayload } from '../../shared/contracts/runtime.js';
-import { normalizeJsonValueForSerialization } from '../../shared/utils/json-serialization.js';
 
 /**
  * Capture the true provider wire body as-sent (bead hgw3-80f6).
@@ -13,14 +12,21 @@ import { normalizeJsonValueForSerialization } from '../../shared/utils/json-seri
  * into the persisted `LLMCapturedProviderWirePayload` summary.
  */
 
+/** Stands where the data of a picture was, as in the agent's own copies of a prompt. */
+const LEFT_OUT = '[omitted]';
+
 /**
- * Deep-clone the payload the way it will actually be serialized over the wire:
- * a JSON round-trip mirrors the exact bytes the transport sends (dropping
- * `undefined`/functions identically to JSON.stringify on the HTTP body). Throws
- * on non-serializable input so callers fail loudly rather than persist a lie.
+ * The providers take a picture as a data URL or as `data` beside its media type.
+ * Nobody reads those megabytes in the record of a request, and every copy of
+ * them holds up the gateway.
  */
-export function cloneWireBody(payload: unknown): unknown {
-  return normalizeJsonValueForSerialization(payload, 'provider wire payload');
+function withoutPictureData(holder: unknown, key: string, value: string): string {
+  if (key === 'data') {
+    return isRecord(holder) && ('media_type' in holder || 'mimeType' in holder) ? LEFT_OUT : value;
+  }
+  if (key !== 'url' && key !== 'image_url' && key !== 'imageUrl') return value;
+  const head = /^data:[^,]{0,100};base64,/.exec(value)?.[0];
+  return head === undefined ? value : head + LEFT_OUT;
 }
 
 /**
@@ -38,20 +44,33 @@ export function countWireToolDefinitions(body: unknown): number {
 
 /**
  * Build the captured-wire summary from an outbound provider payload. The returned
- * object carries the full `body` (used by the live Loom view and content-addressed
- * into the sidecar at persist time) plus the small always-inline summary fields.
+ * object carries the `body` without its picture data (used by the live Loom view
+ * and content-addressed into the sidecar at persist time) plus the small
+ * always-inline summary fields.
+ *
+ * The body is cloned the way it is serialized over the wire: a JSON round trip
+ * drops `undefined` and functions just as the HTTP body does. Input that is not
+ * serializable throws, so callers fail loudly rather than persist a lie.
  */
 export function captureProviderWirePayload(
   payload: unknown,
   model: { id: unknown; api?: unknown },
 ): LLMCapturedProviderWirePayload {
-  const body = cloneWireBody(payload);
-  const serialized = JSON.stringify(body);
+  // Base64 is one byte per character in JSON too, so the length sent is known without writing it out.
+  let bytesLeftOut = 0;
+  const serialized = JSON.stringify(payload, function leaveOutPictures(this: unknown, key, value: unknown) {
+    if (typeof value !== 'string') return value;
+    const kept = withoutPictureData(this, key, value);
+    bytesLeftOut += value.length - kept.length;
+    return kept;
+  }) as string | undefined;
+  if (serialized === undefined) throw new TypeError('provider wire payload cannot be represented as JSON');
+  const body = JSON.parse(serialized) as unknown;
   return {
     api: typeof model.api === 'string' && model.api.length > 0 ? model.api : 'unknown',
     model: String(model.id),
     capturedAtMs: Date.now(),
-    byteLength: typeof serialized === 'string' ? Buffer.byteLength(serialized, 'utf8') : 0,
+    byteLength: Buffer.byteLength(serialized, 'utf8') + bytesLeftOut,
     toolCount: countWireToolDefinitions(body),
     body,
   };

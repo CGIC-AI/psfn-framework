@@ -22,7 +22,7 @@ import { normalizeMemoryScopeQuery } from '../types.js';
 import {
   annCandidatePool,
   annEfSearch,
-  embeddingAnnOrderExpression,
+  nearestMemoriesSql,
   runAnnTunedQuery,
 } from './embedding-index.js';
 
@@ -172,6 +172,11 @@ function assertActionMatchesSelector(input: MemorySubjectAuthorizedQuery): void 
   }
 }
 
+type NearestParameters = Pick<
+  Parameters<typeof nearestMemoriesSql>[0],
+  'embeddingParameter' | 'thresholdParameter'
+>;
+
 function buildSelector(
   input: MemorySubjectAuthorizedQuery,
   embeddingDims: number,
@@ -184,7 +189,7 @@ function buildSelector(
   limit: number;
   offset: number;
   countOnly: boolean;
-  annOrderExpr?: string;
+  nearest?: NearestParameters;
 } {
   const { selector } = input;
   const values: unknown[] = [];
@@ -203,7 +208,7 @@ function buildSelector(
   let limit = 50;
   let offset = 0;
   let countOnly = false;
-  let annOrderExpr: string | undefined;
+  let nearest: NearestParameters | undefined;
   if ('scopeQuery' in selector) {
     const scopeQuery = normalizeMemoryScopeQuery(selector.scopeQuery);
     if (scopeQuery) {
@@ -300,22 +305,11 @@ function buildSelector(
       if (!Number.isFinite(selector.threshold) || selector.threshold < -1 || selector.threshold > 1) {
         throw new Error('Authorized memory embedding threshold must be between -1 and 1');
       }
-      values.push(encodeEmbeddingLiteral(selector.embedding));
-      const embeddingParameter = `$${values.length}`;
-      values.push(selector.threshold);
-      where.push('memory.embedding IS NOT NULL');
-      where.push(`vector_dims(memory.embedding) = ${embeddingDims}`);
-      where.push(
-        `CASE WHEN vector_dims(memory.embedding) = ${embeddingDims} `
-        + `THEN 1 - (memory.embedding <=> ${embeddingParameter}::vector) END >= $${values.length}`,
-      );
-      similaritySql = `1 - (memory.embedding <=> ${embeddingParameter}::vector)`;
-      orderBy = `memory.embedding <=> ${embeddingParameter}::vector ASC, memory.salience DESC, memory.extracted_at DESC`;
-      // The bounded ANN path orders by the fixed-dimension cast distance so the
-      // HNSW index is used; all filters (threshold, scope, and the subject
-      // authorization predicate) sit at the same query level so an iterative scan
-      // keeps the filtered top-k exact and never returns unauthorized rows.
-      annOrderExpr = embeddingAnnOrderExpression('memory.embedding', embeddingParameter, embeddingDims);
+      values.push(encodeEmbeddingLiteral(selector.embedding), selector.threshold);
+      nearest = {
+        embeddingParameter: `$${values.length - 1}`,
+        thresholdParameter: `$${values.length}`,
+      };
       pageOrderBy = 'similarity DESC, salience DESC, extracted_at DESC, id DESC';
       limit = clampLimit(selector.limit, 50, 1, 500);
       offset = clampLimit(selector.offset, 0, 0, 100_000);
@@ -326,7 +320,7 @@ function buildSelector(
       limit = 0;
       break;
   }
-  return { where, values, orderBy, pageOrderBy, similaritySql, limit, offset, countOnly, annOrderExpr };
+  return { where, values, orderBy, pageOrderBy, similaritySql, limit, offset, countOnly, nearest };
 }
 
 export async function queryAuthorizedMemorySubjects(
@@ -352,13 +346,12 @@ export async function queryAuthorizedMemorySubjects(
     return { memories: [], total: Number(countRows.rows[0]?.count ?? 0) };
   }
 
-  if (selector.annOrderExpr) {
-    return await queryAuthorizedEmbeddingAnn(pool, options, {
+  if (selector.nearest) {
+    return await queryAuthorizedEmbeddingAnn(pool, embeddingDims, options, {
       where,
       values,
-      annOrderExpr: selector.annOrderExpr,
+      nearest: selector.nearest,
       pageOrderBy: selector.pageOrderBy,
-      similaritySql: selector.similaritySql,
       limit: selector.limit,
       offset: selector.offset,
     });
@@ -395,27 +388,27 @@ export async function queryAuthorizedMemorySubjects(
 }
 
 /**
- * Subject-authorized semantic search on a bounded ANN plan. Every filter — the
- * similarity threshold, scope predicates, AND the subject authorization
- * predicate — sits at the same query level as the ANN `ORDER BY <distance>
- * LIMIT candidatePool`, so the HNSW index drives the scan and (on pgvector >=
- * 0.8) an iterative scan keeps the filtered top-k exact. Subject isolation is a
- * hard WHERE, so unauthorized rows are never returned regardless of recall; the
- * candidate pool oversamples the requested page so authorized rows are still
- * found when most nearest neighbours are unauthorized. `total` is the count of
- * authorized matches within the ANN candidate pool (the nearest-neighbour
- * horizon), not an exhaustive corpus-wide count — an exhaustive count would
- * defeat the bounded plan and is not meaningful for nearest-neighbour retrieval.
+ * Subject-authorized semantic search on a bounded ANN plan. The scope predicates
+ * AND the subject authorization predicate sit at the same query level as the ANN
+ * `ORDER BY <distance> LIMIT candidatePool` (see {@link nearestMemoriesSql}), so
+ * the HNSW index drives the scan and (on pgvector >= 0.8) an iterative scan keeps
+ * the filtered top-k exact. Subject isolation is a hard WHERE, so unauthorized
+ * rows are never returned regardless of recall; the candidate pool oversamples
+ * the requested page so authorized rows are still found when most nearest
+ * neighbours are unauthorized. `total` is the count of authorized matches within
+ * the ANN candidate pool (the nearest-neighbour horizon), not an exhaustive
+ * corpus-wide count — an exhaustive count would defeat the bounded plan and is
+ * not meaningful for nearest-neighbour retrieval.
  */
 async function queryAuthorizedEmbeddingAnn(
   pool: Pool,
+  embeddingDims: number,
   options: AuthorizedMemorySubjectQueryOptions,
   input: {
     where: string;
     values: unknown[];
-    annOrderExpr: string;
+    nearest: NearestParameters;
     pageOrderBy: string;
-    similaritySql: string;
     limit: number;
     offset: number;
   },
@@ -426,12 +419,13 @@ async function queryAuthorizedEmbeddingAnn(
     pool,
     { efSearch: annEfSearch(candidatePool), iterativeScan: options.iterativeScanAvailable },
     `
-    WITH authorized AS MATERIALIZED (
-      SELECT ${MEMORY_SUBJECT_METADATA_SELECT_COLUMNS}, ${input.similaritySql} AS similarity
-      FROM l2_memories memory
-      WHERE ${input.where}
-      ORDER BY ${input.annOrderExpr} ASC
-      LIMIT $${input.values.length + 1}
+    WITH authorized AS MATERIALIZED (${nearestMemoriesSql({
+      columns: MEMORY_SUBJECT_METADATA_SELECT_COLUMNS,
+      where: input.where,
+      embeddingDims,
+      ...input.nearest,
+      candidatePoolParameter: `$${input.values.length + 1}`,
+    })}
     )
     SELECT page.*, totals.authorized_total
     FROM (SELECT COUNT(*) AS authorized_total FROM authorized) totals
@@ -457,13 +451,14 @@ async function queryAuthorizedEmbeddingAnn(
   };
 }
 
-export async function getMemorySubjectClassification(
+/** Classifications of these memories by id, in one statement; an unclassified memory is absent. */
+export async function getMemorySubjectClassifications(
   pool: Pool,
-  memoryId: string,
-): Promise<MemorySubjectClassification | undefined> {
-  const normalizedId = memoryId.trim();
-  if (!normalizedId) return undefined;
-  const rows = await pool.query<ClassificationRow>(`
+  memoryIds: readonly string[],
+): Promise<Map<string, MemorySubjectClassification>> {
+  const normalizedIds = [...new Set(memoryIds.map(id => id.trim()).filter(Boolean))];
+  if (normalizedIds.length === 0) return new Map();
+  const { rows } = await pool.query<ClassificationRow>(`
     SELECT classification.memory_id, classification.subject_class, classification.status,
            classification.classifier_version, classification.memory_revision,
            classification.evidence_digest, classification.evidence_json,
@@ -475,12 +470,10 @@ export async function getMemorySubjectClassification(
     FROM l2_memory_subject_classifications classification
     LEFT JOIN l2_memory_subject_contacts subject_contact
       ON subject_contact.memory_id = classification.memory_id
-    WHERE classification.memory_id = $1
+    WHERE classification.memory_id = ANY($1::text[])
     GROUP BY classification.memory_id
-  `, [normalizedId]);
-  const row = rows.rows.at(0);
-  if (!row) return undefined;
-  return parseMemorySubjectClassification({
+  `, [normalizedIds]);
+  return new Map(rows.map(row => [row.memory_id, parseMemorySubjectClassification({
     memoryId: row.memory_id,
     subjectClass: row.subject_class,
     status: row.status,
@@ -494,5 +487,5 @@ export async function getMemorySubjectClassification(
     reasonClass: row.reason_class,
     classifiedAt: Number(row.classified_at),
     updatedAt: Number(row.updated_at),
-  });
+  })]));
 }

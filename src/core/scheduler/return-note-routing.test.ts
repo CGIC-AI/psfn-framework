@@ -60,8 +60,8 @@ describe('returnPolicyToDisclosureDestination', () => {
 // ── Routing: destination → append target (bible §10.8, fail-closed) ──
 
 describe('routeReturnNote', () => {
-  it('routes companion_self to the private-self session with content allowed', () => {
-    const route = routeReturnNote({ kind: 'companion_self' }, ports());
+  it('routes companion_self to the private-self session with content allowed', async () => {
+    const route = await routeReturnNote({ kind: 'companion_self' }, ports());
     expect(route).toMatchObject({
       targetSessionId: 'internal:free-time:private',
       isPublicationState: false,
@@ -70,20 +70,20 @@ describe('routeReturnNote', () => {
     expect(route.destination).toEqual({ kind: 'companion_self' });
   });
 
-  it('routes a contact_dm to the resolved DM session when the contact resolves', () => {
-    const route = routeReturnNote(
+  it('routes a contact_dm to the resolved DM session when the contact resolves', async () => {
+    const route = await routeReturnNote(
       { kind: 'contact_dm', contactId: 'contact-a' },
-      ports({ resolveContactDmSessionId: id => (id === 'contact-a' ? 'discord:dm-a' : null) }),
+      ports({ resolveContactDmSessionId: async id => (id === 'contact-a' ? 'discord:dm-a' : null) }),
     );
     expect(route.targetSessionId).toBe('discord:dm-a');
     expect(route.contentAllowed).toBe(true);
     expect(route.destination).toEqual({ kind: 'contact_dm', contactId: 'contact-a' });
   });
 
-  it('COLLAPSES an unresolvable contact_dm to a content-free private/self note', () => {
-    const route = routeReturnNote(
+  it('COLLAPSES an unresolvable contact_dm to a content-free private/self note', async () => {
+    const route = await routeReturnNote(
       { kind: 'contact_dm', contactId: 'contact-a' },
-      ports({ resolveContactDmSessionId: () => null }),
+      ports({ resolveContactDmSessionId: async () => null }),
     );
     // Never a wrong-destination append: falls back to private/self, content-free.
     expect(route.targetSessionId).toBe('internal:free-time:private');
@@ -92,34 +92,34 @@ describe('routeReturnNote', () => {
     expect(route.isPublicationState).toBe(false);
   });
 
-  it('COLLAPSES a contact_dm when NO resolver port is wired', () => {
-    const route = routeReturnNote({ kind: 'contact_dm', contactId: 'contact-a' }, ports());
+  it('COLLAPSES a contact_dm when NO resolver port is wired', async () => {
+    const route = await routeReturnNote({ kind: 'contact_dm', contactId: 'contact-a' }, ports());
     expect(route.targetSessionId).toBe('internal:free-time:private');
     expect(route.contentAllowed).toBe(false);
   });
 
-  it('routes an invite_only_room to the same room session', () => {
-    const route = routeReturnNote({ kind: 'invite_only_room', channelId: 'discord:room-1' }, ports());
+  it('routes an invite_only_room to the same room session', async () => {
+    const route = await routeReturnNote({ kind: 'invite_only_room', channelId: 'discord:room-1' }, ports());
     expect(route.targetSessionId).toBe('discord:room-1');
     expect(route.contentAllowed).toBe(true);
     expect(route.destination).toEqual({ kind: 'invite_only_room', channelId: 'discord:room-1' });
   });
 
-  it('routes a public_room to the same room session', () => {
-    const route = routeReturnNote({ kind: 'public_room', channelId: 'discord:room-2' }, ports());
+  it('routes a public_room to the same room session', async () => {
+    const route = await routeReturnNote({ kind: 'public_room', channelId: 'discord:room-2' }, ports());
     expect(route.targetSessionId).toBe('discord:room-2');
     expect(route.contentAllowed).toBe(true);
   });
 
-  it('COLLAPSES a room destination with an empty channel id to private/self', () => {
-    const route = routeReturnNote({ kind: 'invite_only_room', channelId: '   ' }, ports());
+  it('COLLAPSES a room destination with an empty channel id to private/self', async () => {
+    const route = await routeReturnNote({ kind: 'invite_only_room', channelId: '   ' }, ports());
     expect(route.targetSessionId).toBe('internal:free-time:private');
     expect(route.contentAllowed).toBe(false);
     expect(route.destination).toEqual({ kind: 'companion_self' });
   });
 
-  it('routes publication to a STATE update on the workspace session (no content)', () => {
-    const route = routeReturnNote({ kind: 'publication' }, ports());
+  it('routes publication to a STATE update on the workspace session (no content)', async () => {
+    const route = await routeReturnNote({ kind: 'publication' }, ports());
     expect(route.targetSessionId).toBe('internal:free-time:private');
     expect(route.isPublicationState).toBe(true);
     expect(route.contentAllowed).toBe(false);

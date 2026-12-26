@@ -120,6 +120,10 @@ async function invokeRoute(
   return response;
 }
 
+const unreadJournal = (): never => {
+  throw new Error('a journal was read for its count');
+};
+
 const JOURNAL_ROUTE_URLS = [
   '/api/admin/values',
   '/api/admin/values/reflections/metacognition',
@@ -134,17 +138,15 @@ describe('values reflection journal admin API routes', () => {
         list: () => [{ createdAt: '2026-08-09T12:00:00.000Z', reflection: 'sealed values body' }] as never,
       },
       reflectionMetacognitionJournal: {
-        listRecent: () => [{ occurredAt: '2026-08-10T10:00:00.000Z', reflection: 'sealed metacognition body' }] as never,
+        listRecent: unreadJournal,
+        readActivity: async () => ({
+          metacognition: { count: 5, latestAt: '2026-08-10T10:00:00.000Z' },
+          daily: { count: 4, latestAt: '2026-08-08T10:00:00.000Z' },
+          reflection: { count: 3, latestAt: '2026-08-10T10:00:00.000Z' },
+        }),
       },
-      reflectionDailyJournal: {
-        listRecent: () => [{ createdAt: '2026-08-08T10:00:00.000Z', reflection: 'sealed daily body' }] as never,
-      },
-      reflectionJournal: {
-        listRecent: () => [
-          { templateId: 'musing', createdAt: '2026-08-10T11:00:00.000Z', reflection: 'sealed reflection body' },
-          { templateId: 'concern_route', createdAt: '2026-08-09T11:00:00.000Z', reflection: 'sealed concern body' },
-        ] as never,
-      },
+      reflectionDailyJournal: { listRecent: unreadJournal },
+      reflectionJournal: { listRecent: unreadJournal },
       scheduler: {
         listTasks: () => [
           {
@@ -172,10 +174,9 @@ describe('values reflection journal admin API routes', () => {
     expect(body).toMatchObject({
       streams: {
         values: { available: true, count: 1, latestAt: '2026-08-09T12:00:00.000Z' },
-        metacognition: { available: true, count: 1 },
-        daily: { available: true, count: 1 },
-        reflection: { available: true, count: 1 },
-        concerns: { available: true, count: 1 },
+        metacognition: { available: true, count: 5, latestAt: '2026-08-10T10:00:00.000Z' },
+        daily: { available: true, count: 4, latestAt: '2026-08-08T10:00:00.000Z' },
+        reflection: { available: true, count: 3, latestAt: '2026-08-10T10:00:00.000Z' },
       },
       tasks: {
         daily: { health: 'failed', attentionRequired: true },
@@ -184,6 +185,32 @@ describe('values reflection journal admin API routes', () => {
       attentionCount: 2,
     });
     expect(response.body).not.toContain('sealed');
+  });
+
+  it('answers the menu without opening a journal or asking the table', async () => {
+    const routes = makeRoutes({
+      valuesJournal: { list: unreadJournal },
+      reflectionMetacognitionJournal: {
+        listRecent: unreadJournal,
+        readActivity: vi.fn(async () => { throw new Error('the menu asked the table'); }),
+      },
+      reflectionDailyJournal: { listRecent: unreadJournal },
+      reflectionJournal: { listRecent: unreadJournal },
+      scheduler: {
+        listTasks: () => [
+          { id: 'reflection:daily-review', state: 'idle', lastOutcome: 'failed', lastRunAt: Date.now() },
+          { id: 'reflection:weekly-review', state: 'active' },
+        ] as never,
+      },
+    });
+    const route = routes.find(candidate => candidate.match('/api/admin/values/attention'));
+    expect(route).toBeDefined();
+
+    const response = await invokeRoute(route!, '/api/admin/values/attention', oauthContext());
+
+    expect(response.status).toBe(200);
+    expect(response.headers['Cache-Control']).toBe('no-store');
+    expect(JSON.parse(response.body)).toEqual({ attentionCount: 1 });
   });
 
   it('returns an actionable no-store error when canonical journal status cannot be read', async () => {
@@ -247,6 +274,7 @@ describe('values reflection journal admin API routes', () => {
     };
     const metacognitionService: AdminReflectionMetacognitionJournalApi = {
       listRecent: vi.fn(() => [metacognitionEntry]),
+      readActivity: vi.fn(),
     };
     const dailyService: AdminReflectionDailyJournalApi = {
       listRecent: vi.fn(() => [dailyEntry]),

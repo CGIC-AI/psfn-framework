@@ -11,12 +11,11 @@ import {
 } from '../../core/icp/felt-impulse-funnel.js';
 import {
   createPostgresPool,
-  ensurePostgresSchema,
   ensurePostgresSchemaExists,
   queryOne,
   queryRows,
 } from '../postgres.js';
-import { POSTGRES_INTENTION_MIGRATIONS } from './migrations.js';
+import { ensureIntentionSchema } from './intention-schema.js';
 import { requireSafeInteger } from './row-guards.js';
 
 interface FunnelRow extends QueryResultRow {
@@ -139,7 +138,7 @@ export class PostgresIcpFeltImpulseFunnelStore implements IcpFeltImpulseFunnelSt
     });
     try {
       if (options.schema) await ensurePostgresSchemaExists(pool, options.schema);
-      await ensurePostgresSchema(pool, POSTGRES_INTENTION_MIGRATIONS);
+      await ensureIntentionSchema(pool);
       return new PostgresIcpFeltImpulseFunnelStore(pool);
     } catch (error) {
       await pool.end().catch(() => undefined);

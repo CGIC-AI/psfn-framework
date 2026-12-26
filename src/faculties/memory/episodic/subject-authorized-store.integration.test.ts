@@ -122,13 +122,29 @@ describe('subject-authorized episodic reads push authorization into SQL (klvoz)'
   it('pages over authorized rows only and never materializes invisible episodes', async () => {
     await withSeededStore(async (_raw, recording, materialized) => {
       const scoped = createSubjectAuthorizedEpisodicStore(recording, member);
-      const page1 = await scoped.listEpisodes({ limit: 2, offset: 0 });
-      const page2 = await scoped.listEpisodes({ limit: 2, offset: 2 });
-      expect(page1.map(e => e.id)).toEqual(['e02-viewer', 'e05-both']);
-      expect(page2.map(e => e.id)).toEqual(['e07-viewer']);
+      const page1 = await scoped.listEpisodePage({ limit: 2, offset: 0 });
+      const page2 = await scoped.listEpisodePage({ limit: 2, offset: 2 });
+      const beyond = await scoped.listEpisodePage({ limit: 2, offset: 4 });
+      expect(page1.episodes.map(e => e.id)).toEqual(['e07-viewer', 'e05-both']);
+      expect(page2.episodes.map(e => e.id)).toEqual(['e02-viewer']);
+      expect(beyond).toEqual({ episodes: [], total: 3, withheld: 5 });
+      expect(page1).toMatchObject({ total: 3, withheld: 5 });
 
-      const byTime = await scoped.searchByTime({ limit: 10, order: 'desc' });
-      expect(byTime.map(e => e.id)).toEqual(['e07-viewer', 'e05-both', 'e02-viewer']);
+      const filtered = await scoped.listEpisodePage({
+        threadId: 'thread-shared',
+        from: '2026-07-28T10:04:30.000Z',
+        to: '2026-07-28T10:06:00.000Z',
+      });
+      expect(filtered.episodes.map(e => e.id)).toEqual(['e07-viewer', 'e05-both']);
+      expect(filtered).toMatchObject({ total: 2, withheld: 1 });
+      await expect(scoped.listEpisodeThreads()).resolves.toEqual([{
+        threadId: 'thread-shared',
+        episodeCount: 3,
+        startedAt: '2026-07-28T10:01:00.000Z',
+        endedAt: '2026-07-28T10:06:30.000Z',
+        latestEpisodeTitle: 'Episode e07-viewer',
+        latestEpisodeParticipantContactIds: [VIEWER],
+      }]);
       const byThread = await scoped.searchByThread('thread-shared', { limit: 1, offset: 1 });
       expect(byThread.map(e => e.id)).toEqual(['e05-both']);
 
@@ -151,10 +167,10 @@ describe('subject-authorized episodic reads push authorization into SQL (klvoz)'
         .toEqual(['e02-viewer->e05-both', 'e05-both->e07-viewer']);
 
       // Direct store filtered in-process by the same rule must agree with SQL.
-      const direct = (await raw.listEpisodes({ limit: 100 }))
+      const direct = (await raw.listEpisodes({ limit: 100, order: 'desc' }))
         .filter(e => e.participantContactIds.includes(VIEWER))
         .map(e => e.id);
-      expect((await scoped.listEpisodes({ limit: 100 })).map(e => e.id)).toEqual(direct);
+      expect((await scoped.listEpisodePage({ limit: 100 })).episodes.map(e => e.id)).toEqual(direct);
     });
   }, INTEGRATION_TIMEOUT_MS);
 
@@ -164,13 +180,13 @@ describe('subject-authorized episodic reads push authorization into SQL (klvoz)'
         viewerContactId: VIEWER,
         adminAccessMode: 'multi_admin',
       });
-      expect((await multi.listEpisodes({ limit: 100 })).map(e => e.id))
-        .toEqual(['e02-viewer', 'e03-unattributed', 'e05-both', 'e07-viewer']);
+      expect((await multi.listEpisodePage({ limit: 100 })).episodes.map(e => e.id))
+        .toEqual(['e07-viewer', 'e05-both', 'e03-unattributed', 'e02-viewer']);
       const sole = createSubjectAuthorizedEpisodicStore(recording, {
         viewerContactId: VIEWER,
         adminAccessMode: 'sole_admin',
       });
-      expect(await sole.listEpisodes({ limit: 100 })).toHaveLength(8);
+      expect(await sole.listEpisodePage({ limit: 100 })).toMatchObject({ total: 8, withheld: 0 });
     });
   }, INTEGRATION_TIMEOUT_MS);
 });

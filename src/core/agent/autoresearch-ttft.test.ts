@@ -136,7 +136,6 @@ function makeMockSessionManager(): SessionManager {
     recordAssistantMessage: vi.fn().mockReturnValue(103),
     recordSystemMessage: vi.fn().mockReturnValue(104),
     recordTurn: vi.fn(),
-    findSourceRecordedTurn: vi.fn().mockReturnValue(null),
     appendSystemNote: vi.fn(),
     awaitPendingAutoCompaction: vi.fn().mockResolvedValue(undefined),
     hasPendingAutoCompaction: vi.fn(() => false),

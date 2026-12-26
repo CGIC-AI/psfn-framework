@@ -63,7 +63,11 @@ import type {
   EpisodicMaintenanceDiagnostics,
   EpisodicMaintenanceDiagnosticsOptions,
   EpisodeListOptions,
+  EpisodePage,
+  EpisodePageOptions,
   EpisodeSubjectFilterOptions,
+  EpisodeThreadListOptions,
+  EpisodeThreadOverview,
   EpisodeTimeSearchOptions,
   EpisodeUpdateInput,
   FirstPersonPreservingEpisodeCreateInput,
@@ -116,6 +120,7 @@ import {
 import { THREAD_FORMING_ARC_KINDS } from './thread-assignment.js';
 import { PostgresEpisodeFirstPersonWriter } from './postgres-store/first-person-writer.js';
 import { PostgresEpisodeEmbeddingIndex } from './postgres-store/embedding-index.js';
+import { queryEpisodePage, queryEpisodeThreads } from './postgres-store/pages.js';
 import {
   arcEndpointsSubjectPredicate,
   episodeSubjectPredicate,
@@ -354,6 +359,14 @@ export class PostgresEpisodicStore implements
       LIMIT $${limitIndex} OFFSET $${offsetIndex}
     `, params);
     return rows.map(mapEpisodeRow);
+  }
+
+  async listEpisodePage(options: EpisodePageOptions = {}): Promise<EpisodePage> {
+    return await queryEpisodePage(this.pool, options);
+  }
+
+  async listEpisodeThreads(options: EpisodeThreadListOptions = {}): Promise<EpisodeThreadOverview[]> {
+    return await queryEpisodeThreads(this.pool, options);
   }
 
   async listEpisodeEmbeddingTargets(
@@ -916,11 +929,10 @@ export class PostgresEpisodicStore implements
     if (normalizedEpisodeIds.length === 0) return [];
 
     const direction = options.direction ?? 'both';
-    const joinCondition = direction === 'incoming'
-      ? 'arcs.target_episode_id = requested.episode_id'
-      : direction === 'outgoing'
-        ? 'arcs.source_episode_id = requested.episode_id'
-        : '(arcs.source_episode_id = requested.episode_id OR arcs.target_episode_id = requested.episode_id)';
+    const endpoints = [
+      ...(direction === 'incoming' ? [] : ['source_episode_id']),
+      ...(direction === 'outgoing' ? [] : ['target_episode_id']),
+    ];
 
     const where = [ACTIVE_CANONICAL_ARC_FILTER];
     const params: unknown[] = [normalizedEpisodeIds];
@@ -932,23 +944,27 @@ export class PostgresEpisodicStore implements
     params.push(normalizeLimit(options.limit));
     const limitIndex = params.length;
 
+    // One branch per endpoint: an OR across both columns cannot use their indexes.
+    const branches = endpoints.map(endpoint => `
+          SELECT requested.episode_id, arcs.id, arcs.arc_json, arcs.updated_at
+          FROM requested
+          JOIN l01_episode_arcs arcs ON arcs.${endpoint} = requested.episode_id
+          WHERE ${where.join(' AND ')}`);
     const rows = await queryRows<PostgresEpisodeArcRow>(this.pool, `
       WITH requested(episode_id) AS (
         SELECT unnest($1::text[])
       ),
       matched AS (
         SELECT
-          arcs.id,
-          arcs.arc_json,
-          arcs.updated_at,
+          id,
+          arc_json,
+          updated_at,
           ROW_NUMBER() OVER (
-            PARTITION BY requested.episode_id
-            ORDER BY arcs.updated_at DESC, arcs.id ASC
+            PARTITION BY episode_id
+            ORDER BY updated_at DESC, id ASC
           ) AS episode_rank
-        FROM requested
-        JOIN l01_episode_arcs arcs
-          ON ${joinCondition}
-        WHERE ${where.join(' AND ')}
+        FROM (${branches.join('\n          UNION ALL')}
+        ) touching
       ),
       deduped AS (
         SELECT DISTINCT ON (id)

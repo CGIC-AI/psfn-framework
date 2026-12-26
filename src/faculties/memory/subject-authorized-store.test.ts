@@ -187,7 +187,6 @@ describe('subject-authorized memory store', () => {
     const list = await authorized.listAdminMemories({ type: 'semantic', limit: 10 });
     expect(list.memories.map(entry => entry.id)).toEqual(['visible']);
     expect(list.total).toBe(1);
-    expect(list.privacySummary.activeMemoryCount).toBe(3);
     expect(await authorized.getStats()).toEqual({ total: 3, byType: { semantic: 3 }, avgSalience: 0.7 });
     expect((await authorized.getAdminMemoryPrivacySummary()).activeMemoryCount).toBe(3);
     expect((await authorized.getMemoriesByChannel('discord', 5))[0]?.id).toBe('visible');
@@ -195,7 +194,6 @@ describe('subject-authorized memory store', () => {
 
     expect(admin.map(entry => [entry.authorization.action, entry.selector.kind])).toEqual([
       ['list', 'admin_page'],
-      ['count', 'privacy_summary'],
       ['count', 'stats'],
       ['count', 'privacy_summary'],
       ['list', 'channel_prefix'],
@@ -206,6 +204,28 @@ describe('subject-authorized memory store', () => {
     const page = admin.find(entry => entry.selector.kind === 'admin_page');
     expect(page?.selector).toMatchObject({ kind: 'admin_page', options: { type: 'semantic', limit: 10 } });
     expect(rawList).not.toHaveBeenCalled();
+  });
+
+  it('reads the recent texts as an authorized slice and refuses any other answer', async () => {
+    const text = { id: 'visible', text: 'visible body', tags: [], sourceRef: 'test:1', salience: 1, importance: 1, extractedAt: 1 };
+    const aggregateAuthorizedMemorySubjects = vi.fn(
+      async (_input: MemorySubjectAdminQuery): Promise<MemorySubjectAdminResult> => ({ kind: 'recent_texts', texts: [text] }),
+    );
+    const authorized = createSubjectAuthorizedMemoryStore({
+      aggregateAuthorizedMemorySubjects,
+      listRecentMemoryTexts: () => {
+        throw new Error('raw read of the recent texts must not run');
+      },
+    } as unknown as MemoryStorePort, { viewerContactId: 'contact-a' });
+
+    expect(await authorized.listRecentMemoryTexts(2_048)).toEqual([text]);
+    expect(aggregateAuthorizedMemorySubjects).toHaveBeenCalledExactlyOnceWith({
+      authorization: expect.objectContaining({ action: 'list', viewerContactIds: ['contact-a'] }),
+      selector: { kind: 'recent_texts', limit: 2_048 },
+    });
+
+    aggregateAuthorizedMemorySubjects.mockResolvedValue({ kind: 'memories', memories: [], total: 0 });
+    await expect(authorized.listRecentMemoryTexts(2_048)).rejects.toThrow('result shape');
   });
 
   it('fails closed on admin aggregates without a trusted subject and never probes the aggregate primitive', async () => {
@@ -225,6 +245,7 @@ describe('subject-authorized memory store', () => {
     expect(await denied.listAdminMemories()).toMatchObject({ memories: [], total: 0 });
     expect(await denied.getMemoriesByChannel('discord', 5)).toEqual([]);
     expect(await denied.getMemoriesByContact('contact-a', 5)).toEqual([]);
+    expect(await denied.listRecentMemoryTexts(2_048)).toEqual([]);
     // Direct aggregate call with an attacker-chosen authorization is enforced closed.
     expect(await denied.aggregateAuthorizedMemorySubjects({
       authorization: {
@@ -628,6 +649,21 @@ describe('subject-authorized memory store', () => {
     const denied = createSubjectAuthorizedMemoryStore(store, {});
     await expect(denied.recordPatchEvent(event)).rejects.toThrow('trusted memory subject');
     expect(recordPatchEvent).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses the reads that only background work of the companion may make', async () => {
+    const read = vi.fn(async () => []);
+    const authorized = createSubjectAuthorizedMemoryStore(
+      { listActiveMemoriesInWindow: read, listRoomScopedMemoriesSince: read } as unknown as MemoryStorePort,
+      { viewerContactId: 'contact-a' },
+    );
+    await expect(authorized.listActiveMemoriesInWindow!({
+      fromMs: 0, toMs: 1, limit: 1, scope: { kind: 'companion' },
+    })).rejects.toThrow('listActiveMemoriesInWindow is companion-internal only');
+    await expect(authorized.listRoomScopedMemoriesSince({
+      roomChannelIds: ['room-1'], addressModes: ['reply_to_user'], sinceMs: 0, limit: 1,
+    })).rejects.toThrow('listRoomScopedMemoriesSince is companion-internal only');
+    expect(read).not.toHaveBeenCalled();
   });
 
   it('exhaustiveness map classifies every method as authorized or pass-through-safe', () => {

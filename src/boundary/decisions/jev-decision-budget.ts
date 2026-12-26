@@ -8,14 +8,14 @@
 // attribution) plus the worst-case price of every call this gateway has in
 // flight plus this call's worst case must stay within the owner-file
 // `decisionBackend.jev.dailyBudgetUsd`. Anything else refuses, and the caller
-// answers locally:
+// goes on without Jev:
 //
 //   * no usage query wired, or the query fails  -> accounting unavailable;
 //   * an unknown-cost Jev row today             -> spend cannot be bounded;
 //   * the ceiling would be crossed              -> budget exceeded.
 //
 // The in-flight reservation closes the window between "spend read" and "row
-// written", so concurrent calls on one gateway cannot all pass the same read.
+// booked", so concurrent calls on one gateway cannot all pass the same read.
 // Reservations are per gateway process: two gateways sharing one ledger could
 // each admit one call past the same read.
 // A crossed ceiling is reported on the health plane once per companion per UTC
@@ -134,7 +134,7 @@ export function createJevDecisionBudgetGate(options: {
   ): void {
     if (reportedDayByCompanion.get(key) === dayKey) return;
     reportedDayByCompanion.set(key, dayKey);
-    log.warn('Jev daily decision budget reached; remote decisions answer locally until the UTC day rolls over', {
+    log.warn('Jev daily decision budget reached; Jev answers no decision until the UTC day rolls over', {
       spentUsd,
       limitUsd,
     });
@@ -170,9 +170,11 @@ export function createJevDecisionBudgetGate(options: {
         spend = await options.budgetQuery.getModelBudgetSpend(nowMs, {
           ...(key ? { companionId: key } : {}),
           attribution: JEV_DECISION_USAGE_ATTRIBUTION,
+          // The ceiling is a daily one: without a start the whole month is read.
+          accountingStartMs: new Date(nowMs).setUTCHours(0, 0, 0, 0),
         });
       } catch (error) {
-        log.warn('Jev decision budget accounting failed; the caller answers locally', {
+        log.warn('Jev decision budget accounting failed; the caller goes on without Jev', {
           error: toErrorMessage(error),
         });
         return { ok: false, reasonCode: 'jev_budget_accounting_unavailable' };

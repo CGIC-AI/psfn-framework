@@ -6,6 +6,7 @@ import {
   type Episode,
   type EpisodeArc,
 } from '../../../shared/contracts/episodic-memory.js';
+import type { EpisodePageOptions } from '../../../faculties/memory/episodic/store-port.js';
 import { AdminEpisodicMemoryDataService, type AdminEpisodicStore } from './episodic-memory-service.js';
 import type { FleetGardenRequestContext } from '../garden-request-context.js';
 
@@ -76,6 +77,14 @@ function makeStore(episodes: readonly Episode[], arcs: readonly EpisodeArc[]) {
       .sort(compareArcRecency)
       .slice(0, options.limit ?? arcs.length);
   };
+  const newestFirst = [...episodes].sort((left, right) => (
+    right.startedAt.localeCompare(left.startedAt) || right.id.localeCompare(left.id)
+  ));
+  const admitted = (episode: Episode, { subjectFilter }: EpisodePageOptions): boolean => (
+    !subjectFilter
+    || episode.participantContactIds.includes(subjectFilter.viewerContactId)
+    || (subjectFilter.includeUnattributed && episode.participantContactIds.length === 0)
+  );
   const store = {
     getEpisode: vi.fn((id: string) => byEpisodeId.get(id)),
     getEpisodesByIds: vi.fn((ids: readonly string[]) => ids.flatMap((id) => {
@@ -95,68 +104,60 @@ function makeStore(episodes: readonly Episode[], arcs: readonly EpisodeArc[]) {
       }
       return [...byArcId.values()].sort(compareArcRecency);
     }),
-    listEpisodes: vi.fn(() => [...episodes].sort((left, right) => (
-      left.startedAt.localeCompare(right.startedAt)
-      || left.id.localeCompare(right.id)
-    ))),
+    listEpisodePage: vi.fn((options: EpisodePageOptions = {}) => {
+      const matching = newestFirst.filter(episode => (
+        (options.threadId === undefined || episode.threadId === options.threadId)
+        && (options.from === undefined || episode.endedAt >= options.from)
+        && (options.to === undefined || episode.startedAt <= options.to)
+      ));
+      const visible = matching.filter(episode => admitted(episode, options));
+      const offset = options.offset ?? 0;
+      return {
+        episodes: visible.slice(offset, offset + (options.limit ?? visible.length)),
+        total: visible.length,
+        withheld: matching.length - visible.length,
+      };
+    }),
+    listEpisodeThreads: vi.fn((options: EpisodePageOptions = {}) => {
+      const visible = newestFirst.filter(episode => admitted(episode, options));
+      return [...new Set(visible.map(episode => episode.threadId!))].map((threadId) => {
+        const members = visible.filter(episode => episode.threadId === threadId);
+        return {
+          threadId,
+          episodeCount: members.length,
+          startedAt: members.at(-1)!.startedAt,
+          endedAt: members[0]!.endedAt,
+          latestEpisodeTitle: members[0]!.title,
+          latestEpisodeParticipantContactIds: members[0]!.participantContactIds,
+        };
+      });
+    }),
     searchByThread: vi.fn((threadId: string) => episodes
       .filter(episode => episode.threadId === threadId)
       .sort((left, right) => (
         left.startedAt.localeCompare(right.startedAt)
         || left.id.localeCompare(right.id)
       ))),
-    searchByTime: vi.fn((options: { from?: string; to?: string } = {}) => episodes.filter(episode => (
-      (options.from === undefined || episode.endedAt >= options.from)
-      && (options.to === undefined || episode.startedAt <= options.to)
-    ))),
   } satisfies AdminEpisodicStore;
   return store;
 }
 
 describe('AdminEpisodicMemoryDataService', () => {
-  it('builds thread summaries with one batched arc lookup across listed episodes', async () => {
-    const alphaOne = makeEpisode({ id: 'episode-alpha-1', threadId: 'thread-alpha' });
-    const alphaTwo = makeEpisode({
-      id: 'episode-alpha-2',
-      threadId: 'thread-alpha',
-      startedAt: '2026-04-01T11:00:00.000Z',
-      endedAt: '2026-04-01T11:10:00.000Z',
-      themes: ['garden', 'thread-alpha', 'follow-up'],
-    });
-    const betaOne = makeEpisode({
-      id: 'episode-beta-1',
-      threadId: 'thread-beta',
-      startedAt: '2026-04-02T10:00:00.000Z',
-      endedAt: '2026-04-02T10:10:00.000Z',
-      themes: ['garden', 'thread-beta'],
-    });
-    const alphaArc = makeArc({
-      id: 'arc-alpha-internal',
-      sourceEpisodeId: alphaOne.id,
-      targetEpisodeId: alphaTwo.id,
-      updatedAt: '2026-04-03T00:00:00.000Z',
-    });
-    const crossThreadArc = makeArc({
-      id: 'arc-beta-alpha',
-      sourceEpisodeId: betaOne.id,
-      targetEpisodeId: alphaOne.id,
-      updatedAt: '2026-04-04T00:00:00.000Z',
-    });
-    const store = makeStore([alphaOne, alphaTwo, betaOne], [alphaArc, crossThreadArc]);
-    const service = new AdminEpisodicMemoryDataService(store);
+  it('answers the thread list with what the list shows and reads neither episodes nor arcs for it', async () => {
+    const store = makeStore([makeEpisode()], [makeArc()]);
 
-    const result = await service.listThreads();
-
-    expect(result.threads).toEqual(expect.arrayContaining([
-      expect.objectContaining({ threadId: 'thread-alpha', episodeCount: 2, arcCount: 2 }),
-      expect.objectContaining({ threadId: 'thread-beta', episodeCount: 1, arcCount: 1 }),
-    ]));
-    expect(store.listEpisodeArcsForEpisodes).toHaveBeenCalledTimes(1);
-    expect(store.listEpisodeArcsForEpisodes).toHaveBeenCalledWith(
-      ['episode-alpha-1', 'episode-alpha-2', 'episode-beta-1'],
-      { direction: 'both', limit: 1000 },
-    );
-    expect(store.listEpisodeArcsForEpisode).not.toHaveBeenCalled();
+    expect(await new AdminEpisodicMemoryDataService(store).listThreads()).toEqual({
+      threads: [{
+        threadId: 'thread-alpha',
+        episodeCount: 1,
+        startedAt: '2026-04-01T10:00:00.000Z',
+        endedAt: '2026-04-01T10:10:00.000Z',
+        latestEpisodeTitle: 'Episode episode-alpha-1',
+      }],
+    });
+    expect(store.listEpisodeThreads).toHaveBeenCalledTimes(1);
+    expect(store.listEpisodePage).not.toHaveBeenCalled();
+    expect(store.listEpisodeArcsForEpisodes).not.toHaveBeenCalled();
   });
 
   it('builds thread detail related arc views with batched arcs and related episodes', async () => {
@@ -395,6 +396,19 @@ describe('subject-authorized episodic projection (88u3)', () => {
     expect(detail?.relatedArcs.map(view => view.arc.id)).toEqual(['arc-own']);
     expect(detail?.threadEpisodes.map(episode => episode.id))
       .toEqual(['episode-own-1', 'episode-shared-1']);
+  });
+
+  it('checks every returned row again when the store ignores the subject filter', async () => {
+    const { own, foreign } = makeSubjectEpisodes();
+    const store = makeStore([own, foreign], []);
+    const context = fleetMemoryContext({ contactId: 'contact-a' });
+    store.listEpisodePage.mockReturnValueOnce(store.listEpisodePage());
+    store.listEpisodeThreads.mockReturnValueOnce(store.listEpisodeThreads());
+    const service = new AdminEpisodicMemoryDataService(store);
+
+    expect((await service.listEpisodes(undefined, context)).episodes.map(episode => episode.id)).toEqual([own.id]);
+    expect((await service.listThreads(undefined, context)).threads.map(thread => thread.threadId))
+      .toEqual([own.threadId]);
   });
 
   it('fails closed without an exact request-local subject relation', async () => {

@@ -48,10 +48,6 @@ class FakeHubClient implements HubStreamClientLike {
     return;
   }
 
-  sendArtifactPreviewRequest(): void {
-    return;
-  }
-
   sendTouchInteraction(): void {
     return;
   }

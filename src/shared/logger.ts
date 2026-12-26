@@ -9,7 +9,9 @@ import { sanitizeDiagnosticText, sanitizeDiagnosticValue, sanitizeOperationalMet
 
 export type { DiagnosticLogRecord } from './diagnostics/operational-log-store.js';
 
-const LOG_LEVEL = process.env.LOG_LEVEL ?? 'info';
+// Not `??`: a deployment may hand the variable over empty, and a line at a level
+// nobody knows ends the process.
+const LOG_LEVEL = process.env.LOG_LEVEL || 'info';
 const DIAGNOSTIC_LOG_RING_LIMIT = 256;
 const DIAGNOSTIC_LOG_CONTEXT_KEYS = new Set([
   'attempt',
@@ -21,7 +23,6 @@ const DIAGNOSTIC_LOG_CONTEXT_KEYS = new Set([
   'error',
   'errorName',
   'maxRetries',
-  'mirrored',
   'model',
   'phase',
   'principalId',
@@ -100,7 +101,6 @@ function buildDiagnosticLogContext(
 function captureDiagnosticLogRecord(info: Record<string, unknown>): void {
   const level = typeof info.level === 'string' ? info.level.toLowerCase() : '';
   if (level !== 'warn' && level !== 'error' && level !== 'info' && level !== 'debug' && level !== 'trace') return;
-  if (!logger.isLevelEnabled(level)) return;
 
   const { level: _level, message, component, timestamp: _timestamp, ...meta } = info;
   const record: DiagnosticLogRecord = {
@@ -128,6 +128,12 @@ function captureDiagnosticLogRecord(info: Record<string, unknown>): void {
     diagnosticLogRing.splice(0, diagnosticLogRing.length - DIAGNOSTIC_LOG_RING_LIMIT);
   }
 }
+
+// Must stay the first format: a line no transport records costs nothing more
+// than this look at its level, read as the capture below reads it.
+const enabledLevelFormat = format((info) => (
+  logger.isLevelEnabled(String(info.level).toLowerCase()) ? info : false
+));
 
 const diagnosticCaptureFormat = format((info) => {
   captureDiagnosticLogRecord(info as Record<string, unknown>);
@@ -166,6 +172,7 @@ export const logger = createLogger({
     trace: 4,
   },
   format: format.combine(
+    enabledLevelFormat(),
     format.timestamp({ format: 'HH:mm:ss' }),
     privacyFormat(),
     diagnosticCaptureFormat(),

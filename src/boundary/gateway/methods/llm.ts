@@ -54,6 +54,7 @@ import {
 import { extractProviderAttemptUsageDetails } from '../../../shared/telemetry/provider-attempt-error.js';
 import { hasProviderCostEvidenceConflict } from '../../../shared/telemetry/provider-cost-evidence.js';
 import { stripChargeAttribution } from '../../../shared/telemetry/model-usage-attribution.js';
+import { bookModelUsage } from '../../../shared/telemetry/model-usage-booking.js';
 import { joinPieces } from '../../../shared/utils/join-pieces.js';
 import { ModelBudgetExceededError } from '../../../primitives/llm/model-budget.js';
 import { credentialRejection } from '../../../primitives/llm/error-classify.js';
@@ -584,7 +585,7 @@ const cancellableLlmDescriptors = [
         );
       } catch (error) {
         if (!recordsUsageInternally) {
-          await recordEmbeddingUsage(
+          recordEmbeddingUsage(
             runtime,
             nativeParams,
             logicalCallId,
@@ -602,7 +603,7 @@ const cancellableLlmDescriptors = [
       // gone (embed takes no ICP reservation, so there is nothing to strand).
       throwIfCancellableLlmRequestAborted(signal);
       if (!recordsUsageInternally) {
-        await recordEmbeddingUsage(
+        recordEmbeddingUsage(
           runtime,
           nativeParams,
           logicalCallId,
@@ -785,7 +786,7 @@ async function embedBatchWithProviderUsage(
   return { embeddings: await provider.embedBatch(texts, options) };
 }
 
-async function recordEmbeddingUsage(
+function recordEmbeddingUsage(
   runtime: GatewayMethodRuntime,
   params: LLMEmbedParams,
   logicalCallId: string,
@@ -793,7 +794,7 @@ async function recordEmbeddingUsage(
   status: 'success' | 'failure',
   usageDetails?: LLMUsageDetails,
   error?: unknown,
-): Promise<void> {
+): void {
   const recorder = runtime.modelUsageRecorder;
   if (!recorder) return;
   const usageProvenance = params.usageProvenance;
@@ -805,7 +806,7 @@ async function recordEmbeddingUsage(
   const model = typeof embeddingMetadata.model === 'string'
     ? embeddingMetadata.model
     : `dims:${runtime.embeddingService.dims}`;
-  await recorder.recordUsageEvent({
+  bookModelUsage(recorder, {
     logicalCallId,
     attempt: 1,
     recordedAtMs: completedAtMs,

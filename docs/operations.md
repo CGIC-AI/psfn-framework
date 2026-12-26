@@ -627,7 +627,10 @@ performs create/write/remove probes and fails closed with
   gateway owns a consistent fleet-auth backup cycle whose cadence survives pod
   restarts through the `fleet-auth-backup-watermark.json` file in the backup
   root; an unreadable watermark schedules a catch-up cycle rather than
-  suppressing backups.
+  suppressing backups. Its package stores every schema dump once: the name in
+  `postgres/` and the one in the recovery artifact's `database/` directory are
+  linked in the archive, so unpack the archive as a whole, onto a file system
+  with hard links (`tar` refuses the second name on FAT or exFAT).
 
 ### What a cycle captures and verifies
 
@@ -636,9 +639,9 @@ configuration (a database-less backup is refused), then captures, under a
 timestamp-named directory (`YYYYMMDDTHHMMSSFFFZ`): a schema-scoped
 `pg_dump --format=custom` archive (schema names are strictly validated before
 interpolation; credentials are redacted from errors), a copy of the session
-`.jsonl` snapshots, the L0 memories journal (`notes/memories.jsonl`), the
-character card and history, the companion tree (excluding the sessions dir,
-backup roots, `backups`, and `state/repair-backups`), the workspace tree
+`.jsonl` snapshots, the character card and history, the companion tree with the
+L0 memories journal in it (excluding the sessions dir, backup roots, `backups`,
+and `state/repair-backups`), the workspace tree
 (excluding backup/mirror roots and protected paths — overlapping roots are
 rejected up front), the system-config snapshot, an optional Kubernetes Helm
 recovery snapshot, and a backup-contents manifest. With `verifyRestore`, the
@@ -652,18 +655,26 @@ with AES-256-GCM under an scrypt-derived key, with an `encrypted-backup.json`
 manifest recording the KDF parameters, IV, auth tag, sha256, and size, and the
 package is asserted immediately.
 
+The cycle runs inside a process that also answers messages. Files are therefore
+copied, hashed and checked one after the other in small pieces, between the
+other work. The digest in a tree manifest belongs to the bytes that were read
+from the source, so the check of the copy also finds damage done on the way. An
+entry that was renamed or removed after its directory had been listed makes the
+capture look at that directory once more; if entries go on disappearing there,
+the cycle fails.
+
 ```mermaid
 flowchart TD
   TICK["scheduled-backup task fires on the runtime scheduler"]
   DUMP["schema-scoped pg_dump custom archive, credentials redacted"]
-  DATA["session .jsonl snapshots, L0 memories journal, character card and history"]
-  TREES["companion tree, workspace tree, system-config snapshot, optional Helm recovery snapshot, contents manifest"]
+  DATA["session .jsonl snapshots, character card and history"]
+  TREES["companion tree with the L0 memories journal, workspace tree, system-config snapshot, optional Helm recovery snapshot, contents manifest"]
   VER{"verifyRestore?"}
   CHECK["pg_restore --list, scratch-db restore with per-table counts, tree manifest checks, L0 JSONL parse"]
   ENC{"encryption required?"}
   PKG["AES-256-GCM snapshot.tar.gz.enc package, asserted immediately"]
   RET["applyTieredRetention GFS tiers, newest backup always survives"]
-  MIR["mirror copy of kept backups, removal of pruned copies, mirror failure is logged only"]
+  MIR["after the cycle, in a process of its own: copy to the mirror, removal of pruned copies there"]
   FAIL["runtime diagnostics + backup.failed event"]
 
   TICK --> DUMP --> DATA --> TREES --> VER
@@ -672,9 +683,10 @@ flowchart TD
   ENC -- "yes" --> PKG --> RET --> MIR
   ENC -- "no" --> RET --> MIR
   TICK -. "cycle failure" .-> FAIL
+  MIR -. "only the copy failed (mirrorOnly)" .-> FAIL
 ```
 
-*A scheduled backup cycle captures Postgres, sessions, memories, and the companion/workspace/system trees, verifies restore fidelity when configured, encrypts when required, then applies tiered retention and mirrors.*
+*A scheduled backup cycle captures Postgres, sessions, memories, and the companion/workspace/system trees, verifies restore fidelity when configured, encrypts when required, then applies tiered retention. The copy to the mirror follows after the cycle.*
 
 ### Tiered retention and mirroring
 
@@ -685,9 +697,25 @@ calendar day), then rotating (most recent unprotected backups). Only
 timestamp-shaped directory names participate, so operator inspection copies can
 neither hijack the newest-survives invariant nor be pruned; the single newest
 backup always survives even if every tier count is zero. Pruned directories are
-removed recursively, and a configured mirror (`BACKUP_MIRROR_DIR`) receives a
-recursive copy of each completed backup plus removal of mirror copies of pruned
-directories; a mirror failure is logged while the local backup stays intact.
+removed recursively.
+
+A configured mirror (`mirrorDir`, `BACKUP_MIRROR_DIR`) receives a recursive copy
+of each completed backup and loses the copies of pruned ones. The mirror may be a
+network mount, and a storage that does not answer holds whoever asks it, beyond
+any signal. The runtime therefore makes no file call there: the cycle ends with
+the local backup, and a child process does the rest
+(`src/persistence/backups/backup-mirror.ts`). It has the time that
+`scheduler.json` gives a scheduled job
+(`healthDetectors.stuckJobs.schedulerTaskBudgetMs`). After that it is killed and
+nobody waits for it any longer; as long as it still exists, no second one starts
+beside it.
+
+On the mirror a copy is called `.unfinished-<timestamp>` until it is whole, so a
+directory with the name of a backup is always a complete one. What a stopped
+process left behind is removed with a later backup. When a copy fails, the local
+backup stays as it is, the older copies stay where they are, and the failure is
+recorded and emitted as `backup.failed` with `mirrorOnly`, so that the alert says
+that only the copy failed. There is no second attempt for that backup.
 
 ### Restore verification and rehearsal
 
@@ -758,7 +786,10 @@ companion loaded: once its own companion is back, it is silent even if the
 gateway was not restarted. So restart everything the notice names. A companion
 that is still behind says so on its own page. A value pinned in a companion's
 `settings.overlay.json` stays in use there, and changing another part of the same
-setting does not copy it into `settings.json`.
+setting does not copy it into `settings.json`. The gateway reads these files at its
+start only: after a change of what it does with them for a companion, her
+[speech](channels/voice.md#what-each-companion-of-a-gateway-chooses) and what wakes
+her on Discord, restart it too.
 
 `LIVE_SETTINGS_FIELDS` and `RESTART_REQUIRED_SETTINGS_FIELDS` in
 `src/system/config/settings-contract.ts` say which setting is which.
@@ -842,6 +873,19 @@ exists — it never writes. The sanctioned L0 re-sign path
 (`session:repair:attribution`, `session:repair:transcript-projection`), and
 exact-session purge are documented on the maintenance scripts inventory page.
 
+### Turn records and their copy in the database
+
+Turn records are appended to `state/sessions/_turn_records/` and read from
+`session_turn_records` in the companion's schema. The agent keeps the two
+together by itself: the first start with these tables, and a start on a database
+restored from an older backup, read what the tables lack in a helper process and
+log `read turn records into the database` per channel. Chat goes on meanwhile; a
+question about a channel waits until that channel is read. A line that cannot be
+read is logged once as `turn_record_line_quarantined` with its place and stays in
+the file. Files that a maintenance script rewrites are read again. A release from
+before these tables runs on the same files and database; what it appends is read
+when the newer one starts again.
+
 ## Recovery: stuck background work
 
 The agent's durable post-turn lane (`companion_<id>.agent_background_work_jobs`:
@@ -871,10 +915,12 @@ Two more holders have a lane of their own for the same reason, with 2 clients
 each: a companion-to-companion turn keeps its fatigue lease while the model
 answers (`<process>-persistence-icp-fatigue-lease`), and a companion keeps the
 row locks of a handoff the gateway is deciding
-(`<process>-persistence-icp-policy-hold`). With all lanes one companion agent can
-open 25 connections and the gateway 18. Three companions and the gateway come to
-93 of the 97 connections that `max_connections = 100` leaves to ordinary roles;
-a fourth companion needs a higher limit.
+(`<process>-persistence-icp-policy-hold`). The gateway keeps the claim of a model
+budget alert while it is sent (`gateway-persistence-operator-alert`, also 2). With
+all lanes one companion agent can open 25 connections and the gateway 20. Three
+companions and the gateway come to 95 of the 97 connections that
+`max_connections = 100` leaves to ordinary roles; a fourth companion needs a
+higher limit.
 
 A `deferred` job with `model_budget_refused` is not stuck: the model budget
 refused its call before dispatch. It costs no attempt, asks again every
@@ -1003,6 +1049,26 @@ When `*:doctor` fails, inspect in this order:
 Do not weaken policy or add a second configuration path to make a failed health
 check green. Repair the owning file, credential, volume, or workload and rerun
 the same lifecycle command.
+
+## When a start waits for a table
+
+Every start runs the schema migrations again, and some of them need a table to
+themselves for a moment. If another transaction keeps that table, for example the
+dump of a backup, the start waits 1.5 seconds and then lets go, so that nobody
+queues behind it. It logs `Another transaction keeps a table of this schema change;
+trying again` and starts over after a pause of at most four seconds. After 14 tries,
+a little more than a minute, it gives up with an error. If that happens to a store
+the process needs, the start ends. An optional one, such as the wiki's semantic
+search, stays off until the next restart, and `/health` lists it as degraded.
+
+A dump ends by itself. To find anything else that keeps a table:
+
+```sql
+SELECT pid, application_name, state, xact_start
+FROM pg_stat_activity
+WHERE xact_start < now() - interval '10 seconds'
+ORDER BY xact_start;
+```
 
 ## What a log line keeps
 

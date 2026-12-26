@@ -286,7 +286,6 @@ function toAdminTask(task: ScheduledTask): AdminScheduledTask {
 
 export class AdminSchedulerService {
   private policyStore: ReflectionPolicyStore;
-  private reflectionMetacognitionJournal: ReflectionMetacognitionJournalStore;
 
   constructor(
     private readonly scheduler: Scheduler,
@@ -304,11 +303,12 @@ export class AdminSchedulerService {
      * the running cadence). Absent → the read route reports it unavailable.
      */
     private readonly wakeWindowProvider?: (() => WakeWindowSnapshot | null) | null,
+    /** The runtime passes its own journal, so that a change made here reaches the table too. */
+    private readonly reflectionMetacognitionJournal = new ReflectionMetacognitionJournalStore(
+      resolveReflectionMetacognitionJournalPath(companionDataDir),
+    ),
   ) {
     this.policyStore = new ReflectionPolicyStore(resolveReflectionPolicyPath(companionDataDir));
-    this.reflectionMetacognitionJournal = new ReflectionMetacognitionJournalStore(
-      resolveReflectionMetacognitionJournalPath(companionDataDir),
-    );
   }
 
   /** Current habit wake-window estimate + sufficiency, or null when unavailable. */

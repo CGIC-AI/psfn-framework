@@ -37,6 +37,7 @@ import type {
   CompanionTouchStimulusKind,
 } from './companion-relay.js';
 import type { ObservabilityCallType } from './observability-call-types.js';
+import type { OwnConversation } from './own-conversation.js';
 export type { ObservabilityCallType } from './observability-call-types.js';
 export type {
   MessageAddressingMetadata,
@@ -388,9 +389,21 @@ export interface CorrelationMetadata extends LLMRequestMetadata {
   purpose: string;
   /** Caller-owned completion ceiling propagated to the final provider request. */
   requestedMaxOutputTokens?: number;
+  /**
+   * The lane whose models answer this turn. Its stage says nothing about that: a turn with a picture is prompted
+   * like any other. Only the turn's own stream reads it, so it is no part of the persisted keys below.
+   */
+  modelLane?: TurnModelLane;
   /** The turn's reply is delivered only on completion (see MessageRoutingMetadata). */
   bufferedTextDelivery?: boolean;
   viewerTrustLevel?: TrustLevel;
+  /**
+   * The person's private channels that are one conversation with this turn.
+   * Proven anew for every turn (core/session/own-conversation.ts), never model
+   * supplied, and left out of the persisted keys below: a stored one would
+   * outlive the reset of a conversation.
+   */
+  ownConversation?: OwnConversation;
   /**
    * Origin of the requester driving this turn, independent of `viewerTrustLevel`.
    * Human-in-the-loop effector gates require `'human'`; self-directed/system turns
@@ -1379,7 +1392,8 @@ export interface LLMCapturedProviderWirePayload {
   /** Count of tool definitions in the body — each tool serialized exactly once. */
   toolCount: number;
   /**
-   * The provider request body exactly as handed to the transport, deep-cloned.
+   * The provider request body as handed to the transport, deep-cloned, with the
+   * data of its pictures left out.
    * Present on live captures; absent on diet-slimmed persisted records, where it
    * is recoverable through `bodyRef`.
    */
@@ -1413,7 +1427,8 @@ export interface LLMProviderObservability {
   systemRole: LLMSystemRoleCapabilityMetadata;
   promptCaching: LLMPromptCacheObservability;
   /**
-   * Flattened provider wire capture. Live captures always carry it; SLIM
+   * Flattened provider messages of a turn's snapshot, made from its PromptPlan;
+   * a model response does not carry them. Live snapshots always do; SLIM
    * persisted turn snapshots omit it when the view is byte-derivable from the
    * canonical PromptPlan (bead hgw3.3). Consumers must preserve absence —
    * never coerce a missing capture to [] (the Garden read path treats absence
@@ -1423,7 +1438,8 @@ export interface LLMProviderObservability {
   /**
    * The true provider wire body captured as-sent via pi-ai `onPayload`
    * (bead hgw3-80f6). Authoritative "raw wire" source for the Loom, replacing
-   * the pre-call reconstructions. Absent on legacy records that predate capture.
+   * the pre-call reconstructions. Only the streamed request that opens a turn
+   * has one. Absent on legacy records that predate capture.
    */
   capturedWirePayload?: LLMCapturedProviderWirePayload;
 }
@@ -1778,6 +1794,8 @@ export interface ModelBudgetAlertDeliveryEvent {
 }
 
 export type ModelPurpose = 'chat' | 'background' | 'memory' | 'context' | 'reasoning' | 'longContext' | 'vision' | 'moa';
+/** What answers a turn: the models of a lane, or the one its message names. */
+export type TurnModelLane = ModelPurpose | 'named';
 /**
  * Canonical set of completion purposes. `CompletionPurpose` is derived from this
  * tuple so the runtime union and the runtime-validatable list can never drift

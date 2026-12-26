@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { createComponentLogger } from '../../../shared/logger.js';
 import { toErrorMessage } from '../../../shared/utils/errors.js';
-import { readJournalFirstEntry } from '../../journals/journal-utils.js';
+import { readJournalFirstEntry, type JournalFolderListing } from '../../journals/journal-utils.js';
 import {
   IMPORT_MANIFEST_FILENAME,
   formatDateUTC,
@@ -86,9 +86,12 @@ export function makeReadableFilePath(
   return encodedFilePath(sessionsDir, channelId);
 }
 
-export function readChannelIdFromFile(filePath: string): string | null {
+export function readChannelIdFromFile(
+  filePath: string,
+  archivePathsOf?: JournalFolderListing['archivePathsOf'],
+): string | null {
   try {
-    const entry = readJournalFirstEntry(filePath, { malformedRow: 'throw' });
+    const entry = readJournalFirstEntry(filePath, { malformedRow: 'throw', archivePathsOf });
     if (!entry || !entry.channelId || typeof entry.channelId !== 'string') {
       return null;
     }

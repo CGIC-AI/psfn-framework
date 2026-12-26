@@ -3,7 +3,8 @@
 // questions cross, with a content-free usage attribution for the gateway's
 // usage row (psfn-framework-d5e0p.26); Jev receives the state and questions
 // only. The gateway re-checks the owner policy and refuses before any network
-// call.
+// call. A private call crosses as one: the gateway judges it by its own setting
+// and books it without an origin.
 
 import type { CorrelationMetadata, LLMWorkSpec } from '../../../shared/contracts/runtime.js';
 import { getRequestContext } from '../../../primitives/llm/request-context.js';
@@ -29,11 +30,12 @@ export type OutboundUsageCorrelationBuilder = (
   correlation: Partial<CorrelationMetadata> | undefined,
 ) => GatewayCorrelationParams;
 
-/** Narrow the outbound usage correlation to the fields a decision row records. */
+/** Narrow the outbound usage correlation to the fields a decision row records: of a private call its lane alone. */
 function toDecisionUsageAttribution(
   correlation: GatewayCorrelationParams,
   lane: LLMWorkSpec['lane'],
 ): DecisionUsageAttribution {
+  if (correlation.telemetryVisibility === 'companion_private') return { runtimeLaneClass: lane };
   return {
     ...(correlation.sessionId ? { sessionId: correlation.sessionId } : {}),
     ...(correlation.turnId ? { turnId: correlation.turnId } : {}),
@@ -56,20 +58,18 @@ export async function requestGatewayDecision(
   const { usage, ...decision } = params;
   // The same merge as complete(): the request context under the work spec's
   // correlation, then the shared outbound usage correlation.
-  const usageAttribution = usage
-    ? toDecisionUsageAttribution(
-      buildUsageCorrelation(companionId, {
-        ...(getRequestContext() ?? {}),
-        ...(usage.correlation ?? {}),
-      }),
-      usage.lane,
-    )
+  const correlation = usage
+    ? buildUsageCorrelation(companionId, {
+      ...(getRequestContext() ?? {}),
+      ...(usage.correlation ?? {}),
+    })
     : undefined;
   return await transport.requestWithAbortSignal<LLMDecideResult>(
     'llm.decide',
     {
       ...decision,
-      ...(usageAttribution ? { usageAttribution } : {}),
+      ...(correlation?.telemetryVisibility ? { telemetryVisibility: correlation.telemetryVisibility } : {}),
+      ...(usage && correlation ? { usageAttribution: toDecisionUsageAttribution(correlation, usage.lane) } : {}),
       ...(companionId ? { companionId } : {}),
     },
     signal,

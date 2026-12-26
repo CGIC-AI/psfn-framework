@@ -3,11 +3,13 @@ import type { PurrMemory } from '../types.js';
 import {
   computeRetrievalRecencyBoost,
   computeRetrievalScore,
+  splitRetrievalContext,
 } from './scoring.js';
 import { selectWithinRelevanceAndTokenBudget } from './budget.js';
 
 const NOW = Date.UTC(2026, 6, 15, 12, 0, 0);
 const DAY_MS = 24 * 60 * 60 * 1_000;
+const CONTEXT = splitRetrievalContext('contextually relevant memory');
 
 function makeMemory(
   id: string,
@@ -56,11 +58,11 @@ describe('settings-owned retrieval scoring policy', () => {
       similarity: 0.4,
     });
 
-    const landmarkScore = computeRetrievalScore(landmark, 'contextually relevant memory', {
+    const landmarkScore = computeRetrievalScore(landmark, CONTEXT, {
       moodCongruenceWeight: 0,
       taskKind: 'chat',
     });
-    const freshScore = computeRetrievalScore(freshWeakMatch, 'contextually relevant memory', {
+    const freshScore = computeRetrievalScore(freshWeakMatch, CONTEXT, {
       moodCongruenceWeight: 0,
       taskKind: 'chat',
     });
@@ -86,15 +88,31 @@ describe('settings-owned retrieval scoring policy', () => {
     vi.spyOn(Date, 'now').mockReturnValue(NOW);
     const procedural = makeMemory('procedure', { type: 'procedural' });
 
-    const casual = computeRetrievalScore(procedural, 'contextually relevant memory', {
+    const casual = computeRetrievalScore(procedural, CONTEXT, {
       moodCongruenceWeight: 0,
       taskKind: 'chat',
     });
-    const task = computeRetrievalScore(procedural, 'contextually relevant memory', {
+    const task = computeRetrievalScore(procedural, CONTEXT, {
       moodCongruenceWeight: 0,
       taskKind: 'maintenance',
     });
 
     expect(task.score / casual.score).toBeCloseTo(2, 10);
+  });
+
+  it('counts a repeated word every time towards an explicit mention and once towards a preference', () => {
+    const harbour = makeMemory('harbour', { text: 'The harbour at night' });
+    const score = (context: string) => computeRetrievalScore(harbour, splitRetrievalContext(context), {
+      moodCongruenceWeight: 0,
+    });
+    expect(score('harbour').explicitlyQueried).toBe(false);
+    expect(score('harbour, harbour').explicitlyQueried).toBe(true);
+
+    const preference = makeMemory('preference', { text: 'Blue over gray', tags: ['preference', 'durable'] });
+    const preferenceScore = computeRetrievalScore(preference, splitRetrievalContext('which blue, blue'), {
+      moodCongruenceWeight: 0,
+    });
+    expect(preferenceScore.explicitlyQueried).toBe(false);
+    expect(preferenceScore.preferenceContextBoost).toBeCloseTo(1.28, 10);
   });
 });

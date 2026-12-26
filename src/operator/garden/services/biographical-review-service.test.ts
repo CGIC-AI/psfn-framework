@@ -211,13 +211,10 @@ describe('AdminBiographicalReviewService', () => {
       now: NOW,
     });
     const currentSourceSetDigest = 'b'.repeat(64);
-    await store.enqueueRebuild({
-      claim,
-      reason: 'sensitivity-increased',
-      currentSourceSetDigest,
-      maxPending: 20,
-      now: NOW,
-    });
+    await store.enqueueRebuilds(
+      [{ claim, reason: 'sensitivity-increased', currentSourceSetDigest }],
+      { maxPending: 20, now: NOW },
+    );
     const service = new AdminBiographicalReviewService({ store, queryLimit: 20, now: () => NOW });
     const scoped = fleetContext('contact-v');
 
@@ -230,7 +227,7 @@ describe('AdminBiographicalReviewService', () => {
       sourceSetDigest: currentSourceSetDigest,
       grantedSensitivity: 'public',
     }, ACTOR, scoped)).rejects.toMatchObject({ reason: 'claim-not-found' });
-    expect(await store.listGrantsForClaim(claim.id)).toEqual([]);
+    expect(await store.listGrants([claim.claimDigest])).toEqual([]);
     expect(await store.listReviewAudits(claim.id, 20)).toEqual([]);
     expect((await store.getClaim(claim.id))?.status).toBe('active');
   });
@@ -251,13 +248,10 @@ describe('AdminBiographicalReviewService', () => {
     });
     const originalRunClaimTransaction = store.runClaimTransaction.bind(store);
     vi.spyOn(store, 'runClaimTransaction').mockImplementation(async (subject, kind, operation) => {
-      await store.enqueueRebuild({
-        claim,
-        reason: 'sensitivity-increased',
-        currentSourceSetDigest: 'b'.repeat(64),
-        maxPending: 20,
-        now: NOW,
-      });
+      await store.enqueueRebuilds(
+        [{ claim, reason: 'sensitivity-increased', currentSourceSetDigest: 'b'.repeat(64) }],
+        { maxPending: 20, now: NOW },
+      );
       return await originalRunClaimTransaction(subject, kind, operation);
     });
     const service = new AdminBiographicalReviewService({ store, queryLimit: 20, now: () => NOW });
@@ -269,7 +263,7 @@ describe('AdminBiographicalReviewService', () => {
       grantedSensitivity: 'public',
     }, ACTOR, fleetContext('contact-v'))).rejects
       .toMatchObject({ reason: 'claim-not-found' });
-    expect(await store.listGrantsForClaim(claim.id)).toEqual([]);
+    expect(await store.listGrants([claim.claimDigest])).toEqual([]);
     expect(await store.listReviewAudits(claim.id, 20)).toEqual([]);
     expect((await store.getClaim(claim.id))?.status).toBe('active');
   });
@@ -309,6 +303,27 @@ describe('AdminBiographicalReviewService', () => {
 
     expect((await service.listClaims(fleetContext('contact-v'))).claims.map(claim => claim.id))
       .toEqual([own.id, foreignPublic.id]);
+  });
+
+  it('asks once per page for the rebuilds, grants and staging records of its claims', async () => {
+    const store = new InMemoryBiographicalProfileStore(() => NOW);
+    for (const nickname of ['Sprout', 'Biscuit', 'Pickle', 'Noodle']) {
+      await store.writeClaim({
+        subject: { kind: 'companion', companionId: 'purrs', subjectVersion: 1 },
+        kind: 'nickname',
+        value: { kind: 'nickname', nickname, scope: 'self' },
+        basis: 'explicit', confidence: 1, sources: [source()], now: NOW,
+      });
+    }
+    const reads = [
+      vi.spyOn(store, 'listRebuilds'), vi.spyOn(store, 'listGrants'), vi.spyOn(store, 'listCandidates'),
+    ];
+    const service = new AdminBiographicalReviewService({ store, queryLimit: 20, now: () => NOW });
+    for (const context of [undefined, fleetContext('contact-v')]) {
+      for (const read of reads) read.mockClear();
+      expect((await service.listClaims(context)).claims).toHaveLength(4);
+      expect(reads.map(read => read.mock.calls.length)).toEqual([1, 1, 1]);
+    }
   });
 
   it('returns redacted structured detail and rejects stale exact-digest approval', async () => {
@@ -377,7 +392,7 @@ describe('AdminBiographicalReviewService', () => {
       choice: { claimId: claim.id, reason: 'initial exact choice', now: NOW },
     });
     const revalidator: BiographicalSourceRevalidator = {
-      revalidate: async () => ({ status: 'valid', currentSources: [currentSource] }),
+      revalidate: async () => [{ status: 'valid', currentSources: [currentSource] }],
     };
     const scope = createGroupConversationScope({
       channelId: 'group:public',
@@ -395,7 +410,7 @@ describe('AdminBiographicalReviewService', () => {
     );
 
     expect((await project()).admittedClaimIds).toEqual([]);
-    const pending = (await store.listRebuilds({ claimId: claim.id, status: 'pending', limit: 20 }))[0];
+    const pending = (await store.listRebuilds({ claimIds: [claim.id], status: 'pending', limit: 20 }))[0];
     if (pending?.currentSourceSetDigest === undefined) throw new Error('expected digest-drift rebuild');
     const service = new AdminBiographicalReviewService({ store, queryLimit: 20, now: () => NOW });
     await expect(service.review(claim.id, {
@@ -442,7 +457,7 @@ describe('AdminBiographicalReviewService', () => {
       grantId: currentGrant.id,
     }, ACTOR);
     expect((await project()).admittedClaimIds).toEqual([]);
-    expect(await store.listRebuilds({ claimId: claim.id, status: 'pending', limit: 20 }))
+    expect(await store.listRebuilds({ claimIds: [claim.id], status: 'pending', limit: 20 }))
       .toHaveLength(1);
     expect(await store.listReviewAudits(claim.id, 20)).toEqual(expect.arrayContaining([
       { action: 'regrant', decision: 'denied', reason: 'stale-source-set-digest' },

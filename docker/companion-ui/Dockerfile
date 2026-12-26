@@ -12,11 +12,6 @@ FROM node:24.24.0-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f
 
 WORKDIR /build/companion-ui
 
-# The build helper passes the commit SHA here. Vite injects it into sw.js so a
-# new image always installs a new cache generation in returning browsers.
-ARG SOURCE_REVISION=unknown
-ENV COMPANION_UI_BUILD_REVISION=${SOURCE_REVISION}
-
 COPY companion-ui/package.json companion-ui/package-lock.json ./
 RUN npm ci
 
@@ -36,6 +31,7 @@ COPY src/core/agent/tool-surface/descriptions/agency-contracts.ts \
      /build/src/core/agent/tool-surface/descriptions/
 COPY src/shared/contracts/approval-envelope.ts \
      src/shared/contracts/avatar-manifest.ts \
+     src/shared/contracts/companion-pictures.ts \
      src/shared/contracts/companion-relay.ts \
      src/shared/contracts/companion-screen.ts \
      src/shared/contracts/companion-sight.ts \
@@ -55,6 +51,9 @@ COPY src/shared/routing/companion-id.ts /build/src/shared/routing/
 COPY src/shared/utils/broken-off.ts src/shared/utils/types.ts /build/src/shared/utils/
 COPY src/system/trust/context-envelope.ts /build/src/system/trust/
 RUN npm run build
+# nginx hands these copies out as they are. The plain files stay for whoever takes no gzip.
+RUN find dist -type f -regex '.*\.\(css\|glb\|html\|js\|json\|svg\|webmanifest\)' \
+      -exec gzip --best --keep --no-name {} +
 
 # nginx-unprivileged is designed to run as a non-root uid and listens on 8080.
 # The index (manifest-list) digest resolves the arm64 sub-image on the Pi.

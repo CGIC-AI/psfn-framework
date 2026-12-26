@@ -34,6 +34,7 @@ class MemoryAvailabilityStore implements CompanionAvailabilityStorePort {
   }
 
   async writeState(state: CompanionAvailabilitySnapshot): Promise<void> {
+    if (state.revision <= this.state.revision) throw new Error('Companion availability singleton update failed');
     this.state = state;
   }
 
@@ -196,6 +197,53 @@ describe('CompanionAvailabilityRuntime', () => {
     await lease.release();
     await lease.release();
     expect(runtime.snapshot().state).toBe('available');
+  });
+
+  it('lets messages through when protected time ends, even if that cannot be stored', async () => {
+    const store = new MemoryAvailabilityStore();
+    const runtime = new CompanionAvailabilityRuntime({
+      store,
+      project: async () => 'applied',
+      queueReadBatchSize: 20,
+      drainRetryDelayMs: TEST_DRAIN_RETRY_DELAY_MS,
+    });
+    const delivered: string[] = [];
+    runtime.setDeliverer(async queued => { delivered.push(queued.message.id); });
+    await runtime.initialize();
+    const lease = await runtime.begin('do_not_disturb');
+    await runtime.enqueueIfUnavailable(message('during the review'));
+    vi.spyOn(store, 'writeState').mockRejectedValueOnce(new Error('connection lost'));
+
+    await expect(lease.release()).rejects.toThrow('connection lost');
+    await runtime.waitForDrain();
+
+    expect(runtime.snapshot().state).toBe('available');
+    expect(delivered).toEqual(['during the review']);
+    // The next change stores what is true then.
+    await runtime.run('idle', () => { expect(store.state.state).toBe('idle'); });
+    expect(store.state).toMatchObject(runtime.snapshot());
+  });
+
+  it('protects time again after the answer to a stored beginning was lost', async () => {
+    const store = new MemoryAvailabilityStore();
+    const runtime = new CompanionAvailabilityRuntime({
+      store,
+      project: async () => 'applied',
+      queueReadBatchSize: 20,
+      drainRetryDelayMs: TEST_DRAIN_RETRY_DELAY_MS,
+    });
+    await runtime.initialize();
+    const writeState = store.writeState.bind(store);
+    vi.spyOn(store, 'writeState').mockImplementationOnce(async state => {
+      await writeState(state);
+      throw new Error('connection lost');
+    });
+
+    await expect(runtime.begin('do_not_disturb')).rejects.toThrow('connection lost');
+    expect(runtime.snapshot().state).toBe('available');
+
+    await runtime.run('do_not_disturb', () => { expect(runtime.snapshot().state).toBe('do_not_disturb'); });
+    expect(store.state.state).toBe('available');
   });
 
   it('durably queues in FIFO order and acknowledges only after delivery succeeds', async () => {
@@ -495,6 +543,46 @@ describe('CompanionAvailabilityRuntime', () => {
       channelId: 'room', toolCallId: 'two', toolName: 'analysis_workbench', outcome: 'success', isError: false,
     });
     expect(runtime.snapshot().state).toBe('available');
+    await detach();
+  });
+
+  it.each([
+    { outcome: 'granted late', begin: 'granted' as const, errors: [] },
+    { outcome: 'not granted at all', begin: 'refused' as const, errors: ['connection lost'] },
+  ])('does not stay idle after a tool call that ended before its lease was $outcome', async ({ begin, errors }) => {
+    const store = new MemoryAvailabilityStore();
+    const runtime = new CompanionAvailabilityRuntime({
+      store,
+      project: async () => 'applied',
+      queueReadBatchSize: 20,
+      drainRetryDelayMs: TEST_DRAIN_RETRY_DELAY_MS,
+    });
+    await runtime.initialize();
+    const eventBus = new EventBus();
+    const reported: string[] = [];
+    const detach = attachToolAvailability({
+      eventBus,
+      runtime,
+      isLongRunningTool: name => name === 'analysis_workbench',
+      onError: error => { reported.push((error as Error).message); },
+    });
+    const storing = deferred();
+    const writeState = store.writeState.bind(store);
+    vi.spyOn(store, 'writeState').mockImplementationOnce(async state => {
+      await storing.promise;
+      if (begin === 'refused') throw new Error('connection lost');
+      await writeState(state);
+    });
+
+    // The tool refuses its arguments at once, while the beginning is still being stored.
+    const call = { channelId: 'room', toolCallId: 'one', toolName: 'analysis_workbench' };
+    const started = eventBus.emit('agent.tool.start', call);
+    const ended = eventBus.emit('agent.tool.end', { ...call, outcome: 'error', isError: true });
+    storing.resolve();
+    await Promise.all([started, ended]);
+
+    expect(runtime.snapshot().state).toBe('available');
+    expect(reported).toEqual(errors);
     await detach();
   });
 

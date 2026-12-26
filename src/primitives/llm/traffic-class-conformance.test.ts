@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { fromAny } from '@total-typescript/shoehorn';
 import type {
   Api,
   AssistantMessage,
@@ -547,26 +548,36 @@ describe('LLM traffic-class conformance through one injected pi-ai runtime', () 
     expect(runtime.completeCalls[0]).toBeDefined();
   });
 
-  it('attaches the wire-payload capture hook on every dispatch and preserves the captured payload', async () => {
+  it('hands back a copy of the request that opens a turn, and of no other', async () => {
     const { client, runtime } = makeHarness();
-    runtime.setBehavior({
-      emitPayload: { model: 'openrouter/exacto-model', tools: [{ name: 'a' }], messages: [] },
+    const payload = { model: 'openrouter/exacto-model', tools: [{ name: 'a' }], messages: [] };
+    runtime.setBehavior({ emitPayload: payload });
+    const opening = makeContext();
+    const toolRound = makeContext({
+      messages: fromAny([
+        ...opening.messages,
+        { role: 'assistant', content: [{ type: 'toolCall', id: 'call-1', name: 'a', arguments: {} }] },
+        { role: 'toolResult', toolCallId: 'call-1', toolName: 'a', content: [{ type: 'text', text: 'done' }] },
+      ]),
     });
 
-    const response = await client.complete(makeContext(), 'chat', {
-      disableRetry: true,
-      modelHint: { provider: 'shared-router', model: 'openrouter/exacto-model', pin: true },
-    });
+    const responses = [
+      await client.stream(opening),
+      await client.stream(toolRound),
+      await client.complete(opening, 'chat', {
+        disableRetry: true,
+        modelHint: { provider: 'shared-router', model: 'openrouter/exacto-model', pin: true },
+      }),
+    ];
 
-    const options = runtime.completeCalls[0]!.options as { onPayload?: unknown };
-    expect(typeof options.onPayload).toBe('function');
-    // The runtime-invoked payload is captured into the response observability.
-    expect(response.providerObservability?.capturedWirePayload).toMatchObject({
-      api: 'openai-responses',
-      model: 'openrouter/exacto-model',
-      toolCount: 1,
-      body: { model: 'openrouter/exacto-model', tools: [{ name: 'a' }], messages: [] },
-    });
+    expect(responses.map(response => response.providerObservability?.capturedWirePayload)).toEqual([
+      expect.objectContaining({ api: 'openai-responses', model: 'openrouter/exacto-model', toolCount: 1, body: payload }),
+      undefined,
+      undefined,
+    ]);
+    // Nobody reads the flattened messages of an answer; the agent makes its own from the prompt plan.
+    expect(responses.map(response => response.providerObservability?.providerWireMessages))
+      .toEqual([undefined, undefined, undefined]);
   });
 
   it('fires the first-output notification from the streaming boundary', async () => {
@@ -699,22 +710,5 @@ describe('LLM traffic-class conformance through one injected pi-ai runtime', () 
     // in-flight dispatch (abort is non-retryable: no candidate fallback).
     expect(runtime.streamCalls).toHaveLength(1);
     expect(runtime.streamCalls[0]!.options?.signal?.aborted).toBe(true);
-  });
-
-  it('preserves the captured wire payload on streamed responses too', async () => {
-    const { client, runtime } = makeHarness();
-    runtime.setBehavior({
-      emitPayload: { model: 'openrouter/exacto-model', tools: [], messages: [] },
-    });
-
-    const response = await client.stream(makeContext());
-
-    const options = runtime.streamCalls[0]!.options as { onPayload?: unknown };
-    expect(typeof options.onPayload).toBe('function');
-    expect(response.providerObservability?.capturedWirePayload).toMatchObject({
-      api: 'openai-responses',
-      model: 'openrouter/exacto-model',
-      toolCount: 0,
-    });
   });
 });

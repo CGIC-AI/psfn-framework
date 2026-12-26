@@ -1,19 +1,23 @@
 import type { Pool } from 'pg';
+import { fromPartial } from '@total-typescript/shoehorn';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { createPostgresPool } from '../postgres.js';
+import { createPostgresPool, PostgresPoolOwner, runWithPostgresPoolOwner } from '../postgres.js';
 import {
   startPostgresTestHarness,
   type PostgresTestHarness,
 } from '../../test-support/postgres-test-harness.js';
+import { countReceivedRows } from '../../test-support/received-rows.js';
+import { recordStatements } from '../../test-support/recorded-statements.js';
 import { PostgresModelUsageStore } from './model-usage-store.js';
 import type {
   ModelUsageEventInput,
   ModelUsageGroupDimension,
 } from '../../shared/telemetry/model-usage.js';
 import { EventBus } from '../../shared/event-bus.js';
+import { createCompanionId } from '../../shared/routing/companion-id.js';
 import { SessionManager } from '../../core/session/manager.js';
 import { SessionStore } from '../sessions/store.js';
 import { TurnSupportRuntime } from '../../core/agent/substrate-agent/turn-support-runtime.js';
@@ -36,10 +40,10 @@ import {
   getRunChargeSnapshot,
   runWithChargeContext,
 } from '../../shared/telemetry/run-charge.js';
-import type { ChargePolicyConfig } from '../../shared/contracts/charge-policy.js';
+import type { ChargePolicyConfig, ChargePolicySurface } from '../../shared/contracts/charge-policy.js';
 import { makeTestFatiguePolicyConfig } from '../../test-support/charge-policy.js';
 import type { AdminModelUsageService } from '../../operator/garden/services/types.js';
-import { RunChargeLedger } from '../../shared/telemetry/charge-ledger.js';
+import { RunChargeLedger, type RunChargeLedgerEntry } from '../../shared/telemetry/charge-ledger.js';
 import { RUNTIME_LANE_CLASSES } from '../../shared/contracts/runtime-lanes.js';
 import { MODEL_USAGE_RUNTIME_LANE_CLASSES } from '../../shared/telemetry/model-usage-attribution.js';
 import { createModelBudgetThresholdAlertHandler } from '../../app/startup/support/operator-alerts.js';
@@ -71,7 +75,12 @@ afterAll(async () => {
   if (harness) await harness.stop();
 }, INTEGRATION_TIMEOUT_MS);
 
-async function withStore<T>(handler: (store: PostgresModelUsageStore, pool: Pool) => Promise<T>): Promise<T> {
+async function withStore<T>(handler: (
+  store: PostgresModelUsageStore,
+  pool: Pool,
+  statements: readonly string[],
+  receivedRows: () => number,
+) => Promise<T>): Promise<T> {
   if (!harness) throw new Error('Postgres integration harness is unavailable');
   const database = await harness.createDatabase();
   const pool = createPostgresPool(database.databaseUrl, {
@@ -79,8 +88,15 @@ async function withStore<T>(handler: (store: PostgresModelUsageStore, pool: Pool
     allowExitOnIdle: true,
     max: 2,
   });
+  const statements = recordStatements(pool);
+  const receivedRows = countReceivedRows(pool);
   try {
-    return await handler(new PostgresModelUsageStore(pool, { companionId: 'companion-a' }), pool);
+    return await handler(
+      new PostgresModelUsageStore(pool, { companionId: 'companion-a' }),
+      pool,
+      statements,
+      receivedRows,
+    );
   } finally {
     await pool.end();
   }
@@ -478,10 +494,76 @@ describe('PostgresModelUsageStore fleet token summary', () => {
       await pool.end();
     }
   }, INTEGRATION_TIMEOUT_MS);
+
+  it('answers a budget question while the alerts of several companions wait for their notifier', async () => {
+    if (!harness) throw new Error('Postgres test harness is unavailable');
+    const { databaseUrl } = await harness.createDatabase();
+    const companionIds = [1, 2, 3].map(n => createCompanionId(`${n}1111111-1111-4111-8111-111111111111`));
+    const nowMs = Date.parse('2026-08-20T16:00:00.000Z');
+    const answer = Promise.withResolvers<{ status: 'sent'; topic: string }>();
+    const waiting = Promise.withResolvers<void>();
+    const notify = vi.fn(async () => {
+      if (notify.mock.calls.length === 2) waiting.resolve();
+      return await answer.promise;
+    });
+    const owner = new PostgresPoolOwner('test');
+    try {
+      await runWithPostgresPoolOwner(owner, async () => {
+        const store = PostgresModelUsageStore.connect(databaseUrl, { fleetAggregation: true });
+        await store.waitUntilReady();
+        const handler = createModelBudgetThresholdAlertHandler({
+          notifier: fromPartial<NotificationPort>({ notify }),
+          companionName: 'PSFN',
+          companionId: companionIds[0]!,
+          alertStore: store,
+          recordDelivery: vi.fn(),
+        });
+        const alerts = companionIds.map(companionId => handler({
+          timestampMs: nowMs,
+          reason: 'daily_budget_exceeded',
+          purpose: 'chat',
+          provider: 'provider-a',
+          model: 'model-a',
+          service: 'gateway',
+          process: 'model-budget',
+          estimatedRequestCostUsd: 0.1,
+          enforcementEnabled: false,
+          companionId,
+          budget: {
+            dayKey: '2026-08-20',
+            monthKey: '2026-08',
+            dailySpentUsd: 5.1,
+            dailyLimitUsd: 5,
+            monthlySpentUsd: 80,
+            monthlyLimitUsd: 100,
+            dailyUnknownCostAttempts: 0,
+            monthlyUnknownCostAttempts: 0,
+          },
+        }));
+        await waiting.promise;
+
+        await expect(store.getModelBudgetSpend(nowMs, { companionId: companionIds[0]! }))
+          .resolves.toMatchObject({ dailyEstimatedCostUsd: 0 });
+
+        answer.resolve({ status: 'sent', topic: 'operator-alerts' });
+        await Promise.all(alerts);
+        for (const companionId of companionIds) {
+          expect(await store.listModelBudgetOperatorAlertEvidence({
+            companionId,
+            thresholdReason: 'daily_budget_exceeded',
+            windowKey: '2026-08-20',
+          })).toEqual([expect.objectContaining({ status: 'sent' })]);
+        }
+      });
+    } finally {
+      answer.resolve({ status: 'sent', topic: 'operator-alerts' });
+      await owner.close();
+    }
+  }, INTEGRATION_TIMEOUT_MS);
 });
 
-describe('PostgresModelUsageStore attribution anomalies', () => {
-  it('persists a session-less system call as unknown and exposes its anomaly rate', async () => {
+describe('PostgresModelUsageStore attribution gaps', () => {
+  it('persists a session-less system call as unknown and counts it as a gap', async () => {
     await withStore(async (store) => {
       await store.recordUsageEvent({
         logicalCallId: 'sessionless-system-work',
@@ -501,16 +583,14 @@ describe('PostgresModelUsageStore attribution anomalies', () => {
         outputTokens: 1,
       });
 
-      const usage = await store.getUsageData({ range: 'all' });
+      const usage = await store.getUsageData({ range: 'all' }, ['recentEvents', 'attributionCoverage']);
       expect(usage.recentEvents[0]?.attribution).toMatchObject({
         sessionId: 'unknown',
         chargeLane: 'unknown',
       });
-      expect(usage.attributionAnomalies).toEqual({
-        unknownChargeLaneCalls: 1,
-        unknownChargeLaneRatePercent: 100,
-        unknownSessionCalls: 1,
-        unknownSessionRatePercent: 100,
+      expect(usage.attributionCoverage.byDimension).toMatchObject({
+        chargeLane: { knownCalls: 0, unknownCalls: 1, coveragePercent: 0 },
+        sessionId: { knownCalls: 0, unknownCalls: 1, coveragePercent: 0 },
       });
     });
   }, INTEGRATION_TIMEOUT_MS);
@@ -554,8 +634,9 @@ describe('PostgresModelUsageStore private telemetry', () => {
         providerCostUsd: 0.5,
       });
 
-      const aggregate = await store.getUsageData({ limit: 10 });
-      const operator = await store.getUsageData({ limit: 10, telemetryVisibility: 'operator_visible' });
+      const parts = ['totals', 'recentEvents'] as const;
+      const aggregate = await store.getUsageData({ limit: 10 }, parts);
+      const operator = await store.getUsageData({ limit: 10, telemetryVisibility: 'operator_visible' }, parts);
       const privateEvent = aggregate.recentEvents.find(event => event.logicalCallId === 'private-call');
 
       expect(aggregate.totals).toMatchObject({ calls: 2, totalTokens: 45, totalCostUsd: 0.6 });
@@ -603,10 +684,11 @@ describe('PostgresModelUsageStore per-lane spend attribution (mmo9.7.3)', () => 
         },
       });
 
+      await store.finishOpenBookings();
       const projection = await store.getUsageData({
         workloadType: 'automata_bus_indexing',
         groupBy: ['chargeLane', 'workloadType'],
-      });
+      }, ['totals', 'recentEvents', 'groups']);
       expect(projection.totals).toMatchObject({ calls: 1, totalTokens: 0, totalCostUsd: 0 });
       expect(projection.recentEvents[0]).toMatchObject({
         provider: 'transformers',
@@ -713,7 +795,7 @@ describe('PostgresModelUsageStore per-lane spend attribution (mmo9.7.3)', () => 
       });
 
       // Round-trip: the gate-resolved lane persists and reads back.
-      const all = await store.getUsageData({ limit: 10 });
+      const all = await store.getUsageData({ limit: 10 }, ['recentEvents']);
       const maintenanceEvent = all.recentEvents.find(event => event.logicalCallId === 'a-maintenance');
       expect(maintenanceEvent?.attribution.runtimeLaneClass).toBe('maintenance_reflection');
 
@@ -721,7 +803,7 @@ describe('PostgresModelUsageStore per-lane spend attribution (mmo9.7.3)', () => 
       const maintenanceOnly = await store.getUsageData({
         limit: 10,
         runtimeLaneClass: 'maintenance_reflection',
-      });
+      }, ['totals', 'recentEvents']);
       expect(maintenanceOnly.totals.calls).toBe(1);
       expect(maintenanceOnly.recentEvents.map(event => event.logicalCallId)).toEqual(['a-maintenance']);
 
@@ -729,7 +811,7 @@ describe('PostgresModelUsageStore per-lane spend attribution (mmo9.7.3)', () => 
       const grouped = await store.getUsageData({
         limit: 10,
         groupBy: ['companionId', 'runtimeLaneClass'],
-      });
+      }, ['groups']);
       const laneGroup = (companionId: string, runtimeLaneClass: string) => grouped.groups.find(
         group => group.dimensions.companionId === companionId
           && group.dimensions.runtimeLaneClass === runtimeLaneClass,
@@ -784,7 +866,7 @@ describe('PostgresModelUsageStore per-lane spend attribution (mmo9.7.3)', () => 
       }
 
       // Every lane class round-trips back exactly as stored.
-      const persisted = await store.getUsageData({ limit: 50 });
+      const persisted = await store.getUsageData({ limit: 50 }, ['recentEvents']);
       const persistedLaneClasses = new Set(
         persisted.recentEvents.map(event => event.attribution.runtimeLaneClass),
       );
@@ -807,7 +889,7 @@ describe('PostgresModelUsageStore per-lane spend attribution (mmo9.7.3)', () => 
         totalTokens: 1,
         costSource: 'none',
       });
-      const withUnknown = await store.getUsageData({ limit: 50, runtimeLaneClass: 'unknown' });
+      const withUnknown = await store.getUsageData({ limit: 50, runtimeLaneClass: 'unknown' }, ['recentEvents']);
       expect(withUnknown.recentEvents.map(event => event.logicalCallId)).toContain('lane-check-unknown');
 
       // The exported source-of-truth list is exactly RUNTIME_LANE_CLASSES + 'unknown'.
@@ -1108,7 +1190,11 @@ describe('PostgresModelUsageStore reconciliation', () => {
         topN: 1,
         limit: 2,
       };
-      const first = await store.getUsageData(query);
+      const first = await store.getUsageData(query, [
+        'resolvedRange', 'totals', 'timeSeries', 'previousPeriod', 'seriesByModel', 'groups', 'eventPage',
+      ]);
+      const { totalsAndTimeSeries } = await store.getUsageData(query, ['totalsAndTimeSeries']);
+      expect(totalsAndTimeSeries).toEqual({ totals: first.totals, timeSeries: first.timeSeries });
       expect(first.resolvedRange).toMatchObject({
         sinceMs,
         untilMs,
@@ -1152,7 +1238,7 @@ describe('PostgresModelUsageStore reconciliation', () => {
       expect(first.timeSeries).toHaveLength(23);
       expect(first.timeSeries.reduce((sum, bucket) => sum + bucket.calls, 0)).toBe(3);
       expect(first.timeSeries.filter(bucket => bucket.calls === 0)).toHaveLength(20);
-      expect(first.seriesByDimension?.model).toEqual([
+      expect(first.seriesByModel).toEqual([
         expect.objectContaining({
           key: 'provider-a:provider-a-model',
           startMs: sinceMs,
@@ -1173,11 +1259,6 @@ describe('PostgresModelUsageStore reconciliation', () => {
           totalCostUsd: 0.01,
         }),
       ]);
-      expect(first.seriesByDimension?.provider?.map(bucket => bucket.key)).toEqual([
-        'provider-a',
-        'provider-b',
-        'provider-c',
-      ]);
       expect(first.groups).toHaveLength(2);
       expect(first.groups[0]).toMatchObject({
         dimensions: { provider: 'provider-a', status: 'success' },
@@ -1191,7 +1272,7 @@ describe('PostgresModelUsageStore reconciliation', () => {
         ...query,
         sortBy: 'effectiveCostUsd',
         sortDirection: 'asc',
-      });
+      }, ['groups']);
       expect(ascending.groups[0]).toMatchObject({
         dimensions: { provider: 'provider-c', status: 'success' },
         metrics: { totalCostUsd: 0.01 },
@@ -1199,20 +1280,22 @@ describe('PostgresModelUsageStore reconciliation', () => {
 
       expect(first.eventPage.items.map(item => item.id)).toEqual(['analytics-c:0', 'analytics-b:0']);
       expect(first.eventPage.hasMore).toBe(true);
-      const second = await store.getUsageData({ ...query, cursor: first.eventPage.nextCursor ?? undefined });
+      const cursor = first.eventPage.nextCursor ?? undefined;
+      const second = await store.getUsageData({ ...query, cursor }, ['eventPage']);
       expect(second.eventPage.items.map(item => item.id)).toEqual(['analytics-a:0']);
       expect(second.eventPage.hasMore).toBe(false);
-      await expect(store.getUsageData({ ...query, provider: 'different', cursor: first.eventPage.nextCursor ?? undefined }))
+      await expect(store.getUsageData({ ...query, provider: 'different', cursor }, ['eventPage']))
         .rejects.toThrow('cursor');
 
-      const expensive = await store.getUsageData({ ...query, eventOrder: 'expensive' });
+      const expensive = await store.getUsageData({ ...query, eventOrder: 'expensive' }, ['eventPage']);
       expect(expensive.eventPage.items.map(item => item.id)).toEqual(['analytics-a:0', 'analytics-b:0']);
 
       const exported = await store.exportUsageEvents(query);
       expect(exported.rows.map(row => row.id)).toEqual(['analytics-a:0', 'analytics-b:0', 'analytics-c:0']);
       expect(exported.rows[0]).not.toHaveProperty('metadata');
       expect(exported.rows[0]).not.toHaveProperty('errorMessage');
-      expect((await store.getUsageData({ ...query, provider: "provider-a' OR 1=1 --" })).totals.calls).toBe(0);
+      const injected = { ...query, provider: "provider-a' OR 1=1 --" };
+      expect((await store.getUsageData(injected, ['totals'])).totals.calls).toBe(0);
     } finally {
       await pool.end();
     }
@@ -1352,8 +1435,8 @@ describe('PostgresModelUsageStore reconciliation', () => {
         calls: 1,
         effectiveCostUsd: 0.3,
       });
-      expect(data.breakdowns.byModel).toEqual([
-        expect.objectContaining({ key: 'provider-a:model-a', chargeUnits: 3, calls: 1 }),
+      expect(data.breakdowns.bySurface).toEqual([
+        expect.objectContaining({ key: 'externalModelConsult', chargeUnits: 3, calls: 1 }),
       ]);
       restartedLedger.close();
     } finally {
@@ -1362,6 +1445,93 @@ describe('PostgresModelUsageStore reconciliation', () => {
       await operatorPool.end();
       rmSync(dataDir, { recursive: true, force: true });
     }
+  }, INTEGRATION_TIMEOUT_MS);
+
+  it('loads only calls a charge can match and lets the ledger add up all others', async () => {
+    await withStore(async (store, pool, statements, receivedRows) => {
+      const atMs = Date.UTC(2026, 6, 14, 12);
+      const call = async (
+        logicalCallId: string,
+        attribution: Omit<ModelUsageEventInput['attribution'], 'callType' | 'purpose'> = {},
+      ): Promise<void> => await store.recordUsageEvent({
+        logicalCallId,
+        recordedAtMs: atMs,
+        status: 'success',
+        callKind: 'chat',
+        attribution: { companionId: 'companion-a', callType: 'chat', purpose: 'chat', ...attribution },
+        provider: 'provider-a',
+        model: 'model-a',
+        inputTokens: 10,
+        outputTokens: 5,
+        providerCost: { total: 0.25 },
+      });
+      await call('exact', {
+        chargeEventId: 'charge-exact', chargeSurface: 'externalModelConsult', chargeLane: 'interactive',
+        chargeRunId: 'run-exact', chargeRootRunId: 'run-exact',
+      });
+      await call('lineage', {
+        chargeSurface: 'paidImageGeneration', chargeLane: 'interactive',
+        chargeRunId: 'run-image', chargeRootRunId: 'run-image',
+      });
+      await call('charge-gone', { chargeEventId: 'charge-gone' });
+      await call('plain-1');
+      const charge = (eventId: string, surface: ChargePolicySurface, amount: number, runId: string) => (
+        fromPartial<RunChargeLedgerEntry>({
+          eventId,
+          event: {
+            eventId, timestampMs: atMs, lane: 'interactive', surface, amount,
+            companionId: 'companion-a', lineage: { runId, rootRunId: runId },
+          },
+        })
+      );
+      const service = new AdminChargeCostReconciliationDataService({
+        listReconciliationEntries: async () => [
+          charge('charge-exact', 'externalModelConsult', 3, 'run-exact'),
+          charge('charge-lineage', 'paidImageGeneration', 5, 'run-image'),
+          charge('charge-unused', 'externalModelConsult', 2, 'run-unused'),
+          charge('charge-non-model', 'subagentLaunch', 1, 'run-launch'),
+        ],
+      }, store, 'companion-a');
+
+      let plainCalls = 1;
+      for (const count of [30, 3_000]) {
+        await pool.query(`
+          INSERT INTO model_usage_events
+          SELECT copy.*
+          FROM model_usage_events AS plain,
+            generate_series($1::integer, $2::integer) AS n,
+            jsonb_populate_record(plain, jsonb_build_object(
+              'id', 'plain-' || n || ':0', 'logical_call_id', 'plain-' || n
+            )) AS copy
+          WHERE plain.logical_call_id = 'plain-1'
+        `, [plainCalls + 1, count]);
+        plainCalls = count;
+        const sent = statements.length;
+        const received = receivedRows();
+        const data = await service.getChargeCostReconciliation({ sinceMs: atMs, untilMs: atMs + 1 });
+
+        // Three calls a charge can match, and one row with the sum of all others.
+        expect({ statements: statements.length - sent, rows: receivedRows() - received })
+          .toEqual({ statements: 2, rows: 4 });
+        expect(data.sourceTotals).toMatchObject({
+          chargeUnits: 11, chargeEvents: 4, calls: count + 3, totalTokens: 15 * (count + 3),
+          effectiveCostUsd: 0.25 * (count + 3),
+        });
+        expect(data.buckets.attributable).toMatchObject({ chargeUnits: 8, calls: 2, effectiveCostUsd: 0.5 });
+        expect(data.buckets.usageWithoutCharge).toMatchObject({
+          chargeUnits: 0, calls: count + 1, effectiveCostUsd: 0.25 * (count + 1),
+        });
+        expect(data.buckets.chargedWithoutUsage).toMatchObject({ chargeUnits: 2, calls: 0 });
+        expect(data.buckets.nonModelCharges).toMatchObject({ chargeUnits: 1, calls: 0 });
+        expect(data.coverage.usage).toEqual({
+          totalCalls: count + 3,
+          attributableCalls: 2,
+          coveragePercent: Math.round(20_000 / (count + 3)) / 100,
+        });
+        expect(data.ledgerReconciliation.usage.reconciled).toBe(true);
+        expect(data).not.toHaveProperty('groups');
+      }
+    });
   }, INTEGRATION_TIMEOUT_MS);
 
   it('reconciles the dashboard selected range with canonical usage across process and operator restarts', async () => {
@@ -1453,7 +1623,7 @@ describe('PostgresModelUsageStore reconciliation', () => {
       });
 
       const query = { sinceMs: startOfDashboardUtcDay(nowMs), untilMs: nowMs, limit: 1 };
-      const canonical = await modelUsage.getModelUsageData(query);
+      const canonical = await modelUsage.getModelUsageData(query, ['totals']);
       const firstDashboard = await makeDashboard().getDashboardData({ costWindow: 'today' });
 
       expect(firstDashboard.stats.modelUsage.usage).toEqual({
@@ -1570,7 +1740,7 @@ describe('PostgresModelUsageStore reconciliation', () => {
     let recoveryPool: Pool | undefined;
     let activeModelUsageService = new AdminModelUsageDataService(unavailableStore);
     const switchableModelUsageService: AdminModelUsageService = {
-      getModelUsageData: query => activeModelUsageService.getModelUsageData(query),
+      getModelUsageData: (query, parts) => activeModelUsageService.getModelUsageData(query, parts),
     };
     const dashboard = new AdminDashboardDataService({
       getMemoryStatsForRequest: async () => ({ total: 0, avgSalience: 0, byType: {} }),
@@ -1612,7 +1782,7 @@ describe('PostgresModelUsageStore reconciliation', () => {
         costSource: 'provider',
         currency: 'USD',
       });
-      await unavailableStore.getUsageData({ limit: 1 });
+      await unavailableStore.getUsageData({ limit: 1 }, ['totals']);
       await setDatabaseAvailability(false);
 
       const unavailable = await dashboard.getDashboardData({ costWindow: 'today' });
@@ -1690,7 +1860,7 @@ describe('PostgresModelUsageStore reconciliation', () => {
           costSource: 'none',
         });
       }));
-      const results = await Promise.all(stores.map(store => store.getUsageData({ limit: 1 })));
+      const results = await Promise.all(stores.map(store => store.getUsageData({ limit: 1 }, ['totals'])));
       expect(results).toHaveLength(12);
       expect(results.every(result => result.totals.calls === 12)).toBe(true);
     } finally {
@@ -1756,11 +1926,12 @@ describe('PostgresModelUsageStore reconciliation', () => {
         await accountedEmbedding.embedBatch(['hello']);
       });
 
+      await store.finishOpenBookings();
       const usage = await store.getUsageData({
         conversationId: reset.newLogicalSessionId,
         rootInitiationId: 'root-initiation-1',
         groupBy: ['sessionId', 'channelId'],
-      });
+      }, ['totals', 'recentEvents', 'attributionCoverage', 'groups']);
       expect(usage.totals.calls).toBe(1);
       expect(usage.recentEvents[0]?.attribution).toMatchObject({
         sessionId: reset.newLogicalSessionId,
@@ -1771,14 +1942,13 @@ describe('PostgresModelUsageStore reconciliation', () => {
         chargeLane: 'background',
         chargeSurface: 'unknown',
       });
-      expect(usage.attributionAnomalies).toMatchObject({
-        unknownChargeLaneCalls: 0,
-        unknownChargeLaneRatePercent: 0,
-        unknownSessionCalls: 0,
-        unknownSessionRatePercent: 0,
+      expect(usage.attributionCoverage.byDimension).toMatchObject({
+        chargeLane: { knownCalls: 1, unknownCalls: 0, coveragePercent: 100 },
+        sessionId: { knownCalls: 1, unknownCalls: 0, coveragePercent: 100 },
       });
-      expect(usage.groupedBy.sessionId?.[0]?.key).toBe(reset.newLogicalSessionId);
-      expect(usage.groupedBy.channelId?.[0]?.key).toBe(sourceChannelId);
+      expect(usage.groups.map(group => group.dimensions)).toEqual([
+        { sessionId: reset.newLogicalSessionId, channelId: sourceChannelId },
+      ]);
     } finally {
       await pool.end();
       rmSync(dataDir, { recursive: true, force: true });
@@ -1905,7 +2075,8 @@ describe('PostgresModelUsageStore reconciliation', () => {
         expect.any(String),
       ]);
       expect(new Set(providerChargeEventIds).size).toBe(2);
-      const usage = await store.getUsageData({ limit: 10 });
+      await store.finishOpenBookings();
+      const usage = await store.getUsageData({ limit: 10 }, ['totals', 'recentEvents']);
       expect(usage.totals.calls).toBe(2);
       expect(usage.recentEvents).toHaveLength(2);
       expect(usage.recentEvents.every(event => (
@@ -1917,10 +2088,10 @@ describe('PostgresModelUsageStore reconciliation', () => {
         && event.attribution.chargeSurface === 'externalModelConsult'
         && providerChargeEventIds.includes(event.attribution.chargeEventId)
       ))).toBe(true);
-      const exactChargeUsage = await store.getUsageEventsForReconciliation({
+      const exactChargeUsage = await store.getUsageData({
         chargeEventId: providerChargeEventIds[0],
-      });
-      expect(exactChargeUsage).toHaveLength(1);
+      }, ['totals']);
+      expect(exactChargeUsage.totals.calls).toBe(1);
     } finally {
       await pool.end();
       rmSync(dataDir, { recursive: true, force: true });
@@ -1964,19 +2135,24 @@ describe('PostgresModelUsageStore reconciliation', () => {
       const service = new AdminModelUsageDataService(store);
       const groupBy: ModelUsageGroupDimension[] = ['channelId', 'costSource'];
 
-      const atLimitOne = await service.getModelUsageData({ groupBy, limit: 1 });
-      const atLimitTwo = await service.getModelUsageData({ groupBy, limit: 2 });
+      const parts = ['recentEvents', 'totals', 'groups', 'byChannel'] as const;
+      const atLimitOne = await service.getModelUsageData({ groupBy, limit: 1 }, parts);
+      const atLimitTwo = await service.getModelUsageData({ groupBy, limit: 2 }, parts);
 
       expect(atLimitOne.recentEvents).toHaveLength(1);
       expect(atLimitTwo.recentEvents).toHaveLength(2);
       expect(atLimitOne.totals.totalCostUsd).toBe(0);
       expect(atLimitTwo.totals.totalCostUsd).toBe(0);
-      expect(atLimitOne.groupedBy).toEqual(atLimitTwo.groupedBy);
-      expect(atLimitOne.groupedBy.channelId).toEqual([
+      expect(atLimitOne.byChannel).toEqual(atLimitTwo.byChannel);
+      expect(atLimitOne.byChannel).toEqual([
         expect.objectContaining({ key: 'channel-1', calls: 2, totalCostUsd: 0 }),
       ]);
-      expect(atLimitOne.groupedBy.costSource).toEqual([
-        expect.objectContaining({ key: 'none', calls: 2, totalCostUsd: 0 }),
+      expect(atLimitOne.groups).toEqual(atLimitTwo.groups);
+      expect(atLimitOne.groups).toEqual([
+        expect.objectContaining({
+          dimensions: { channelId: 'channel-1', costSource: 'none' },
+          metrics: expect.objectContaining({ calls: 2, totalCostUsd: 0 }),
+        }),
       ]);
     } finally {
       await pool.end();
@@ -2021,8 +2197,9 @@ describe('PostgresModelUsageStore reconciliation', () => {
       }));
       const service = new AdminModelUsageDataService(store);
 
-      const atLimitOne = await service.getModelUsageData({ limit: 1, groupBy: ['channelId'] });
-      const atLimitTwo = await service.getModelUsageData({ limit: 2, groupBy: ['channelId'] });
+      const parts = ['recentEvents', 'groups', 'totals'] as const;
+      const atLimitOne = await service.getModelUsageData({ limit: 1, groupBy: ['channelId'] }, parts);
+      const atLimitTwo = await service.getModelUsageData({ limit: 2, groupBy: ['channelId'] }, parts);
 
       expect(atLimitOne.recentEvents).toHaveLength(1);
       expect(atLimitTwo.recentEvents).toHaveLength(2);
@@ -2145,7 +2322,7 @@ describe('PostgresModelUsageStore reconciliation', () => {
     });
     try {
       const restartedStore = new PostgresModelUsageStore(secondPool, { companionId: 'companion-a' });
-      const usage = await restartedStore.getUsageData();
+      const usage = await restartedStore.getUsageData({}, ['totals', 'recentEvents']);
       expect(usage.totals.calls).toBe(1);
       expect(usage.totals.totalTokens).toBe(196);
       expect(usage.totals.totalCostUsd).toBe(0.95);
@@ -2265,30 +2442,27 @@ describe('PostgresModelUsageStore reconciliation', () => {
       await expect(companionA.recordUsageEvent(
         event('cross-tenant-call', 'companion-b', 'channel-cross'),
       )).rejects.toThrow('does not match the store tenant');
-      await expect(companionA.getUsageData({ companionId: 'companion-b' }))
+      await expect(companionA.getUsageData({ companionId: 'companion-b' }, ['totals']))
         .rejects.toThrow('outside the Garden tenant');
       await expect(companionA.getUsageData({
         groupBy: ['not-a-dimension'] as never,
-      })).rejects.toThrow('unsupported dimension');
+      }, ['groups'])).rejects.toThrow('unsupported dimension');
       await expect(companionA.getUsageData({
         channelType: 'email' as never,
-      })).rejects.toThrow('unsupported value');
-      await expect(companionA.getUsageData({ unexpected: 'value' } as never))
+      }, ['totals'])).rejects.toThrow('unsupported value');
+      await expect(companionA.getUsageData({ unexpected: 'value' } as never, ['totals']))
         .rejects.toThrow('unsupported field');
 
       const usageA = await companionA.getUsageData({
         channelType: 'api',
         shardId: 'shard-7',
         groupBy: ['companionId', 'channelType'],
-      });
+      }, ['totals', 'groups', 'attributionCoverage', 'recentEvents']);
       expect(usageA.totals).toMatchObject({ calls: 1, totalTokens: 19 });
-      expect(usageA.groupedBy.companionId).toEqual([
-        expect.objectContaining({ key: 'companion-a', calls: 1, cacheReadTokens: 3, cacheWriteTokens: 4 }),
-      ]);
-      expect(usageA.groupedBy.channelType?.[0]).toMatchObject({ key: 'api', calls: 1 });
+      expect(usageA.groups).toHaveLength(1);
       expect(usageA.groups[0]).toMatchObject({
         dimensions: { companionId: 'companion-a', channelType: 'api' },
-        metrics: { calls: 1 },
+        metrics: { calls: 1, cacheReadTokens: 3, cacheWriteTokens: 4 },
       });
       expect(usageA.attributionCoverage.byDimension.shardId).toEqual({
         knownCalls: 1,
@@ -2307,12 +2481,12 @@ describe('PostgresModelUsageStore reconciliation', () => {
         workloadId: 'shard-7',
       });
 
-      expect((await companionB.getUsageData()).totals.calls).toBe(1);
-      const fleetUsage = await fleet.getUsageData({ groupBy: ['companionId'] });
+      expect((await companionB.getUsageData({}, ['totals'])).totals.calls).toBe(1);
+      const fleetUsage = await fleet.getUsageData({ groupBy: ['companionId'] }, ['totals', 'groups']);
       expect(fleetUsage.totals.calls).toBe(2);
-      expect(fleetUsage.groupedBy.companionId).toEqual([
-        expect.objectContaining({ key: 'companion-a', calls: 1 }),
-        expect.objectContaining({ key: 'companion-b', calls: 1 }),
+      expect(fleetUsage.groups.map(group => [group.dimensions.companionId, group.metrics.calls])).toEqual([
+        ['companion-a', 1],
+        ['companion-b', 1],
       ]);
       await expect(fleet.getModelBudgetSpend(1_752_500_000_100))
         .rejects.toThrow('require an explicit companionId');
@@ -2382,12 +2556,10 @@ describe('PostgresModelUsageStore reconciliation', () => {
       const usage = await service.getModelUsageData({
         range: 'month',
         groupBy: ['chargeSurface'],
-      });
+      }, ['totals', 'recentEvents', 'groups']);
       expect(usage.totals.calls).toBe(1);
       expect(usage.recentEvents[0]?.attribution.chargeSurface).toBe('retired');
-      expect(usage.groupedBy.chargeSurface).toEqual([
-        expect.objectContaining({ key: 'retired', calls: 1 }),
-      ]);
+      expect(usage.groups).toHaveLength(1);
       expect(usage.groups[0]).toMatchObject({
         dimensions: { chargeSurface: 'retired' },
         metrics: { calls: 1 },
@@ -2500,7 +2672,7 @@ describe('PostgresModelUsageStore reconciliation', () => {
         dailyUnknownCostAttempts: 0,
         monthlyUnknownCostAttempts: 0,
       });
-      expect((await store.getUsageData({ limit: 1 })).recentEvents[0]).toMatchObject({
+      expect((await store.getUsageData({ limit: 1 }, ['recentEvents'])).recentEvents[0]).toMatchObject({
         status: 'success',
         settlement: 'complete',
         costSource: 'estimate',
@@ -2517,7 +2689,7 @@ describe('PostgresModelUsageStore reconciliation', () => {
         purpose: 'background',
         service: 'background',
         process: 'regression.next-call',
-        estimatedInputTokens: 1,
+        estimatedInputTokens: () => 1,
         estimatedOutputTokens: 1,
         nowMs,
       })).resolves.toMatchObject({ allowed: true });
@@ -2661,7 +2833,7 @@ describe('PostgresModelUsageStore reconciliation', () => {
         totalTokens: 3,
         costSource: 'none',
       });
-      await firstStore.getUsageData();
+      await firstStore.getUsageData({}, ['totals']);
     } finally {
       await firstPool.end();
     }
@@ -2673,7 +2845,7 @@ describe('PostgresModelUsageStore reconciliation', () => {
     });
     try {
       const restartedStore = new PostgresModelUsageStore(restartedPool, { companionId: 'companion-a' });
-      const usage = await restartedStore.getUsageData();
+      const usage = await restartedStore.getUsageData({}, ['recentEvents']);
       const partial = usage.recentEvents.find(event => event.logicalCallId === 'valid-partial-call');
       const unknown = usage.recentEvents.find(event => event.logicalCallId === 'valid-unknown-call');
 
@@ -2855,7 +3027,7 @@ describe('PostgresModelUsageStore reconciliation', () => {
     });
     try {
       const migratedStore = new PostgresModelUsageStore(migratedPool, { fleetAggregation: true });
-      const usage = await migratedStore.getUsageData();
+      const usage = await migratedStore.getUsageData({}, ['totals', 'recentEvents']);
       expect(usage.totals).toMatchObject({
         calls: 3,
         totalTokens: 23,
@@ -2966,6 +3138,7 @@ describe('PostgresModelUsageStore reconciliation', () => {
         WHERE schemaname = current_schema()
           AND tablename = 'model_usage_events'
           AND indexname IN (
+            'idx_model_usage_events_budget_spend',
             'idx_model_usage_events_companion_time',
             'idx_model_usage_events_session_time',
             'idx_model_usage_events_channel_time',
@@ -2981,6 +3154,7 @@ describe('PostgresModelUsageStore reconciliation', () => {
         ORDER BY indexname
       `);
       expect(indexes.rows.map(row => row.indexname)).toEqual([
+        'idx_model_usage_events_budget_spend',
         'idx_model_usage_events_channel_time',
         'idx_model_usage_events_charge_attribution_time',
         'idx_model_usage_events_charge_event',
@@ -3019,7 +3193,7 @@ describe('PostgresModelUsageStore reconciliation', () => {
     });
     try {
       const restartedStore = new PostgresModelUsageStore(restartedPool, { fleetAggregation: true });
-      const usage = await restartedStore.getUsageData();
+      const usage = await restartedStore.getUsageData({}, ['totals', 'recentEvents']);
       expect(usage.totals.totalTokens).toBe(23);
       expect(usage.totals.totalCostUsd).toBe(0);
       const migratedLegacy = usage.recentEvents.find(

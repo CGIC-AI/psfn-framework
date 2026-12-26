@@ -3,7 +3,6 @@ import {
   buildAuthenticityProvenance,
   DERIVED_DETAIL_LOSS_NOTE,
 } from '../../../shared/authenticity-provenance.js';
-import { RESPONSE_CONTROL_TOOL_NAME } from '../../../shared/agent-response-disposition.js';
 import type { ChannelMeta } from '../../../system/trust/policy.js';
 import type { ChannelPrivacy } from '../../../system/trust/context-envelope.js';
 import type { UserContinuityStore } from '../continuity.js';
@@ -19,8 +18,7 @@ import {
   parseToolObservationMetadata,
   type ToolObservationMetadata,
 } from '../tool-observation.js';
-import { BODY_MOVEMENT_LEAD, bodyMovementLine, readBodyMovement } from '../body-movement.js';
-import { resolveSessionEntryTurnContext } from '../turn-provenance.js';
+import { BODY_MOVEMENT_LEAD, readBodyMovement, turnIdOf, turnsAnsweredByMovement } from '../body-movement.js';
 import {
   isUntrustedVisibility,
   parseChannelVisibility,
@@ -31,7 +29,8 @@ import {
 import {
   filterSupersededTemporalWakeupRefreshers,
 } from '../session-lane-metadata.js';
-import { parseChannelBondEntryMarker } from '../channel-bond.js';
+import { describeBondedChannel } from '../channel-bond.js';
+import { parseChannelBondEntryMarker } from '../channel-bond-entry.js';
 import { INTAKE_FIREWALL_NOTICE_TEMPLATES } from '../../cogsec/intake-firewall-notice-templates.js';
 import { formatActiveDateTimeCompact, formatActiveWeekdayShort } from '../../../shared/time/active-timezone.js';
 import {
@@ -83,36 +82,6 @@ function renderBodyMovementHistory(metadata: ToolObservationMetadata): string | 
  * note the next question joins this one, and she concludes that she cannot answer without words.
  */
 const ANSWERED_BY_MOVEMENT = '[You answered this with a movement, without words.]';
-
-/** One damaged row must not end the conversation, so it belongs to no turn. */
-function turnIdOf(entry: SessionEntry): string | null {
-  try {
-    return resolveSessionEntryTurnContext(entry).turnId;
-  } catch {
-    return null;
-  }
-}
-
-/** The turns in which she moved and wrote nothing, on purpose. Words of hers in the same turn were an answer. */
-function turnsAnsweredByMovement(entries: readonly SessionEntry[]): ReadonlySet<string | null> {
-  const moved = new Set<string | null>();
-  const silent = new Set<string | null>();
-  for (const entry of entries) {
-    if (entry.role === 'assistant') {
-      if (silent.size > 0) silent.delete(turnIdOf(entry));
-    } else if (bodyMovementLine(entry) !== null) {
-      moved.add(turnIdOf(entry));
-    } else if (
-      entry.role === 'tool'
-      && entry.authorName === RESPONSE_CONTROL_TOOL_NAME
-      && parseToolObservationMetadata(entry.metadata)?.isError === false
-    ) {
-      silent.add(turnIdOf(entry));
-    }
-  }
-  silent.delete(null);
-  return new Set([...silent].filter(turnId => moved.has(turnId)));
-}
 
 // Minute-resolution provenance stamp for rendered history. Returns undefined on
 // missing/invalid timestamps so context assembly never crashes on bad data.
@@ -454,8 +423,8 @@ export function entriesToMessages(
         channelId: entry.originChannelId ?? entry.channelId,
       });
     }
-    // Channel bonding: interleaved foreign entries are
-    // annotated with their source channel. The companion's own turns stay
+    // Channel bonding: interleaved foreign entries say in plain words where
+    // they were said. The companion's own turns stay
     // unannotated — a model that reads its past speech prefixed with source
     // tags mimics the prefix into new replies (same live-leak class as the
     // temporal stamps, psfn-framework-2x37.10); the source channels of its
@@ -467,7 +436,7 @@ export function entriesToMessages(
     const bondMarker = parseChannelBondEntryMarker(entry.metadata);
     const contentWithheldByIntakeGate = entry.content === INTAKE_FIREWALL_NOTICE_TEMPLATES.withheldContent;
     if (bondMarker && role !== 'assistant' && !contentWithheldByIntakeGate) {
-      content = `[via ${bondMarker.sourceChannelId}] ${content}`;
+      content = `[via ${describeBondedChannel(bondMarker.sourceChannelId)}] ${content}`;
     }
     // Public context is structurally untrusted. `_includeTrustTags` remains as
     // a compatibility argument for private-history callers, but it must never
@@ -475,7 +444,10 @@ export function entriesToMessages(
     if (isUntrustedVisibility(visibility)) {
       content = wrapUntrustedContext(content);
     }
-    if (role === 'user' && answeredByMovement.size > 0 && answeredByMovement.has(turnIdOf(entry))) {
+    if (role === 'user' && (
+      bondMarker?.answeredByMovement
+      || (answeredByMovement.size > 0 && answeredByMovement.has(turnIdOf(entry)))
+    )) {
       content += `\n${ANSWERED_BY_MOVEMENT}`;
     }
     const provenance = provenanceForEntry(

@@ -6,7 +6,6 @@ import {
   journalToSessionEntry,
   journalToTurnTombstoneEntry,
   journalToMarkerEntry,
-  fingerprintJournalArchive,
   readJournalFile,
   readJournalFirstEntry,
   readJournalMatchingEntriesBackward,
@@ -14,9 +13,10 @@ import {
 } from '../../journals/journal-utils.js';
 import { backfillLegacyTurnId } from '../../../core/turns/id.js';
 import { resolveSessionEntryTurnContext } from '../../../core/session/turn-provenance.js';
-import type { JournalEntry } from '../../../core/session/types.js';
+import type { JournalEntry, SessionEntry } from '../../../core/session/types.js';
 import {
   CHANNEL_INDEX_FILENAME,
+  findLastPreviewableEntry,
   isPreviewableSessionEntryRole,
   normalizeOptionalHmac,
   normalizeOptionalJournalType,
@@ -39,19 +39,25 @@ import {
   resolvePrimarySessionId,
   sessionIdForChannelFile,
 } from './session-index-keys.js';
-import { discoverSessionFileChains } from './session-file-chains.js';
+import { discoverSessionFileChains, type NamedChannels } from './session-file-chains.js';
 import { foldStoredChannelPrivacy } from './session-cache-metadata.js';
 import {
-  deleteChannelIndexEntryIfUnchanged,
+  fingerprintArchivePaths,
+  fingerprintIndexedFiles,
   upsertChannelIndex,
+  upsertChannelIndexEntries,
+  type OutdatedIndexEntry,
 } from './channel-index-storage.js';
 
 export {
   deleteChannelIndexEntryIfUnchanged,
+  fingerprintArchivePaths,
   loadChannelIndex,
   parseChannelIndexEntry,
+  refreshChannelIndex,
   saveChannelIndex,
   upsertChannelIndex,
+  upsertChannelIndexEntries,
 } from './channel-index-storage.js';
 
 const log = createComponentLogger('SessionStore');
@@ -84,15 +90,11 @@ export function isIndexEntryComplete(entry: ChannelIndexEntry): boolean {
   if (messageCount > 0) {
     if (normalizeOptionalNonNegativeNumber(entry.lastMessageTimestamp) === undefined) return false;
     const previewRole = normalizeOptionalSessionEntryRole(entry.lastMessageRole);
-    if (previewRole !== null) {
-      // Only user/assistant may surface as a preview. A recorded system/tool role
-      // is a stale leak and must be recomputed; a role that fails to normalize is
-      // not yet computed. Both are incomplete.
-      if (previewRole !== 'user' && previewRole !== 'assistant') return false;
-      if (normalizeOptionalString(entry.lastMessagePreview) === undefined) return false;
-    }
-    // previewRole === null: scaffolding-only session with no conversational
-    // message; the absent preview is a complete "no preview" state.
+    // Only user/assistant may surface as a preview. A recorded system/tool role
+    // is a stale leak and must be recomputed; a role that fails to normalize is
+    // not yet computed. Both are incomplete. null: scaffolding-only session with
+    // no conversational message. An absent preview is a last message without text.
+    if (previewRole !== null && previewRole !== 'user' && previewRole !== 'assistant') return false;
   }
 
   if (normalizeOptionalNonNegativeNumber(entry.lastExtractionCoveredUpTo) === undefined) return false;
@@ -108,66 +110,35 @@ export function isIndexEntryComplete(entry: ChannelIndexEntry): boolean {
   return true;
 }
 
-export function fingerprintArchivePaths(filePaths: readonly string[]): string | null {
-  const fingerprints: string[] = [];
-  for (const filePath of filePaths) {
-    const fingerprint = fingerprintJournalArchive(filePath);
-    if (!fingerprint) return null;
-    fingerprints.push(`${filePath}=${fingerprint}`);
-  }
-  return fingerprints.length > 0 ? fingerprints.join('|') : null;
-}
-
 /**
  * Resolve the most recent conversational (user/assistant) message so that
  * lastMessagePreview/lastMessageRole never surface system/tool scaffold entries.
  * Scans backward across the archive chain until a previewable message is found;
  * returns null when the session holds no conversational message.
  */
-function readLastPreviewableMessageEntry(filePath: string): JournalEntry | null {
-  const { matches } = readJournalMatchingEntriesBackward(filePath, {
-    limit: 1,
-    matches: (entry) => entry.type === 'message' && isPreviewableSessionEntryRole(entry.role),
-  });
-  return matches[0]?.entry ?? null;
+function readLastPreviewableMessageEntry(filePaths: readonly string[]): JournalEntry | null {
+  for (const filePath of [...filePaths].reverse()) {
+    const { matches } = readJournalMatchingEntriesBackward(filePath, {
+      limit: 1,
+      matches: (entry) => entry.type === 'message' && isPreviewableSessionEntryRole(entry.role),
+    });
+    if (matches[0]) return matches[0].entry;
+  }
+  return null;
 }
 
-function enrichIndexEntryWithLastMessage(entry: ChannelIndexEntry, filePath: string): ChannelIndexEntry {
-  const messageCount = normalizeOptionalNonNegativeNumber(entry.messageCount) ?? 0;
-  if (messageCount <= 0) {
-    return {
-      ...entry,
-      lastMessageTimestamp: 0,
-      lastMessageRole: null,
-      lastMessageAuthorName: undefined,
-      lastMessagePreview: undefined,
-    };
-  }
-
-  const lastMessageEntry = readLastPreviewableMessageEntry(filePath);
-  if (!lastMessageEntry) {
-    // Messages exist but none are conversational; surface no preview.
-    return {
-      ...entry,
-      lastMessageTimestamp: 0,
-      lastMessageRole: null,
-      lastMessageAuthorName: undefined,
-      lastMessagePreview: undefined,
-    };
-  }
-
+function describeLastMessage(
+  message: Pick<JournalEntry, 'timestamp' | 'role' | 'authorName' | 'content'> | null | undefined,
+): Pick<ChannelIndexEntry, 'lastMessageTimestamp' | 'lastMessageRole' | 'lastMessageAuthorName' | 'lastMessagePreview'> {
   return {
-    ...entry,
-    lastMessageTimestamp: lastMessageEntry.timestamp,
-    lastMessageRole: normalizeOptionalSessionEntryRole(lastMessageEntry.role) ?? null,
-    lastMessageAuthorName: normalizeOptionalString(lastMessageEntry.authorName),
-    lastMessagePreview: typeof lastMessageEntry.content === 'string'
-      ? toMessagePreview(lastMessageEntry.content)
-      : undefined,
+    lastMessageTimestamp: message?.timestamp ?? 0,
+    lastMessageRole: normalizeOptionalSessionEntryRole(message?.role) ?? null,
+    lastMessageAuthorName: normalizeOptionalString(message?.authorName),
+    lastMessagePreview: typeof message?.content === 'string' ? toMessagePreview(message.content) : undefined,
   };
 }
 
-export function buildIndexEntry(
+function buildIndexEntry(
   channelId: string,
   filePath: string,
   warnAboutQuarantinedEntries: (
@@ -184,7 +155,7 @@ export function buildIndexEntry(
   }
 
   const marker = metadata.lastEntry ? journalToMarkerEntry(metadata.lastEntry) : null;
-  const lastMessageEntry = metadata.messageCount > 0 ? readLastPreviewableMessageEntry(filePath) : null;
+  const lastMessageEntry = metadata.messageCount > 0 ? readLastPreviewableMessageEntry([filePath]) : null;
 
   return {
     channelId,
@@ -193,15 +164,9 @@ export function buildIndexEntry(
     messageCount: metadata.messageCount,
     activeTurnTombstoneCount: metadata.activeTurnTombstoneCount,
     activeTurnTombstoneIds: metadata.activeTurnTombstoneIds,
-    archiveFingerprint: fingerprintArchivePaths([filePath]) ?? undefined,
     compactionFilenames: metadata.compactionCount > 0 ? [filename] : [],
     lastTimestamp: metadata.lastTimestamp,
-    lastMessageTimestamp: lastMessageEntry?.timestamp ?? 0,
-    lastMessageRole: normalizeOptionalSessionEntryRole(lastMessageEntry?.role) ?? null,
-    lastMessageAuthorName: normalizeOptionalString(lastMessageEntry?.authorName),
-    lastMessagePreview: typeof lastMessageEntry?.content === 'string'
-      ? toMessagePreview(lastMessageEntry.content)
-      : undefined,
+    ...describeLastMessage(lastMessageEntry),
     storedChannelPrivacy: foldStoredChannelPrivacy(null, metadata.messageChannelVisibilities),
     maxId: metadata.maxId,
     lastHmac: metadata.lastHmac,
@@ -224,18 +189,16 @@ export function buildIndexEntryChain(
   if (filePaths.length === 0) {
     throw new Error(`Cannot index L0 session ${channelId} without at least one file`);
   }
+  // Before reading: a line that arrives meanwhile then shows as a change.
+  const archiveFingerprint = fingerprintArchivePaths(filePaths) ?? undefined;
   const perFile = filePaths.map(filePath => (
     buildIndexEntry(channelId, filePath, warnAboutQuarantinedEntries)
   ));
   const lastNonEmpty = [...perFile].reverse().find(entry => (entry.maxId ?? 0) > 0);
-  // Preview fields must reflect the last segment that actually holds a
-  // conversational message; per-file entries with only scaffold messages carry
-  // a null lastMessageRole and must not shadow an earlier previewable segment.
-  const lastWithPreview = [...perFile].reverse().find(entry => entry.lastMessageRole != null);
   const activeTurnTombstones = new Set<string>();
-  let tombstoneAwareMessageCount: number | null = null;
+  let visibleMessages: SessionEntry[] | null = null;
   if (perFile.some(entry => (entry.activeTurnTombstoneCount ?? 0) > 0)) {
-    const messageCountsByTurn = new Map<string, number>();
+    const messages: Array<{ turnId: string; message: SessionEntry }> = [];
     for (const filePath of filePaths) {
       const { entries } = readJournalFile(filePath, { persistQuarantine: false });
       for (const rawEntry of entries) {
@@ -249,7 +212,7 @@ export function buildIndexEntryChain(
               `legacy-turn:${message.channelId}:${message.id}:${message.timestamp}:${message.role}`,
             );
           }
-          messageCountsByTurn.set(turnId, (messageCountsByTurn.get(turnId) ?? 0) + 1);
+          messages.push({ turnId, message });
         }
         const tombstone = journalToTurnTombstoneEntry(rawEntry);
         if (!tombstone) continue;
@@ -260,21 +223,27 @@ export function buildIndexEntryChain(
         }
       }
     }
-    tombstoneAwareMessageCount = 0;
-    for (const [turnId, count] of messageCountsByTurn.entries()) {
-      if (!activeTurnTombstones.has(turnId)) tombstoneAwareMessageCount += count;
-    }
+    visibleMessages = messages
+      .filter(({ turnId }) => !activeTurnTombstones.has(turnId))
+      .map(({ message }) => message);
   }
+  // Preview fields must reflect the last segment that actually holds a
+  // conversational message; per-file entries with only scaffold messages carry
+  // a null lastMessageRole and must not shadow an earlier previewable segment.
+  // Nor may a withdrawn message come back as the preview.
+  const lastWithPreview = visibleMessages
+    ? describeLastMessage(findLastPreviewableEntry(visibleMessages))
+    : [...perFile].reverse().find(entry => entry.lastMessageRole != null);
 
   return {
     channelId,
     filename: basename(filePaths.at(-1)!),
     filenames: filePaths.map(filePath => basename(filePath)),
-    messageCount: tombstoneAwareMessageCount
+    messageCount: visibleMessages?.length
       ?? perFile.reduce((sum, entry) => sum + (entry.messageCount ?? 0), 0),
     activeTurnTombstoneCount: activeTurnTombstones.size,
     activeTurnTombstoneIds: [...activeTurnTombstones].sort(),
-    archiveFingerprint: fingerprintArchivePaths(filePaths) ?? undefined,
+    archiveFingerprint,
     compactionFilenames: perFile
       .filter(entry => (entry.compactionFilenames?.length ?? 0) > 0)
       .map(entry => entry.filename),
@@ -307,7 +276,6 @@ export function ensureChannelIndexEntry(params: {
     quarantinedCount: number,
     loadedCount: number,
   ) => void;
-  onEntryRebuilt?: (sessionId: string, entry: ChannelIndexEntry) => void;
 }): ChannelIndexEntry {
   if (params.filePaths.length === 0) {
     throw new Error(`Cannot ensure L0 session index entry ${params.sessionId} without files`);
@@ -322,27 +290,10 @@ export function ensureChannelIndexEntry(params: {
     && existing.filenames.length === filenames.length
     && existing.filenames.every((candidate, index) => candidate === filenames[index])
     && indexedChannelId(params.sessionId, existing) === params.channelId
+    && isIndexEntryComplete(existing)
+    && existing.archiveFingerprint === fingerprintArchivePaths(params.filePaths)
   ) {
-    if (
-      isIndexEntryComplete(existing)
-      && existing.archiveFingerprint === fingerprintArchivePaths(params.filePaths)
-    ) {
-      return existing;
-    }
-
-    const enriched = enrichIndexEntryWithLastMessage(existing, params.filePaths.at(-1)!);
-    if (
-      isIndexEntryComplete(enriched)
-      && enriched.archiveFingerprint === fingerprintArchivePaths(params.filePaths)
-    ) {
-      upsertChannelIndex(
-        params.sessionId,
-        enriched,
-        params.channelIndexPath,
-        params.channelIndex,
-      );
-      return enriched;
-    }
+    return existing;
   }
 
   const rebuilt = buildIndexEntryChain(
@@ -350,10 +301,8 @@ export function ensureChannelIndexEntry(params: {
     params.filePaths,
     params.warnAboutQuarantinedEntries,
   );
-  params.onEntryRebuilt?.(params.sessionId, rebuilt);
-  upsertChannelIndex(
-    params.sessionId,
-    rebuilt,
+  upsertChannelIndexEntries(
+    new Map([[params.sessionId, rebuilt]]),
     params.channelIndexPath,
     params.channelIndex,
   );
@@ -627,24 +576,30 @@ export function migrateLegacyFilenames(params: {
     }
 
     renameSync(oldPath, newPath);
-    const entry = buildIndexEntry(channelId, newPath, params.warnAboutQuarantinedEntries);
+    const entry = buildIndexEntryChain(channelId, [newPath], params.warnAboutQuarantinedEntries);
     const sessionId = deriveSessionIndexId(channelId, basename(newPath), params.channelIndex);
     upsertChannelIndex(sessionId, entry, params.channelIndexPath, params.channelIndex);
   }
 }
 
+/**
+ * Brings the list in line with the folder, for one listing and one look at the
+ * state of each file. A journal is read only when the list does not describe it
+ * as it is now, and the list is written once for all that has to change.
+ * Returns the conversations whose files are there, in the order of the list.
+ */
 export function primeChannelIndexFromDisk(params: {
   sessionsDir: string;
   channelIndexPath: string;
   channelIndex: Map<string, ChannelIndexEntry>;
+  namedChannels?: NamedChannels;
   warnAboutQuarantinedEntries: (
     channelId: string,
     filePath: string,
     quarantinedCount: number,
     loadedCount: number,
   ) => void;
-  onEntryRebuilt?: (sessionId: string, entry: ChannelIndexEntry) => void;
-}): void {
+}): Map<string, ChannelIndexEntry> {
   const indexedChannelByFilename = new Map<string, string>();
   for (const [sessionId, entry] of params.channelIndex.entries()) {
     const channelId = indexedChannelId(sessionId, entry);
@@ -655,12 +610,12 @@ export function primeChannelIndexFromDisk(params: {
   const discovered = discoverSessionFileChains(
     params.sessionsDir,
     indexedChannelByFilename,
-    { includeLegacyFilenames: false },
+    { includeLegacyFilenames: false, namedChannels: params.namedChannels },
   );
   for (const incomplete of discovered.incompleteChains) {
     log.warn('Ignoring incomplete L0 session segment chain during index rebuild', incomplete);
   }
-  const groups = discovered.chains;
+  const groups = discovered.chains.filter(chain => chain.archiveFingerprint !== null);
 
   const sessionCountsByChannel = new Map<string, number>();
   for (const group of groups) {
@@ -681,7 +636,8 @@ export function primeChannelIndexFromDisk(params: {
       session.filenames.map(filename => [filename, session] as const)
     )),
   );
-  for (const [sessionId, entry] of [...params.channelIndex.entries()]) {
+  const outdated = new Map<string, OutdatedIndexEntry>();
+  for (const [sessionId, entry] of params.channelIndex.entries()) {
     const expected = expectedByFilename.get(entry.filename);
     // A scratch owner index proves prior journal authority even if its file is missing.
     // Preserve that evidence across restarts instead of admitting it as journal-free.
@@ -695,36 +651,40 @@ export function primeChannelIndexFromDisk(params: {
       || expected.sessionId !== sessionId
       || indexedChannelId(sessionId, entry) !== expected.channelId
     ) {
-      deleteChannelIndexEntryIfUnchanged(
-        sessionId,
+      outdated.set(sessionId, {
         entry,
-        params.channelIndexPath,
-        params.channelIndex,
-      );
+        archiveFingerprint: fingerprintIndexedFiles(params.sessionsDir, entry, discovered.archivePathsOf),
+      });
     }
   }
 
+  const read = new Map<string, ChannelIndexEntry>();
+  const rebuilt = new Map<string, ChannelIndexEntry>();
   for (const session of indexedSessions) {
     const indexed = params.channelIndex.get(session.sessionId);
-    if (
-      indexed
+    const isOfTheseFiles = indexed !== undefined
       && indexed.filename === session.filenames.at(-1)
       && indexed.filenames.length === session.filenames.length
       && indexed.filenames.every((filename, index) => filename === session.filenames[index])
       && indexedChannelId(session.sessionId, indexed) === session.channelId
-      && isIndexEntryComplete(indexed)
-    ) {
+      && isIndexEntryComplete(indexed);
+    if (isOfTheseFiles && indexed.archiveFingerprint === session.archiveFingerprint) continue;
+
+    const entry = buildIndexEntryChain(session.channelId, session.filePaths, params.warnAboutQuarantinedEntries);
+    read.set(session.sessionId, entry);
+    // Nobody has checked the signatures of these lines. That a withdrawal is
+    // not among them any more is no reason for the list to forget it.
+    if (isOfTheseFiles && indexed.activeTurnTombstoneIds?.some(id => !entry.activeTurnTombstoneIds?.includes(id))) {
       continue;
     }
-
-    const entry = buildIndexEntryChain(
-      session.channelId,
-      session.filePaths,
-      params.warnAboutQuarantinedEntries,
-    );
-    params.onEntryRebuilt?.(session.sessionId, entry);
-    upsertChannelIndex(session.sessionId, entry, params.channelIndexPath, params.channelIndex);
+    rebuilt.set(session.sessionId, entry);
   }
+  upsertChannelIndexEntries(rebuilt, params.channelIndexPath, params.channelIndex, outdated);
+
+  // The list does not take every entry, for example when the conversation has
+  // got another line since. For this answer it is what was read just now.
+  const sessionIds = new Set(indexedSessions.map(session => session.sessionId));
+  return new Map([...params.channelIndex, ...read].filter(([sessionId]) => sessionIds.has(sessionId)));
 }
 
 export {

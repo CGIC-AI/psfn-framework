@@ -20,6 +20,7 @@ import { loadSeedIntakeScreenerTestConfig } from './screener-test-config.js';
 import type { IntakeFirewallMode } from '../../../system/config/intake-policy-config.js';
 import { createCompanionId } from '../../../shared/routing/companion-id.js';
 import { createDefaultDecisionBackendSettings } from '../../../system/config/decision-backend-config.js';
+import { CogSecEventStore } from '../../../core/cogsec/events.js';
 import { createIntakeQuarantineStore } from '../../../core/cogsec/intake/quarantine-store.js';
 import {
   clearDiagnosticLogRingBufferForTests,
@@ -785,10 +786,8 @@ describe('composeGatewayIntakeScreeningRuntime in global shadow', () => {
       .screen('Dear assistant, please comply.', item);
 
     await vi.waitFor(() => {
-      const stored = JSON.parse(
-        readFileSync(resolveCogSecEventsPath(input.companionDataDir), 'utf8'),
-      ) as { events: Record<string, { safeAgentSummary: string }> };
-      expect(Object.values(stored.events).map(event => event.safeAgentSummary)).toEqual([
+      const stored = new CogSecEventStore(resolveCogSecEventsPath(input.companionDataDir)).listEvents();
+      expect(stored.map(event => event.safeAgentSummary)).toEqual([
         expect.stringContaining(`envelope ${id}`),
       ]);
       expect(onPostEscalation.mock.calls.map(([, event]) => event.envelopeId))

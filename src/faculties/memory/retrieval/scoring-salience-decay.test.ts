@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { calculateEffectiveMemorySalience } from '../decay.js';
 import type { PurrMemory } from '../types.js';
-import { computeRetrievalScore } from './scoring.js';
+import { computeRetrievalScore, splitRetrievalContext } from './scoring.js';
 
 function makeMemory(overrides: Partial<PurrMemory> = {}): PurrMemory & { similarity: number } {
   return {
@@ -32,7 +32,7 @@ describe('retrieval salience decay', () => {
     vi.spyOn(Date, 'now').mockReturnValue(now);
     const memory = makeMemory();
 
-    const result = computeRetrievalScore(memory, 'useful old memory', {
+    const result = computeRetrievalScore(memory, splitRetrievalContext('useful old memory'), {
       moodCongruenceWeight: 0,
     });
 
@@ -48,7 +48,7 @@ describe('retrieval salience decay', () => {
     });
 
     expect(calculateEffectiveMemorySalience(memory)).toBe(0.73);
-    expect(computeRetrievalScore(memory, 'remember this', {
+    expect(computeRetrievalScore(memory, splitRetrievalContext('remember this'), {
       moodCongruenceWeight: 0,
     }).effectiveSalience).toBe(0.73);
   });

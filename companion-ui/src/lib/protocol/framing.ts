@@ -38,8 +38,6 @@ const HUB_TO_CLIENT_TYPES: ReadonlySet<HubToClientMessage['type']> = new Set([
   'approval.requested',
   'approval.resolved',
   'artifact.created',
-  'artifact.preview.result',
-  'artifact.preview.error',
   'tool.activity',
   'emotion.snapshot',
   'embodiment.action',
@@ -325,17 +323,6 @@ const STRICT_HUB_VALIDATORS: Record<HubToClientMessage['type'], (payload: unknow
     return data !== null && boundedString(data.id, 256) && boundedString(data.label, 512)
       && boundedString(data.mediaType, 256) && boundedString(data.provenance, 1024)
       && isoTimestamp(data.createdAt) && typeof data.previewable === 'boolean';
-  },
-  'artifact.preview.result': payload => {
-    const record = exactRecord(payload, ['type', 'requestId', 'artifactId', 'mediaType', 'data']);
-    return record !== null && boundedString(record.requestId, 256)
-      && boundedString(record.artifactId, 256) && boundedString(record.mediaType, 256)
-      && base64(record.data);
-  },
-  'artifact.preview.error': payload => {
-    const record = exactRecord(payload, ['type', 'requestId', 'artifactId', 'message']);
-    return record !== null && boundedString(record.requestId, 256)
-      && boundedString(record.artifactId, 256) && boundedString(record.message, 1024);
   },
   'tool.activity': payload => {
     const data = dataRecord(payload, ['id', 'tool', 'phase', 'timestamp'], ['detail', 'outcome']);

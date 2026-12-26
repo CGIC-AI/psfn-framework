@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto';
+import { existsSync, statSync } from 'node:fs';
+import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
+import { scanJsonlFileBackward } from '../../../persistence/jsonl-segments.js';
 import {
   appendJsonLine,
   resolveJsonLinesReadLimits,
-  streamJsonLines,
-  streamJsonLinesSync,
   type JsonLinesReadLimitSettings,
   type JsonLinesReadLimits,
 } from '../../../persistence/jsonl.js';
@@ -93,10 +94,10 @@ function cloneEvent(event: HumanAttentionPressureEvent): HumanAttentionPressureE
 
 function assertEvent(value: unknown, lineNumber: number): asserts value is HumanAttentionPressureEvent {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
-    throw new Error(`Invalid human attention ledger entry at line ${lineNumber}: missing event`);
+    throw new Error(`Invalid human attention ledger entry at line ${lineNumber} from the end: missing event`);
   }
   assertNoUnknownKeys(value as Record<string, unknown>, HUMAN_ATTENTION_EVENT_KEYS, 'event', {
-    errorPrefix: `Invalid human attention ledger entry at line ${lineNumber}`,
+    errorPrefix: `Invalid human attention ledger entry at line ${lineNumber} from the end`,
   });
   const event = value as Partial<HumanAttentionPressureEvent>;
   if (
@@ -140,7 +141,7 @@ function assertEvent(value: unknown, lineNumber: number): asserts value is Human
       && (typeof event.cooldownUntilMs !== 'number' || !Number.isFinite(event.cooldownUntilMs))
     )
   ) {
-    throw new Error(`Invalid human attention ledger entry at line ${lineNumber}: malformed event`);
+    throw new Error(`Invalid human attention ledger entry at line ${lineNumber} from the end: malformed event`);
   }
 }
 
@@ -149,10 +150,10 @@ function assertEntry(
   lineNumber: number,
 ): asserts value is HumanAttentionPressureLedgerEntry {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
-    throw new Error(`Invalid human attention ledger entry at line ${lineNumber}: expected object`);
+    throw new Error(`Invalid human attention ledger entry at line ${lineNumber} from the end: expected object`);
   }
   assertNoUnknownKeys(value as Record<string, unknown>, HUMAN_ATTENTION_ENTRY_KEYS, 'entry', {
-    errorPrefix: `Invalid human attention ledger entry at line ${lineNumber}`,
+    errorPrefix: `Invalid human attention ledger entry at line ${lineNumber} from the end`,
   });
   const entry = value as Partial<HumanAttentionPressureLedgerEntry>;
   if (
@@ -163,52 +164,55 @@ function assertEntry(
     || typeof entry.recordedAtMs !== 'number'
     || !Number.isFinite(entry.recordedAtMs)
   ) {
-    throw new Error(`Invalid human attention ledger entry at line ${lineNumber}: unsupported schema`);
+    throw new Error(`Invalid human attention ledger entry at line ${lineNumber} from the end: unsupported schema`);
   }
   assertEvent(entry.event, lineNumber);
 }
 
 /**
- * Bounded append-only hydration (psfn-framework-z3e2x): one physical row is
- * retained at a time instead of a whole-file string plus a whole-file row
- * array. Malformed rows still fail closed.
+ * The entries recorded at or after `sinceMs`, newest first, `yieldRows` at a time. The file is only
+ * appended to, so it is read from its end and no further than to the first older entry.
  */
-function visitEntryRows(collect: (entry: HumanAttentionPressureLedgerEntry) => void) {
-  return (parsed: unknown, context: { line: number }): void => {
-    assertEntry(parsed, context.line);
-    collect(parsed);
-  };
+function* readNewestEntries(
+  path: string,
+  sinceMs: number,
+  limits: JsonLinesReadLimits,
+): Generator<HumanAttentionPressureLedgerEntry[]> {
+  let endOffset = existsSync(path) ? statSync(path).size : 0;
+  let lineNumber = 0;
+  while (endOffset > 0) {
+    const entries: HumanAttentionPressureLedgerEntry[] = [];
+    scanJsonlFileBackward(path, { chunkBytes: limits.chunkBytes, endOffset }, (line) => {
+      endOffset -= Buffer.byteLength(line) + 1;
+      if (line.trim().length === 0) return false;
+      lineNumber += 1;
+      const entry = parseEntry(line, path, lineNumber);
+      if (entry.recordedAtMs < sinceMs) {
+        endOffset = 0;
+        return true;
+      }
+      entries.push(entry);
+      return entries.length >= limits.yieldRows;
+    });
+    yield entries;
+  }
 }
 
-function attentionLedgerParseError(path: string) {
-  return (context: { line: number; error: unknown }): never => {
+function parseEntry(
+  line: string,
+  path: string,
+  lineNumber: number,
+): HumanAttentionPressureLedgerEntry {
+  let entry: unknown;
+  try {
+    entry = JSON.parse(line) as unknown;
+  } catch (error) {
     throw new Error(
-      `Invalid human attention ledger JSON at line ${context.line} of ${path}: `
-      + String(context.error),
+      `Invalid human attention ledger JSON at line ${lineNumber} from the end of ${path}: ${String(error)}`,
     );
-  };
-}
-
-function readEntriesSync(
-  path: string,
-  limits: JsonLinesReadLimits,
-): HumanAttentionPressureLedgerEntry[] {
-  const entries: HumanAttentionPressureLedgerEntry[] = [];
-  streamJsonLinesSync(path, limits, visitEntryRows(entry => entries.push(entry)), {
-    onParseError: attentionLedgerParseError(path),
-  });
-  return entries;
-}
-
-async function readEntriesStreaming(
-  path: string,
-  limits: JsonLinesReadLimits,
-): Promise<HumanAttentionPressureLedgerEntry[]> {
-  const entries: HumanAttentionPressureLedgerEntry[] = [];
-  await streamJsonLines(path, limits, visitEntryRows(entry => entries.push(entry)), {
-    onParseError: attentionLedgerParseError(path),
-  });
-  return entries;
+  }
+  assertEntry(entry, lineNumber);
+  return entry;
 }
 
 function countBy(
@@ -227,51 +231,25 @@ function countBy(
     ));
 }
 
+function conversationKey(
+  scope: Pick<HumanAttentionPressureEvent, 'localCompanionId' | 'contactId' | 'channelId'>,
+): string {
+  return JSON.stringify([scope.localCompanionId, scope.contactId, scope.channelId]);
+}
+
 export interface HumanAttentionPressureLedgerOptions {
+  /** How far back the rules look. Twice as much is held; older entries are read when asked for. */
+  windowMs?: number;
   /** Owner-file bounded-read budgets (settings.json ledgerRead* keys). */
   readLimitSettings?: JsonLinesReadLimitSettings | null;
-  /** Internal: entries already streamed by {@link HumanAttentionPressureLedger.open}. */
-  hydratedEntries?: HumanAttentionPressureLedgerEntry[];
 }
 
 export class HumanAttentionPressureLedger implements HumanAttentionPressureStore {
-  /**
-   * Cooperative startup hydration: streams the append-only ledger with explicit
-   * event-loop yields so Garden/admin work keeps advancing on a multi-megabyte
-   * ledger (psfn-framework-z3e2x).
-   */
-  static async open(
-    path: string,
-    eventBus: EventBus | null = null,
-    now: () => number = Date.now,
-    options: HumanAttentionPressureLedgerOptions = {},
-  ): Promise<HumanAttentionPressureLedger> {
-    // Buffer pressure events across the hydration await and replay them once the
-    // ledger owns its own subscription, so cooperative hydration cannot drop an
-    // event the synchronous constructor would have captured.
-    const pending: HumanAttentionPressureEvent[] = [];
-    const detachBuffer = eventBus?.on('agent.human_attention_pressure', (event) => {
-      pending.push(event);
-    }) ?? null;
-    try {
-      const hydratedEntries = await readEntriesStreaming(
-        path,
-        resolveJsonLinesReadLimits(options.readLimitSettings),
-      );
-      const ledger = new HumanAttentionPressureLedger(path, eventBus, now, {
-        ...options,
-        hydratedEntries,
-      });
-      detachBuffer?.();
-      for (const event of pending) ledger.recordHumanAttentionPressureEvent(event);
-      return ledger;
-    } catch (error) {
-      detachBuffer?.();
-      throw error;
-    }
-  }
-
-  private readonly entries: HumanAttentionPressureLedgerEntry[];
+  /** Every entry recorded since `heldSinceMs`, by conversation, in the order of the file. */
+  private readonly conversations = new Map<string, HumanAttentionPressureLedgerEntry[]>();
+  private heldSinceMs = Infinity;
+  private readonly windowMs: number;
+  private readonly readLimits: JsonLinesReadLimits;
   private readonly detachEventBus: (() => void) | null;
 
   constructor(
@@ -280,12 +258,39 @@ export class HumanAttentionPressureLedger implements HumanAttentionPressureStore
     private readonly now: () => number = Date.now,
     options: HumanAttentionPressureLedgerOptions = {},
   ) {
-    this.entries = options.hydratedEntries
-      ?? readEntriesSync(path, resolveJsonLinesReadLimits(options.readLimitSettings));
+    this.windowMs = options.windowMs ?? 0;
+    this.readLimits = resolveJsonLinesReadLimits(options.readLimitSettings);
+    this.holdSince(this.now() - 2 * this.windowMs);
     this.detachEventBus = eventBus?.on(
       'agent.human_attention_pressure',
       event => this.recordHumanAttentionPressureEvent(event),
     ) ?? null;
+  }
+
+  private holdSince(sinceMs: number): void {
+    if (!(sinceMs < this.heldSinceMs)) return;
+    const newestFirst = [...readNewestEntries(this.path, sinceMs, this.readLimits)].flat();
+    this.conversations.clear();
+    for (const entry of newestFirst.reverse()) this.hold(entry);
+    this.heldSinceMs = sinceMs;
+  }
+
+  private hold(entry: HumanAttentionPressureLedgerEntry): void {
+    const key = conversationKey(entry.event);
+    const entries = this.conversations.get(key);
+    if (entries) entries.push(entry);
+    else this.conversations.set(key, [entry]);
+  }
+
+  private letGoBefore(sinceMs: number): void {
+    // Once per window, not at every message.
+    if (sinceMs - this.heldSinceMs <= this.windowMs) return;
+    for (const [key, entries] of this.conversations) {
+      const held = entries.filter(entry => entry.recordedAtMs >= sinceMs);
+      if (held.length > 0) this.conversations.set(key, held);
+      else this.conversations.delete(key);
+    }
+    this.heldSinceMs = sinceMs;
   }
 
   recordHumanAttentionPressureEvent(event: HumanAttentionPressureEvent): void {
@@ -297,7 +302,8 @@ export class HumanAttentionPressureLedger implements HumanAttentionPressureStore
       event: cloneEvent(event),
     };
     appendJsonLine(this.path, entry);
-    this.entries.push(entry);
+    this.hold(entry);
+    this.letGoBefore(entry.recordedAtMs - 2 * this.windowMs);
   }
 
   findHumanAttentionPressureEvent(input: {
@@ -305,13 +311,13 @@ export class HumanAttentionPressureLedger implements HumanAttentionPressureStore
     contactId: string;
     channelId: string;
     sourceMessageId: string;
+    sourceMessageAtMs: number;
   }): HumanAttentionPressureEvent | null {
-    const entry = this.entries.find(candidate => (
-      candidate.event.localCompanionId === input.localCompanionId
-      && candidate.event.contactId === input.contactId
-      && candidate.event.channelId === input.channelId
-      && candidate.event.sourceMessageId === input.sourceMessageId
-    ));
+    // Nothing is recorded about a message before it is sent. One window more, because the clock of
+    // its platform may be ahead of ours.
+    this.holdSince(input.sourceMessageAtMs - this.windowMs);
+    const entry = this.conversations.get(conversationKey(input))
+      ?.find(({ event }) => event.sourceMessageId === input.sourceMessageId);
     return entry ? cloneEvent(entry.event) : null;
   }
 
@@ -321,32 +327,32 @@ export class HumanAttentionPressureLedger implements HumanAttentionPressureStore
     channelId: string;
     sinceMs: number;
   }): HumanAttentionPressureEvent[] {
-    return this.entries
-      .map(entry => entry.event)
-      .filter(event => (
-        event.localCompanionId === input.localCompanionId
-        && event.contactId === input.contactId
-        && event.channelId === input.channelId
-        && event.timestampMs >= input.sinceMs
-      ))
-      .map(cloneEvent);
+    this.holdSince(input.sinceMs);
+    return (this.conversations.get(conversationKey(input)) ?? [])
+      .filter(({ event }) => event.timestampMs >= input.sinceMs)
+      .map(({ event }) => cloneEvent(event));
   }
 
-  getData(input: {
+  async getData(input: {
     sinceMs?: number;
     untilMs?: number;
     contactId?: string;
     channelId?: string;
     decision?: HumanAttentionPressureDecision;
     limit?: number;
-  } = {}): HumanAttentionPressureLedgerData {
-    const entries = this.entries.filter(({ event }) => (
-      (input.sinceMs === undefined || event.timestampMs >= input.sinceMs)
-      && (input.untilMs === undefined || event.timestampMs <= input.untilMs)
-      && (!input.contactId || event.contactId === input.contactId)
-      && (!input.channelId || event.channelId === input.channelId)
-      && (!input.decision || event.decision === input.decision)
-    ));
+  } = {}): Promise<HumanAttentionPressureLedgerData> {
+    const sinceMs = input.sinceMs ?? -Infinity;
+    const entries: HumanAttentionPressureLedgerEntry[] = [];
+    for (const newest of readNewestEntries(this.path, sinceMs, this.readLimits)) {
+      entries.push(...newest.filter(({ event }) => (
+        event.timestampMs >= sinceMs
+        && (input.untilMs === undefined || event.timestampMs <= input.untilMs)
+        && (!input.contactId || event.contactId === input.contactId)
+        && (!input.channelId || event.channelId === input.channelId)
+        && (!input.decision || event.decision === input.decision)
+      )));
+      await yieldToEventLoop();
+    }
     const events = entries.map(entry => entry.event);
     const limit = Math.max(1, Math.min(2_000, Math.floor(input.limit ?? 200)));
     return {
@@ -357,10 +363,7 @@ export class HumanAttentionPressureLedger implements HumanAttentionPressureStore
         byContact: countBy(events, event => event.contactId),
         byChannel: countBy(events, event => event.channelId),
       },
-      events: entries
-        .slice(-limit)
-        .reverse()
-        .map(entry => ({ ...entry, event: cloneEvent(entry.event) })),
+      events: entries.slice(0, limit),
     };
   }
 

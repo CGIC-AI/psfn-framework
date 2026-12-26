@@ -19,7 +19,7 @@ import {
   type EpisodeCreateInput,
   type EpisodicStorePort,
 } from '../../faculties/memory/episodic/store-port.js';
-import { SessionStore } from '../../persistence/sessions/store.js';
+import type { SessionStore } from '../../persistence/sessions/store.js';
 import { SessionManager } from '../../core/session/manager.js';
 import { Scheduler } from '../../core/scheduler/scheduler.js';
 import { ShardManager } from '../../faculties/shards/manager.js';
@@ -46,6 +46,7 @@ import { FakeEpisodicPool } from '../../test-support/fake-postgres-episodic-pool
 import { FakeIntentionPool } from '../../test-support/fake-postgres-intention-pool.js';
 import { createTestPostgresContactStore } from '../../test-support/postgres-contact-store.js';
 import { InMemoryMemoryStore } from '../../test-support/in-memory-memory-store.js';
+import { openSessionStore } from '../../test-support/in-memory-turn-record-rows.js';
 import { loadSettings } from '../../system/settings.js';
 import { saveCapabilityTierConfig } from '../../system/config/capability-tier-config.js';
 import { loadModelsConfig, saveModelsConfig } from '../../system/config/models-config.js';
@@ -578,7 +579,7 @@ describe('AdminServer JSON API routes', () => {
       new FakeEpisodicPool() as unknown as Pool,
       { now: () => new Date('2026-06-29T12:00:00.000Z') },
     );
-    sessionStore = new SessionStore(sessionsDir);
+    sessionStore = openSessionStore(sessionsDir);
     sessionManager = new SessionManager(sessionStore, testConfig, eventBus);
     scheduler = new Scheduler(eventBus);
     ({ store: contactStore } = await createTestPostgresContactStore('primary-user'));
@@ -2277,11 +2278,11 @@ describe('AdminServer JSON API routes', () => {
     const threadsRes = await request(port, 'GET', '/api/admin/episodic-memory/threads', undefined, authHeaders);
     expect(threadsRes.status).toBe(200);
     const threadsPayload = JSON.parse(threadsRes.body) as {
-      threads: Array<{ threadId: string; episodeCount: number; arcCount: number }>;
+      threads: Array<{ threadId: string; episodeCount: number }>;
     };
     expect(threadsPayload.threads).toEqual(expect.arrayContaining([
-      expect.objectContaining({ threadId: 'thread-alpha', episodeCount: 2, arcCount: 1 }),
-      expect.objectContaining({ threadId: 'thread-beta', episodeCount: 1, arcCount: 0 }),
+      expect.objectContaining({ threadId: 'thread-alpha', episodeCount: 2 }),
+      expect.objectContaining({ threadId: 'thread-beta', episodeCount: 1 }),
     ]));
 
     const threadDetailRes = await request(

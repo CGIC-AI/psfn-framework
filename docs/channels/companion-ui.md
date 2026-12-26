@@ -133,6 +133,19 @@ thread still sets its contact tracking and delivery style. The
 Hub devices only. Those have no such thread: their channel, `hub-device:<hex>`,
 lasts as long as the device's connection to its Hub.
 
+The thread belongs to the contact that the sign-in is bound to. With the first
+message the app becomes [an identity of that
+contact](../faculties/contacts.md#the-app-and-private-messages-of-one-person). Once
+the owner has marked a second identity of the contact as "Cross-channel capable",
+for example the Discord account, the thread and the person's private messages there
+are [one conversation](../runtime/session.md#6-channel-bonding) for the companion.
+The page itself shows its own thread only, and replies go where the question was
+asked.
+
+A sign-in that is linked to no contact here, or whose app identity belongs to another
+contact, gets no reply. The page says that the account is not linked to a contact and
+that the owner of the installation can repair it, and the operator is told once.
+
 ## How the gateway serves the UI
 
 The app is served on the canonical same-origin HTTPS path `/companion-ui/`.
@@ -256,7 +269,7 @@ claim, and the upgrade is refused.
   connection](#losing-the-connection).
 - **Events** — approvals of the companion and the movements of [her
   body](embodiment.md), and otherwise only what happens on the person's own
-  thread; `artifact.preview` opens only what was made there.
+  thread. [The pictures](#pictures-she-made) they can open are those made there.
 - **Shards** — none. A live shard has one conversation, and everybody who
   reaches the shard reads all of it: whoever holds an operator key.
   `shards.list` is therefore empty for a signed-in browser (the app asks on
@@ -290,7 +303,7 @@ with the key principal exactly as the REST API does:
 `conversation.interact`/`audio`/`touch` become an `api` channel turn for that
 principal (not a `companion-ui` channel turn — that classification comes from
 an attachment), `confirmations.*` use the gateway confirmation queue,
-`artifact.preview`, `conversation.status`, `conversation.interrupt` and
+`conversation.status`, `conversation.interrupt` and
 `tool_activity.subscribe` work as for any other session, and
 `shards.list`/`history`/`interact` go to the
 agent's key-authenticated shard route (`api.companion-ui.key-shard.action`):
@@ -330,7 +343,9 @@ then failed inside its dispatcher for a reason other than a typed refusal
 (provider outage, preview crash) is reported as `error.code =
 internal_error` instead. A turn that its own socket interrupted ends as
 `error.code = cancelled`; that is an ordinary outcome and the socket stays
-open. Once the frame's `requestId` was reserved the
+open. So it does for `error.code = contact_unlinked`, the refusal of a sign-in
+without a contact, which a new connection would not change. A spoken turn has no
+`requestId`, so its refusal carries an empty one. Once the frame's `requestId` was reserved the
 failure echoes it (otherwise `requestId: ''`), the gateway logs the error
 with that request id, and no error text reaches the browser.*
 
@@ -341,8 +356,10 @@ Browser frames have the exact top-level shape
 fresh socket must be `session.configure` with `eventCapabilities`: first
 `approvals.v2`, then any of `reply.deltas.v1` (typed replies arrive piece by
 piece), `thread.history.v1` (the browser may read its thread),
-`embodiment.v1` (the browser draws [her body](embodiment.md)) and `speech.v1`
-(the browser wants to hear her replies), each at most once and in this order.
+`embodiment.v1` (the browser draws [her body](embodiment.md)), `speech.v1`
+(the browser wants to hear her replies) and `contact.unlinked.v1` (the browser
+knows the failure `contact_unlinked`; any other gets `internal_error` and a closed
+socket instead), each at most once and in this order.
 After it, a page may also send `session.sight` with
 [what it shows her](#showing-her-something).
 With `embodiment.v1`, and once `session.ready` has listed `avatar`, the frame may
@@ -374,7 +391,8 @@ The client parses every one of these strictly (`gateway-protocol.ts`):
 `parseAttachmentReady` requires exact keys, a bounded device/place label, and
 capability values drawn from closed registry sets; `parseGatewayResult`
 accepts only an empty or well-formed `requestId` with `error.code` `denied`,
-`internal_error` or `cancelled` for failures and exact keys for success;
+`internal_error`, `cancelled` or `contact_unlinked` for failures and exact keys for
+success;
 `parseGatewayEvent` re-validates the embedded relay event through the strict
 event parser and additionally requires the v2 approval fields when the event is
 `approval.requested`.
@@ -476,8 +494,9 @@ all of them:
   they had said and, where they stopped her, with what she had written by then. A
   message that is still being answered is in it too, marked `pending: true`, until
   its turn is on record.
-- `artifact.preview` resolves the relay's preview source and returns
-  `artifactId`, `mediaType`, `sizeBytes`, `dataBase64`.
+- `artifact.preview` is how an app of an earlier release asks for a picture. The
+  answer is an `artifact.preview.error` that asks the person to reload the page,
+  and the connection stays. [Pictures](#pictures-she-made) have an address now.
 - `tool_activity.subscribe` returns `{ subscribed: true }`.
 - Prompt-bearing resources run `gatewayApiRuntime.handleChatCompletion` inside
   `CompanionUiInteractions.run` (`src/channels/api/companion-ui-interactions.ts`),
@@ -757,8 +776,10 @@ charges shows only in its own account.
 
 **What an operator sets.** The gateway needs `sttProvider` to listen and
 `ttsProvider` to speak, both in `settings.json`, and the companion the
-eligibility token `external.web`. Restart the gateway afterwards. The settings
-of each provider are on the
+eligibility token `external.web`. Restart the gateway afterwards. Where it
+serves several companions, each may
+[choose for herself](./voice.md#what-each-companion-of-a-gateway-chooses), and
+her page offers what she can do. The settings of each provider are on the
 [voice page](./voice.md#your-own-speech-server):
 
 - your own speech server: `speech_server` for both, `speechServerUrl`,
@@ -770,6 +791,46 @@ of each provider are on the
 
 Without a voice nothing changes: the button is not shown, and no text goes to a
 provider.
+
+## Pictures she made
+
+A picture she makes in a thread appears in the app as a card. The socket only says
+that there is one, with its label and type. When the person opens the card, the
+browser loads the picture itself, of any size, from its own address:
+
+| `GET` or `HEAD` | Answer |
+| --- | --- |
+| `/v1/companions/<companion id>/pictures/<artifact id>` | The file, streamed, as the type it was announced with. `Cache-Control: private, max-age=31536000, immutable` with an `ETag` and `Vary: Cookie` |
+
+A page asks for a picture once, however often it is opened. Another page of the same
+browser takes the copy that is there, except in WebKit: what the app's service worker
+lets pass, WebKit loads from the network, past its own cache. `Vary: Cookie` keeps the
+copy from being shown after signing out, or to the next person who signs in.
+
+`companionPicturePath` builds the address, and
+`src/boundary/gateway/companion-picture-route.ts` answers it. As for
+[her body](embodiment.md#what-a-screen-gets), the caller is a page of the same
+origin, and a reverse proxy must send `/v1/companions/` to the gateway's API.
+
+Every request is decided anew:
+
+- A signed-in person needs `companion.read` and `artifacts.read` for the companion,
+  and gets the pictures made in their own thread with her.
+- An operator gets all pictures of the companion, with `ADMIN_TOKEN` in the
+  `psfn_token` cookie, or with `ADMIN_TOKEN` or `API_KEY` as a bearer.
+
+Everything else is the same `404 Not found`, so nobody learns whether there is such
+a picture. Only PNG, JPEG, WebP, GIF, BMP and TIFF have an address; a web page or an
+SVG never gets one.
+
+A file is served only while it is the one that was announced. When it is missing or
+another one is in its place, somebody who may see the picture gets the same 404 and
+the gateway logs `Picture request failed` with the reason. `Picture request could not
+be authorized` means that the gateway could not find out who is asking, for example
+because its database was away.
+
+The gateway knows the pictures announced since it started, up to the latest 500. A
+card lasts as long as the connection it came with.
 
 ## Client application architecture
 
@@ -862,9 +923,14 @@ itself. Transcripts and drafts are kept in memory only, never on the device.
 
 The service worker is generated at build time (`vite/companion-service-worker.ts`)
 from `service-worker/sw.js`, registered with the exact `/companion-ui/`
-scope, and versioned by `COMPANION_UI_BUILD_REVISION` (pinned commit in
-container builds, deterministic bundle hash locally):
+scope. Its cache is named after the content of the files in it, so a release
+that changes none of them brings no new worker:
 
+- at install it compares every file of the new release with what earlier ones
+  have left on the device, takes over what has the same content, and loads the
+  rest. If one file is missing, or the page still comes from another release
+  while this one is being rolled out, the worker in use stays, and the browser
+  tries again at its next check;
 - it precaches only the build-time static shell (scope, index, manifest,
   icons, hashed assets), refusing any response that is not a public static
   asset (no-store, private, cookie-varied, or set-cookie responses are
@@ -872,8 +938,9 @@ container builds, deterministic bundle hash locally):
   to somebody who is signed in, so the worker asks for it with the session of
   the page that installs it, and `index.html` names the manifest with
   `crossorigin="use-credentials"`;
-- it handles only query-free same-origin GET shell navigations and the
-  allowlisted assets; Fleet, Garden, callback, authentication, WebSocket,
+- it handles only query-free same-origin GET shell navigations, the
+  precached files, and the other hashed assets, which it passes on without
+  keeping them; Fleet, Garden, callback, authentication, WebSocket,
   query-bearing, credential-header, and no-store traffic stays on the
   browser network;
 - offline mode serves only the build-time unauthenticated shell; online shell
@@ -938,6 +1005,9 @@ Focused server-side suites cover:
 - the agent's side of a browser session
   (`agent-backend-browser-session.test.ts`) — mismatched attachments refused,
   and the turn checked field by field;
+- one person in the app and in private Discord messages, through both real ways in
+  (`agent-backend.own-conversation*.test.ts`) — what is stored, what each side sees,
+  finds and remembers of the other, and what that costs;
 - the gateway beside a Hub (`src/app/gateway/companion-ui-hub-boundary.test.ts`)
   — devices are served, browser upgrades in a Hub's name are refused;
 - the action broker (`companion-ui-action-broker.test.ts`) — exact attachment
@@ -954,6 +1024,8 @@ The repository ships an optional static web container
 (`docker/companion-ui/`): a multi-stage image that builds this package and
 serves only the built `dist/` tree at `/companion-ui/` on a pinned
 `nginx-unprivileged` base (port 8080, uid 999); `build-image.sh` tags commits
-and refuses dirty trees. Ingress, service, and network-policy configuration
+and refuses dirty trees. The build leaves a gzip copy beside every file that
+gets smaller by it; nginx hands that copy to browsers that accept it, and the
+gateway passes it on as it is. Ingress, service, and network-policy configuration
 belongs in the consuming deployment repository — the container holds no
 server logic.

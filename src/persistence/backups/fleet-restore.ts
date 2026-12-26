@@ -14,7 +14,8 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
-import { promisify } from 'node:util';
+import { isDeepStrictEqual, promisify } from 'node:util';
+import { hashFile } from '../../shared/utils/fs.js';
 import { isRecord } from '../../shared/utils/types.js';
 import { isStrictSubpath } from '../layout.js';
 import {
@@ -75,11 +76,14 @@ import {
   type FleetAuthFamilyDatabaseRoles,
 } from '../postgres/fleet-auth/schema.js';
 import {
-  restoreFleetAuthSnapshot,
-  verifyFleetAuthSnapshotRestore,
   verifyFleetAuthBackupManifest,
+  type FleetAuthBackupManifest,
 } from './fleet-auth-coordinator.js';
-import type { FleetAuthRestoreResult } from './fleet-auth-restore.js';
+import {
+  restoreVerifiedFleetAuthSnapshot,
+  verifyVerifiedFleetAuthSnapshotRestore,
+  type FleetAuthRestoreResult,
+} from './fleet-auth-restore.js';
 import { resolvePostgresUrlDatabaseName } from './postgres-restore.js';
 import {
   applyFleetAuthSchemaAccessContracts,
@@ -180,6 +184,8 @@ export interface FleetAuthConsistentFamilyRestoreResult {
 
 export interface FleetAuthConsistentFamilyRestoreVerificationOptions {
   manifestPath: string;
+  /** What {@link verifyFleetAuthBackupManifest} read there, compared with every artifact. */
+  manifest: FleetAuthBackupManifest;
   fleetManifestPath: string;
   scratchDatabaseUrl: string;
   scratchFleetAuthSchemaOwnerDatabaseUrl: string;
@@ -269,7 +275,10 @@ function parseFleetManifest(fleetManifestPath: string): ParsedFleetManifest {
   return { mode: parsed.mode, backupRootDir: realpathSync(dirname(manifestPath)), units };
 }
 
-function resolveArtifactDir(manifest: ParsedFleetManifest, unit: FleetBackupUnitOutcome): string {
+async function resolveArtifactDir(
+  manifest: ParsedFleetManifest,
+  unit: FleetBackupUnitOutcome,
+): Promise<string> {
   assertCanonicalArtifactLayout(unit);
   const relativePath = unit.artifactDir!;
   if (isAbsolute(relativePath) || relativePath === '..' || relativePath.startsWith('../')) {
@@ -284,7 +293,7 @@ function resolveArtifactDir(manifest: ParsedFleetManifest, unit: FleetBackupUnit
   if (!isStrictSubpath(artifactDir, manifest.backupRootDir)) {
     throw new Error(`Fleet restore artifact resolves outside the backup root: ${relativePath}`);
   }
-  verifyBackupContentsManifest(artifactDir);
+  await verifyBackupContentsManifest(artifactDir);
   verifyArtifactIdentity(artifactDir, unit);
   return artifactDir;
 }
@@ -600,7 +609,7 @@ async function assertFleetAuthFamilyDumpScope(
   }
 }
 
-export async function restoreFleetAuthConsistentFamily(options: {
+interface FleetAuthConsistentFamilyRestoreOptions {
   manifestPath: string;
   backupRestoreDatabaseUrl: string;
   fleetAuthSchemaOwnerDatabaseUrl: string;
@@ -615,9 +624,30 @@ export async function restoreFleetAuthConsistentFamily(options: {
   faultInjection?: (
     stage: 'after_database_preflight' | 'after_fleet_auth_restore',
   ) => void | Promise<void>;
-}): Promise<FleetAuthConsistentFamilyRestoreResult> {
+}
+
+/**
+ * A backup cycle restores the files it has just written itself, and rolls back.
+ * Here they may lie anywhere, and what is restored stays: they are compared
+ * once more after pg_restore has read them.
+ */
+export async function restoreFleetAuthConsistentFamily(
+  options: FleetAuthConsistentFamilyRestoreOptions,
+): Promise<FleetAuthConsistentFamilyRestoreResult> {
+  const manifest = await verifyFleetAuthBackupManifest(options.manifestPath);
+  return await restoreVerifiedFleetAuthFamily(options, manifest, async () => {
+    if (!isDeepStrictEqual(await verifyFleetAuthBackupManifest(options.manifestPath), manifest)) {
+      throw new Error('Fleet auth backup manifest changed during the restore');
+    }
+  });
+}
+
+async function restoreVerifiedFleetAuthFamily(
+  options: FleetAuthConsistentFamilyRestoreOptions,
+  manifest: FleetAuthBackupManifest,
+  assertFilesUnchanged?: () => Promise<void>,
+): Promise<FleetAuthConsistentFamilyRestoreResult> {
   const disposition = options.disposition ?? 'commit';
-  const manifest = verifyFleetAuthBackupManifest(options.manifestPath);
   const familyDir = dirname(resolve(options.manifestPath));
   const schemaArtifacts = manifest.artifacts.filter(
     (artifact): artifact is typeof artifact & { kind: 'companion' | 'shared'; postgresSchema: string } => (
@@ -766,8 +796,10 @@ export async function restoreFleetAuthConsistentFamily(options: {
         await backfillRestoredMemorySubjectProjections(restoredPostgres, [schema]);
       }
 
+      await assertFilesUnchanged?.();
       const fleetAuthRestoreOptions = {
         manifestPath: options.manifestPath,
+        manifest,
         databaseUrl: options.backupRestoreDatabaseUrl,
         schemaOwnerDatabaseUrl: options.fleetAuthSchemaOwnerDatabaseUrl,
         roles: options.roles,
@@ -776,8 +808,8 @@ export async function restoreFleetAuthConsistentFamily(options: {
         ...(options.restoredAt ? { restoredAt: options.restoredAt } : {}),
       };
       const fleetAuth = disposition === 'verify-rollback'
-        ? await verifyFleetAuthSnapshotRestore(fleetAuthRestoreOptions)
-        : await restoreFleetAuthSnapshot(fleetAuthRestoreOptions);
+        ? await verifyVerifiedFleetAuthSnapshotRestore(fleetAuthRestoreOptions)
+        : await restoreVerifiedFleetAuthSnapshot(fleetAuthRestoreOptions);
       await options.faultInjection?.('after_fleet_auth_restore');
       if (disposition === 'verify-rollback') {
         await rollbackFleetAuthOwnedSchemas({
@@ -827,13 +859,12 @@ function assertDedicatedRestoreVerificationDatabase(databaseUrl: string): string
 }
 
 async function verifyRecoveryFamilyExactlyMatchesCoordinator(options: {
-  coordinatorManifestPath: string;
+  coordinator: FleetAuthBackupManifest;
   recoveryManifest: ParsedFleetManifest;
   roles: FleetAuthFamilyDatabaseRoles;
   pgRestoreBinary?: string;
 }): Promise<void> {
-  const coordinator = verifyFleetAuthBackupManifest(options.coordinatorManifestPath);
-  const coordinatorArtifacts = coordinator.artifacts.filter(
+  const coordinatorArtifacts = options.coordinator.artifacts.filter(
     (artifact): artifact is typeof artifact & {
       kind: 'companion' | 'shared';
       postgresSchema: string;
@@ -880,16 +911,16 @@ async function verifyRecoveryFamilyExactlyMatchesCoordinator(options: {
       }
       companionIds.add(unit.companionId);
     }
-    const artifactDir = resolveArtifactDir(options.recoveryManifest, unit);
+    const artifactDir = await resolveArtifactDir(options.recoveryManifest, unit);
     if (unit.kind === 'companion') {
-      verifyCompanionTreeSnapshot(artifactDir);
-      verifyWorkspaceTreeSnapshot(artifactDir);
+      await verifyCompanionTreeSnapshot(artifactDir);
+      await verifyWorkspaceTreeSnapshot(artifactDir);
     } else {
-      verifySystemConfigSnapshot(artifactDir);
-      verifyWorkspaceTreeSnapshot(artifactDir);
-      const contents = verifyBackupContentsManifest(artifactDir);
+      await verifySystemConfigSnapshot(artifactDir);
+      await verifyWorkspaceTreeSnapshot(artifactDir);
+      const contents = await verifyBackupContentsManifest(artifactDir);
       if (contents.kubernetesHelmRecovery === 'required') {
-        verifyKubernetesHelmSnapshot(artifactDir);
+        await verifyKubernetesHelmSnapshot(artifactDir);
       }
     }
     const dumpPath = findDatabaseDump(artifactDir);
@@ -912,10 +943,7 @@ async function verifyRecoveryFamilyExactlyMatchesCoordinator(options: {
     if (!expectedEntry) {
       throw new Error('Fleet auth coordinator and recovery schema families must match exactly');
     }
-    const recoveryDigest = createHash('sha256')
-      .update(readFileSync(actualEntry.dumpPath))
-      .digest('hex');
-    if (recoveryDigest !== expectedEntry.artifact.sha256) {
+    if ((await hashFile(actualEntry.dumpPath)).sha256 !== expectedEntry.artifact.sha256) {
       throw new Error(
         `Fleet auth recovery dump for ${actualEntry.schema} is not bound to the coordinator family`,
       );
@@ -940,7 +968,7 @@ export async function verifyFleetAuthConsistentFamilyRestore(
     throw new Error('Fleet auth restore verification requires schema-scoped recovery artifacts');
   }
   await verifyRecoveryFamilyExactlyMatchesCoordinator({
-    coordinatorManifestPath: options.manifestPath,
+    coordinator: options.manifest,
     recoveryManifest,
     roles: options.roles,
     ...(options.pgRestoreBinary ? { pgRestoreBinary: options.pgRestoreBinary } : {}),
@@ -954,7 +982,7 @@ export async function verifyFleetAuthConsistentFamilyRestore(
       join(floorRoot, FLEET_AUTH_AUTHORITY_FLOOR_FILE_NAME),
     );
     const scratchFloors = new FleetAuthAuthorityFloorStore(floorRoot);
-    await restoreFleetAuthConsistentFamily({
+    await restoreVerifiedFleetAuthFamily({
       manifestPath: options.manifestPath,
       backupRestoreDatabaseUrl: options.scratchDatabaseUrl,
       fleetAuthSchemaOwnerDatabaseUrl: options.scratchFleetAuthSchemaOwnerDatabaseUrl,
@@ -965,7 +993,7 @@ export async function verifyFleetAuthConsistentFamilyRestore(
       disposition: 'verify-rollback',
       ...(options.pgRestoreBinary ? { pgRestoreBinary: options.pgRestoreBinary } : {}),
       ...(options.psqlBinary ? { psqlBinary: options.psqlBinary } : {}),
-    });
+    }, options.manifest);
   } finally {
     rmSync(scratchRoot, { recursive: true, force: true });
   }
@@ -1171,9 +1199,9 @@ export async function restoreFleetCompanionSlice(options: {
     candidate => candidate.kind === 'companion' && candidate.companionId === options.companionId,
     `companion ${options.companionId}`,
   );
-  const artifactDir = resolveArtifactDir(manifest, unit);
-  verifyCompanionTreeSnapshot(artifactDir);
-  verifyWorkspaceTreeSnapshot(artifactDir);
+  const artifactDir = await resolveArtifactDir(manifest, unit);
+  await verifyCompanionTreeSnapshot(artifactDir);
+  await verifyWorkspaceTreeSnapshot(artifactDir);
   const dumpPath = findDatabaseDump(artifactDir);
   return await commitRestore({
     kind: 'companion',
@@ -1215,9 +1243,9 @@ export async function restoreFleetClusterArtifact(options: {
   const manifest = parseFleetManifest(options.fleetManifestPath);
   if (manifest.mode !== 'per-companion') throw new Error('Cluster restore requires a per-companion fleet backup');
   const unit = requireSingleUnit(manifest, candidate => candidate.kind === 'cluster', 'cluster');
-  const artifactDir = resolveArtifactDir(manifest, unit);
-  verifySystemConfigSnapshot(artifactDir);
-  verifyWorkspaceTreeSnapshot(artifactDir);
+  const artifactDir = await resolveArtifactDir(manifest, unit);
+  await verifySystemConfigSnapshot(artifactDir);
+  await verifyWorkspaceTreeSnapshot(artifactDir);
   const dumpPath = findDatabaseDump(artifactDir);
   return await commitRestore({
     kind: 'cluster',
@@ -1244,10 +1272,10 @@ export async function restoreFleetGroupArtifact(options: {
   const manifest = parseFleetManifest(options.fleetManifestPath);
   if (manifest.mode !== 'group') throw new Error('Group restore requires a group fleet backup');
   const unit = requireSingleUnit(manifest, candidate => candidate.kind === 'group', 'group');
-  const artifactDir = resolveArtifactDir(manifest, unit);
-  verifyCompanionTreeSnapshot(artifactDir);
-  verifyWorkspaceTreeSnapshot(artifactDir);
-  verifySystemConfigSnapshot(artifactDir);
+  const artifactDir = await resolveArtifactDir(manifest, unit);
+  await verifyCompanionTreeSnapshot(artifactDir);
+  await verifyWorkspaceTreeSnapshot(artifactDir);
+  await verifySystemConfigSnapshot(artifactDir);
   const dumpPath = findDatabaseDump(artifactDir);
   return await commitRestore({
     kind: 'group',

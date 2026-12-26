@@ -1,3 +1,4 @@
+import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
 import type { SessionEntry } from '../../../core/session/types.js';
 import {
   parseEpisode,
@@ -5,6 +6,7 @@ import {
   type EpisodeArc,
   type EpisodeSpanRef,
 } from '../../../shared/contracts/episodic-memory.js';
+import { isOwnSession, type OwnConversation } from '../../../shared/contracts/own-conversation.js';
 import type { ChannelDisclosureContext } from '../../../system/trust/policy.js';
 import type { TrustLevel } from '../../../system/trust/types.js';
 import type { EpisodicStorePort } from '../episodic/store-port.js';
@@ -29,13 +31,26 @@ export type EpisodeDrilldownStore = Pick<
 >;
 
 export interface EpisodeDrilldownSessionReader {
-  getRecent(channelId: string, limit: number): SessionEntry[];
+  getEntriesBefore(sessionId: string, beforeId: number, limit: number): SessionEntry[];
+  getEntriesInRange(sessionId: string, startId: number, endId: number): SessionEntry[];
+}
+
+/** Lines read at a time while the turns of a span are looked for. */
+const TURN_SEARCH_PAGE_SIZE = 256;
+
+/** Where the turns of a conversation begin and end, as far back as it was read. */
+interface TurnPositions {
+  readonly turns: Map<string, { firstId: number; lastId: number }>;
+  /** The oldest line that was read; 0 when there is none before it. */
+  oldestId: number;
 }
 
 export interface EpisodeDrilldownInput {
   episodeId: string;
   channelId: string;
   audienceChannelId: string | undefined;
+  /** The private channels that are one conversation with this turn. */
+  ownConversation?: OwnConversation;
   trustLevel: TrustLevel;
   channelDisclosure: ChannelDisclosureContext;
   canonicalContactId?: string;
@@ -192,6 +207,7 @@ export async function retrieveEpisodeDrilldown(
     contextText: '',
     channelId: input.channelId,
     audienceChannelId: input.audienceChannelId,
+    ownConversation: input.ownConversation,
     trustLevel: input.trustLevel,
     channelDisclosure: input.channelDisclosure,
     ...(input.canonicalContactId ? { canonicalContactId: input.canonicalContactId } : {}),
@@ -230,10 +246,10 @@ export async function retrieveEpisodeDrilldown(
 
   return {
     episode,
-    spans: expandEpisodeSpans(
+    spans: await expandEpisodeSpans(
       sessionReader,
       episode.spanRefs,
-      input.channelId,
+      channelId => channelId === input.channelId || isOwnSession(input.ownConversation, channelId),
       input.accessScope === 'companion_self_reflection'
         || input.accessScope === 'companion_self_creation',
     ),
@@ -250,29 +266,76 @@ function unavailableSpan(
 }
 
 /**
+ * The lines from the beginning of one turn to the end of another, or none when
+ * one of them is gone. The turns are looked for page by page from the newest
+ * line backwards: a recent episode does not have a long conversation read, and
+ * an old one lets others have their turn between the pages. The lines
+ * themselves are then read at once, without what was withdrawn meanwhile.
+ */
+async function readSpanEntries(
+  sessionReader: EpisodeDrilldownSessionReader,
+  sessionId: string,
+  positions: TurnPositions,
+  startTurnId: string,
+  endTurnId: string,
+): Promise<SessionEntry[]> {
+  const { turns } = positions;
+  // Lines of others may stand between those of a turn, so its first line is
+  // the one with a whole page before it that holds none.
+  const bothFound = (): boolean => {
+    const start = turns.get(startTurnId);
+    return start !== undefined && turns.has(endTurnId)
+      && start.firstId - positions.oldestId >= TURN_SEARCH_PAGE_SIZE;
+  };
+  while (positions.oldestId > 0 && !bothFound()) {
+    const page = sessionReader.getEntriesBefore(sessionId, positions.oldestId, TURN_SEARCH_PAGE_SIZE);
+    for (const entry of page) {
+      const turnId = resolveEpisodeSessionEntryTurnId(entry);
+      const known = turns.get(turnId);
+      turns.set(turnId, {
+        firstId: Math.min(entry.id, known?.firstId ?? entry.id),
+        lastId: Math.max(entry.id, known?.lastId ?? entry.id),
+      });
+    }
+    positions.oldestId = page.length < TURN_SEARCH_PAGE_SIZE ? 0 : page[0]!.id;
+    await yieldToEventLoop();
+  }
+  const start = turns.get(startTurnId);
+  const end = turns.get(endTurnId);
+  if (!start || !end) return [];
+  return sessionReader.getEntriesInRange(
+    sessionId,
+    Math.min(start.firstId, end.firstId),
+    Math.max(start.lastId, end.lastId),
+  );
+}
+
+/**
  * Expand each span into its journal-current verbatim turns, fail-closed on both
  * availability and authorization:
  *   - a span whose source session was rolled out/compacted, or that is
  *     structurally incomplete/inverted, degrades to metadata-only (no throw) so
  *     one unavailable span never errors the whole drill-down (old episodes are
  *     the primary target and routinely have compacted sources);
- *   - verbatim turns are only expanded for spans that belong to the viewer's
- *     authorized channel. An episode can be visible cross-channel via a trusted
+ *   - verbatim turns are only expanded for spans that belong to a channel the
+ *     viewer is authorized for: the one of the turn, and the person's other
+ *     private channels where they are one conversation with it.
+ *     An episode can be visible cross-channel via a trusted
  *     contact-match yet carry spans/sessions the viewer was never present in —
  *     including consolidated, multi-participant episodes that union foreign
  *     turns. Those restore the prior cross-channel disclosure ceiling
  *     (title/landmark/meaning only). When a span's channel cannot be pinned to
- *     the authorized channel, it is NOT expanded.
+ *     an authorized channel, it is NOT expanded.
  */
-function expandEpisodeSpans(
+async function expandEpisodeSpans(
   sessionReader: EpisodeDrilldownSessionReader,
   spanRefs: readonly EpisodeSpanRef[],
-  authorizedChannelId: string,
+  isAuthorizedChannel: (channelId: string) => boolean,
   allowCrossChannel: boolean,
-): ExpandedEpisodeSpan[] {
-  const entriesBySession = new Map<string, SessionEntry[]>();
+): Promise<ExpandedEpisodeSpan[]> {
+  const positionsBySession = new Map<string, TurnPositions>();
 
-  return spanRefs.map((spanRef) => {
+  const expandSpan = async (spanRef: EpisodeSpanRef): Promise<ExpandedEpisodeSpan> => {
     const sessionId = spanRef.sessionId?.trim() || spanRef.channelId?.trim();
     const startTurnId = spanRef.startTurnId?.trim();
     const endTurnId = spanRef.endTurnId?.trim();
@@ -280,11 +343,12 @@ function expandEpisodeSpans(
       return unavailableSpan(spanRef, 'malformed');
     }
 
-    let entries = entriesBySession.get(sessionId);
-    if (!entries) {
-      entries = sessionReader.getRecent(sessionId, Number.MAX_SAFE_INTEGER);
-      entriesBySession.set(sessionId, entries);
+    let positions = positionsBySession.get(sessionId);
+    if (!positions) {
+      positions = { turns: new Map(), oldestId: Number.MAX_SAFE_INTEGER };
+      positionsBySession.set(sessionId, positions);
     }
+    const entries = await readSpanEntries(sessionReader, sessionId, positions, startTurnId, endTurnId);
 
     const indexed = entries.map(entry => ({
       entry,
@@ -306,13 +370,12 @@ function expandEpisodeSpans(
         entry: SessionEntry & { role: 'user' | 'assistant' };
       } => candidate.entry.role === 'user' || candidate.entry.role === 'assistant');
 
-    // Per-span re-authorization: only the viewer's own authorized channel may
+    // Per-span re-authorization: only the viewer's own authorized channels may
     // disclose raw turns. Any turn sourced from a different channel (or a span
     // whose channel cannot be determined) means the viewer was not a participant
     // of this specific span/session — withhold verbatim, keep metadata only.
     const spanChannels = new Set(roleEntries.map(({ entry }) => entry.channelId));
-    const belongsToAuthorizedChannel = [...spanChannels]
-      .every(channel => channel === authorizedChannelId);
+    const belongsToAuthorizedChannel = [...spanChannels].every(isAuthorizedChannel);
     if (!allowCrossChannel && !belongsToAuthorizedChannel) {
       return unavailableSpan(spanRef, 'cross_channel');
     }
@@ -330,7 +393,11 @@ function expandEpisodeSpans(
       spanRef: { ...spanRef },
       turns,
     };
-  });
+  };
+
+  const spans: ExpandedEpisodeSpan[] = [];
+  for (const spanRef of spanRefs) spans.push(await expandSpan(spanRef));
+  return spans;
 }
 
 function toArcSiblings(

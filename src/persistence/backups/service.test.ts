@@ -10,6 +10,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { EventBus } from '../../shared/event-bus.js';
+import {
+  buildRuntimeDiagnosticsSnapshot,
+  resetRuntimeDiagnosticsForTests,
+  wireRuntimeDiagnosticsEventCapture,
+} from '../../shared/diagnostics/runtime-diagnostics.js';
 import { Scheduler } from '../../core/scheduler/scheduler.js';
 import { describeStartupOwnerFileChecks } from '../../system/config/startup-owner-files.js';
 import {
@@ -38,6 +43,7 @@ import {
   registerScheduledBackupTask,
   runBackupCycle,
   SCHEDULED_BACKUP_TASK_ID,
+  SCHEDULED_BACKUP_TASK_NAME,
 } from './service.js';
 
 const TEST_BACKUP_ENCRYPTION: BackupEncryptionRuntimeConfig = {
@@ -295,7 +301,7 @@ describe('runBackupCycle', () => {
     expect(result.prunedBackupDirs).toEqual([]);
     expect(result.kubernetesHelm).toBeUndefined();
     expect(result.backupContents.kubernetesHelmRecovery).toBe('absent');
-    expect(verifyBackupContentsManifest(result.backupDir).kubernetesHelmRecovery).toBe('absent');
+    expect((await verifyBackupContentsManifest(result.backupDir)).kubernetesHelmRecovery).toBe('absent');
     expect(existsSync(join(result.backupDir, KUBERNETES_HELM_RECOVERY_MANIFEST_NAME))).toBe(false);
   });
 
@@ -716,7 +722,7 @@ describe('runBackupCycle', () => {
       'partner-affect-shadow.json',
     ))).toBe(false);
     expect(existsSync(join(result.backupDir, SYSTEM_CONFIG_DIR_NAME, '.env'))).toBe(false);
-    expect(verifySystemConfigSnapshot(result.backupDir).verifiedFileCount)
+    expect((await verifySystemConfigSnapshot(result.backupDir)).verifiedFileCount)
       .toBe(EXPECTED_SYSTEM_OWNER_FILES.length);
 
     writeFileSync(
@@ -724,7 +730,7 @@ describe('runBackupCycle', () => {
       '{"schemaVersion":1,"servers":[{}]}',
       'utf-8',
     );
-    expect(() => verifySystemConfigSnapshot(result.backupDir)).toThrow(/hash mismatch/i);
+    await expect(verifySystemConfigSnapshot(result.backupDir)).rejects.toThrow(/hash mismatch/i);
   });
 
   it('fails closed when a system-data owner file is malformed', async () => {
@@ -804,13 +810,13 @@ describe('runBackupCycle', () => {
       .toBe(TEST_COMPANIONS_BYTES);
     expect(existsSync(join(decryptDir, SYSTEM_CONFIG_DIR_NAME, '.env'))).toBe(false);
     expect(existsSync(join(decryptDir, KUBERNETES_HELM_RECOVERY_MANIFEST_NAME))).toBe(true);
-    expect(verifyKubernetesHelmSnapshot(decryptDir).chart.verifiedFileCount).toBe(4);
-    expect(verifyBackupContentsManifest(decryptDir).kubernetesHelmRecovery).toBe('required');
+    expect((await verifyKubernetesHelmSnapshot(decryptDir)).chart.verifiedFileCount).toBe(4);
+    expect((await verifyBackupContentsManifest(decryptDir)).kubernetesHelmRecovery).toBe('required');
     expect(readFileSync(join(decryptDir, 'companion-tree', 'journal', 'private.md'), 'utf-8'))
       .toBe('memory and chat are sensitive\n');
     rmSync(join(decryptDir, KUBERNETES_HELM_RECOVERY_DIR_NAME), { recursive: true, force: true });
     rmSync(join(decryptDir, KUBERNETES_HELM_RECOVERY_MANIFEST_NAME), { force: true });
-    expect(() => verifyBackupContentsManifest(decryptDir)).toThrow(
+    await expect(verifyBackupContentsManifest(decryptDir)).rejects.toThrow(
       'requires a complete Kubernetes Helm recovery bundle',
     );
   });
@@ -910,6 +916,43 @@ describe('registerScheduledBackupTask', () => {
     expect(readdirSync(backupRootDir)).toHaveLength(1);
   });
 
+  it('copies its backup to the mirror and removes there what retention has removed', async () => {
+    const root = join(tmpdir(), `psfn-backup-scheduler-mirror-${Date.now()}`);
+    roots.push(root);
+    const backupRootDir = join(root, 'backups');
+    const mirrorDir = join(root, 'mirror');
+    const oldName = '20260101T000000000Z';
+    for (const place of [backupRootDir, mirrorDir]) mkdirSync(join(place, oldName), { recursive: true });
+    const scheduler = new Scheduler(new EventBus());
+    const onBackupFailure = vi.fn();
+    registerScheduledBackupTask({
+      scheduler,
+      postgres: {
+        databaseUrl: 'postgresql://psfn:secret@127.0.0.1:5432/psfn',
+        pgDumpBinary: writeStubPgDump(root),
+      },
+      sessionsDir: join(root, 'sessions'),
+      config: {
+        ...makeBackupRuntimeConfig(backupRootDir),
+        maxRotatingBackups: 1,
+        maxDailyBackups: 0,
+        mirrorDir,
+      },
+      mirrorBudgetMs: 60_000,
+      skipFirstRun: false,
+      onBackupFailure,
+    });
+
+    await scheduler.tick();
+    const [backupName, ...others] = readdirSync(backupRootDir);
+    expect(others).toEqual([]);
+    expect(backupName).not.toBe(oldName);
+    await vi.waitFor(() => expect(readdirSync(mirrorDir)).toEqual([backupName]), { timeout: 20_000 });
+    expect(readdirSync(join(mirrorDir, backupName)).sort())
+      .toEqual(readdirSync(join(backupRootDir, backupName)).sort());
+    expect(onBackupFailure).not.toHaveBeenCalled();
+  }, 30_000);
+
   it('throws at registration when no database backup source is configured', () => {
     const scheduler = new Scheduler(new EventBus(), {
       tickIntervalMs: 100,
@@ -950,5 +993,38 @@ describe('registerScheduledBackupTask', () => {
     await scheduler.tick();
     expect(onBackupFailure).toHaveBeenCalledTimes(1);
     expect(String(onBackupFailure.mock.calls[0]?.[0])).toContain('pg_dump failed');
+  });
+
+  it('counts a failed backup once, although the failure is announced as an event as well', async () => {
+    const root = join(tmpdir(), `psfn-backup-scheduler-count-${Date.now()}`);
+    roots.push(root);
+    mkdirSync(root, { recursive: true });
+    resetRuntimeDiagnosticsForTests();
+    const eventBus = new EventBus();
+    wireRuntimeDiagnosticsEventCapture(eventBus);
+    const scheduler = new Scheduler(eventBus);
+    registerScheduledBackupTask({
+      scheduler,
+      postgres: {
+        databaseUrl: 'postgresql://psfn:secret@127.0.0.1:5432/psfn',
+        pgDumpBinary: writeFailingStubPgDump(root),
+      },
+      sessionsDir: join(root, 'sessions'),
+      config: makeBackupRuntimeConfig(join(root, 'backups')),
+      mirrorBudgetMs: 60_000,
+      skipFirstRun: false,
+      onBackupFailure: async (error) => {
+        await eventBus.emit('backup.failed', {
+          taskId: SCHEDULED_BACKUP_TASK_ID,
+          taskName: SCHEDULED_BACKUP_TASK_NAME,
+          error: String(error),
+          timestamp: Date.now(),
+        });
+      },
+    });
+
+    await scheduler.tick();
+    expect(buildRuntimeDiagnosticsSnapshot({ includeFileLogs: false }).backup.counts)
+      .toEqual({ success: 0, failure: 1, total: 1 });
   });
 });

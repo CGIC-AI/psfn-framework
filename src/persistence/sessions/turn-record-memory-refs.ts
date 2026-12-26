@@ -51,7 +51,7 @@ import { restoreSnapshotSection } from './turn-record-snapshot-view.js';
  * by consumers just above the store. Memory candidates are NOT: the ONLY
  * consumer of persisted `snapshot.memory` candidate arrays is the Garden Loom
  * observability view. The live-agent hot path (getRecentTurnRecords feeding
- * context assembly, introspection auditing, hasRecordedTurn) never reads them.
+ * context assembly, introspection auditing) never reads them.
  * Resolving here would therefore (a) add an async memory-store round-trip to
  * every hot-path turn-record read that needs no memory text and (b) require the
  * persistence layer to depend on the memory faculty and become async. So the

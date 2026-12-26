@@ -148,7 +148,6 @@ export type {
   AdminEpisodicRelatedArcView,
   AdminEpisodicThreadDetailData,
   AdminEpisodicThreadListData,
-  AdminEpisodicThreadSummary,
 } from '../../../../src/operator/garden/services/types.js';
 export type {
   AdminIntakeQuarantineFirewallStatus,
@@ -1045,13 +1044,11 @@ export interface AuditHistoryData {
   pagination: {
     limit: number;
     offset: number;
-    total: number;
     hasPrevious: boolean;
     hasNext: boolean;
   };
   sources: Record<AuditHistorySource, {
     available: boolean;
-    count: number;
     message?: string;
   }>;
 }

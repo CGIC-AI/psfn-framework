@@ -10,9 +10,10 @@ import {
   buildToolObservationMetadata,
   normalizeToolObservation,
 } from '../../../core/session/tool-observation.js';
-import { SessionStore } from '../../../persistence/sessions/store.js';
+import type { SessionStore } from '../../../persistence/sessions/store.js';
 import { createFilesystemSessionArchivePort } from '../../../persistence/journals/journal/port.js';
 import { createInMemoryTranscriptProjection } from '../../../test-support/in-memory-transcript-projection.js';
+import { openSessionStore } from '../../../test-support/in-memory-turn-record-rows.js';
 import { createTurnId } from '../../../core/turns/id.js';
 import { CogSecEventStore } from '../../../core/cogsec/events.js';
 import { CogSecForensicArchive } from '../../../core/cogsec/forensic-archive.js';
@@ -130,7 +131,7 @@ describe('AdminSessionDataService', () => {
 
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), 'admin-session-service-'));
-    store = new SessionStore(dir);
+    store = openSessionStore(dir);
   });
 
   afterEach(() => {
@@ -379,7 +380,7 @@ describe('AdminSessionDataService', () => {
     const archivePort = createFilesystemSessionArchivePort();
     const boundedReadSpy = vi.spyOn(archivePort, 'readJournalEntriesBeforeAsync');
     const fullReadSpy = vi.spyOn(archivePort, 'readJournalFile');
-    const reloadedStore = new SessionStore(dir, { sessionArchivePort: archivePort });
+    const reloadedStore = openSessionStore(dir, { sessionArchivePort: archivePort });
     boundedReadSpy.mockClear();
     fullReadSpy.mockClear();
     const compactionSpy = vi.spyOn(reloadedStore, 'getCompactionSummaries');
@@ -410,6 +411,7 @@ describe('AdminSessionDataService', () => {
       beforeId: 151,
       messageLimit: 101,
       includeBoundaryEntry: true,
+      previousFileHmac: null,
     });
     expect(fullReadSpy).not.toHaveBeenCalled();
     expect(compactionSpy).not.toHaveBeenCalled();
@@ -418,7 +420,7 @@ describe('AdminSessionDataService', () => {
 
   it('searches session messages scoped to the requested session only', async () => {
     const searchDir = mkdtempSync(join(tmpdir(), 'admin-session-search-'));
-    const searchStore = new SessionStore(searchDir, {
+    const searchStore = openSessionStore(searchDir, {
       transcriptProjection: createInMemoryTranscriptProjection(),
     });
     try {
@@ -2032,7 +2034,7 @@ describe('AdminSessionDataService', () => {
       '',
     ].join('\n'));
 
-    const importedStore = new SessionStore(dir);
+    const importedStore = openSessionStore(dir);
     const service = new AdminSessionDataService({
       sessionStore: importedStore,
       sessionManager: new SessionManager(importedStore, makeConfig({ dataDir: dir })),
@@ -2068,7 +2070,7 @@ describe('subject-bound session projection (88u3)', () => {
 
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), 'admin-session-subject-'));
-    store = new SessionStore(dir);
+    store = openSessionStore(dir);
   });
 
   afterEach(() => {

@@ -576,11 +576,11 @@ describe('PostgresBiographicalProfileStore — schema and roundtrip', () => {
       const first = await stageOne('Sprout');
       const second = await stageOne('Sunbeam');
 
-      expect((await store.listCandidates({ claimId: first.claimId, limit: 10 }))
+      expect((await store.listCandidates({ claimIds: [first.claimId], limit: 10 }))
         .map(record => record.id)).toEqual([first.id]);
-      expect((await store.listCandidates({ claimId: second.claimId, limit: 10 }))
+      expect((await store.listCandidates({ claimIds: [second.claimId], limit: 10 }))
         .map(record => record.id)).toEqual([second.id]);
-      expect(await store.listCandidates({ claimId: 'claim-that-does-not-exist', limit: 10 }))
+      expect(await store.listCandidates({ claimIds: ['claim-that-does-not-exist'], limit: 10 }))
         .toEqual([]);
     });
   });
@@ -1055,12 +1055,77 @@ describe('PostgresBiographicalProfileStore — exact digest-bound grants', () =>
         now: NOW,
       });
       expect((await store.getClaim(claim.id))?.effectiveSensitivity).toBe('public');
-      expect(await store.listGrantsForClaim(claim.id)).toHaveLength(1);
+      expect(await store.listGrants([claim.claimDigest])).toHaveLength(1);
 
       await store.revokeGrant(grant.id, { reason: 'withdrawn', now: NOW });
       const reverted = await store.getClaim(claim.id);
       expect(reverted?.effectiveSensitivity).toBe('intimate');
       expect(reverted?.appliedGrantId).toBeUndefined();
+    });
+  });
+
+  it('lists claims with one grant query and the same sensitivity as single reads', async () => {
+    await withStore(async (_store, pool) => {
+      let readAt = NOW;
+      const store = new PostgresBiographicalProfileStore(pool, () => readAt);
+      const write = async (nickname: string) => await store.writeClaim({
+        subject: companion('purrs'),
+        kind: 'nickname',
+        value: { kind: 'nickname', nickname, scope: 'self' },
+        basis: 'explicit',
+        confidence: 0.9,
+        sources: [source({ sensitivityAtProjection: 'intimate' })],
+        now: NOW,
+      });
+      const grant = async (claimDigest: string, sourceSetDigest: string, expiresAt?: string) => (
+        await store.recordGrant({
+          claimDigest,
+          sourceSetDigest,
+          grantedSensitivity: 'public',
+          authorizingActor: 'operator',
+          authorityBasis: 'hitl-approval',
+          reason: 'invented approval',
+          ...(expiresAt ? { expiresAt } : {}),
+          now: NOW,
+        })
+      );
+      const plain = await write('Loaf');
+      const granted = await write('Biscuit');
+      const expiring = await write('Pickle');
+      const revoked = await write('Noodle');
+      const otherSources = await write('Waffle');
+      await grant(granted.claimDigest, granted.sourceSetDigest);
+      await grant(expiring.claimDigest, expiring.sourceSetDigest, '2026-08-09T12:30:00.000Z');
+      await store.revokeGrant(
+        (await grant(revoked.claimDigest, revoked.sourceSetDigest)).id,
+        { reason: 'withdrawn', now: NOW },
+      );
+      await grant(otherSources.claimDigest, 'e'.repeat(64));
+
+      readAt = new Date('2026-08-09T13:00:00.000Z');
+      const query = vi.spyOn(pool, 'query');
+      const listed = await store.listClaims({ subject: companion('purrs') });
+      expect(query).toHaveBeenCalledTimes(2);
+      expect(Object.fromEntries(listed.map(claim => [claim.id, claim.effectiveSensitivity]))).toEqual({
+        [plain.id]: 'intimate',
+        [granted.id]: 'public',
+        [expiring.id]: 'intimate',
+        [revoked.id]: 'intimate',
+        [otherSources.id]: 'intimate',
+      });
+      for (const claim of listed) expect(await store.getClaim(claim.id)).toEqual(claim);
+      // The same list read inside a transaction uses that transaction's client.
+      query.mockClear();
+      expect(await store.runClaimTransaction(
+        companion('purrs'), 'nickname',
+        async transactionStore => await transactionStore.listClaims({ subject: companion('purrs') }),
+      ))
+        .toEqual(listed);
+      expect(query).not.toHaveBeenCalled();
+
+      expect(await store.listClaims({ subject: companion('nobody') })).toEqual([]);
+      expect(query).toHaveBeenCalledTimes(1);
+      query.mockRestore();
     });
   });
 
@@ -1113,14 +1178,11 @@ describe('PostgresBiographicalProfileStore — persistence across restart', () =
         reason: 'portable publication choice',
         now: NOW,
       });
-      const queued = await first.enqueueRebuild({
-        claim,
-        reason: 'consent-drift',
-        sourceRef: 'memory:m-1',
-        maxPending: 4,
-        now: NOW,
-      });
-      if (queued.request === undefined) throw new Error('expected queued rebuild');
+      const [queued] = await first.enqueueRebuilds(
+        [{ claim, reason: 'consent-drift', sourceRef: 'memory:m-1' }],
+        { maxPending: 4, now: NOW },
+      );
+      if (queued?.request === undefined) throw new Error('expected queued rebuild');
       const audit = await first.recordReviewAudit({
         claimId: claim.id,
         claimDigest: claim.claimDigest,
@@ -1155,6 +1217,98 @@ describe('PostgresBiographicalProfileStore — persistence across restart', () =
       expect(await restartedAgain.listRebuilds({ status: 'completed', limit: 4 })).toMatchObject([
         { id: queued.request.id, completion: 'invalidated' },
       ]);
+    });
+  });
+});
+
+describe('PostgresBiographicalProfileStore — rebuild queue', () => {
+  it('settles a list like one request after the other and keeps its bound for simultaneous callers', async () => {
+    await withStore(async (store, pool) => {
+      const brokenClaim = async (nickname: string) => ({
+        claim: await store.writeClaim({
+          subject: companion('purrs'),
+          kind: 'nickname',
+          value: { kind: 'nickname', nickname, scope: 'self' },
+          basis: 'explicit',
+          confidence: 0.9,
+          sources: [source()],
+          now: NOW,
+        }),
+        reason: 'missing' as const,
+        sourceRef: 'memory:m-1',
+      });
+      const done = await brokenClaim('Loaf');
+      const waiting = await brokenClaim('Biscuit');
+      const first = await brokenClaim('Pickle');
+      const second = await brokenClaim('Noodle');
+      const third = await brokenClaim('Waffle');
+      const [completed] = await store.enqueueRebuilds([done, waiting], { maxPending: 2, now: NOW });
+      await store.completeRebuild(completed!.request!.id, 'invalidated', NOW);
+
+      const settled = await store.enqueueRebuilds(
+        [done, waiting, first, first, second],
+        { maxPending: 2, now: NOW },
+      );
+      expect(settled.map(({ status, request }) => [status, request?.claimId, request?.status])).toEqual([
+        ['coalesced', done.claim.id, 'completed'],
+        ['coalesced', waiting.claim.id, 'pending'],
+        ['queued', first.claim.id, 'pending'],
+        ['coalesced', first.claim.id, 'pending'],
+        ['capacity-exhausted', undefined, undefined],
+      ]);
+
+      // The last place is free when the late caller looks, and taken once it gets the lock.
+      const query = vi.spyOn(pool, 'query');
+      const late = await store.runClaimTransaction(companion('purrs'), 'nickname', async other => {
+        expect(await other.enqueueRebuilds([second], { maxPending: 3, now: NOW }))
+          .toMatchObject([{ status: 'queued' }]);
+        const answer = store.enqueueRebuilds([third], { maxPending: 3, now: NOW });
+        expect(query).toHaveBeenCalledTimes(1);
+        await query.mock.results[0]?.value;
+        return { answer };
+      });
+      expect(await late.answer).toEqual([{ status: 'capacity-exhausted' }]);
+      query.mockRestore();
+      expect(await store.listRebuilds({ status: 'pending', limit: 10 })).toHaveLength(3);
+    });
+  });
+
+  it('bounds the listed requests of every claim by itself, as the in-memory store does', async () => {
+    await withStore(async postgres => {
+      const listsOf = async (store: PostgresBiographicalProfileStore | InMemoryBiographicalProfileStore) => {
+        const queued = [
+          ['often', 'memory:m-1'], ['often', 'memory:m-2'], ['often', 'memory:m-3'],
+          ['once', 'memory:m-1'], ['not-asked', 'memory:m-1'],
+        ] as const;
+        for (const [minute, [id, sourceRef]] of queued.entries()) {
+          const claim = await store.getClaim(id) ?? await store.writeClaim({
+            id,
+            subject: companion('purrs'),
+            kind: 'nickname',
+            value: { kind: 'nickname', nickname: `Name ${id}`, scope: 'self' },
+            basis: 'explicit',
+            confidence: 0.9,
+            sources: [source()],
+            now: NOW,
+          });
+          await store.enqueueRebuilds(
+            [{ claim, reason: 'missing', sourceRef }],
+            { maxPending: 10, now: new Date(NOW.getTime() + minute * 60_000) },
+          );
+        }
+        return {
+          asked: await store.listRebuilds({ claimIds: ['once', 'often'], limit: 2 }),
+          queue: await store.listRebuilds({ limit: 4 }),
+          nothing: await store.listRebuilds({ claimIds: [], limit: 2 }),
+        };
+      };
+      const lists = await listsOf(postgres);
+      expect(lists).toEqual(await listsOf(new InMemoryBiographicalProfileStore(() => NOW)));
+      expect(lists.asked.map(({ claimId, sourceRef }) => `${claimId} ${sourceRef}`))
+        .toEqual(['often memory:m-1', 'often memory:m-2', 'once memory:m-1']);
+      expect(lists.queue.map(({ claimId, sourceRef }) => `${claimId} ${sourceRef}`))
+        .toEqual(['often memory:m-1', 'often memory:m-2', 'often memory:m-3', 'once memory:m-1']);
+      expect(lists.nothing).toEqual([]);
     });
   });
 });
@@ -1255,13 +1409,10 @@ describe('PostgresBiographicalProfileStore — canonical backup and restore', ()
           reason: 'portable publication choice',
           now: NOW,
         });
-        await store.enqueueRebuild({
-          claim,
-          reason: 'revision-drift',
-          sourceRef: 'memory:m-1',
-          maxPending: 4,
-          now: NOW,
-        });
+        await store.enqueueRebuilds(
+          [{ claim, reason: 'revision-drift', sourceRef: 'memory:m-1' }],
+          { maxPending: 4, now: NOW },
+        );
         await store.recordReviewAudit({
           claimId: claim.id,
           claimDigest: claim.claimDigest,

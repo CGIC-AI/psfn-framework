@@ -101,6 +101,7 @@ import {
   isIcpDeliveryObservationCandidate,
   parseIcpDeliveryObservation,
   serializeIcpDeliveryObservation,
+  withIcpRecoveryResponse,
   type IcpDeliveryObservation,
   type RecordedCompanionSourceMessage,
 } from './icp-delivery-recovery.js';
@@ -115,6 +116,8 @@ import type {
 import { AutoCompactionLane } from './manager/auto-compaction-lane.js';
 import type { TurnSessionContextSnapshot } from '../turns/snapshot.js';
 import type { ActiveTemporalFrameConfig } from './active-temporal-frame.js';
+import type { BondedChannelReads } from './channel-bond.js';
+import { OwnConversationResolver } from './own-conversation.js';
 import {
   buildToolObservationMetadata,
   normalizeToolObservation,
@@ -236,6 +239,19 @@ const RECENT_ACTIVE_CHANNEL_PARTNER_SCAN_LIMIT = 128;
  */
 const RECENT_ACTIVE_CHANNEL_PARTNER_SCAN_CEILING = 8192;
 
+/** The gateway may date a message by another clock than the one that dates the stored lines. */
+const MESSAGE_CLOCK_TOLERANCE_MS = 60 * 60_000;
+
+/**
+ * A line about a message cannot be older than the message, so a lookup ends
+ * there and an unknown id does not have the whole conversation read. Pass
+ * `sinceMs` only when it is a time the sender cannot choose and that stays the
+ * same when the message is delivered again.
+ */
+function noOlderThanMessage(sinceMs: number | undefined): { stopBeforeTimestamp?: number } {
+  return sinceMs === undefined ? {} : { stopBeforeTimestamp: sinceMs - MESSAGE_CLOCK_TOLERANCE_MS };
+}
+
 export interface LegacyChatImportRunRequest extends LegacyChatImportRequest {
   canonicalContactId?: string;
   bootstrap?: boolean;
@@ -286,6 +302,8 @@ export class SessionManager implements SessionManagerTypeSurface {
   private transcriptSearch: TranscriptSearchPort;
   private deliveryProjectionStore: SessionStore;
   private compactionBoundaryStore: SessionStore;
+  private readonly bondedChannelReads: BondedChannelReads;
+  private readonly ownConversationResolver: OwnConversationResolver;
   private config: SubstrateConfig;
   private eventBus: EventBus | null;
   private promptRegistry: PromptRegistryStatePort | null;
@@ -339,6 +357,16 @@ export class SessionManager implements SessionManagerTypeSurface {
     this.transcriptSearch = transcriptSearch ?? store;
     this.deliveryProjectionStore = createIcpDeliveryProjectionStore(store);
     this.compactionBoundaryStore = createCompactionBoundaryStore(this.deliveryProjectionStore);
+    this.bondedChannelReads = {
+      ownChannels: store,
+      rooms: this.compactionBoundaryStore,
+      resolveCurrentSessionId: channelId => this.resolveStoredSessionId(channelId),
+    };
+    this.ownConversationResolver = new OwnConversationResolver({
+      store,
+      listSessionRoutes: () => this.listSessionRoutes(),
+      resolveRoomContentWindow: channelId => this.resolveRoomContentWindow(channelId),
+    });
     this.config = config;
     this.eventBus = eventBus ?? null;
     this.promptRegistry = promptRegistry ?? null;
@@ -512,12 +540,12 @@ export class SessionManager implements SessionManagerTypeSurface {
    * turn counts once its reply is out). A reset is a fresh start: a retired
    * session never answers for the channel.
    */
-  resolveSessionOfSourceChannel(sourceChannelId: string): string {
+  async resolveSessionOfSourceChannel(sourceChannelId: string): Promise<string> {
     this.assertMutableSessionReadAllowed('SessionManager.resolveSessionOfSourceChannel');
     const routedSessionId = this.sessionRouteStore.resolve(sourceChannelId);
     if (routedSessionId) return routedSessionId;
     if (!this.followsActiveContext(sourceChannelId)) return sourceChannelId;
-    const latestSessionId = this.store.getRecentSourceTurnRecords(sourceChannelId, 1).at(-1)?.sessionId;
+    const latestSessionId = await this.store.findLatestSessionOfSource(sourceChannelId);
     return latestSessionId && !this.isSessionRetiredOrQuarantined(latestSessionId)
       ? latestSessionId
       : sourceChannelId;
@@ -649,9 +677,15 @@ export class SessionManager implements SessionManagerTypeSurface {
           ? { lastDirectInteractionAtMs: latestPrivateActivity.lastTimestamp }
           : null;
       },
+      getLatestMessageAt: (sessionIds) => (
+        Math.max(0, ...sessionIds.map(id => this.store.getStoredConversation(id).lastMessageAt))
+      ),
+      getRoutedSessionId: () => this.sessionRouteStore.resolve(sourceChannelId) ?? sourceChannelId,
       resolveConversationScope: (input) => (
         this.resolveConversationScopeForResolvedChannel(logicalSessionId, input)
       ),
+      resolveOwnConversation: (input) => this.ownConversationResolver.resolve({ ...owner, ...input }),
+      recheckOwnConversation: (own) => this.ownConversationResolver.recheck(own),
       reconcileSessionChannelFromDisk: async () => (
         await this.store.reloadChannelFromDisk(logicalSessionId)
       ),
@@ -840,6 +874,25 @@ export class SessionManager implements SessionManagerTypeSurface {
       }
       pageSize = Math.min(pageSize * 2, RECENT_ACTIVE_CHANNEL_PARTNER_SCAN_CEILING);
     }
+  }
+
+  /**
+   * What has been written to the companion since `sinceMs`, in every session
+   * whatever its channel. Each is read back as far as that time, so a line does
+   * not get lost behind the ones that followed.
+   */
+  listUserEntriesSince(sinceMs: number): SessionEntry[] {
+    const entries: SessionEntry[] = [];
+    for (const summary of this.store.listSessionsByRecentActivity(Number.MAX_SAFE_INTEGER)) {
+      if (summary.lastActivityAt < sinceMs) break;
+      entries.push(...this.store.findLatestEntries(
+        summary.sessionId,
+        entry => entry.role === 'user',
+        Number.MAX_SAFE_INTEGER,
+        { stopBeforeTimestamp: sinceMs },
+      ));
+    }
+    return entries;
   }
 
   getSessionActivity(sessionId: string): SessionActivitySummary | null {
@@ -1412,16 +1465,9 @@ export class SessionManager implements SessionManagerTypeSurface {
     return this.backgroundWorkHandoffRecovery.recover(limit, operation, signal);
   }
 
-  hasRecordedTurn(channelId: string, turnId: string): boolean {
+  async findRecordedTurn(channelId: string, turnId: string): Promise<TurnRecord | null> {
     const resolvedChannelId = this.resolveStoredSessionId(channelId);
-    // Recovery markers must not age out behind an arbitrary recent-turn cap:
-    // an old lost acknowledgement can replay after any number of newer turns.
-    return this.store.findTurnRecord(resolvedChannelId, turnId)?.status === 'completed';
-  }
-
-  findRecordedTurn(channelId: string, turnId: string): TurnRecord | null {
-    const resolvedChannelId = this.resolveStoredSessionId(channelId);
-    return this.store.findTurnRecord(resolvedChannelId, turnId);
+    return await this.store.findTurnRecord(resolvedChannelId, turnId);
   }
 
   /**
@@ -1431,19 +1477,11 @@ export class SessionManager implements SessionManagerTypeSurface {
    * logical session), so a caller authorized for one source channel never
    * reads another channel's transcript; tombstoned turns are excluded.
    */
-  getSourceTurnRecordsInHistoryWindow(sourceChannelId: string): TurnRecord[] {
-    return this.store.getRecentSourceTurnRecords(
+  async getSourceTurnRecordsInHistoryWindow(sourceChannelId: string): Promise<TurnRecord[]> {
+    return await this.store.getRecentSourceTurnRecords(
       sourceChannelId,
       resolveSessionHistoryBudget(this.config).estimatedCount,
     );
-  }
-
-  findSourceRecordedTurn(
-    sourceChannelId: string,
-    logicalSessionId: string,
-    turnId: string,
-  ): TurnRecord | null {
-    return this.store.findSourceTurnRecord(sourceChannelId, logicalSessionId, turnId);
   }
 
   async findUniqueSourceRecordedTurn(
@@ -1451,18 +1489,6 @@ export class SessionManager implements SessionManagerTypeSurface {
     turnId: string,
   ): Promise<TurnRecord | null> {
     return await this.store.findUniqueSourceTurnRecord(sourceChannelId, turnId);
-  }
-
-  async findEligibleSourceRecordedTurn(
-    sourceChannelId: string,
-    logicalSessionId: string,
-    turnId: string,
-  ): Promise<TurnRecord | null> {
-    return await this.store.findEligibleSourceTurnRecord(
-      sourceChannelId,
-      logicalSessionId,
-      turnId,
-    );
   }
 
   async lookupSourceRecordedTurnEligibility(
@@ -1477,18 +1503,6 @@ export class SessionManager implements SessionManagerTypeSurface {
       turnId,
       undefined,
       purpose,
-    );
-  }
-
-  async isSourceRecordedTurnEligible(
-    sourceChannelId: string,
-    logicalSessionId: string,
-    turnId: string,
-  ): Promise<boolean> {
-    return await this.store.isSourceTurnRecordEligible(
-      sourceChannelId,
-      logicalSessionId,
-      turnId,
     );
   }
 
@@ -1707,7 +1721,15 @@ export class SessionManager implements SessionManagerTypeSurface {
       ...(input.excludeSessionEntryId !== undefined
         ? { excludeSessionEntryId: input.excludeSessionEntryId }
         : {}),
-      ...(input.channelBond ? { channelBond: input.channelBond } : {}),
+      ...(input.channelBond
+        ? {
+          channelBond: {
+            input: input.channelBond,
+            ...(input.ownConversation ? { ownConversation: input.ownConversation } : {}),
+            reads: this.bondedChannelReads,
+          },
+        }
+        : {}),
     });
   }
 
@@ -1724,7 +1746,6 @@ export class SessionManager implements SessionManagerTypeSurface {
     turnBudgetCharacteristics?: ContextBudgetTurnCharacteristics,
     conversationScope?: ConversationScope,
     excludeSessionEntryId?: number,
-    channelBond?: import('./channel-bond.js').TurnChannelBondInput,
   ): Promise<LLMContext> {
     this.assertMutableSessionReadAllowed('SessionManager.buildContext');
     const resolvedChannelId = this.resolveSessionChannelId(channelId);
@@ -1742,7 +1763,6 @@ export class SessionManager implements SessionManagerTypeSurface {
       turnBudgetCharacteristics,
       conversationScope,
       excludeSessionEntryId,
-      channelBond,
     );
   }
 
@@ -1760,7 +1780,6 @@ export class SessionManager implements SessionManagerTypeSurface {
     turnBudgetCharacteristics?: ContextBudgetTurnCharacteristics,
     conversationScope?: ConversationScope,
     excludeSessionEntryId?: number,
-    channelBond?: import('./channel-bond.js').TurnChannelBondInput,
   ): Promise<LLMContext> {
     if (conversationScope && conversationScope.channelId !== resolvedChannelId) {
       throw new Error(
@@ -1790,7 +1809,6 @@ export class SessionManager implements SessionManagerTypeSurface {
         turnBudgetCharacteristics,
         llmProvider,
         ...(excludeSessionEntryId !== undefined ? { excludeSessionEntryId } : {}),
-        ...(channelBond ? { channelBond } : {}),
         },
       );
     const coreMemoryBlock = this.coreMemoryProvider
@@ -1945,24 +1963,31 @@ export class SessionManager implements SessionManagerTypeSurface {
   }
 
   /** The latest assistant entry recorded for the turn triggered by `sourceMessageId`. */
-  findAssistantEntryForSourceMessage(channelId: string, sourceMessageId: string): SessionEntry | null {
+  findAssistantEntryForSourceMessage(
+    channelId: string,
+    sourceMessageId: string,
+    sinceMs?: number,
+  ): SessionEntry | null {
     return this.store.findLatestEntries(
       this.resolveStoredSessionId(channelId),
       (entry) => entry.role === 'assistant'
         && resolveSessionEntryTurnContext(entry).sourceMessageId === sourceMessageId,
       1,
+      noOlderThanMessage(sinceMs),
     )[0] ?? null;
   }
 
   findRecordedIcpInitiation(
     channelId: string,
     sourceMessageId: string,
+    sinceMs?: number,
   ): { content: string; correlation: IcpConversationCorrelation; recoveryResponse: AgentResponse } | null {
     const entries = this.store.findLatestEntries(
       this.resolveStoredSessionId(channelId),
       (entry) => entry.role === 'assistant'
         && resolveSessionEntryTurnContext(entry).sourceMessageId === sourceMessageId,
       1,
+      noOlderThanMessage(sinceMs),
     );
     for (const entry of entries) {
       if (entry.role !== 'assistant') continue;
@@ -1984,6 +2009,7 @@ export class SessionManager implements SessionManagerTypeSurface {
   findIcpDeliveryObservation(
     channelId: string,
     sourceMessageId: string,
+    sinceMs?: number,
   ): IcpDeliveryObservation | null {
     const resolvedChannelId = this.resolveStoredSessionId(channelId);
     const entries = this.store.findLatestEntries(
@@ -1991,12 +2017,18 @@ export class SessionManager implements SessionManagerTypeSurface {
       entry => entry.role === 'system'
         && isIcpDeliveryObservationCandidate(entry.content, sourceMessageId),
       1,
+      noOlderThanMessage(sinceMs),
     );
     for (const entry of entries) {
-      return parseIcpDeliveryObservation(entry.content, {
+      const observation = parseIcpDeliveryObservation(entry.content, {
         channelId: resolvedChannelId,
         sourceMessageId,
       });
+      if (observation.recoveryResponse) return observation;
+      // Without a response of its own it is about the one in the line of the reply.
+      const reply = this.findRecordedIcpInitiation(channelId, sourceMessageId, sinceMs);
+      if (!reply) throw new Error(`Recorded ${observation.status} ICP observation is missing recovery response`);
+      return withIcpRecoveryResponse(observation, reply.recoveryResponse);
     }
     return null;
   }
@@ -2033,6 +2065,7 @@ export class SessionManager implements SessionManagerTypeSurface {
   findRecordedSourceMessageEntry(
     channelId: string,
     sourceMessageId: string,
+    sinceMs?: number,
   ): SessionEntry | null {
     const entries = this.store.findLatestEntries(
       this.resolveStoredSessionId(channelId),
@@ -2042,6 +2075,7 @@ export class SessionManager implements SessionManagerTypeSurface {
         return resolveSessionEntryTurnContext(entry).sourceMessageId === sourceMessageId;
       },
       1,
+      noOlderThanMessage(sinceMs),
     );
     return entries.at(0) ?? null;
   }
@@ -2321,9 +2355,9 @@ export class SessionManager implements SessionManagerTypeSurface {
    * the session may hold other people's words too, so every entry is checked
    * for the channel it came in on, before the limit applies.
    */
-  getRecentSourceMessages(sourceChannelId: string, limit: number): SessionEntry[] {
+  async getRecentSourceMessages(sourceChannelId: string, limit: number): Promise<SessionEntry[]> {
     return this.findLatestSourceMessages(
-      this.resolveSessionOfSourceChannel(sourceChannelId),
+      await this.resolveSessionOfSourceChannel(sourceChannelId),
       sourceChannelId,
       limit,
     ).reverse();
@@ -2361,14 +2395,14 @@ export class SessionManager implements SessionManagerTypeSurface {
    * stops at the requested time boundary, returns at most `limit` rows, and
    * reports a sentinel match as saturation instead of implying an exact count.
    */
-  getConversationEvidenceWindow(
+  async getConversationEvidenceWindow(
     sourceChannelId: string,
     options: { fromMs: number; toMs: number; limit: number },
-  ): {
+  ): Promise<{
     entries: SessionEntry[];
     saturated: boolean;
     promptAssemblyGate: PromptAssemblyGateSummary;
-  } {
+  }> {
     this.assertMutableSessionReadAllowed('SessionManager.getConversationEvidenceWindow');
     if (!Number.isFinite(options.fromMs) || !Number.isFinite(options.toMs)) {
       throw new Error('Conversation evidence window bounds must be finite');
@@ -2380,7 +2414,7 @@ export class SessionManager implements SessionManagerTypeSurface {
       throw new Error('Conversation evidence window limit must be a positive safe integer');
     }
 
-    const sessionId = this.resolveSessionOfSourceChannel(sourceChannelId);
+    const sessionId = await this.resolveSessionOfSourceChannel(sourceChannelId);
     const matched = this.findLatestSourceMessages(sessionId, sourceChannelId, options.limit + 1, options);
     const saturated = matched.length > options.limit;
     const boundedEntries = matched

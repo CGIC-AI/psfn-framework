@@ -5,9 +5,11 @@ import type {
 import type { ResolvedReactionSurface } from '../../../shared/contracts/reaction-surface.js';
 import {
   isIcpContinuationTaskKind,
+  type ModelPurposeSelection,
   type SubstrateMessage,
 } from '../../../shared/contracts/runtime.js';
 import type { ContextBudgetTurnCharacteristics } from '../../../shared/context-budget.js';
+import { resolveModelSelectionSlotForPurpose } from '../../../primitives/llm/model-hint-routing.js';
 import { resolveIcpAutonomyCandidateSchedulerOrigin } from '../../icp/candidate-scheduler-origin.js';
 import {
   normalizeTurnModelOverride,
@@ -104,9 +106,13 @@ export function resolveTaskKind(
 export function buildTurnBudgetCharacteristics(
   message: SubstrateMessage,
   taskKind?: string,
+  selection?: ModelPurposeSelection,
 ): ContextBudgetTurnCharacteristics {
   const modelOverride = normalizeTurnModelOverride(message);
   const modelPurpose = modelOverride?.purpose ?? resolveTurnModelPurpose(message);
+  const slotKey = modelOverride
+    ? modelOverride.slotKey
+    : resolveModelSelectionSlotForPurpose(selection, modelPurpose);
 
   return {
     channelId: message.channelId,
@@ -116,7 +122,7 @@ export function buildTurnBudgetCharacteristics(
     ...(taskKind ? { taskKind } : {}),
     modelSelection: {
       purpose: modelPurpose,
-      ...(modelOverride?.slotKey ? { slotKey: modelOverride.slotKey } : {}),
+      ...(slotKey ? { slotKey } : {}),
       ...(modelOverride?.provider ? { provider: modelOverride.provider } : {}),
       ...(modelOverride?.model ? { model: modelOverride.model } : {}),
       ...(modelOverride?.contextWindow !== undefined ? { contextWindow: modelOverride.contextWindow } : {}),

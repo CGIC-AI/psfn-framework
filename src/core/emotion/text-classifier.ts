@@ -1,3 +1,4 @@
+import { createModelThread } from '../../shared/model-thread.js';
 import { isObjectRecord as isRecord } from '../../shared/utils/types.js';
 import type { TextEmotionDType } from '../../shared/contracts/runtime-base.js';
 export interface TextEmotionClassification {
@@ -99,20 +100,10 @@ export class TextEmotionClassifier {
   }
 }
 
-export async function defaultTextEmotionPipelineFactory(
+async function defaultTextEmotionPipelineFactory(
   config: TextEmotionPipelineFactoryConfig,
 ): Promise<TextEmotionPipeline> {
-  const { pipeline, env } = await import('@huggingface/transformers');
-
-  if (config.cacheDir) {
-    env.cacheDir = config.cacheDir;
-  }
-
-  const classifier = await pipeline('text-classification', config.model, {
-    dtype: config.dtype,
-  });
-
-  return classifier as unknown as TextEmotionPipeline;
+  return await Promise.resolve(createModelThread({ task: 'text-classification', ...config }));
 }
 
 function normalizeClassificationOutput(output: unknown): TextEmotionClassification[] {

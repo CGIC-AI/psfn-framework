@@ -388,6 +388,7 @@ export async function assembleTurnPrompt(input: {
       conversationScope,
       participantRelationshipEdges,
       input.sessionReads,
+      viewerRequestContext.audienceChannelId ? undefined : viewerRequestContext.ownConversation,
     ),
     'substrate-agent:buildDynamicPromptTemplateVariables',
   );

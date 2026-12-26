@@ -68,6 +68,19 @@ export class ProactiveOutboundDispatcher {
     this.eventBus = options.eventBus ?? null;
   }
 
+  /** Why no message goes to this channel, whatever it says and whenever it comes; null when one may. */
+  async channelRefusal(
+    channel: Pick<ProactiveOutboundDispatchInput, 'channelId' | 'channelType'>,
+  ): Promise<ProactiveOutboundBlockReason | null> {
+    if (channel.channelType !== 'discord') return 'unsupported_channel_type';
+    // The approved-channel allowlist is the privacy gate in this slice: the
+    // operator approves exactly the primary contact's private DM. Visibility
+    // classification needs adapter channel meta and arrives with the durable
+    // outbox (1xb.2); do not widen targets before then.
+    if (!(await this.isApprovedPrimaryChannel(channel.channelId))) return 'channel_not_approved_for_primary';
+    return null;
+  }
+
   async dispatch(input: ProactiveOutboundDispatchInput): Promise<ProactiveOutboundDispatchResult> {
     // Outreach drafts are model-authored outside the turn-execution seam, so
     // the mimicked-history-stamp fail-safe (psfn-framework-2x37.10) applies
@@ -95,15 +108,9 @@ export class ProactiveOutboundDispatcher {
     if (!content) {
       return blocked('empty_content');
     }
-    if (input.channelType !== 'discord') {
-      return blocked('unsupported_channel_type');
-    }
-    // The approved-channel allowlist is the privacy gate in this slice: the
-    // operator approves exactly the primary contact's private DM. Visibility
-    // classification needs adapter channel meta and arrives with the durable
-    // outbox (1xb.2); do not widen targets before then.
-    if (!(await this.isApprovedPrimaryChannel(input.channelId))) {
-      return blocked('channel_not_approved_for_primary');
+    const refusal = await this.channelRefusal(input);
+    if (refusal) {
+      return blocked(refusal);
     }
     const rateDecision = this.rateLimiter.evaluate({
       channel: 'discord',

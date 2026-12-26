@@ -54,7 +54,6 @@ describe('CompanionThreadMemory', () => {
       approvals: [{ id: 'approval', title: 'Old approval', requestedAt: AT, redactedContext: '', status: 'pending' }],
       approvalResolutions: { old: { status: 'approved', resolvedAt: AT } },
       artifacts: [{ id: 'artifact', label: 'Old file', mediaType: 'text/plain', provenance: 'tool', createdAt: AT, previewable: true }],
-      artifactPreviews: { artifact: { status: 'ready', requestId: 'request', data: 'private' } },
       toolActivity: [{ id: 'tool', tool: 'search', phase: 'started', timestamp: AT, sequence: 6, receivedAt: AT }],
       voicePlayback: { ...createInitialHubStreamState(AT).voicePlayback, supported: true },
     };
@@ -134,7 +133,6 @@ describe('CompanionThreadMemory', () => {
       sendUserText: vi.fn(),
       interrupt: vi.fn(),
       sendApprovalDecision: vi.fn(),
-      sendArtifactPreviewRequest: vi.fn(),
       sendTouchInteraction: vi.fn(),
       sendDeviceLocation: vi.fn(),
       snapshot: () => ({

@@ -420,6 +420,35 @@ export interface EpisodeListOptions extends EpisodeSubjectFilterOptions {
   order?: 'asc' | 'desc';
 }
 
+export interface EpisodePageOptions extends EpisodeSubjectFilterOptions {
+  threadId?: string;
+  from?: string;
+  to?: string;
+  limit?: number;
+  offset?: number;
+}
+
+export interface EpisodePage {
+  episodes: Episode[];
+  /** Every matching episode that may be shown, not only this page. */
+  total: number;
+  /** Matching episodes held back by the subject filter. */
+  withheld: number;
+}
+
+export type EpisodeThreadListOptions = Pick<EpisodePageOptions, 'limit' | 'subjectFilter'>;
+
+/** What a list shows of a topic thread. */
+export interface EpisodeThreadOverview {
+  threadId: string;
+  episodeCount: number;
+  startedAt: string;
+  endedAt: string;
+  latestEpisodeTitle: string;
+  /** Participants of the episode whose title is shown: who may see it is checked again in process. */
+  latestEpisodeParticipantContactIds: string[];
+}
+
 export interface EpisodeEmbeddingProfile {
   documentSchema: string;
   provider: string;
@@ -466,7 +495,7 @@ export interface EpisodeSemanticSearchInput {
 }
 
 export interface EpisodeSemanticCandidate {
-  episode: Episode;
+  episodeId: string;
   similarity: number;
 }
 
@@ -605,6 +634,10 @@ export interface EpisodicStorePort {
   listEpisodes(options?: EpisodeListOptions): EpisodicStoreResult<Episode[]>;
   searchByTime(options?: EpisodeTimeSearchOptions): EpisodicStoreResult<Episode[]>;
   searchByThread(threadId: string, options?: EpisodeListOptions): EpisodicStoreResult<Episode[]>;
+  /** One page, newest episode first. */
+  listEpisodePage(options?: EpisodePageOptions): EpisodicStoreResult<EpisodePage>;
+  /** Threads by the end of their last episode, latest first. */
+  listEpisodeThreads(options?: EpisodeThreadListOptions): EpisodicStoreResult<EpisodeThreadOverview[]>;
   /**
    * Atomically re-point every live episode of the losing topic thread onto the
    * winning thread in a single statement (apq0 thread union). All-or-nothing:

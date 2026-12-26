@@ -996,6 +996,8 @@ describe('LLMClient provider observability', () => {
     expect(streamedVisibleText.join('')).toBe(expected);
     expect(response.content).toBe(expected);
     expect(response.stopReason).toBe('unknown');
+    // The provider never said what the request cost, so it is counted here.
+    expect(response.inputTokens).toBeGreaterThan(0);
   });
 
   it('does not deliver a withheld kimi-k3 tail when the stream fails (p3of8)', async () => {
@@ -1060,10 +1062,6 @@ describe('LLMClient provider observability', () => {
       systemRole: {
         transport: 'openai_system',
       },
-      providerWireMessages: [
-        { role: 'system', source: 'system_prompt', content: 'System prompt' },
-        { role: 'user', source: 'message', content: 'Hi' },
-      ],
     });
     expect(onFirstOutput).toHaveBeenCalledTimes(1);
     expect(onFirstOutput).toHaveBeenCalledWith({
@@ -1350,14 +1348,10 @@ describe('LLMClient provider observability', () => {
       systemRole: {
         transport: 'openai_system',
       },
-      providerWireMessages: [
-        { role: 'system', source: 'system_prompt', content: 'System prompt' },
-        { role: 'user', source: 'message', content: 'Hi' },
-      ],
     });
   });
 
-  it('moves system context into provider system prompt observability instead of chat history', async () => {
+  it('moves system context into the provider system prompt instead of chat history', async () => {
     const client = new LLMClient(makeConfig({ openRouterApiBaseUrl: undefined }));
     mocks.completeSimple.mockResolvedValue({
       model: 'z-ai/glm-5',
@@ -1366,7 +1360,7 @@ describe('LLMClient provider observability', () => {
       content: [{ type: 'text', text: 'done' }],
     });
 
-    const response = await client.complete({
+    await client.complete({
       systemPrompt: 'System prompt',
       messages: [
         { role: 'user', content: 'Hi' },
@@ -1375,24 +1369,18 @@ describe('LLMClient provider observability', () => {
       ],
     }, 'summary', { disableRetry: true });
 
-    expect(response.providerObservability).toMatchObject({
-      providerWireMessages: [
-        {
-          role: 'system',
-          source: 'system_prompt',
-          content: [
-            'System prompt',
-            '<session_context>',
-            '[SYSTEM: Quiet Planner] Queue a private follow-up reminder.',
-            '</session_context>',
-          ].join('\n\n'),
-        },
-        { role: 'user', source: 'message', content: 'Hi' },
-        { role: 'assistant', source: 'message', content: expect.stringContaining('I can keep that in mind.') },
+    expect(mocks.completeSimple.mock.calls[0][1]).toMatchObject({
+      systemPrompt: [
+        'System prompt',
+        '<session_context>',
+        '[SYSTEM: Quiet Planner] Queue a private follow-up reminder.',
+        '</session_context>',
+      ].join('\n\n'),
+      messages: [
+        { role: 'user', content: 'Hi' },
+        { role: 'assistant', content: [{ type: 'text', text: 'I can keep that in mind.' }] },
       ],
     });
-    expect(response.providerObservability?.providerWireMessages.some(message => message.role === 'assistant'
-      && message.content.includes('Queue a private follow-up reminder.'))).toBe(false);
   });
 
   it('preserves structured assistant and tool-result history when streaming through the transport path', async () => {
@@ -2316,8 +2304,8 @@ describe('LLMClient model-agnostic prompt caching (E2.4)', () => {
 
     expect(requestOptions.cacheRetention).toBe('short');
     expect(requestOptions.sessionId).toBe(providerCacheSessionId('companion-e24-1', 'discord:e24-channel'));
-    // Wire capture (bead hgw3-80f6) always attaches a pass-through onPayload, but
-    // with no cache transformer chained it leaves the payload byte-identical.
+    // The dispatch tracker always attaches a pass-through onPayload, but with no
+    // cache transformer chained it leaves the payload byte-identical.
     expect(typeof requestOptions.onPayload).toBe('function');
     const openPayload = { model: 'z-ai/glm-5', messages: [{ role: 'user', content: 'Hi' }] };
     expect(await requestOptions.onPayload!(openPayload, { provider: 'openrouter' })).toBeUndefined();
@@ -2337,8 +2325,8 @@ describe('LLMClient model-agnostic prompt caching (E2.4)', () => {
 
     expect(requestOptions.cacheRetention).toBeUndefined();
     expect(requestOptions.sessionId).toBeUndefined();
-    // Wire capture (bead hgw3-80f6) attaches a pass-through onPayload even with
-    // the cache flag off; it captures without altering the byte-identical wire.
+    // The dispatch tracker attaches a pass-through onPayload even with the cache
+    // flag off; it watches without altering the byte-identical wire.
     expect(typeof requestOptions.onPayload).toBe('function');
     const flagOffPayload = { model: 'x', messages: [{ role: 'user', content: 'Hi' }] };
     expect(await requestOptions.onPayload!(flagOffPayload, { provider: 'openrouter' })).toBeUndefined();
@@ -2352,7 +2340,7 @@ describe('LLMClient model-agnostic prompt caching (E2.4)', () => {
 
   it('captures the true wire body (tools counted once) onto providerObservability (bead hgw3-80f6)', async () => {
     const model = 'anthropic/claude-sonnet-4.5';
-    const client = new LLMClient(makeConfig({ modelRegistry: makeRegistry(model), openRouterApiBaseUrl: 'http://litellm.test/v1' }));
+    const client = new LLMClient(makeConfig());
     const wireBody = {
       model,
       max_tokens: 1024,
@@ -2363,17 +2351,19 @@ describe('LLMClient model-agnostic prompt caching (E2.4)', () => {
         { name: 'recall', input_schema: { type: 'object' } },
       ],
     };
-    mocks.completeSimple.mockImplementation(async (_model: unknown, _ctx: unknown, opts: {
+    mocks.streamSimple.mockImplementation(async function* (_model: unknown, _ctx: unknown, opts: {
       onPayload?: (payload: unknown, model: unknown) => unknown | Promise<unknown>;
-    }) => {
+    }) {
       // pi-ai invokes onPayload with the outbound body just before sending.
       await opts.onPayload?.(wireBody, { id: model, api: 'anthropic-messages' });
-      return { content: [{ type: 'text', text: 'ok' }], model, usage: { input: 9, output: 4 }, stopReason: 'stop' };
+      yield {
+        type: 'done',
+        reason: 'stop',
+        message: { content: [{ type: 'text', text: 'ok' }], model, usage: { input: 9, output: 4 }, stopReason: 'stop' },
+      };
     });
-    const response = await client.complete(
+    const response = await client.stream(
       { systemPrompt: SYSTEM_PROMPT, messages: [{ role: 'user', content: 'Hi' }] },
-      'summary',
-      { disableRetry: true },
     );
     const captured = response.providerObservability?.capturedWirePayload;
     expect(captured).toBeDefined();
@@ -2386,8 +2376,8 @@ describe('LLMClient model-agnostic prompt caching (E2.4)', () => {
     const { response, requestOptions } = await runComplete('anthropic/claude-sonnet-4.5', { boundaries: false });
 
     expect(requestOptions.cacheRetention).toBe('short');
-    // No boundaries → no cache transformer chained; wire capture (bead hgw3-80f6)
-    // still attaches a pass-through onPayload that leaves the payload unchanged.
+    // No boundaries → no cache transformer chained; the dispatch tracker still
+    // attaches a pass-through onPayload that leaves the payload unchanged.
     expect(typeof requestOptions.onPayload).toBe('function');
     const noBoundaryPayload = { model: 'x', messages: [{ role: 'user', content: 'Hi' }] };
     expect(await requestOptions.onPayload!(noBoundaryPayload, { provider: 'openrouter' })).toBeUndefined();
@@ -5400,11 +5390,15 @@ describe('LLMClient model budget gates and usage metering', () => {
     }));
   });
 
-  it('estimates tracking-only calls so configured thresholds remain observable', async () => {
+  it('estimates a tracking-only call near a limit, so that crossing it stays observable, and no other', async () => {
     const config = makeConfig();
     const baseRegistry = config.modelRegistry!;
     config.modelRegistry = {
       ...baseRegistry,
+      models: baseRegistry.models.map(entry => ({
+        ...entry,
+        cost: { inputPer1MUsd: 1, outputPer1MUsd: 1, currency: 'USD' },
+      })),
       budgetPolicy: {
         enabled: false,
         dailyUsdLimit: 1,
@@ -5412,9 +5406,20 @@ describe('LLMClient model budget gates and usage metering', () => {
         currency: 'USD',
       },
     };
+    let spentTodayUsd = 0;
     const usageRecorder = { recordUsageEvent: vi.fn(async () => undefined) };
     const client = new LLMClient(config, {
       usageRecorder,
+      usageBudgetQuery: {
+        getModelBudgetSpend: async () => ({
+          dayKey: '2026-07-13',
+          monthKey: '2026-07',
+          dailyEstimatedCostUsd: spentTodayUsd,
+          monthlyEstimatedCostUsd: spentTodayUsd,
+          dailyUnknownCostAttempts: 0,
+          monthlyUnknownCostAttempts: 0,
+        }),
+      },
     });
     const estimateSpy = vi.spyOn(fromAny(client), 'estimateBudgetInputTokens');
     mocks.completeSimple.mockResolvedValue({
@@ -5424,7 +5429,7 @@ describe('LLMClient model budget gates and usage metering', () => {
       stopReason: 'stop',
     });
 
-    await client.complete(
+    const complete = async () => await client.complete(
       {
         systemPrompt: 'System',
         messages: [{ role: 'user', content: 'Summarize this quickly' }],
@@ -5433,6 +5438,12 @@ describe('LLMClient model budget gates and usage metering', () => {
       { disableRetry: true },
     );
 
+    await complete();
+    expect(estimateSpy).not.toHaveBeenCalled();
+
+    // Filling its context window this model costs $0.13 a call; the limit is $1.
+    spentTodayUsd = 0.9;
+    await complete();
     expect(estimateSpy).toHaveBeenCalledOnce();
     expect(usageRecorder.recordUsageEvent).toHaveBeenCalledWith(expect.objectContaining({
       inputTokens: 13,

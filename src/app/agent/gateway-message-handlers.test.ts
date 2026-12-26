@@ -8,6 +8,7 @@ import type {
   SubstrateMessage,
   TurnID,
 } from '../../shared/contracts/runtime.js';
+import type { MessageHandlerOptions } from '../../shared/contracts/channel-prompt-port.js';
 import type { SatelliteDelegationRoutingHint } from '../../core/agent/satellite-adapter-port.js';
 import { createNoopSatelliteRoutingPort } from '../../core/agent/satellite-adapter-port.js';
 import type { SubstrateConfig } from '../../system/config/runtime-config-contracts.js';
@@ -361,7 +362,7 @@ describe('registerGatewayMessageHandlers', () => {
         responseMode: 'respond',
       },
     );
-    expect(harness.agentLoop.handleMessage).toHaveBeenCalledWith(message);
+    expect(harness.agentLoop.handleMessage).toHaveBeenCalledWith(message, undefined, { waitWhileBusy: true });
     await vi.waitFor(() => {
       expect(harness.gateway.discordSend).toHaveBeenCalledWith('discord:general', 'discord response');
     });
@@ -431,7 +432,7 @@ describe('registerGatewayMessageHandlers', () => {
     await harness.onDiscordMessage(message);
 
     await vi.waitFor(() => {
-      expect(harness.agentLoop.handleMessage).toHaveBeenCalledWith(message);
+      expect(harness.agentLoop.handleMessage).toHaveBeenCalledTimes(1);
     });
     expect(harness.gateway.discordSend).not.toHaveBeenCalled();
     expect(outboundReplyGuard.noteDelivered).not.toHaveBeenCalled();
@@ -461,7 +462,7 @@ describe('registerGatewayMessageHandlers', () => {
     await expect(harness.onDiscordMessage(message)).resolves.toBeUndefined();
 
     expect(harness.trackSessionActivity).toHaveBeenCalledWith(message);
-    expect(harness.agentLoop.handleMessage).toHaveBeenCalledWith(message);
+    expect(harness.agentLoop.handleMessage).toHaveBeenCalledTimes(1);
     expect(harness.gateway.discordSend).not.toHaveBeenCalled();
 
     deferredTurn.resolve(makeResponse('eventual response'));
@@ -867,6 +868,33 @@ describe('registerGatewayMessageHandlers', () => {
     expect(handleMessage).toHaveBeenCalledTimes(1);
     expect(harness.gateway.discordSend.mock.calls.filter(([, content]) => content === 'text already delivered'))
       .toHaveLength(1);
+  });
+
+  it('puts a discord message on record once, also when it arrives while she answers elsewhere', async () => {
+    const answeredElsewhere = createDeferred<void>();
+    const recorded: string[] = [];
+    let busy = true;
+    // As the agent does it: a turn that does not wait is recorded, and refused when it wants to ask the model.
+    const handleMessage = vi.fn(async (
+      message: SubstrateMessage, _lifecycle?: unknown, turnControl?: MessageHandlerOptions,
+    ): Promise<AgentResponse> => {
+      if (turnControl?.waitWhileBusy) await answeredElsewhere.promise;
+      recorded.push(message.id);
+      if (busy) throw new Error('Agent is already processing.');
+      return makeResponse('and now to you');
+    });
+    const harness = createHarness({ handleMessage, waitForIdle: () => answeredElsewhere.promise });
+
+    await harness.onDiscordMessage(makeMessage({
+      id: 'msg-meanwhile', channelId: 'discord:general', channelType: 'discord', routing: undefined,
+    }));
+    busy = false;
+    answeredElsewhere.resolve();
+
+    await vi.waitFor(() => {
+      expect(harness.gateway.discordSend).toHaveBeenCalledWith('discord:general', 'and now to you');
+    });
+    expect(recorded).toEqual(['msg-meanwhile']);
   });
 
   it('holds a discord message until the in-flight turn finishes instead of dropping it', async () => {
@@ -1887,6 +1915,13 @@ describe('registerGatewayMessageHandlers', () => {
     );
     const handled = restarted.agentLoop.handleMessage.mock.calls[0][0] as SubstrateMessage;
     expect(handled.timestamp).toEqual(new Date('2026-03-02T00:00:00.000Z'));
+    // Looked for since the stored message, not since this repeated delivery.
+    const lookup = [ICP_CHANNEL, INBOUND_ICP_MESSAGE_ID, Date.parse('2026-03-02T00:00:00.000Z')];
+    expect(restarted.agentLoop.findRecordedIcpInitiation).toHaveBeenCalledWith(...lookup);
+    expect(restarted.agentLoop.findIcpDeliveryObservation).toHaveBeenCalledWith(...lookup);
+    // No time says how old the first delivery is.
+    expect(restarted.agentLoop.findRecordedCompanionSourceMessage)
+      .toHaveBeenCalledWith(ICP_CHANNEL, INBOUND_ICP_MESSAGE_ID);
   });
 
   it.each([
@@ -2535,6 +2570,7 @@ describe('registerGatewayMessageHandlers — participation appraiser wiring (jp3
     });
 
     await harness.onDiscordMessage(observeMessage());
+    await vi.waitFor(() => expect(events).toHaveLength(1));
 
     // The candidate is routed through the appraiser on the real observe path...
     expect(appraiser.appraise).toHaveBeenCalledWith(candidate);
@@ -2555,7 +2591,6 @@ describe('registerGatewayMessageHandlers — participation appraiser wiring (jp3
       },
     );
     // ...and the typed bus event carries exactly the ternary decision.
-    expect(events).toHaveLength(1);
     expect(events[0]).toMatchObject({
       channelId: CHANNEL,
       sourceMessageId: 'discord-observe-participation-1',
@@ -2638,6 +2673,37 @@ describe('registerGatewayMessageHandlers — participation appraiser wiring (jp3
     expect(appraiser.appraise).toHaveBeenCalledWith(candidate);
   });
 
+  it('observes and appraises a line while the appraisal of the one before still runs, and records the verdicts in the order of the lines', async () => {
+    const answers = new Map(['line-1', 'line-2'].map(id => [id, createDeferred<ParticipationAppraisalResult>()]));
+    const ignored: ParticipationAppraisalResult = {
+      appraisal: { action: 'ignore', reasonCode: 'room_context', confidence: 0.7 },
+      failClosed: false,
+    };
+    const appraise = vi.fn(async (candidate: ParticipationCandidate) => await answers.get(candidate.sourceMessageId)!.promise);
+    const harness = createHarness({
+      passiveNameCandidateBuilder: {
+        build: vi.fn(async (message: SubstrateMessage) => ({
+          status: 'created' as const,
+          candidate: makeParticipationCandidate({ sourceMessageId: message.id }),
+        })),
+      },
+      participationAppraiser: { appraise },
+    });
+    const verdicts = () => harness.safeguardAuditTrail.append.mock.calls
+      .filter(([event]) => event === 'participation.appraisal.completed')
+      .map(([, details]) => details.sourceMessageId);
+
+    await harness.onDiscordMessage({ ...observeMessage(), id: 'line-1' });
+    await harness.onDiscordMessage({ ...observeMessage(), id: 'line-2' });
+    expect(appraise).toHaveBeenCalledTimes(2);
+    expect(verdicts()).toEqual([]);
+
+    answers.get('line-2')!.resolve(ignored);
+    answers.get('line-1')!.resolve(ignored);
+    await vi.waitFor(() => expect(verdicts()).toHaveLength(2));
+    expect(verdicts()).toEqual(['line-1', 'line-2']);
+  });
+
   it('records a fail-closed appraisal on the audit trail and bus (no reply invented)', async () => {
     const candidate = makeParticipationCandidate();
     const appraiser: ParticipationAppraiserPort = {
@@ -2657,6 +2723,7 @@ describe('registerGatewayMessageHandlers — participation appraiser wiring (jp3
     });
 
     await harness.onDiscordMessage(observeMessage());
+    await vi.waitFor(() => expect(events).toHaveLength(1));
 
     // The fail-closed degradation is recorded content-free, with its reason.
     expect(harness.safeguardAuditTrail.append).toHaveBeenCalledWith(
@@ -2672,7 +2739,6 @@ describe('registerGatewayMessageHandlers — participation appraiser wiring (jp3
         failClosedReason: 'appraiser_timeout',
       },
     );
-    expect(events).toHaveLength(1);
     expect(events[0]).toMatchObject({ action: 'ignore', failClosed: true });
     // A fail-closed appraisal never routes a reply through the response path.
     expect(harness.agentLoop.handleMessage).not.toHaveBeenCalled();
@@ -2700,14 +2766,14 @@ describe('registerGatewayMessageHandlers — participation appraiser wiring (jp3
     // Observation still completed for the message.
     expect(harness.agentLoop.observeMessage).toHaveBeenCalledTimes(1);
     // The error is recorded as a distinct audit event; no completed record, no bus event.
-    expect(harness.safeguardAuditTrail.append).toHaveBeenCalledWith(
+    await vi.waitFor(() => expect(harness.safeguardAuditTrail.append).toHaveBeenCalledWith(
       'participation.appraisal.error',
       expect.objectContaining({
         channelId: CHANNEL,
         sourceMessageId: 'discord-observe-participation-1',
         trigger: 'passive_name',
       }),
-    );
+    ));
     expect(harness.safeguardAuditTrail.append).not.toHaveBeenCalledWith(
       'participation.appraisal.completed',
       expect.anything(),

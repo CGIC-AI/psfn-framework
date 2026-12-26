@@ -15,10 +15,8 @@ import {
 } from '../../core/agent/background-work/types.js';
 import { resolveSessionsDir } from '../../persistence/layout.js';
 import { sanitizeChannelId } from '../../persistence/sessions/store-file-contracts.js';
-import {
-  createFilesystemTurnRecordStorePort,
-} from '../../persistence/sessions/turn-records.js';
 import type { TurnRecord } from '../../shared/contracts/runtime.js';
+import { createInMemoryTurnRecordStore, withoutChat } from '../../test-support/in-memory-turn-record-rows.js';
 import { runTurnRecordBackgroundWorkMigrationCli } from './migrate-turn-record-background-work.js';
 
 describe('TurnRecord background-work migration CLI', () => {
@@ -37,9 +35,9 @@ describe('TurnRecord background-work migration CLI', () => {
     const backupDir = mkdtempSync(join(tmpdir(), 'psfn-turn-record-background-work-backup-'));
     scratchDirs.push(dataDir, backupDir);
     const sessionsDir = resolveSessionsDir(dataDir);
-    const store = createFilesystemTurnRecordStorePort(sessionsDir);
+    const store = createInMemoryTurnRecordStore(sessionsDir);
     const record = makeTurnRecordWithLegacyAndCurrentJobs();
-    store.appendTurnRecord(record);
+    await store.appendTurnRecord(record, withoutChat);
     const activePath = join(
       sessionsDir,
       '_turn_records',
@@ -81,7 +79,7 @@ describe('TurnRecord background-work migration CLI', () => {
       .toEqual(['memory_extraction']);
 
     const recovered: TurnRecord[] = [];
-    for await (const candidate of store.streamTurnRecordsForRecovery!([record.channelId])) {
+    for await (const candidate of store.streamTurnRecordsForRecovery([record.channelId])) {
       recovered.push(candidate);
     }
     expect(recovered).toHaveLength(1);
@@ -104,8 +102,8 @@ describe('TurnRecord background-work migration CLI', () => {
     const dataDir = mkdtempSync(join(tmpdir(), 'psfn-turn-record-background-work-no-backup-'));
     scratchDirs.push(dataDir);
     const sessionsDir = resolveSessionsDir(dataDir);
-    createFilesystemTurnRecordStorePort(sessionsDir)
-      .appendTurnRecord(makeTurnRecordWithLegacyAndCurrentJobs());
+    await createInMemoryTurnRecordStore(sessionsDir)
+      .appendTurnRecord(makeTurnRecordWithLegacyAndCurrentJobs(), withoutChat);
 
     const exit = vi.fn();
     await expect(runTurnRecordBackgroundWorkMigrationCli(

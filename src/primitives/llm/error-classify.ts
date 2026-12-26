@@ -123,6 +123,11 @@ const EMPTY_RESPONSE_PATTERNS = [
   'provider template artifact',
 ] as const;
 
+// The stream path hands on only the text of a failure. The library begins it
+// with the HTTP status, for some APIs behind their name ("OpenAI API error
+// (402): ..."). Anchored, so a 402 inside a provider body does not count.
+const PAYMENT_REQUIRED_TEXT = /^(?:[\w -]+ API error \(402\):|402\b)/u;
+
 function getStatusCode(error: ErrorLike): number | undefined {
   const fromError = typeof error.status === 'number' ? error.status : undefined;
   if (fromError !== undefined && Number.isFinite(fromError)) return fromError;
@@ -227,6 +232,12 @@ export function classifyLLMError(error: unknown): LLMErrorClassification {
 
   if (includesAny(text, EMPTY_RESPONSE_PATTERNS)) {
     return { category: 'empty_response', retryable: true, ...(statusCode !== undefined ? { statusCode } : {}) };
+  }
+
+  // Last, and retryable: this only names what would be `unknown`. The next
+  // candidate may ask for fewer tokens or belong to another account.
+  if (statusCode === undefined && PAYMENT_REQUIRED_TEXT.test(err.message)) {
+    return { category: 'payment_required', retryable: true, statusCode: 402 };
   }
 
   return { category: 'unknown', retryable: true, ...(statusCode !== undefined ? { statusCode } : {}) };

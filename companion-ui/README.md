@@ -149,10 +149,13 @@ npm run preview
 ```
 
 Build output goes to `dist/`. Static manifest and icon sources are in `public/`.
-Vite renders the production `dist/sw.js` from `service-worker/sw.js`, injects
-the current hashed asset list, and versions its cache with
-`COMPANION_UI_BUILD_REVISION`. Container builds set that value to the pinned
-source commit; local builds fall back to a deterministic bundle hash.
+Vite renders the production `dist/sw.js` from `service-worker/sw.js`, injects the
+list of the files that the app needs without a network, each with the hash of its
+content, and names the cache after that list. A release that changes none of them
+leaves the worker as it is. After any other release a device takes over what it
+already has and loads only the files that have changed; the new worker takes over
+once it has them all. The libraries are built into files of their own, because
+every script of the app gets a new name when one line of the app changes.
 Updates activate without navigating an open client. The current page keeps its
 draft, local appearance choices, and live session state, and
 shows an update-ready notice so the Partner can reload at a safe point.
@@ -167,9 +170,11 @@ cache and redirects only a foreground client already at the canonical shell.
 Generated-worker updates remain passive and never navigate an open client.
 
 Every production URL is rooted at `/companion-ui/`. The service worker is
-registered with that exact scope and handles only the query-free shell and its
-build-generated static allowlist. The files of a room behind her are not on that
-list: a device fetches them when it first shows the room. Fleet, Garden, callback, authentication,
+registered with that exact scope and handles only the query-free shell and the
+static files of the build. The files of a room behind her are not among those it
+keeps: a device fetches them when it first shows the room, and the cache of the
+browser holds them. The worker passes these requests on itself, because WebKit does
+not use that cache for a request that a worker leaves alone. Fleet, Garden, callback, authentication,
 WebSocket, query-bearing, credential-header, and no-store request traffic stays
 on the browser network. Online shell responses are never written to Cache
 Storage; offline mode serves only the build-time unauthenticated shell.
@@ -189,6 +194,16 @@ with the conversation, and shows how she feels. Tap or stroke her head,
 double-tap a cheek, or hold the body for a hug; drag to look around her, pinch or
 scroll to come closer. The arrow, plus and minus keys do the same, and the
 gestures are buttons for a keyboard or a screen reader.
+
+**Full screen** leaves only her, her words and what one needs to talk. The controls
+fade when nobody does anything for a few seconds and come back with a touch, a key
+or a new message; an open text field and a running microphone stay. The same
+button, Escape, or the browser's own gesture leads back. Safari on an iPhone gives
+real full screen to videos only. There she fills the page, and a line says once how
+to lose Safari's bars too: Share, then Add to Home Screen.
+
+The app starts in the view that was used last on the device. The address
+`/companion-ui/#avatar` opens it with her in sight.
 
 Two buttons lie over the picture. **Framing** shows her from the shoulders up, as a
 bust, down to the hips, down to the knees, or whole. **Room and light** has three
@@ -381,6 +396,9 @@ contain no authority secrets. It also verifies install, update, rollback, and
 offline reloads. Install the pinned Playwright Chromium runtime once with
 `npx playwright install chromium` when preparing a fresh test machine.
 
+The full-app suite opens the Garden's Presence page as well, which shows her with
+the same code. It is served from `../admin-ui`, whose packages have to be installed.
+
 The full-app suite also runs in WebKit with `npm run test:browser -- --browser
 webkit companion-application.spec.ts`. This is browser-engine validation; physical
 iPhone/Android microphones, Bluetooth, and installation still need device checks.
@@ -404,7 +422,6 @@ Browser action frames have the exact top-level shape
 - `conversation.touch`
 - `shards.list`, `shards.history`, `shards.interact`, `shards.interrupt`
 - `confirmations.resolve`
-- `artifact.preview`
 
 The authenticated gateway sends:
 
@@ -525,9 +542,10 @@ fail-closed:
 
 Approval and artifact UI is contextual only. It does not live as a permanent
 section on the main page. Approval cards (approve/deny with an expiry
-countdown and resolved state) and the artifact shelf (with scoped preview
-fetch) render in the contextual toast layer above the composer once the hub
-acks the matching capability; absent that ack they stay fail-closed and empty.
+countdown and resolved state) and the artifact shelf render in the contextual
+toast layer above the composer once the hub acks the matching capability; absent
+that ack they stay fail-closed and empty. A picture on the shelf is an `<img>`
+with its own address at the gateway, loaded when somebody opens it.
 Tool-activity lifecycle events fold into the redacted Activity drawer.
 
 The client side is wired against the pinned hub contract in:

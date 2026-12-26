@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { appendFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { UserContinuityStore, parseContinuityEntryProvenance } from './continuity.js';
@@ -9,6 +9,7 @@ import { createUserContinuityPort } from './cross-channel-continuity-port.js';
 import type { SubstrateConfig } from '../../system/config/runtime-config-contracts.js';
 import { DEFAULT_COMPANION_ID } from '../identity/companion-naming.js';
 import * as journalUtils from '../../persistence/journals/journal-utils.js';
+import { recordFileIo } from '../../test-support/recorded-file-io.js';
 
 function makeConfig(overrides?: Partial<SubstrateConfig>): SubstrateConfig {
   return {
@@ -232,6 +233,43 @@ describe('UserContinuityStore', () => {
     expect(entries).toHaveLength(1);
     expect(entries[0].content).toBe('Persistent msg');
     expect(entries[0].originChannelId).toBe('ch1');
+  });
+
+  it('reads only the end of a long history after a start', async () => {
+    const afterStart = async (messages: number) => {
+      const userId = `user-${String(messages)}`;
+      for (let index = 1; index <= messages; index += 1) {
+        store.append(userId, {
+          channelId: 'ch1', role: 'user', content: `message ${String(index)}`, timestamp: index, originChannelId: 'ch1',
+        });
+      }
+      const started = new UserContinuityStore(dir);
+      const io = await recordFileIo(() => {
+        expect(started.getRecent(userId, 100).map(entry => entry.content)).toEqual(
+          Array.from({ length: 20 }, (_, back) => `message ${String(messages - 19 + back)}`),
+        );
+      });
+      expect(started.append(userId, {
+        channelId: 'ch1', role: 'user', content: 'next', timestamp: messages + 1, originChannelId: 'ch1',
+      })).toBe(messages + 1);
+      return io.bytesRead;
+    };
+
+    const small = await afterStart(300);
+    expect(small).toBeGreaterThan(0);
+    await expect(afterStart(3_000)).resolves.toBe(small);
+  });
+
+  it('goes on after a line that cannot be read', () => {
+    const say = (content: string) => (
+      store.append('user1', { channelId: 'ch1', role: 'user', content, timestamp: 1, originChannelId: 'ch1' })
+    );
+    say('before');
+    appendFileSync(join(dir, 'user_user1.jsonl'), 'torn line\n');
+    say('after');
+
+    const started = new UserContinuityStore(dir);
+    expect(started.getRecent('user1', 10).map(entry => entry.content)).toEqual(['before', 'after']);
   });
 
   it('assigns monotonic IDs', () => {

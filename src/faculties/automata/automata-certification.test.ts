@@ -10,6 +10,8 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { fromPartial } from '@total-typescript/shoehorn';
+import type { Pool } from 'pg';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
@@ -266,6 +268,7 @@ describe('Automata assembled certification', () => {
       const history = [terminalFinding()];
       const bus = {
         readHistory: vi.fn(async () => history),
+        readRunHistory: vi.fn(async () => history),
       } as unknown as PostgresAutomataBusRuntimeStore;
       const retention = new InMemoryAutomataRetentionStore();
       await retention.recordClassification({
@@ -305,7 +308,9 @@ describe('Automata assembled certification', () => {
         classifications: retention,
         proofs,
       });
-      const filesystem = createFilesystemExactSessionPurgeSurfaces(sessionsDir);
+      const query = vi.fn(async () => ({ rowCount: 0 }));
+      const turnRecordRows = { query, connect: async () => ({ query, release: () => undefined }) };
+      const filesystem = createFilesystemExactSessionPurgeSurfaces(sessionsDir, fromPartial<Pool>(turnRecordRows));
       const accelerationSurface = (): ExactSessionSurfacePurgePort => {
         let present = true;
         return {
@@ -365,6 +370,10 @@ describe('Automata assembled certification', () => {
       expect(existsSync(activePath)).toBe(false);
       expect(existsSync(rolledPath)).toBe(false);
       expect(existsSync(workerTurnPath)).toBe(false);
+      expect(query).toHaveBeenCalledWith(
+        expect.stringContaining('DELETE FROM session_turn_records'),
+        [workerChannelId],
+      );
       expect(existsSync(companionPath)).toBe(true);
       expect(retention.listClassifications()).toContainEqual(expect.objectContaining({
         sessionId: COMPANION_SESSION_ID,
@@ -430,6 +439,7 @@ describe('Automata assembled certification', () => {
 
     const bus = {
       readHistory: vi.fn(async () => [terminalFinding()]),
+      readRunHistory: vi.fn(async () => [terminalFinding()]),
     } as unknown as PostgresAutomataBusRuntimeStore;
     const proofs = new ProductionAutomataRetentionProofSource({
       companionId: COMPANION_ID,

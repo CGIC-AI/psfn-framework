@@ -1,4 +1,5 @@
-import { existsSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, readdirSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
 
 export interface TieredRetentionOptions {
@@ -98,10 +99,10 @@ function parseDirDate(dirName: string): Date | null {
  *
  * All unprotected backups are pruned.
  */
-export function applyTieredRetention(
+export async function applyTieredRetention(
   rootDir: string,
   options: TieredRetentionOptions,
-): TieredRetentionResult {
+): Promise<TieredRetentionResult> {
   const { maxRotatingBackups, maxDailyBackups, maxWeeklyBackups, maxMonthlyBackups } = options;
   const dirs = listBackupDirectories(rootDir);
 
@@ -194,7 +195,7 @@ export function applyTieredRetention(
   }
 
   for (const path of pruned) {
-    rmSync(path, { recursive: true, force: true });
+    await rm(path, { recursive: true, force: true });
   }
 
   return {

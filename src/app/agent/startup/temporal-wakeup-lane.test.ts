@@ -61,14 +61,16 @@ describe('the Garden sees where a morning wake message ended (ik47b.8)', () => {
 
   async function runWake(input: {
     channelId: string;
+    channelType?: string;
     approvedChannelId?: string;
     quietHours?: TemporalWakeupLaneDeps['quietHours'];
+    enqueue?: TemporalWakeupLaneDeps['postTurnActions']['enqueue'];
     send?: () => Promise<void>;
   }): Promise<{ error?: unknown; outreachOutbox: OutreachOutboxStore; records: unknown[] }> {
     const session = {
       sessionId: input.channelId,
       channelId: input.channelId,
-      channelType: 'discord',
+      channelType: input.channelType ?? 'discord',
       timestamp: EVENING,
     };
     const sessionManager: TemporalWakeupSessionManagerPort = {
@@ -104,7 +106,7 @@ describe('the Garden sees where a morning wake message ended (ik47b.8)', () => {
         : null,
       outreachOutbox,
       companionName: 'Example Companion',
-      postTurnActions: { enqueue: vi.fn(), registerHandler: vi.fn() },
+      postTurnActions: { enqueue: input.enqueue ?? vi.fn(), registerHandler: vi.fn() },
     } as unknown as TemporalWakeupLaneDeps);
 
     let error: unknown;
@@ -146,6 +148,26 @@ describe('the Garden sees where a morning wake message ended (ik47b.8)', () => {
     expect(records).toEqual([expect.objectContaining({
       phase: 'skipped', reason: 'quiet_hours', channelId: PRIMARY_DM,
     })]);
+  });
+
+  it.each([
+    ['the approved channel', { channelId: PRIMARY_DM }, true],
+    ['another channel', { channelId: OTHER_CHANNEL }, false],
+    ['another kind of channel', { channelId: PRIMARY_DM, channelType: 'companion-ui' }, false],
+  ])('keeps the wake for the end of quiet hours only where the dispatcher sends: %s', async (_case, target, waits) => {
+    const enqueue = vi.fn(() => 'queued' as const);
+    const { error, records } = await runWake({
+      ...target,
+      approvedChannelId: PRIMARY_DM,
+      quietHours: { enabled: true, startLocalTime: '00:00', endLocalTime: '09:00', timeZone: 'UTC' },
+      enqueue,
+    });
+
+    expect(error).toBeUndefined();
+    expect(enqueue).toHaveBeenCalledTimes(waits ? 1 : 0);
+    expect(records).toEqual(waits
+      ? []
+      : [expect.objectContaining({ phase: 'skipped', reason: 'quiet_hours' })]);
   });
 
   it('records a message dropped because no primary channel is configured', async () => {

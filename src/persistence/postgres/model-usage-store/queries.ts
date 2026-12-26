@@ -8,14 +8,15 @@ import type {
   ModelUsageBudgetSpendSnapshot,
   ModelUsageBudgetPricingRate,
   ModelUsageBudgetScope,
-  ModelUsageCostHydrationBreakdown,
-  ModelUsageCostHydrationData,
   ModelUsageData,
   ModelUsageDimensionTimeBucket,
   ModelUsageExportData,
   ModelUsageEvent,
+  ModelUsageForReconciliation,
   ModelUsageGroup,
-  ModelUsageGroupDimension,
+  ModelUsagePart,
+  ModelUsageParts,
+  ModelUsagePeriodComparison,
   ModelUsageQuery,
   ModelUsageReconciliationQuery,
   ModelUsageResolvedRange,
@@ -29,6 +30,7 @@ import {
 import { roundModelUsageUsd } from '../../../shared/telemetry/model-usage-accounting.js';
 import {
   createModelUsageBucketBoundaries,
+  modelUsageRangeName,
   resolveModelUsageRange,
   resolvePreviousModelUsagePeriod,
 } from '../../../shared/telemetry/model-usage-range.js';
@@ -43,7 +45,6 @@ import {
 import type {
   BreakdownRow,
   BudgetSpendRow,
-  CostHydrationBreakdownRow,
   CoverageRow,
   DimensionTimeBucketRow,
   FleetAllTokenTotalsRow,
@@ -52,17 +53,18 @@ import type {
   ModelUsageEventRow,
   PreparedModelUsageQuery,
   SqlWhere,
+  TimeBucketRow,
   TotalsRow,
 } from './rows.js';
 import {
   DEFAULT_TOP_N,
-  GROUP_DIMENSION_SET,
   appendCompanionAllowlist,
   buildWhere,
   normalizeLimit,
   normalizeModelUsageBudgetPricing,
   normalizeQuery,
   normalizeQueryText,
+  splitByChargeability,
 } from './query-input.js';
 import {
   MODEL_USAGE_AGGREGATE_SQL,
@@ -70,7 +72,6 @@ import {
   addFleetTokenTotals,
   addModelUsageTotals,
   appendEventCursor,
-  attributionAnomaliesFromCoverage,
   decodeEventCursor,
   emptyModelUsageTotals,
   encodeEventCursor,
@@ -81,127 +82,70 @@ import {
   mapFleetTokenTotals,
   mapTotals,
 } from './query-support.js';
+import { SPEND_COLUMNS, type UnwrittenModelUsage } from './unwritten.js';
 
 const DEFAULT_BREAKDOWN_LIMIT = 20;
 const MAX_EXPORT_ROWS = 50_000;
 const MAX_DIMENSION_TIME_SERIES_ROWS = 5_000;
+const MODEL_KEY_SQL = "provider || ':' || model";
+/** Parts that show where the range starts. */
+const PARTS_WITH_RANGE_START: ReadonlySet<ModelUsagePart> = new Set([
+  'resolvedRange',
+  'timeSeries',
+  'totalsAndTimeSeries',
+  'seriesByModel',
+]);
 
 export class PostgresModelUsageQueries {
   constructor(
     private readonly pool: Pool,
     private readonly companionId: string | undefined,
     private readonly waitUntilReady: () => Promise<void>,
+    private readonly unwritten: UnwrittenModelUsage,
   ) {}
 
-  async getUsageData(query: ModelUsageQuery = {}): Promise<ModelUsageData> {
+  async getUsageData<P extends ModelUsagePart>(
+    query: ModelUsageQuery,
+    parts: readonly P[],
+  ): Promise<ModelUsageData<P>> {
     await this.waitUntilReady();
-    const prepared = await this.prepareQuery(query);
-    const { query: normalizedQuery, resolvedRange, where } = prepared;
-    const groupedByDimensions = normalizedQuery.groupBy ?? [];
-    const seriesDimensions = [...new Set<ModelUsageGroupDimension>([
-      'model',
-      ...groupedByDimensions.slice(0, 1),
-    ])];
-    const previousPeriod = resolvePreviousModelUsagePeriod(resolvedRange);
-    const previousWhere = previousPeriod
-      ? buildWhere({
-          ...normalizedQuery,
-          sinceMs: previousPeriod.sinceMs,
-          untilMs: previousPeriod.untilMs,
-        })
-      : undefined;
-    const [
-      totals,
-      timeSeries,
-      groups,
-      eventPage,
-      byModel,
-      byPurpose,
-      byTool,
-      byCallKind,
-      recentEvents,
-      expensiveEvents,
-      attributionCoverage,
-      groupedByEntries,
-      seriesByDimensionEntries,
-      previousTotals,
-    ] = await Promise.all([
-      this.queryTotals(where),
-      this.queryTimeSeries(where, resolvedRange),
-      this.queryGroups(where, normalizedQuery),
-      this.queryEventPage(where, normalizedQuery),
-      this.queryBreakdown(where, "provider || ':' || model"),
-      this.queryBreakdown(where, 'purpose'),
-      this.queryBreakdown(where, 'tool_name'),
-      this.queryBreakdown(where, 'call_kind'),
-      this.queryEvents(where, normalizedQuery.limit, 'recorded_at_ms DESC, id DESC'),
-      this.queryEvents(where, normalizedQuery.limit, 'COALESCE(effective_cost_usd, 0) DESC, recorded_at_ms DESC, id DESC'),
-      this.queryAttributionCoverage(where),
-      Promise.all(groupedByDimensions.map(async dimension => [
-        dimension,
-        await this.queryBreakdown(where, MODEL_USAGE_DIMENSION_SQL[dimension]),
-      ] as const)),
-      Promise.all(seriesDimensions.map(async dimension => [
-        dimension,
-        await this.queryTimeSeries(where, resolvedRange, dimension),
-      ] as const)),
-      previousWhere
-        ? this.queryTotals(previousWhere)
-        : Promise.resolve<ModelUsageTotals | undefined>(undefined),
-    ]);
-    return {
-      query: normalizedQuery,
-      resolvedRange,
-      totals,
-      ...(previousPeriod && previousTotals
-        ? { previousPeriod: { ...previousPeriod, totals: previousTotals } }
-        : {}),
-      timeSeries,
-      seriesByDimension: Object.fromEntries(seriesByDimensionEntries),
-      groups,
-      eventPage,
-      byModel,
-      byPurpose,
-      byTool,
-      byCallKind,
-      groupedBy: Object.fromEntries(groupedByEntries),
-      attributionCoverage,
-      attributionAnomalies: attributionAnomaliesFromCoverage(attributionCoverage),
-      recentEvents,
-      expensiveEvents,
+    const { query: normalizedQuery, resolvedRange, where } = await this.prepareQuery(query, parts);
+    const read: { [Part in ModelUsagePart]-?: () => ModelUsageParts[Part] | Promise<ModelUsageParts[Part]> } = {
+      resolvedRange: () => resolvedRange,
+      totals: () => this.queryTotals(where),
+      timeSeries: () => this.queryTimeSeries(where, resolvedRange),
+      totalsAndTimeSeries: () => this.queryTotalsAndTimeSeries(where, resolvedRange),
+      previousPeriod: () => this.queryPreviousPeriod(normalizedQuery, resolvedRange),
+      seriesByModel: () => this.querySeriesByModel(where, resolvedRange),
+      groups: () => this.queryGroups(where, normalizedQuery),
+      eventPage: () => this.queryEventPage(where, normalizedQuery),
+      byModel: () => this.queryBreakdown(where, MODEL_KEY_SQL),
+      byPurpose: () => this.queryBreakdown(where, 'purpose'),
+      byTool: () => this.queryBreakdown(where, 'tool_name'),
+      byChannel: () => this.queryBreakdown(where, 'channel_id'),
+      byCallKind: () => this.queryBreakdown(where, 'call_kind'),
+      attributionCoverage: () => this.queryAttributionCoverage(where),
+      recentEvents: () => this.queryRecentEvents(where, normalizedQuery.limit),
     };
+    const answers = await Promise.all(parts.map(async part => [part, await read[part]()] as const));
+    return { query: normalizedQuery, ...Object.fromEntries(answers) } as ModelUsageData<P>;
   }
 
-  async getUsageEventsForReconciliation(
-    query: ModelUsageReconciliationQuery = {},
-  ): Promise<ModelUsageEvent[]> {
+  async getUsageForReconciliation(
+    query: ModelUsageReconciliationQuery,
+  ): Promise<ModelUsageForReconciliation> {
     await this.waitUntilReady();
-    const normalizedQuery = normalizeQuery(query, this.companionId);
-    return await this.queryAllEvents(buildWhere(normalizedQuery));
-  }
-
-  async getUsageCostHydrationData(
-    query: ModelUsageQuery = {},
-    dimensions: readonly ModelUsageGroupDimension[],
-  ): Promise<ModelUsageCostHydrationData> {
-    await this.waitUntilReady();
-    const { where } = await this.prepareQuery(query);
-    const uniqueDimensions = [...new Set(dimensions.map((dimension) => {
-      if (typeof dimension !== 'string' || !GROUP_DIMENSION_SET.has(dimension)) {
-        throw new Error(`Cost hydration has unsupported dimension ${JSON.stringify(dimension)}`);
-      }
-      return dimension;
-    }))];
-    const entries = await Promise.all(uniqueDimensions.map(async dimension => [
-      dimension,
-      await this.queryCostHydrationBreakdown(where, dimension),
-    ] as const));
-    return { byDimension: Object.fromEntries(entries) };
+    const where = splitByChargeability(buildWhere(normalizeQuery(query, this.companionId)));
+    const [chargeable, others] = await Promise.all([
+      this.queryAllEvents(where.chargeable),
+      this.queryTotals(where.others),
+    ]);
+    return { chargeable, others };
   }
 
   async exportUsageEvents(query: ModelUsageQuery = {}): Promise<ModelUsageExportData> {
     await this.waitUntilReady();
-    const prepared = await this.prepareQuery({ ...query, cursor: undefined });
+    const prepared = await this.prepareQuery({ ...query, cursor: undefined }, ['resolvedRange']);
     const rows = await queryRows<ModelUsageEventRow>(this.pool, `
       SELECT *
       FROM model_usage_events
@@ -221,29 +165,15 @@ export class PostgresModelUsageQueries {
 
   private async prepareQuery(
     query: ModelUsageQuery,
+    parts: readonly ModelUsagePart[],
     nowMs = Date.now(),
-    companionIds?: readonly string[],
   ): Promise<PreparedModelUsageQuery> {
     const normalizedQuery = normalizeQuery(query, this.companionId);
-    let allSinceMs: number | undefined;
-    if ((normalizedQuery.range ?? 'all') === 'all') {
-      const baseUnboundedWhere = buildWhere({
-        ...normalizedQuery,
-        sinceMs: undefined,
-        untilMs: undefined,
-      });
-      const unboundedWhere = companionIds
-        ? appendCompanionAllowlist(baseUnboundedWhere, companionIds)
-        : baseUnboundedWhere;
-      const earliest = await queryOne<{ earliest_ms: number | string | null }>(this.pool, `
-        SELECT MIN(recorded_at_ms) AS earliest_ms
-        FROM model_usage_events
-        ${unboundedWhere.clause}
-      `, unboundedWhere.values);
-      if (earliest?.earliest_ms !== null && earliest?.earliest_ms !== undefined) {
-        allSinceMs = nonNegativeInteger(earliest.earliest_ms);
-      }
-    }
+    const startIsOpen = modelUsageRangeName(normalizedQuery) === 'all';
+    const startIsShown = parts.some(part => PARTS_WITH_RANGE_START.has(part));
+    const allSinceMs = startIsOpen && startIsShown
+      ? await this.queryEarliestEvent(buildWhere(normalizedQuery))
+      : undefined;
     const resolvedRange = resolveModelUsageRange(normalizedQuery, {
       nowMs,
       ...(allSinceMs !== undefined ? { allSinceMs } : {}),
@@ -253,15 +183,24 @@ export class PostgresModelUsageQueries {
       range: resolvedRange.range,
       timezone: resolvedRange.timezone,
     };
-    const baseWhere = buildWhere({
+    const where = buildWhere({
       ...canonicalQuery,
-      sinceMs: resolvedRange.sinceMs,
+      // An open start that was not looked up is no bound: the resolved one stands for an empty ledger.
+      sinceMs: startIsOpen && !startIsShown ? undefined : resolvedRange.sinceMs,
       untilMs: resolvedRange.untilMs,
     });
-    const where = companionIds
-      ? appendCompanionAllowlist(baseWhere, companionIds)
-      : baseWhere;
     return { query: canonicalQuery, resolvedRange, where };
+  }
+
+  private async queryEarliestEvent(where: SqlWhere): Promise<number | undefined> {
+    const earliest = await queryOne<{ earliest_ms: number | string | null }>(this.pool, `
+      SELECT MIN(recorded_at_ms) AS earliest_ms
+      FROM model_usage_events
+      ${where.clause}
+    `, where.values);
+    return earliest?.earliest_ms === null || earliest?.earliest_ms === undefined
+      ? undefined
+      : nonNegativeInteger(earliest.earliest_ms);
   }
 
   async getFleetModelUsageSummary(
@@ -292,11 +231,7 @@ export class PostgresModelUsageQueries {
     const normalizedQuery = normalizeQuery(query);
     let resolvedRange: ModelUsageResolvedRange;
     let rows: FleetTokenTotalsRow[];
-    const allRangeRequested = normalizedQuery.range === 'all'
-      || (normalizedQuery.range === undefined
-        && normalizedQuery.sinceMs === undefined
-        && normalizedQuery.untilMs === undefined);
-    if (allRangeRequested) {
+    if (modelUsageRangeName(normalizedQuery) === 'all') {
       const preliminaryRange = resolveModelUsageRange(normalizedQuery, { nowMs: now });
       const allRows = await queryRows<FleetAllTokenTotalsRow>(this.pool, `
         WITH authorized_companions AS (
@@ -336,7 +271,8 @@ export class PostgresModelUsageQueries {
       });
       rows = allRows;
     } else {
-      const prepared = await this.prepareQuery(query, now, authorizedCompanionIds);
+      const prepared = await this.prepareQuery(query, ['resolvedRange'], now);
+      const where = appendCompanionAllowlist(prepared.where, authorizedCompanionIds);
       resolvedRange = prepared.resolvedRange;
       rows = await queryRows<FleetTokenTotalsRow>(this.pool, `
         SELECT
@@ -348,10 +284,10 @@ export class PostgresModelUsageQueries {
           COALESCE(SUM(cache_write_tokens), 0) AS cache_write_tokens,
           COALESCE(SUM(total_tokens), 0) AS total_tokens
         FROM model_usage_events
-        ${prepared.where.clause}
+        ${where.clause}
         GROUP BY companion_id
         ORDER BY companion_id ASC
-      `, prepared.where.values);
+      `, where.values);
     }
     const byCompanionId = new Map(rows.map(row => [row.companion_id, row]));
     const companions = authorizedCompanionIds.map(companionId => ({
@@ -434,6 +370,15 @@ export class PostgresModelUsageQueries {
           cache_read_per_1m_usd NUMERIC,
           cache_write_per_1m_usd NUMERIC
         )
+      ), events AS (
+        SELECT ${SPEND_COLUMNS} FROM model_usage_events
+        UNION ALL
+        -- A row can get into the ledger before this process hears of it.
+        SELECT ${SPEND_COLUMNS}
+        FROM jsonb_populate_recordset(NULL::model_usage_events, $8::jsonb) AS unwritten
+        WHERE NOT EXISTS (
+          SELECT 1 FROM model_usage_events AS written WHERE written.id = unwritten.id
+        )
       ), budget_events AS (
         SELECT
           event.recorded_at_ms,
@@ -454,7 +399,7 @@ export class PostgresModelUsageQueries {
               ) / 1000000::NUMERIC
             END
           ) AS resolved_estimated_cost_usd
-        FROM model_usage_events AS event
+        FROM events AS event
         LEFT JOIN pricing AS rate
           ON rate.slot_key = event.slot_key
           AND rate.provider = event.provider
@@ -486,6 +431,7 @@ export class PostgresModelUsageQueries {
       JSON.stringify(serializedPricing),
       attributionService ?? null,
       attributionProcess ?? null,
+      JSON.stringify(this.unwritten.rowsOf(budgetCompanionId, monthStartMs, now)),
     ]);
     return {
       dayKey: day,
@@ -521,77 +467,74 @@ export class PostgresModelUsageQueries {
     return rows.map(mapBreakdown);
   }
 
+  private async queryPreviousPeriod(
+    query: ModelUsageQuery,
+    range: ModelUsageResolvedRange,
+  ): Promise<ModelUsagePeriodComparison | undefined> {
+    const period = resolvePreviousModelUsagePeriod(range);
+    return period && { ...period, totals: await this.queryTotals(buildWhere({ ...query, ...period })) };
+  }
+
   private async queryTimeSeries(
     where: SqlWhere,
     range: ModelUsageResolvedRange,
-  ): Promise<ModelUsageTimeBucket[]>;
-  private async queryTimeSeries(
+  ): Promise<ModelUsageTimeBucket[]> {
+    return fillTimeBuckets(range, await this.queryBuckets(where, range, 'bucket_start_ms'));
+  }
+
+  private async queryTotalsAndTimeSeries(
     where: SqlWhere,
     range: ModelUsageResolvedRange,
-    dimension: ModelUsageGroupDimension,
-  ): Promise<ModelUsageDimensionTimeBucket[]>;
-  private async queryTimeSeries(
+  ): Promise<ModelUsageParts['totalsAndTimeSeries']> {
+    const rows = await this.queryBuckets(where, range, 'GROUPING SETS ((), (bucket_start_ms))');
+    return {
+      totals: mapTotals(rows.find(row => row.bucket_start_ms === null)),
+      timeSeries: fillTimeBuckets(range, rows.filter(row => row.bucket_start_ms !== null)),
+    };
+  }
+
+  private async queryBuckets(
     where: SqlWhere,
     range: ModelUsageResolvedRange,
-    dimension?: ModelUsageGroupDimension,
-  ): Promise<ModelUsageTimeBucket[] | ModelUsageDimensionTimeBucket[]> {
-    const timezoneParameter = where.values.length + 1;
-    const bucketExpression = range.bucket === 'hour'
-      ? 'FLOOR(recorded_at_ms / 3600000.0) * 3600000'
-      : `EXTRACT(EPOCH FROM (date_trunc('${range.bucket}', to_timestamp(recorded_at_ms / 1000.0) AT TIME ZONE $${timezoneParameter}) AT TIME ZONE $${timezoneParameter})) * 1000`;
-    const dimensionExpression = dimension === undefined
-      ? undefined
-      : dimension === 'model'
-        ? "provider || ':' || model"
-        : MODEL_USAGE_DIMENSION_SQL[dimension];
-    const seriesSelection = dimensionExpression
-      ? `,\n        ${dimensionExpression} AS series_key`
-      : '';
-    const seriesGrouping = dimensionExpression ? ', series_key' : '';
-    const seriesLimit = dimensionExpression
-      ? `\n      LIMIT ${MAX_DIMENSION_TIME_SERIES_ROWS + 1}`
-      : '';
-    const values = range.bucket === 'hour' ? where.values : [...where.values, range.timezone];
-    const rows = await queryRows<DimensionTimeBucketRow>(this.pool, `
+    grouping: string,
+  ): Promise<TimeBucketRow[]> {
+    const { bucketStart, values } = bucketStartSql(where, range);
+    return await queryRows<TimeBucketRow>(this.pool, `
       SELECT
-        ${bucketExpression} AS bucket_start_ms${seriesSelection},
+        ${bucketStart} AS bucket_start_ms,
         ${MODEL_USAGE_AGGREGATE_SQL}
       FROM model_usage_events
       ${where.clause}
-      GROUP BY bucket_start_ms${seriesGrouping}
-      ORDER BY bucket_start_ms ASC${seriesGrouping}${seriesLimit}
+      GROUP BY ${grouping}
     `, values);
-    const boundaries = createModelUsageBucketBoundaries(range);
-    if (dimension !== undefined) {
-      if (rows.length > MAX_DIMENSION_TIME_SERIES_ROWS) {
-        throw new Error(
-          `Model usage dimension time series exceeds the `
-          + `${MAX_DIMENSION_TIME_SERIES_ROWS}-row safety limit`,
-        );
-      }
-      const endByStart = new Map(boundaries.map(boundary => (
-        [boundary.startMs, boundary.endMs] as const
-      )));
-      return rows.map((row) => {
-        const startMs = nonNegativeInteger(row.bucket_start_ms);
-        const endMs = endByStart.get(startMs);
-        if (endMs === undefined) {
-          throw new Error(`Model usage series returned an out-of-range ${dimension} bucket`);
-        }
-        return {
-          key: row.series_key?.trim() || MODEL_USAGE_UNKNOWN_DIMENSION,
-          startMs,
-          endMs,
-          ...mapTotals(row),
-        };
-      });
+  }
+
+  private async querySeriesByModel(
+    where: SqlWhere,
+    range: ModelUsageResolvedRange,
+  ): Promise<ModelUsageDimensionTimeBucket[]> {
+    const { bucketStart, values } = bucketStartSql(where, range);
+    const rows = await queryRows<DimensionTimeBucketRow>(this.pool, `
+      SELECT
+        ${bucketStart} AS bucket_start_ms,
+        ${MODEL_KEY_SQL} AS series_key,
+        ${MODEL_USAGE_AGGREGATE_SQL}
+      FROM model_usage_events
+      ${where.clause}
+      GROUP BY bucket_start_ms, series_key
+      ORDER BY bucket_start_ms ASC, series_key
+      LIMIT ${MAX_DIMENSION_TIME_SERIES_ROWS + 1}
+    `, values);
+    if (rows.length > MAX_DIMENSION_TIME_SERIES_ROWS) {
+      throw new Error(`Model usage series by model exceeds the ${MAX_DIMENSION_TIME_SERIES_ROWS}-row safety limit`);
     }
-    const byStart = new Map(rows.map(row => [nonNegativeInteger(row.bucket_start_ms), mapTotals(row)]));
-    return boundaries.map(boundary => ({
-      startMs: boundary.startMs,
-      endMs: boundary.endMs,
-      ...emptyModelUsageTotals(),
-      ...(byStart.get(boundary.startMs) ?? {}),
+    const boundaries = new Map(createModelUsageBucketBoundaries(range).map(boundary => (
+      [boundary.startMs, boundary] as const
+    )));
+    return rows.map(row => ({
+      key: row.series_key?.trim() || MODEL_USAGE_UNKNOWN_DIMENSION,
+      ...bucketOf(boundaries, row),
+      ...mapTotals(row),
     }));
   }
 
@@ -637,7 +580,7 @@ export class PostgresModelUsageQueries {
     }];
   }
 
-  private async queryEventPage(where: SqlWhere, query: ModelUsageQuery): Promise<ModelUsageData['eventPage']> {
+  private async queryEventPage(where: SqlWhere, query: ModelUsageQuery): Promise<ModelUsageParts['eventPage']> {
     const order = query.eventOrder ?? 'recent';
     const limit = normalizeLimit(query.limit);
     const cursor = query.cursor ? decodeEventCursor(query.cursor, query) : undefined;
@@ -661,35 +604,6 @@ export class PostgresModelUsageQueries {
       hasMore,
       nextCursor: hasMore && last ? encodeEventCursor(last, order, query) : null,
     };
-  }
-
-  private async queryCostHydrationBreakdown(
-    where: SqlWhere,
-    dimension: ModelUsageGroupDimension,
-  ): Promise<ModelUsageCostHydrationBreakdown[]> {
-    const expression = MODEL_USAGE_DIMENSION_SQL[dimension];
-    const rows = await queryRows<CostHydrationBreakdownRow>(this.pool, `
-      SELECT
-        ${expression} AS key,
-        provider || ':' || model AS model_key,
-        cost_source,
-        COUNT(*) AS calls,
-        COALESCE(SUM(input_tokens), 0) AS input_tokens,
-        COALESCE(SUM(output_tokens), 0) AS output_tokens,
-        COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens,
-        COALESCE(SUM(cache_write_tokens), 0) AS cache_write_tokens,
-        COALESCE(SUM(total_tokens), 0) AS total_tokens,
-        COALESCE(SUM(effective_cost_usd), 0) AS total_cost_usd
-      FROM model_usage_events
-      ${where.clause}
-      GROUP BY key, model_key, cost_source
-      ORDER BY key ASC, model_key ASC, cost_source ASC
-    `, where.values);
-    return rows.map(row => ({
-      ...mapBreakdown(row),
-      modelKey: row.model_key,
-      costSource: row.cost_source,
-    }));
   }
 
   private async queryAttributionCoverage(where: SqlWhere): Promise<ModelUsageAttributionCoverage> {
@@ -722,14 +636,13 @@ export class PostgresModelUsageQueries {
     };
   }
 
-  private async queryEvents(where: SqlWhere, limit: number | undefined, orderBy: string): Promise<ModelUsageEvent[]> {
-    const safeLimit = normalizeLimit(limit);
+  private async queryRecentEvents(where: SqlWhere, limit: number | undefined): Promise<ModelUsageEvent[]> {
     const rows = await queryRows<ModelUsageEventRow>(this.pool, `
       SELECT *
       FROM model_usage_events
       ${where.clause}
-      ORDER BY ${orderBy}
-      LIMIT ${safeLimit}
+      ORDER BY recorded_at_ms DESC, id DESC
+      LIMIT ${normalizeLimit(limit)}
     `, where.values);
     return rows.map(mapEventRow);
   }
@@ -743,4 +656,41 @@ export class PostgresModelUsageQueries {
     `, where.values);
     return rows.map(mapEventRow);
   }
+}
+
+function bucketStartSql(
+  where: SqlWhere,
+  range: ModelUsageResolvedRange,
+): { bucketStart: string; values: unknown[] } {
+  if (range.bucket === 'hour') {
+    return { bucketStart: 'FLOOR(recorded_at_ms / 3600000.0) * 3600000', values: where.values };
+  }
+  const timezone = `$${where.values.length + 1}`;
+  return {
+    bucketStart: `EXTRACT(EPOCH FROM (date_trunc('${range.bucket}', to_timestamp(recorded_at_ms / 1000.0) AT TIME ZONE ${timezone}) AT TIME ZONE ${timezone})) * 1000`,
+    values: [...where.values, range.timezone],
+  };
+}
+
+/**
+ * The bucket of the range a row belongs to. The database cuts local days by its own time zone rules, which can differ
+ * from those of this process. A bucket only the database knows is refused: its calls would count in the totals and
+ * show in no bar.
+ */
+function bucketOf<T>(buckets: ReadonlyMap<number, T>, row: TimeBucketRow): T {
+  const bucket = buckets.get(nonNegativeInteger(row.bucket_start_ms));
+  if (bucket === undefined) throw new Error('Model usage series returned an out-of-range model bucket');
+  return bucket;
+}
+
+/** Every bucket of the range, also those without a call. */
+function fillTimeBuckets(
+  range: ModelUsageResolvedRange,
+  rows: readonly TimeBucketRow[],
+): ModelUsageTimeBucket[] {
+  const buckets = new Map(createModelUsageBucketBoundaries(range).map(boundary => (
+    [boundary.startMs, { ...boundary, ...emptyModelUsageTotals() }] as const
+  )));
+  for (const row of rows) Object.assign(bucketOf(buckets, row), mapTotals(row));
+  return [...buckets.values()];
 }

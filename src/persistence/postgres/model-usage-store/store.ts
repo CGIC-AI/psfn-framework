@@ -21,20 +21,19 @@ import type {
   ModelUsageBudgetPricingRate,
   ModelUsageBudgetScope,
   ModelUsageBudgetSpendSnapshot,
-  ModelUsageCostHydrationData,
-  ModelUsageCostHydrationQueryPort,
   ModelUsageData,
-  ModelUsageEvent,
   ModelUsageEventInput,
   ModelUsageExportData,
   ModelUsageExportPort,
-  ModelUsageGroupDimension,
+  ModelUsageForReconciliation,
+  ModelUsagePart,
   ModelUsageQuery,
   ModelUsageQueryPort,
   ModelUsageReconciliationQuery,
   ModelUsageReconciliationQueryPort,
   ModelUsageRecorder,
 } from '../../../shared/telemetry/model-usage.js';
+import { sleep } from '../../../shared/utils/timing.js';
 import { isRecord } from '../../../shared/utils/types.js';
 import {
   requirePostgresStoreReadinessRetry,
@@ -46,6 +45,7 @@ import { assertModelUsageLedgerReadable } from '../model-usage-access.js';
 import { PostgresModelUsageCapture } from './capture.js';
 import { optionalText } from './common.js';
 import { PostgresModelUsageQueries } from './queries.js';
+import { UnwrittenModelUsage } from './unwritten.js';
 import { PostgresModelBudgetOperatorAlertStore } from '../model-budget-operator-alert-store.js';
 import type {
   ModelBudgetOperatorAlertClaim,
@@ -53,6 +53,8 @@ import type {
   ModelBudgetOperatorAlertStorePort,
 } from '../../../shared/contracts/model-budget-alert.js';
 import type { ModelBudgetAlertDeliveryEvent } from '../../../shared/contracts/runtime.js';
+
+const LONGEST_WAIT_FOR_A_SETTLEMENT_MS = 1_000;
 
 export type ModelUsageStoreScope =
   | { companionId: string; fleetAggregation?: never }
@@ -101,12 +103,19 @@ function resolveStoreCompanionId(scope: unknown): string | undefined {
   return undefined;
 }
 
-export class PostgresModelUsageStore implements ModelUsageRecorder, ModelUsageQueryPort, ModelUsageCostHydrationQueryPort, ModelUsageBudgetQueryPort, FleetModelUsageSummaryQueryPort, ModelUsageExportPort, ModelUsageReconciliationQueryPort, IcpConversationCostAccountingPort, ModelBudgetOperatorAlertStorePort {
+export class PostgresModelUsageStore implements ModelUsageRecorder, ModelUsageQueryPort, ModelUsageBudgetQueryPort, FleetModelUsageSummaryQueryPort, ModelUsageExportPort, ModelUsageReconciliationQueryPort, IcpConversationCostAccountingPort, ModelBudgetOperatorAlertStorePort {
   private readonly readiness: PostgresStoreReadinessHandle;
   private readonly companionId?: string;
   private readonly capture: PostgresModelUsageCapture;
   private readonly queries: PostgresModelUsageQueries;
   private readonly modelBudgetAlerts: PostgresModelBudgetOperatorAlertStore;
+  /**
+   * Settles with the write of a row that has begun; a row waiting for its next
+   * try is one of them. Beside it the conversation the row belongs to.
+   */
+  private readonly openBookings = new Map<Promise<void>, string | undefined>();
+  private reportLostBooking: (() => void) | undefined;
+  private lostSinceLastWritten = false;
 
   constructor(
     private readonly pool: Pool,
@@ -114,6 +123,7 @@ export class PostgresModelUsageStore implements ModelUsageRecorder, ModelUsageQu
     connection: Pick<ModelUsageStoreConnectionOptions, 'access' | 'readinessRetry'> = {
       access: 'migration_authority',
     },
+    alertPool: Pool = pool,
   ) {
     const access: unknown = connection.access;
     if (access !== 'migration_authority' && access !== 'read_only') {
@@ -134,9 +144,10 @@ export class PostgresModelUsageStore implements ModelUsageRecorder, ModelUsageQu
       connection.readinessRetry ? { retry: connection.readinessRetry } : {},
     );
     const waitUntilReady = (): Promise<void> => this.waitUntilReady();
-    this.capture = new PostgresModelUsageCapture(pool, this.companionId, waitUntilReady);
-    this.queries = new PostgresModelUsageQueries(pool, this.companionId, waitUntilReady);
-    this.modelBudgetAlerts = new PostgresModelBudgetOperatorAlertStore(pool, waitUntilReady);
+    const unwritten = new UnwrittenModelUsage();
+    this.capture = new PostgresModelUsageCapture(pool, this.companionId, waitUntilReady, unwritten);
+    this.queries = new PostgresModelUsageQueries(pool, this.companionId, waitUntilReady, unwritten);
+    this.modelBudgetAlerts = new PostgresModelBudgetOperatorAlertStore(alertPool, waitUntilReady);
   }
 
   static connect(
@@ -144,14 +155,24 @@ export class PostgresModelUsageStore implements ModelUsageRecorder, ModelUsageQu
     options: ModelUsageStoreScope,
     connection: ModelUsageStoreConnectionOptions = { access: 'migration_authority' },
   ): PostgresModelUsageStore {
-    const pool = createPostgresPool(databaseUrl, {
-      applicationName: 'psfn-model-usage',
+    const authority = {
       allowExitOnIdle: true,
       ...(connection.schema ? { schema: connection.schema } : {}),
       ...(connection.role ? { role: connection.role } : {}),
       ...(connection.access === 'read_only' ? { readOnly: true } : {}),
-    });
-    return new PostgresModelUsageStore(pool, options, connection);
+    };
+    const pool = createPostgresPool(databaseUrl, { ...authority, applicationName: 'psfn-model-usage' });
+    // The claim of an alert keeps its client and its lock until the alert is sent, which can take seconds. Budget
+    // checks and bookings of every model call share three clients, so the claims get their own.
+    const alertPool = connection.access === 'read_only'
+      ? pool
+      : createPostgresPool(databaseUrl, {
+        ...authority,
+        applicationName: 'model-usage-operator-alert',
+        lane: 'operator-alert',
+        max: 2,
+      });
+    return new PostgresModelUsageStore(pool, options, connection, alertPool);
   }
 
   async waitUntilReady(): Promise<void> {
@@ -167,28 +188,73 @@ export class PostgresModelUsageStore implements ModelUsageRecorder, ModelUsageQu
   async reserveIcpConversationCost(
     input: IcpConversationCostReservationInput,
   ): Promise<IcpConversationCostReservationResult> {
+    // Until its row is written a call of this conversation counts with its worst
+    // case. That is never too little, but near the limit it would refuse the next
+    // call for money nobody spent.
+    const settling = [...this.openBookings]
+      .filter(([, conversationId]) => conversationId === input.correlation.conversationId)
+      .map(([booking]) => booking);
+    if (settling.length > 0) {
+      await Promise.race([Promise.all(settling), sleep(LONGEST_WAIT_FOR_A_SETTLEMENT_MS)]);
+    }
     return await this.capture.reserveIcpConversationCost(input);
   }
 
+  /**
+   * Resolves when the row is durable and rejects when it is lost, after several
+   * tries. Nobody has to wait for that: what was spent counts from here on.
+   */
   async recordUsageEvent(input: ModelUsageEventInput): Promise<void> {
-    await this.capture.recordUsageEvent(input);
+    const ended = Promise.withResolvers<void>();
+    this.openBookings.set(ended.promise, input.attribution.conversationId);
+    try {
+      await this.capture.recordUsageEvent(input);
+    } catch (error) {
+      this.lostSinceLastWritten = true;
+      this.reportLostBooking?.();
+      throw error;
+    } finally {
+      this.openBookings.delete(ended.promise);
+      ended.resolve();
+    }
+    if (this.lostSinceLastWritten) {
+      this.lostSinceLastWritten = false;
+      this.reportLostBooking?.();
+    }
   }
 
-  async getUsageData(query: ModelUsageQuery = {}): Promise<ModelUsageData> {
-    return await this.queries.getUsageData(query);
+  /**
+   * Raises the alert about a lost row, and once more when the ledger takes rows
+   * again: the database that lost the row can have lost the alert with it. The
+   * log line that names the row is the caller's.
+   */
+  onBookingLost(report: () => void): void {
+    this.reportLostBooking = report;
   }
 
-  async getUsageEventsForReconciliation(
-    query: ModelUsageReconciliationQuery = {},
-  ): Promise<ModelUsageEvent[]> {
-    return await this.queries.getUsageEventsForReconciliation(query);
+  /**
+   * Waits until every row whose booking has begun is written or given up, at
+   * most as long as asked for. Answers how many are still open then.
+   */
+  async finishOpenBookings(longestWaitMs?: number): Promise<number> {
+    const open = [...this.openBookings.keys()];
+    if (open.length === 0) return 0;
+    const written = Promise.all(open);
+    await (longestWaitMs === undefined ? written : Promise.race([written, sleep(longestWaitMs)]));
+    return open.filter(booking => this.openBookings.has(booking)).length;
   }
 
-  async getUsageCostHydrationData(
-    query: ModelUsageQuery = {},
-    dimensions: readonly ModelUsageGroupDimension[],
-  ): Promise<ModelUsageCostHydrationData> {
-    return await this.queries.getUsageCostHydrationData(query, dimensions);
+  async getUsageData<P extends ModelUsagePart>(
+    query: ModelUsageQuery,
+    parts: readonly P[],
+  ): Promise<ModelUsageData<P>> {
+    return await this.queries.getUsageData(query, parts);
+  }
+
+  async getUsageForReconciliation(
+    query: ModelUsageReconciliationQuery,
+  ): Promise<ModelUsageForReconciliation> {
+    return await this.queries.getUsageForReconciliation(query);
   }
 
   async exportUsageEvents(query: ModelUsageQuery = {}): Promise<ModelUsageExportData> {

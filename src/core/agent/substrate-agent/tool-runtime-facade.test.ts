@@ -62,12 +62,13 @@ function createFacade(
     purpose: 'agent.turn',
   };
   const disabledToolSet = new Set(disabledTools);
+  const askForDisabledTools = vi.fn(() => disabledToolSet);
   const resolveAccess = () => ({
     getTier: () => grantedTokens.includes('external.companion') ? 'autonomous' : 'custom',
     getGrantedTokens: () => new Set(grantedTokens),
     has: (token: string) => grantedTokens.includes(token),
-    getDisabledTools: () => disabledToolSet,
-    isToolDisabled: (toolName: string) => disabledToolSet.has(toolName),
+    getDisabledTools: askForDisabledTools,
+    isToolDisabled: (toolName: string) => askForDisabledTools().has(toolName),
   }) as never;
   const facade = new ToolRuntimeFacade({
     config: configOverrides as SubstrateConfig,
@@ -92,6 +93,7 @@ function createFacade(
     facade,
     agent,
     emitTelemetry,
+    askForDisabledTools,
     correlation: activeTurnCorrelation,
     config: configOverrides,
   };
@@ -1533,6 +1535,24 @@ describe('ToolRuntimeFacade maintenance core tool policy', () => {
 
     const tools = agent.setTools.mock.calls.at(-1)?.[0] as Array<{ name: string }>;
     expect(tools).toEqual([]);
+  });
+
+  it('asks for the disabled tools once per list, however many tools there are', () => {
+    const { facade, askForDisabledTools } = createFacade(null, [], {}, ['core_3', 'extended_3']);
+    for (let index = 0; index < 20; index += 1) {
+      facade.registerTool(makeTool(`core_${String(index)}`), 'core');
+      facade.registerTool(
+        withCapabilityRequirement(makeTool(`extended_${String(index)}`), NO_CAPABILITY_REQUIREMENT),
+        'extended',
+      );
+    }
+    askForDisabledTools.mockClear();
+
+    const catalog = facade.getToolCatalog();
+
+    expect(catalog.core).toHaveLength(19);
+    expect(catalog.extended).toHaveLength(19);
+    expect(askForDisabledTools).toHaveBeenCalledTimes(2);
   });
 
   it('prunes per-companion disabledTools from LLM turn tools, catalog, tool_search, and toolset while enforcing execute fail-closed', async () => {

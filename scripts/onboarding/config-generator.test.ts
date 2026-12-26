@@ -239,6 +239,16 @@ describe('config generation passes the real settings-contract guard', () => {
     expect(providers).toContain('"envName":"OPENROUTER_API_KEY"');
     expect(providers).not.toContain('sk-or-secret-value');
   });
+
+  it('writes the OpenRouter entry of the shipped provider file', () => {
+    const seed = JSON.parse(readFileSync(join(SEED_DIR, 'providers.seed.json'), 'utf-8')) as {
+      providers: Array<{ id: string }>;
+    };
+    expect(buildProvidersRegistry(makePlan())).toEqual({
+      schemaVersion: 1,
+      providers: seed.providers.filter(({ id }) => id === 'openrouter'),
+    });
+  });
 });
 
 describe('declared chat fallback (asd4w)', () => {

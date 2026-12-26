@@ -3,6 +3,7 @@
   import { page } from '$app/state';
   import { buildPrivacyChangeCandidates, contactPrivacyKey, contactChannelPrivacy, saveContactPolicyPrivacy } from './contact-privacy';
   import ContactChannelPrivacy from './ContactChannelPrivacy.svelte';
+  import { contactChannelName } from './contact-channel-name';
   import { getChannelEnvelopeData, type ChannelEnvelopeData } from '$lib/api/endpoints/channels';
   import { EXTERNAL_MEMORY_CHANNEL } from '../../../../src/shared/routing/external-memory-channel.js';
   import ContactSocialGraphPanel from './ContactSocialGraphPanel.svelte';
@@ -585,7 +586,7 @@
   }
 
   async function handleUnlink(contactId: string, channel: string, userId: string) {
-    if (!confirm(`Unlink ${channel}:${userId} from this contact?`)) return;
+    if (!confirm(`Unlink ${contactChannelName(channel)}:${userId} from this contact?`)) return;
     saving = true;
     try {
       const result = await unlinkChannelIdentity(contactId, channel, userId);
@@ -606,7 +607,7 @@
   }
 
   async function handleDeleteConversationChannel(contactId: string, channel: string, channelId: string) {
-    if (!confirm(`Delete observed channel ${channel}:${channelId} from this contact? If it returns later, it will show up as new.`)) return;
+    if (!confirm(`Delete observed channel ${contactChannelName(channel)}:${channelId} from this contact? If it returns later, it will show up as new.`)) return;
     saving = true;
     try {
       const result = await deleteConversationChannel(contactId, channel, channelId);
@@ -1070,13 +1071,13 @@
                   <tbody>
                     {#each contact.channels as ch}
                       <tr class="border-b border-bark-100">
-                        <td class="py-1.5 pr-2 text-shadow-800 font-medium">{ch.channel}</td>
+                        <td class="py-1.5 pr-2 text-shadow-800 font-medium">{contactChannelName(ch.channel)}</td>
                         <td class="py-1.5 pr-2 text-shadow-800 text-sm break-all">
                           <span class="font-mono">{ch.userId}</span>
                           <ContactIntroductionProvenance link={ch} />
                         </td>
                         <td class="py-1.5 pr-2">
-                          <ContactChannelPrivacy level={contactChannelPrivacy(ch, channelPolicies)} label={`${ch.channel} privacy`} />
+                          <ContactChannelPrivacy level={contactChannelPrivacy(ch, channelPolicies)} label={`${contactChannelName(ch.channel)} privacy`} />
                         </td>
                         <td class="py-1.5 text-shadow-600 text-sm">
                           {#if ch.firstSeen || ch.lastSeen}
@@ -1113,7 +1114,7 @@
               <div class="space-y-1">
                 {#each contact.channelIdentities as ci}
                   <div class="flex items-center gap-2">
-                    <span class="text-sm text-shadow-800 font-medium">{ci.channel}</span>
+                    <span class="text-sm text-shadow-800 font-medium">{contactChannelName(ci.channel)}</span>
                     <span class="font-mono text-sm text-shadow-700 break-all">{ci.userId}</span>
                   </div>
                 {/each}
@@ -1123,14 +1124,14 @@
               <div class="space-y-1">
                 {#each channels as ch}
                   <div class="flex items-center gap-2">
-                    <span class="text-sm text-shadow-800 font-medium">{ch.policyChannelId ?? ch.channel}</span>
+                    <span class="text-sm text-shadow-800 font-medium">{ch.policyChannelId ?? contactChannelName(ch.channel)}</span>
                     {#if ch.policyChannelId}
                       <span class="text-sm text-shadow-600">{ch.sessionCount} sessions</span>
                     {:else}
                       <span class="font-mono text-sm text-shadow-700 break-all">{ch.channelId}</span>
                     {/if}
                     {#if ch.privacyLevel || ch.policyChannelId}
-                      <ContactChannelPrivacy level={contactChannelPrivacy(ch, channelPolicies)} label={`${ch.policyChannelId ?? ch.channel} privacy`} />
+                      <ContactChannelPrivacy level={contactChannelPrivacy(ch, channelPolicies)} label={`${ch.policyChannelId ?? contactChannelName(ch.channel)} privacy`} />
                     {/if}
                   </div>
                 {/each}
@@ -1147,14 +1148,14 @@
               <div class="space-y-1.5">
                 {#each channels as ch}
                   <div class="flex flex-wrap items-center gap-2">
-                    <span class="text-sm text-shadow-800 font-medium">{ch.policyChannelId ?? ch.channel}</span>
+                    <span class="text-sm text-shadow-800 font-medium">{ch.policyChannelId ?? contactChannelName(ch.channel)}</span>
                     {#if ch.policyChannelId}
                       <span class="text-sm text-shadow-600">{ch.sessionCount} sessions</span>
                     {:else}
                       <span class="font-mono text-sm text-shadow-700 break-all">{ch.channelId}</span>
                     {/if}
                     {#if ch.privacyLevel || ch.policyChannelId}
-                      <ContactChannelPrivacy level={contactChannelPrivacy(ch, channelPolicies)} label={`${ch.policyChannelId ?? ch.channel} privacy`} />
+                      <ContactChannelPrivacy level={contactChannelPrivacy(ch, channelPolicies)} label={`${ch.policyChannelId ?? contactChannelName(ch.channel)} privacy`} />
                     {/if}
                     {#if ch.lastSeen}
                       <span class="text-xs text-shadow-600">Last seen {formatDateTime(ch.lastSeen)}</span>
@@ -1382,13 +1383,13 @@
                     {#each contact.channels as ch}
                       {@const key = contactChannelKey(ch)}
                       <div class="flex items-center gap-2 flex-wrap">
-                        <span class="font-mono text-sm text-shadow-800 min-w-0 truncate">{ch.channel}:{ch.userId}</span>
+                        <span class="font-mono text-sm text-shadow-800 min-w-0 truncate">{contactChannelName(ch.channel)}:{ch.userId}</span>
                         <ContactChannelPrivacy editing
                           level={contactChannelPrivacy(ch, channelPolicies)} value={channelPrivacyEdits[contactPrivacyKey(ch)]}
-                          label={`${ch.channel} privacy`}
+                          label={`${contactChannelName(ch.channel)} privacy`}
                           onchange={(level) => { channelPrivacyEdits[contactPrivacyKey(ch)] = level; }} />
                         <label class="flex items-center gap-1 text-xs text-shadow-700"
-                          title="Cross-channel capable: bonded identities operate as one logical conversation at the lowest-common privacy of the bonded set">
+                          title="Cross-channel capable: the private one-to-one channels of all identities marked here are one conversation. What is said in one of them can be seen, searched and remembered in the others. Every line keeps its own privacy and never appears in a less private channel.">
                           <input
                             type="checkbox"
                             checked={channelBondingEdits[key] ?? ch.bonded === true}
@@ -1417,7 +1418,7 @@
                     {#each channels as ch}
                       <div class="flex items-center gap-2 flex-wrap">
                         <div class="min-w-0">
-                          <span class="font-mono text-sm text-shadow-800 min-w-0 truncate">{ch.policyChannelId ?? `${ch.channel}:${ch.channelId}`}</span>
+                          <span class="font-mono text-sm text-shadow-800 min-w-0 truncate">{ch.policyChannelId ?? `${contactChannelName(ch.channel)}:${ch.channelId}`}</span>
                           {#if ch.policyChannelId}
                             <span class="text-sm text-shadow-600"> · {ch.sessionCount} sessions</span>
                           {/if}
@@ -1428,7 +1429,7 @@
                         {#if ch.privacyLevel || ch.policyChannelId}
                           <ContactChannelPrivacy editing
                             level={contactChannelPrivacy(ch, channelPolicies)} value={channelPrivacyEdits[contactPrivacyKey(ch)]}
-                            label={`${ch.policyChannelId ?? ch.channel} privacy`}
+                            label={`${ch.policyChannelId ?? contactChannelName(ch.channel)} privacy`}
                             onchange={(level) => { channelPrivacyEdits[contactPrivacyKey(ch)] = level; }} />
                         {/if}
                         {#if ch.lastSeen}
@@ -1447,7 +1448,7 @@
                     {#each channels as ch}
                       <div class="flex items-center gap-2 flex-wrap">
                         <div class="min-w-0">
-                          <span class="font-mono text-sm text-shadow-800 min-w-0 truncate">{ch.policyChannelId ?? `${ch.channel}:${ch.channelId}`}</span>
+                          <span class="font-mono text-sm text-shadow-800 min-w-0 truncate">{ch.policyChannelId ?? `${contactChannelName(ch.channel)}:${ch.channelId}`}</span>
                           {#if ch.policyChannelId}
                             <span class="text-sm text-shadow-600"> · {ch.sessionCount} sessions</span>
                           {/if}
@@ -1458,7 +1459,7 @@
                         {#if ch.privacyLevel || ch.policyChannelId}
                           <ContactChannelPrivacy editing
                             level={contactChannelPrivacy(ch, channelPolicies)} value={channelPrivacyEdits[contactPrivacyKey(ch)]}
-                            label={`${ch.policyChannelId ?? ch.channel} privacy`}
+                            label={`${ch.policyChannelId ?? contactChannelName(ch.channel)} privacy`}
                             onchange={(level) => { channelPrivacyEdits[contactPrivacyKey(ch)] = level; }} />
                         {/if}
                         {#if ch.lastSeen}

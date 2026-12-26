@@ -1,9 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import { createComponentLogger } from '../../../shared/logger.js';
-import {
-  resolveActiveTimezone,
-  validateActiveTimezone,
-} from '../../../shared/time/active-timezone.js';
+import { resolveActiveTimezone } from '../../../shared/time/active-timezone.js';
 import { toErrorMessage } from '../../../shared/utils/errors.js';
 import type { SubstrateConfig } from '../../../system/config/runtime-config-contracts.js';
 import {
@@ -12,8 +9,8 @@ import {
   type SettingsFileKey,
 } from '../../../system/config/settings-contract.js';
 import {
-  applySettings,
   getRuntimeSettingsSnapshot,
+  withSettings,
   type EditableSettings,
 } from '../../../system/settings.js';
 
@@ -49,16 +46,7 @@ export class SettingsInUse {
 
   /** The config a process would start with. Throws when it would refuse these settings. */
   resolve(settings: EditableSettings): SubstrateConfig {
-    // applySettings would move the clock of this whole process, so the timezone is only checked.
-    const { activeTimezone, ...rest } = settings;
-    const config = { ...this.startupConfig };
-    const timezone = activeTimezone?.trim();
-    if (timezone) {
-      validateActiveTimezone(timezone);
-      config.activeTimezone = timezone;
-    }
-    applySettings(config, rest);
-    return config;
+    return withSettings(this.startupConfig, settings);
   }
 
   /** After a save, hands the running companion the values it can take. `before` was saved until then. */

@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { runWithRequestContext } from '../../primitives/llm/request-context.js';
+import type { OwnConversation } from '../../shared/contracts/own-conversation.js';
 import { resolveConversationScopeFromMetadata } from './conversation-scope.js';
 import {
   capChannelPrivacyToCeiling,
   capConversationScopeToCeiling,
+  captureAutomatonCeilingFromRequest,
   captureViewerCeilingFromRequest,
   capTrustLevelToCeiling,
   hasAdmittedViewerContext,
@@ -47,6 +49,26 @@ describe('viewer ceiling (psfn-framework-mzytp)', () => {
       viewerTrustLevel: 'trusted', viewerChannelPrivacy: 'invite_only',
     }, async () => {
       expect(captureViewerCeilingFromRequest('Test spawn')).toEqual(TRUSTED_GROUP);
+    });
+  });
+
+  it('hands the person\'s own channels to an automaton that answers their conversation, and to nobody else', async () => {
+    const ownConversation: OwnConversation = [
+      { channelId: 'telegram:robin', sessionIds: ['telegram:robin'] },
+      { channelId: 'signal:robin', sessionIds: ['signal:robin'] },
+    ];
+    const ceiling: ViewerCeiling = { trustLevel: 'trusted', channelPrivacy: 'private', sourceChannelId: 'telegram:robin' };
+    const viewer = { viewerTrustLevel: 'trusted', viewerChannelPrivacy: 'private', ownConversation } as const;
+
+    await runWithRequestContext({ channelId: 'telegram:robin', ...viewer }, async () => {
+      expect(captureAutomatonCeilingFromRequest()).toEqual({ ...ceiling, ownConversation });
+      expect(captureViewerCeilingFromRequest('Shard spawn')).toEqual(ceiling);
+    });
+    await runWithRequestContext({ channelId: 'subagent:outer', audienceChannelId: 'telegram:robin', ...viewer }, async () => {
+      expect(captureAutomatonCeilingFromRequest()).toEqual({ ...ceiling, ownConversation });
+    });
+    await runWithRequestContext({ channelId: 'telegram:robin', audienceChannelId: 'telegram:sam', ...viewer }, async () => {
+      expect(captureAutomatonCeilingFromRequest()).toEqual({ ...ceiling, sourceChannelId: 'telegram:sam' });
     });
   });
 });

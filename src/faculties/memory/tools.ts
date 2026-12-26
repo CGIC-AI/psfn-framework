@@ -1220,6 +1220,7 @@ export function createMemoryTool(
               query,
               channelId: visibility.channelId,
               audienceChannelId: visibility.audienceChannelId,
+              ownConversation: visibility.ownConversation,
               trustLevel: visibility.trustLevel,
               channelDisclosure: {
                 channelPrivacy: visibility.channelVisibility,
@@ -1318,6 +1319,7 @@ export function createMemoryTool(
                 episodeId,
                 channelId: visibility.channelId,
                 audienceChannelId: visibility.audienceChannelId,
+                ownConversation: visibility.ownConversation,
                 trustLevel: visibility.trustLevel,
                 channelDisclosure: {
                   channelPrivacy: visibility.channelVisibility,
@@ -1458,6 +1460,7 @@ export function createMemoryTool(
               ...(range.to ? { to: range.to } : {}),
               channelId: visibility.channelId,
               audienceChannelId: visibility.audienceChannelId,
+              ownConversation: visibility.ownConversation,
               trustLevel: visibility.trustLevel,
               channelDisclosure: {
                 channelPrivacy: visibility.channelVisibility,

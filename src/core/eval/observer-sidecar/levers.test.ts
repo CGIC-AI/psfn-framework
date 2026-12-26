@@ -359,6 +359,7 @@ class FakeLeverPool {
     if (normalized === 'begin' || normalized === 'commit' || normalized === 'rollback') {
       return queryResult([], normalized.toUpperCase());
     }
+    if (normalized.startsWith('set local lock_timeout')) return queryResult([], 'SET');
     if (normalized.startsWith('create table') || normalized.startsWith('create index') || normalized.startsWith('alter table')) {
       return queryResult([], 'DDL');
     }

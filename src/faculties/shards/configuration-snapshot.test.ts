@@ -99,7 +99,7 @@ function config(): SubstrateConfig {
   };
 }
 
-function control() {
+function control(parentConfig = config()) {
   const lineage = buildShardLineageEnvelope({
     kind: 'spawn',
     coreCompanionId: PARENT,
@@ -123,7 +123,7 @@ function control() {
     maxTurns: 4,
     capabilityGrant: CAPABILITY_GRANT,
     lineage,
-    config: config(),
+    config: parentConfig,
     parentSystemPrompt: 'Inherited parent prompt.',
   });
 }
@@ -156,6 +156,23 @@ describe('shard configuration snapshots', () => {
       'parent-model',
       'bounded-model',
     ]);
+  });
+
+  it('inherits the model the companion chose for chat herself, whatever its card is tagged for', () => {
+    const parent: SubstrateConfig = { ...config(), modelPurposeSelection: { chat: 'own' } };
+    parent.modelRegistry!.models.push({
+      id: 'own',
+      rank: 70,
+      identity: { provider: 'provider-a', model: 'own-model', source: { type: 'test' } },
+      purposes: [{ purpose: 'vision', primary: false }],
+      capabilities: { maxOutputTokens: 1_000, contextWindow: 16_000 },
+    });
+
+    const snapshot = snapshotShardConfiguration(control(parent), parent);
+    expect(snapshot.effective.model).toEqual({
+      provider: 'provider-a', model: 'own-model', maxOutputTokens: 1_000, contextWindow: 16_000,
+    });
+    expect(snapshot.effective.workerBudget.maxOutputTokens).toBe(1_000);
   });
 
   it('applies only a parent-allowed model and downward-bounded worker budget', () => {

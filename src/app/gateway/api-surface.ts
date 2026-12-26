@@ -27,10 +27,12 @@ import {
   buildVoiceWebSocketServerOptions,
   createApiVoiceWebSocketRuntime,
   requireVoiceReplySegmenterSettings,
+  type ApiVoiceAssistantTurnInput,
 } from '../../channels/api/voice-websocket-runtime.js';
 import {
   createRuntimeVoiceSttConnector,
   createRuntimeVoiceTtsConnector,
+  resolveRuntimeVoiceSttProvider,
   resolveRuntimeVoiceTtsProvider,
 } from '../../channels/backplane/voice-provider-runtime.js';
 import {
@@ -84,6 +86,7 @@ import {
   resolveFleetSsoGardenUpstreams,
 } from '../../boundary/fleet-auth/fleet-sso-transport.js';
 import { CompanionAvatarRoute } from '../../boundary/gateway/companion-avatar-route.js';
+import { CompanionPictureRoute } from '../../boundary/gateway/companion-picture-route.js';
 import { CompanionUiFrameDispatcher } from '../../boundary/gateway/companion-ui-dispatch.js';
 import { FleetAuthHttpRoutes } from '../../channels/api/server/fleet-auth-routes.js';
 import type { GatewayOperatorAccountAuthorityService } from '../../boundary/fleet-auth/operator-account-authority.js';
@@ -110,7 +113,9 @@ import { GatewayFleetLifecycleHttpRoutes } from '../../boundary/gateway/fleet-li
 import type { FleetLifecycleCommandPort } from '../../system/fleet-lifecycle/service.js';
 import type { FleetModelUsageSummaryQueryPort } from '../../shared/telemetry/model-usage.js';
 import { createGatewayFleetModelUsageProjection } from './fleet-model-usage-composition.js';
+import { createFleetVoiceWebSocketRuntime } from './fleet-voice-websocket.js';
 import { createBearerCompanionRoutingConfig } from '../../channels/api/server/bearer-companion-selector.js';
+import type { StreamingTtsConnector } from '../../primitives/voice/connectors/tts/types.js';
 import { resolveVoiceSecurityLimits } from '../../primitives/voice/policy/security.js';
 
 const log = createComponentLogger('GatewayApiSurface');
@@ -128,6 +133,11 @@ export interface GatewayApiSurfaceBindings {
 
 export interface StartOptionalGatewayApiServerOptions extends GatewayApiSurfaceBindings {
   config: SubstrateConfig;
+  /**
+   * Where the gateway serves several companions: the config with what this one
+   * has chosen for herself. Throws where her choices are not known.
+   */
+  configForCompanion?: (companionId: string) => SubstrateConfig;
   env?: NodeJS.ProcessEnv;
   eligibilityGate: EligibilityGate;
   gateway: Pick<
@@ -781,37 +791,43 @@ export async function startOptionalGatewayApiServer(
       + 'ADMIN_TOKEN / API_KEY then admit key sessions',
     );
   }
-  const companionUiStt = companionUiWebSocketComposable
-    ? createRuntimeVoiceSttConnector(options.config, {
-        eligibilityGate: options.eligibilityGate,
-      })
-    : null;
-  const companionUiAudioIngress = companionUiStt
+  const configFor = options.configForCompanion ?? (() => options.config);
+  /** Whether one of several companions has hearing or speech on, also where the shared settings have it off. */
+  const oneOfThemHas = (providerOf: (config: SubstrateConfig) => string): boolean => (
+    options.configForCompanion !== undefined
+    && (options.config.companionFleet?.companions ?? []).some(({ companionId }) => {
+      try {
+        return providerOf(configFor(companionId)) !== 'disabled';
+      } catch {
+        // Her settings are broken, as the log has said by now, so she has neither.
+        return false;
+      }
+    })
+  );
+  const companionUiHears = companionUiWebSocketComposable
+    && (createRuntimeVoiceSttConnector(options.config, {
+      eligibilityGate: options.eligibilityGate,
+    }) !== null || oneOfThemHas(resolveRuntimeVoiceSttProvider));
+  const companionUiAudioIngress = companionUiHears
     ? new GatewayCompanionUiAudioIngress({
-        createConnector: (companionId) => {
-          const owned = createRuntimeVoiceSttConnector(options.config, {
-            eligibilityGate: options.eligibilityGate,
-            companionId,
-          });
-          if (!owned) throw new Error('Companion audio transcription is unavailable');
-          return owned.connector;
-        },
+        createConnector: companionId => createRuntimeVoiceSttConnector(configFor(companionId), {
+          eligibilityGate: options.eligibilityGate,
+          companionId,
+        })?.connector ?? null,
         maxFrameBytes: companionUiVoiceLimits.maxFrameBytes!,
         maxPendingUtterances: companionUiVoiceLimits.maxPendingFrames!,
         maxTranscriptBytes: resolveVoiceSecurityLimits().maxTranscriptChars,
       })
     : undefined;
+  /** Null where she has speech switched off. */
+  const createVoice = (companionId: string): StreamingTtsConnector | null => createRuntimeVoiceTtsConnector(
+    configFor(companionId),
+    { eligibilityGate: options.eligibilityGate, companionId },
+  )?.connector ?? null;
   const companionUiSpeech = companionUiWebSocketComposable
-    && resolveRuntimeVoiceTtsProvider(options.config) !== 'disabled'
+    && (resolveRuntimeVoiceTtsProvider(options.config) !== 'disabled' || oneOfThemHas(resolveRuntimeVoiceTtsProvider))
     ? new GatewayCompanionUiSpeech({
-        createConnector: (companionId) => {
-          const owned = createRuntimeVoiceTtsConnector(options.config, {
-            eligibilityGate: options.eligibilityGate,
-            companionId,
-          });
-          if (!owned) throw new Error('Companion speech is unavailable');
-          return owned.connector;
-        },
+        createConnector: createVoice,
         sentences: requireVoiceReplySegmenterSettings(options.config),
       })
     : undefined;
@@ -843,15 +859,12 @@ export async function startOptionalGatewayApiServer(
     });
     return screened.effectiveText;
   };
-  const companionUiDispatcher = options.companionRelay
-    ? new CompanionUiFrameDispatcher({
-        runtime: gatewayApiRuntime,
-        gateway: options.gateway,
-        relay: options.companionRelay.relay,
-      })
-    : undefined;
+  const companionUiDispatcher = new CompanionUiFrameDispatcher({
+    runtime: gatewayApiRuntime,
+    gateway: options.gateway,
+  });
   const companionUiWebSocket = companionUiWebSocketComposable && companionUiOrigin
-    && options.companionRelay && companionUiDispatcher
+    && options.companionRelay
     ? new CompanionUiWebSocketAdapter({
         canonicalOrigin: companionUiOrigin,
         eventRelay: options.companionRelay.relay,
@@ -898,10 +911,11 @@ export async function startOptionalGatewayApiServer(
         }) } : {}),
       })
     : undefined;
-  const voiceWebSocketRuntime = createApiVoiceWebSocketRuntime({
-    config: options.config,
+  const voiceTurns = {
     eligibilityGate: options.eligibilityGate,
-    handleAssistantTurn: async ({ request, principal, transportSession, sessionId, transcript, signal, channelPrefix }) => {
+    handleAssistantTurn: async ({
+      request, principal, transportSession, sessionId, transcript, signal, channelPrefix,
+    }: ApiVoiceAssistantTurnInput) => {
       const inboundMessage = buildVoiceMessage({
         request,
         principal,
@@ -920,18 +934,38 @@ export async function startOptionalGatewayApiServer(
         const result = await options.gateway.requestAgentVoiceStream(message, { signal });
         return result.content;
       }
+      let tts: StreamingTtsConnector | undefined;
       const result = await options.gateway.requestAgentVoiceStream(inboundMessage, {
         signal,
-        screenMessageForCompanion: (message, companionId) =>
-          screenVoiceTranscriptMessage(
+        screenMessageForCompanion: async (message, companionId) => {
+          if (options.configForCompanion) {
+            const own = createVoice(companionId);
+            // Before she is asked: nobody would hear her answer.
+            if (!own) throw new Error('The companion who would answer has speech switched off');
+            tts = own;
+          }
+          return await screenVoiceTranscriptMessage(
             message,
             resolveOwnedIntakeScreening(options, companionId),
-          ),
+          );
+        },
       });
-      return result.content;
+      return { text: result.content, tts };
     },
-  });
-  const voiceWebSocketPath = voiceWebSocketRuntime
+  };
+  const voiceWebSocketRuntime = createApiVoiceWebSocketRuntime({ config: options.config, ...voiceTurns });
+  const apiCompanionId = options.channelsConfig?.api.companionId;
+  const voiceWebSocket = options.configForCompanion && apiCompanionId
+    ? createFleetVoiceWebSocketRuntime({
+        shared: voiceWebSocketRuntime,
+        companionId: apiCompanionId,
+        createHers: () => createApiVoiceWebSocketRuntime({
+          config: configFor(apiCompanionId), companionId: apiCompanionId, ...voiceTurns,
+        }),
+        isSatellite: request => hasSatelliteClaimHeaders(buildSatelliteClaimHeaders(request, '')),
+      })
+    : voiceWebSocketRuntime;
+  const voiceWebSocketPath = voiceWebSocket
     ? undefined
     : DISABLED_VOICE_WEBSOCKET_PATH;
   const companionRelay: CompanionRelayHttpDeps | undefined = options.companionRelay
@@ -962,6 +996,17 @@ export async function startOptionalGatewayApiServer(
         }),
       }
     : undefined;
+
+  const companionScreenDoor = companionUiOrigin ? {
+    canonicalOrigin: companionUiOrigin,
+    ...(env.ADMIN_TOKEN?.trim() ? { adminToken: env.ADMIN_TOKEN } : {}),
+    ...(options.fleetAuthBroker ? {
+      fleet: {
+        broker: options.fleetAuthBroker,
+        trustProxy: isExplicitTrue(env.FLEET_SSO_TRUST_PROXY),
+      },
+    } : {}),
+  } : undefined;
 
   const inertEventBus = {
     on: () => () => {},
@@ -1024,20 +1069,21 @@ export async function startOptionalGatewayApiServer(
     // fleet-auth one.
     confirmationOperatorRequiresCompanionId: options.multiCompanion === true,
     ...(fleetSsoRouter ? { fleetSsoRouter } : {}),
-    ...(companionUiOrigin ? {
+    ...(companionScreenDoor ? {
       companionAvatars: new CompanionAvatarRoute({
-        canonicalOrigin: companionUiOrigin,
+        ...companionScreenDoor,
         companions: options.config.companionFleet?.companions ?? [{
           companionId: resolveCoreCompanionIdFromConfig(options.config),
           companionDataDir: resolveConfiguredCompanionDataDir(options.config),
         }],
-        ...(env.ADMIN_TOKEN?.trim() ? { adminToken: env.ADMIN_TOKEN } : {}),
-        ...(options.fleetAuthBroker ? {
-          fleet: {
-            broker: options.fleetAuthBroker,
-            trustProxy: isExplicitTrue(env.FLEET_SSO_TRUST_PROXY),
-          },
-        } : {}),
+      }),
+    } : {}),
+    ...(companionScreenDoor && options.companionRelay ? {
+      companionPictures: new CompanionPictureRoute({
+        ...companionScreenDoor,
+        relay: options.companionRelay.relay,
+        operatorKeys: companionUiOperatorKeys,
+        disabledActionsByRole: options.config.fleetAuth?.rolePolicy.disabledActionsByRole,
       }),
     } : {}),
     ...(options.fleetAuthChildAssertions
@@ -1057,7 +1103,7 @@ export async function startOptionalGatewayApiServer(
     ...(companionUiWebSocket ? { companionUiWebSocket } : {}),
     corsAllowedOrigins,
     voiceWebSocketPath,
-    voiceWebSocketRuntime,
+    voiceWebSocketRuntime: voiceWebSocket,
     requestTimeoutMs: GATEWAY_API_REQUEST_TIMEOUT_MS,
     runtime: gatewayApiRuntime,
     ...(bearerCompanionRouting ? { bearerCompanionRouting } : {}),

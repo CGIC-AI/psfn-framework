@@ -347,12 +347,8 @@ function makeEpisodicMemoryService(): AdminEpisodicMemoryService {
       threads: [{
         threadId: CUTOVER_THREAD_ID,
         episodeCount: 1,
-        arcCount: 1,
         startedAt: cutoverEpisode.startedAt,
         endedAt: cutoverEpisode.endedAt,
-        topThemes: ['postgres', 'garden'],
-        salienceScore: 0.87,
-        latestEpisodeId: CUTOVER_EPISODE_ID,
         latestEpisodeTitle: cutoverEpisode.title,
       }],
     }),
@@ -802,8 +798,8 @@ function makeServices(): GardenAdminDomainServices {
       }),
     },
     images: {
-      listGeneratedImages: async () => ({ roots: [], images: [] }),
-      getGeneratedImageBlob: async () => null,
+      listGeneratedImages: async () => ({ roots: [], total: 0, images: [] }),
+      openGeneratedImage: async () => null,
       updateGeneratedImage: async () => { throw new Error('not used in smoke'); },
       promoteGeneratedImageToReference: async () => { throw new Error('not used in smoke'); },
       listReferencePhotos: async () => ({ roots: [], photos: [] } as never),

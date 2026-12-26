@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { SessionEntry } from '../../core/session/types.js';
+import { toForeignEntry } from '../../core/session/channel-bond-entry.js';
 import { buildContinuityEntryMetadata } from '../../core/session/continuity-provenance.js';
 import type { TurnRecord } from '../../shared/contracts/runtime.js';
 import { buildCogSecTombstoneContent } from '../../core/cogsec/tombstones.js';
@@ -568,6 +569,72 @@ describe('turn-record session-entry diet (psfn-framework-9ree)', () => {
         expect.objectContaining({ reason: 'missing_source_ref' }),
         expect.objectContaining({ reason: 'missing_source_ref' }),
       ]);
+    });
+  });
+
+  describe('lines of bonded channels', () => {
+    const said: SessionEntry = {
+      ...entry(41, 'the kettle is on', 'session:other'),
+      originChannelId: 'ch:other',
+      authorName: 'Robin',
+      channelVisibility: 'private',
+      metadata: JSON.stringify({ intake: 'screened' }),
+    };
+    const saidNext = { ...said, id: 42, content: 'and the tea is ready' };
+    const own = entry(1, 'I am here now');
+    const shown = [
+      toForeignEntry(said, 'ch:other')!, toForeignEntry(saidNext, 'ch:other', { answeredByMovement: true })!, own,
+    ];
+
+    function recordOfTurn(): TurnRecord {
+      return buildRecord({
+        sessionContext: { channelId: 'ch:a', recentEntries: shown },
+        plan: {
+          messages: [
+            { content: 'the kettle is on\nand the tea is ready', provenance: { sourceSpanCount: 2 } },
+            { content: own.content, provenance: { sourceSpanCount: 1, sourceEntryIds: [own.id] } },
+          ],
+        },
+        promptContext: {
+          providerObservability: { capturedWirePayload: { body: { messages: [{ content: 'the kettle is on' }] } } },
+        },
+      });
+    }
+
+    it('are kept without their words and read again from where they were said', () => {
+      const slim = slimTurnRecordSessionEntriesForAppend(recordOfTurn());
+      expect(JSON.stringify(sessionContext(slim))).not.toMatch(/kettle|tea|screened|Robin/);
+      const resolved = resolveTurnRecordSessionEntries(slim, resolverFor([own, said, saidNext]));
+      expect(sessionContext(resolved).recentEntries).toEqual(shown);
+      expect(planMessages(resolved)).toEqual(planMessages(recordOfTurn()));
+      expect(JSON.stringify(resolved)).toContain('"body":{"messages":[{"content":"the kettle is on"}]}');
+    });
+
+    it('are kept without their words also while this channel has no line of its own', () => {
+      const record = buildRecord({ sessionContext: { channelId: 'ch:a', recentEntries: shown.slice(0, 2) } });
+      expect(JSON.stringify(slimTurnRecordSessionEntriesForAppend(record))).not.toMatch(/kettle|tea/);
+    });
+
+    it.each([
+      { now: 'redacted', source: [{ ...said, content: buildCogSecTombstoneContent('cogsec_bonded') }], reason: 'source_redacted' },
+      { now: 'gone', source: [], reason: 'source_absent' },
+      { now: 'another line', source: [{ ...said, timestamp: 1 }], reason: 'source_identity_mismatch' },
+    ])('are withheld in every view when the source is $now, in new and in older records', ({ source, reason }) => {
+      for (const stored of [slimTurnRecordSessionEntriesForAppend(recordOfTurn()), recordOfTurn()]) {
+        const onWithheld = vi.fn();
+        const resolved = resolveTurnRecordSessionEntries(
+          stored, resolverFor([own, ...source, saidNext]), undefined, undefined, undefined, onWithheld,
+        );
+        expect(JSON.stringify(resolved)).not.toContain('the kettle is on');
+        expect((sessionContext(resolved).recentEntries as SessionEntry[]).map(line => line.content)).toEqual([
+          REDACTED_MESSAGE_PLACEHOLDER, 'and the tea is ready', own.content,
+        ]);
+        expect(planMessages(resolved).map(message => message.content))
+          .toEqual([REDACTED_MESSAGE_PLACEHOLDER, own.content]);
+        expect(onWithheld.mock.calls).toEqual([[{
+          channelId: 'ch:a', sourceChannelId: 'session:other', sourceEntryId: said.id, reason, turnId: 'turn-1',
+        }]]);
+      }
     });
   });
 

@@ -5,7 +5,8 @@ import { JSONRPCErrorException } from 'json-rpc-2.0';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { PolicyConfig } from '../policy.js';
 import { evaluatePolicy } from '../policy.js';
-import { GatewayErrors } from '../protocol.js';
+import { GatewayErrors, type GitHubProjectSyncResult } from '../protocol.js';
+import { getRecentDiagnosticLogRecords } from '../../../shared/logger.js';
 import type { GatewayMethodRuntime } from './types.js';
 import { registerBeadsMethods } from './beads.js';
 
@@ -54,8 +55,9 @@ function queueSpawnResult(options: { stdout?: string; stderr?: string; exitCode?
         child.emit('error', options.emitError);
         return;
       }
-      if (options.stdout) child.stdout.write(options.stdout);
-      if (options.stderr) child.stderr.write(options.stderr);
+      // Byte by byte: a pipe may cut a letter anywhere.
+      for (const byte of Buffer.from(options.stdout ?? '')) child.stdout.write(Buffer.of(byte));
+      for (const byte of Buffer.from(options.stderr ?? '')) child.stderr.write(Buffer.of(byte));
       child.stdout.end();
       child.stderr.end();
       child.emit('close', options.exitCode ?? 0);
@@ -196,19 +198,27 @@ describe('registerBeadsMethods', () => {
     );
   });
 
-  it('does not misreport a succeeded action as failed when the success audit write rejects', async () => {
+  it.each(['ready', 'sync'] as const)('returns a succeeded %s although its audit record cannot be written', async (action) => {
     queueSpawnResult({
       stdout: JSON.stringify([{ id: 'PSFN-1', title: 'ready issue' }]),
     });
-    const harness = createHarness(makePolicy(['ready']));
+    const harness = createHarness(makePolicy([action]));
     harness.recordAuditEvent.mockRejectedValueOnce(new Error('audit store down'));
+    const startedAt = Date.now();
 
-    await expect(harness.invoke('beads.ready', { actor: 'agent-main' })).rejects.toMatchObject({
-      message: expect.stringContaining('succeeded but its success audit record could not be persisted'),
+    await expect(harness.invoke(`beads.${action}`, { actor: 'agent-main' })).resolves.toMatchObject({
+      action,
+      result: 'success',
     });
 
-    // The action ran exactly once and no contradictory 'error' audit was recorded.
-    expect(mockedSpawn).toHaveBeenCalledTimes(1);
+    // The loss is reported, and no contradictory 'error' audit was recorded.
+    expect(getRecentDiagnosticLogRecords().filter(record => record.observedAt >= startedAt)).toEqual([
+      expect.objectContaining({
+        level: 'error',
+        message: 'Issue tracker action succeeded, but its audit record was not written',
+        context: expect.objectContaining({ action }),
+      }),
+    ]);
     expect(harness.recordAuditEvent).toHaveBeenCalledTimes(1);
     expect(harness.recordAuditEvent).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -225,6 +235,17 @@ describe('registerBeadsMethods', () => {
     await expect(harness.invoke('beads.ready', { actor: 'agent-main' })).rejects.toMatchObject({
       message: expect.stringContaining('failed and its audit record could not be persisted'),
     });
+  });
+
+  it('keeps the letters of a bead whole, wherever the pipe cuts them', async () => {
+    const title = 'größer – 5 € 🌿';
+    queueSpawnResult({ stdout: JSON.stringify([{ id: 'PSFN-1', title }]) });
+    queueSpawnResult({ stderr: title, exitCode: 1 });
+    const harness = createHarness(makePolicy(['ready']));
+
+    await expect(harness.invoke('beads.ready', { actor: 'agent-main' }))
+      .resolves.toMatchObject({ payload: [{ title }] });
+    await expect(harness.invoke('beads.ready', { actor: 'agent-main' })).rejects.toThrow(title);
   });
 
   it('denies disallowed beads action via policy gate', async () => {
@@ -370,46 +391,39 @@ describe('registerBeadsMethods', () => {
     );
   });
 
-  it('attaches GitHub Project sync status after a successful beads.create', async () => {
-    queueSpawnResult({
-      stdout: JSON.stringify({
-        id: 'PSFN-10',
-        title: 'created issue',
-      }),
-    });
-    mockedSyncMutatedBeadToGitHubProject.mockResolvedValue({
-      integration: 'github_project',
-      state: 'synced',
-      owner: 'example-owner',
-      projectNumber: 2,
-      issueId: 'PSFN-10',
-      itemId: 'PVTI_test',
-      created: true,
-    });
-    const harness = createHarness(makePolicy(['create']));
-
-    const result = await harness.invoke('beads.create', {
-      actor: 'agent-main',
-      title: 'created issue',
-      issueType: 'task',
-    }) as {
-      payload: unknown;
-      sync?: unknown[];
-    };
-
-    expect(mockedSyncMutatedBeadToGitHubProject).toHaveBeenCalledWith(
-      process.cwd(),
-      'create',
-      'new',
-      expect.objectContaining({
-        id: 'PSFN-10',
-      }),
+  it('returns a change while it is still being mirrored, and mirrors one change after the other', async () => {
+    const mirrored: Array<(result: GitHubProjectSyncResult) => void> = [];
+    mockedSyncMutatedBeadToGitHubProject.mockImplementation(
+      () => new Promise(resolve => { mirrored.push(resolve); }),
     );
-    expect(result.sync).toEqual([
+    const harness = createHarness(makePolicy(['create', 'update']));
+    const startedAt = Date.now();
+
+    queueSpawnResult({ stdout: JSON.stringify({ id: 'PSFN-10', title: 'created issue' }) });
+    await expect(harness.invoke('beads.create', { title: 'created issue' })).resolves.toMatchObject({
+      payload: { id: 'PSFN-10' },
+    });
+    queueSpawnResult({ stdout: JSON.stringify([{ id: 'PSFN-10', status: 'blocked' }]) });
+    await harness.invoke('beads.update', { id: 'PSFN-10', status: 'blocked' });
+
+    // The update needs the project item that mirroring the creation makes.
+    await vi.waitFor(() => expect(mirrored).toHaveLength(1));
+    expect(mockedSyncMutatedBeadToGitHubProject.mock.calls).toEqual([
+      [process.cwd(), 'create', 'new', expect.objectContaining({ id: 'PSFN-10' })],
+    ]);
+    mirrored[0]?.({ integration: 'github_project', state: 'error', issueId: 'PSFN-10', reason: 'gh timed out' });
+    await vi.waitFor(() => expect(mirrored).toHaveLength(2));
+    expect(mockedSyncMutatedBeadToGitHubProject).toHaveBeenLastCalledWith(
+      process.cwd(), 'update', 'PSFN-10', [expect.objectContaining({ id: 'PSFN-10' })],
+    );
+    mirrored[1]?.({ integration: 'github_project', state: 'synced', issueId: 'PSFN-10' });
+
+    // Nobody waits for the outcome, so a failure is written down.
+    expect(getRecentDiagnosticLogRecords().filter(record => record.observedAt >= startedAt)).toEqual([
       expect.objectContaining({
-        integration: 'github_project',
-        state: 'synced',
-        issueId: 'PSFN-10',
+        level: 'warn',
+        message: 'Issue change did not reach the GitHub project',
+        context: expect.objectContaining({ action: 'create' }),
       }),
     ]);
   });

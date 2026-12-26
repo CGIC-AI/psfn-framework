@@ -6,7 +6,13 @@ import {
   RetrievalIntegrityError,
   __retrieval_internals,
 } from './retrieval.js';
-import type { MemoryAccess, MemoryStorePort, MemorySubjectAuthorizedQuery } from './memory-store-port.js';
+import type {
+  MemoryAccess,
+  MemoryStorePort,
+  MemorySubjectAdminQuery,
+  MemorySubjectAdminResult,
+  MemorySubjectAuthorizedQuery,
+} from './memory-store-port.js';
 import type { LLMProviderPort } from '../../core/agent/contracts.js';
 import type { EmbeddingProviderPort } from '../../shared/contracts/embedding-provider.js';
 import type { PurrMemory } from './types.js';
@@ -27,7 +33,7 @@ import { createDefaultMemoryRetrievalPolicy } from '../../system/config/memory-r
 import { retrieveReflectionMemoryBlock } from '../../core/scheduler/reflection-template-runtime/reflection-contact-context.js';
 import { classifyMemorySubject } from './subject-classification.js';
 import { createCompanionId } from '../../shared/routing/companion-id.js';
-import { keysetActiveMemoryPages, recentlyAccessedMemories } from '../../test-support/active-memory-pages.js';
+import { recentMemoryTexts, recentlyAccessedMemories } from '../../test-support/active-memory-pages.js';
 import { externalMemorySessionId } from '../../shared/contracts/external-memory.js';
 import { logger } from '../../shared/logger.js';
 
@@ -57,6 +63,12 @@ function makeMemory(overrides: Partial<PurrMemory> & { similarity: number }): Pu
   };
 }
 
+async function emptySlice({ selector }: MemorySubjectAdminQuery): Promise<MemorySubjectAdminResult> {
+  return selector.kind === 'recent_texts'
+    ? { kind: 'recent_texts', texts: [] }
+    : { kind: 'memories', memories: [], total: 0 };
+}
+
 function makeMockStore(memories: Array<PurrMemory & { similarity: number }>): MemoryStorePort {
   return {
     searchByEmbedding: vi.fn().mockReturnValue(memories),
@@ -64,17 +76,15 @@ function makeMockStore(memories: Array<PurrMemory & { similarity: number }>): Me
     recordMemoryAccess: vi.fn(async ({ memoryIds }: MemoryAccess) => memoryIds.length),
     getRecentContactShape: vi.fn().mockReturnValue(undefined),
     getById: vi.fn().mockImplementation((id: string) => memories.find(memory => memory.id === id)),
-    getMemorySubjectClassification: vi.fn().mockImplementation((id: string) => {
-      const memory = memories.find(candidate => candidate.id === id);
-      return memory
-        ? classifyMemorySubject(memory, { memoryRevision: 1 })
-        : undefined;
-    }),
+    getMemorySubjectClassifications: vi.fn(async (ids: readonly string[]) => new Map(
+      memories.filter(memory => ids.includes(memory.id))
+        .map(memory => [memory.id, classifyMemorySubject(memory, { memoryRevision: 1 })]),
+    )),
     getMemoriesByContact: vi.fn().mockReturnValue([]),
     getMemoriesByChannel: vi.fn().mockReturnValue([]),
-    aggregateAuthorizedMemorySubjects: vi.fn(async () => ({ kind: 'memories', memories: [], total: 0 })),
+    aggregateAuthorizedMemorySubjects: vi.fn(emptySlice),
     getAllActiveMemories: vi.fn().mockReturnValue(memories),
-    listActiveMemories: vi.fn(keysetActiveMemoryPages(() => memories)),
+    listRecentMemoryTexts: vi.fn(recentMemoryTexts(() => memories)),
     getRecentlyAccessedMemories: vi.fn(recentlyAccessedMemories(() => memories)),
     recordEvolutionLink: vi.fn(),
     getEvolutionLinksForSourceMemory: vi.fn().mockReturnValue([]),
@@ -219,7 +229,7 @@ describe('MemoryRetriever active memory context', () => {
         }
         return { memories: [], total: 0 };
       }),
-      aggregateAuthorizedMemorySubjects: vi.fn(async () => ({ kind: 'memories', memories: [], total: 0 })),
+      aggregateAuthorizedMemorySubjects: vi.fn(emptySlice),
       recordAuthorizedMemoryAccess: vi.fn().mockResolvedValue(1),
     } as unknown as MemoryStorePort;
     const retriever = new MemoryRetriever(
@@ -588,15 +598,11 @@ describe('MemoryRetriever active memory context', () => {
     (store.getById as ReturnType<typeof vi.fn>).mockImplementation((id: string) => (
       id === source.id ? source : undefined
     ));
-    (store.getMemorySubjectClassification as ReturnType<typeof vi.fn>)
-      .mockImplementation((id: string) => (
-        id === source.id
-          ? classifyMemorySubject(source, {
-              memoryRevision: 1,
-              validSubjectContactIds: new Set(['contact-1']),
-            })
-          : undefined
-      ));
+    (store.getMemorySubjectClassifications as ReturnType<typeof vi.fn>)
+      .mockResolvedValue(new Map([[source.id, classifyMemorySubject(source, {
+        memoryRevision: 1,
+        validSubjectContactIds: new Set(['contact-1']),
+      })]]));
     const shape = {
       schemaVersion: 1 as const,
       contactId: 'contact-1',
@@ -645,16 +651,8 @@ describe('MemoryRetriever active memory context', () => {
       sensitivity: 'public',
       similarity: 0,
     }));
-    const store = makeMockStore([]);
+    const store = makeMockStore(lexicalMemories);
     (store.searchByEmbedding as ReturnType<typeof vi.fn>).mockResolvedValue([]);
-    (store.searchByText as ReturnType<typeof vi.fn>).mockResolvedValue([]);
-    const listActiveMemories = vi.fn(async (options?: { limit?: number; offset?: number }) => (
-      lexicalMemories.slice(
-        options?.offset ?? 0,
-        (options?.offset ?? 0) + (options?.limit ?? lexicalMemories.length),
-      )
-    ));
-    store.listActiveMemories = listActiveMemories;
 
     const initialPolicy = createDefaultMemoryRetrievalPolicy();
     initialPolicy.lexicalAugment = {
@@ -679,10 +677,7 @@ describe('MemoryRetriever active memory context', () => {
 
     await retriever.refreshActiveMemoryContext(request);
 
-    expect(listActiveMemories.mock.calls.map(([options]) => options)).toEqual([
-      { limit: 2, offset: 0 },
-      { limit: 1, offset: 2 },
-    ]);
+    expect(store.listRecentMemoryTexts).toHaveBeenLastCalledWith(3);
     expect(retriever.getActiveMemoryContext(request)?.selectedMemoryIds).toHaveLength(1);
 
     const reloadedPolicy = createDefaultMemoryRetrievalPolicy();
@@ -694,14 +689,10 @@ describe('MemoryRetriever active memory context', () => {
       baseSimilarity: 0.62,
     };
     config.memoryRetrievalPolicy = reloadedPolicy;
-    listActiveMemories.mockClear();
 
     await retriever.refreshActiveMemoryContext(request);
 
-    expect(listActiveMemories.mock.calls.map(([options]) => options)).toEqual([
-      { limit: 1, offset: 0 },
-      { limit: 1, offset: 1 },
-    ]);
+    expect(store.listRecentMemoryTexts).toHaveBeenLastCalledWith(2);
     expect(retriever.getActiveMemoryContext(request)?.selectedMemoryIds).toHaveLength(2);
   });
 
@@ -761,7 +752,7 @@ describe('MemoryRetriever active memory context', () => {
       (store.searchByEmbedding as ReturnType<typeof vi.fn>)
         .mockResolvedValueOnce(retained)
         .mockResolvedValueOnce([...newlySelected, eligible]);
-      (store.listActiveMemories as ReturnType<typeof vi.fn>).mockResolvedValue([]);
+      (store.listRecentMemoryTexts as ReturnType<typeof vi.fn>).mockResolvedValue([]);
       const retriever = new MemoryRetriever(
         store,
         makeMockEmbedding(),
@@ -2405,8 +2396,8 @@ describe('MemoryRetriever basic behavior', () => {
       tags: ['introspection-grounding', 'current-review'],
       extractedAt: Date.now(),
     });
-    const store = makeMockStore([staleSensitive]);
-    (store.listActiveMemories as ReturnType<typeof vi.fn>).mockReturnValue([recentPublic, staleSensitive]);
+    const store = makeMockStore([recentPublic, staleSensitive]);
+    (store.searchByEmbedding as ReturnType<typeof vi.fn>).mockResolvedValue([staleSensitive]);
     const embedding = makeMockEmbedding();
     const retriever = new MemoryRetriever(store, embedding, { retrievalLimit: 20 });
 
@@ -2800,15 +2791,11 @@ describe('MemoryRetriever basic behavior', () => {
     (store.getById as ReturnType<typeof vi.fn>).mockImplementation((id: string) => (
       id === source.id ? source : undefined
     ));
-    (store.getMemorySubjectClassification as ReturnType<typeof vi.fn>)
-      .mockImplementation((id: string) => (
-        id === source.id
-          ? classifyMemorySubject(source, {
-              memoryRevision: 1,
-              validSubjectContactIds: new Set(['contact-1']),
-            })
-          : undefined
-      ));
+    (store.getMemorySubjectClassifications as ReturnType<typeof vi.fn>)
+      .mockResolvedValue(new Map([[source.id, classifyMemorySubject(source, {
+        memoryRevision: 1,
+        validSubjectContactIds: new Set(['contact-1']),
+      })]]));
     (store.getRecentContactShape as ReturnType<typeof vi.fn>).mockReturnValue({
       schemaVersion: 1,
       contactId: 'contact-1',
@@ -2870,15 +2857,11 @@ describe('MemoryRetriever basic behavior', () => {
     (store.getById as ReturnType<typeof vi.fn>).mockImplementation((id: string) => (
       id === deniedSource.id ? deniedSource : undefined
     ));
-    (store.getMemorySubjectClassification as ReturnType<typeof vi.fn>)
-      .mockImplementation((id: string) => (
-        id === deniedSource.id
-          ? classifyMemorySubject(deniedSource, {
-              memoryRevision: 1,
-              validSubjectContactIds: new Set(['contact-1']),
-            })
-          : undefined
-      ));
+    (store.getMemorySubjectClassifications as ReturnType<typeof vi.fn>)
+      .mockResolvedValue(new Map([[deniedSource.id, classifyMemorySubject(deniedSource, {
+        memoryRevision: 1,
+        validSubjectContactIds: new Set(['contact-1']),
+      })]]));
     const embedding = makeMockEmbedding();
     const eventBus = makeMockEventBus();
     const retriever = new MemoryRetriever(store, embedding, { retrievalLimit: 20 }, eventBus);
@@ -3741,6 +3724,7 @@ describe('MemoryRetriever decision outcomes (d5e0p.25)', () => {
     } as const;
     retriever.setDecisionRuntime({
       siteSettings: siteId => sites[siteId as keyof typeof sites],
+      effectiveMode: () => 'jev',
       decide: vi.fn(async (request) => {
         if (request.siteId === 'memory.query_intent') throw new Error('query intent offline');
         return {
@@ -5123,8 +5107,8 @@ describe('MemoryRetriever caller-context retrieval modes', () => {
       salience: 0.95,
       extractedAt: now,
     });
-    const store = makeMockStore(embeddingMemories);
-    store.listActiveMemories = vi.fn(keysetActiveMemoryPages(() => [augmentOnlyReflection, ...embeddingMemories]));
+    const store = makeMockStore([augmentOnlyReflection, ...embeddingMemories]);
+    (store.searchByEmbedding as ReturnType<typeof vi.fn>).mockResolvedValue(embeddingMemories);
     const eventBus = makeMockEventBus();
     const retriever = new MemoryRetriever(store, makeMockEmbedding(), { retrievalLimit: 20 }, eventBus);
 
@@ -5168,10 +5152,9 @@ describe('MemoryRetriever caller-context retrieval modes', () => {
       salience: 0.7,
       extractedAt: now - 180 * 24 * 60 * 60 * 1000,
     });
+    // Augment window contains only recent unrelated memories (oldRareKeywordHit is beyond it).
     const store = makeMockStore([embeddingHit]);
     (store.searchByText as ReturnType<typeof vi.fn>).mockResolvedValue([oldRareKeywordHit]);
-    // Augment window contains only recent unrelated memories (oldRareKeywordHit is beyond it).
-    store.listActiveMemories = vi.fn(keysetActiveMemoryPages(() => [embeddingHit]));
     const eventBus = makeMockEventBus();
     const retriever = new MemoryRetriever(store, makeMockEmbedding(), { retrievalLimit: 20 }, eventBus);
 

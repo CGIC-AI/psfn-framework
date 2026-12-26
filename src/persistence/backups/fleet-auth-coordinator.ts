@@ -1,5 +1,4 @@
 import { execFile } from 'node:child_process';
-import { createHash } from 'node:crypto';
 import {
   existsSync,
   lstatSync,
@@ -7,11 +6,16 @@ import {
   readFileSync,
   readdirSync,
   rmSync,
+  statSync,
 } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { loadFleetAuthConfig, FLEET_AUTH_FILE_NAME } from '../../system/config/fleet-auth-config.js';
-import { writeFileDurableAtomicSync } from '../../shared/utils/fs.js';
+import {
+  hashFile,
+  writeFileDurableAtomic,
+  writeFileDurableAtomicSync,
+} from '../../shared/utils/fs.js';
 import {
   assertNoUnknownKeys,
   isCanonicalIsoTimestamp,
@@ -33,12 +37,6 @@ import {
   assertFleetAuthBackupRestorePrivileges,
   type FleetAuthFamilyDatabaseRoles,
 } from '../postgres/fleet-auth/schema.js';
-import {
-  restoreVerifiedFleetAuthSnapshot,
-  verifyVerifiedFleetAuthSnapshotRestore,
-  type FleetAuthRestoreResult,
-  type VerifiedFleetAuthRestoreOptions,
-} from './fleet-auth-restore.js';
 import { validateFleetAuthSchemaAccessContracts } from './fleet-auth-schema-access.js';
 
 const execFileAsync = promisify(execFile);
@@ -81,14 +79,6 @@ interface SnapshotExportRow {
   postgres_snapshot: string;
 }
 
-function hashFile(path: string): { sha256: string; sizeBytes: number } {
-  const bytes = readFileSync(path);
-  return {
-    sha256: createHash('sha256').update(bytes).digest('hex'),
-    sizeBytes: bytes.length,
-  };
-}
-
 function describeExecError(error: unknown): string {
   if (error && typeof error === 'object') {
     const candidate = error as Error & { stderr?: string };
@@ -126,67 +116,93 @@ async function dumpSchemaAtSnapshot(options: {
     const message = redactPostgresCredential(describeExecError(error), password);
     throw new Error(`Consistent pg_dump failed for schema ${schema}: ${message}`);
   }
-  if (!existsSync(options.destination) || readFileSync(options.destination).length === 0) {
+  if (!existsSync(options.destination) || statSync(options.destination).size === 0) {
     throw new Error(`Consistent pg_dump produced no artifact for schema ${schema}`);
   }
 }
 
-async function selectJsonRows(
+/** The collections of the snapshot document in their order: key, table, order of its rows. */
+const SNAPSHOT_COLLECTIONS: ReadonlyArray<
+  readonly [key: string, table: typeof FLEET_AUTH_DURABLE_TABLES[number], orderBy: string]
+> = [
+  ['authorityState', 'authority_state', 'singleton'],
+  ['humanPrincipals', 'human_principals', 'principal_id'],
+  ['providerSubjects', 'provider_subjects', 'provider, subject_id'],
+  ['providerSubjectHistory', 'provider_subject_history', 'recorded_at, event_id'],
+  ['providerSubjectTombstones', 'provider_subject_tombstones', 'provider, subject_id'],
+  ['companionAuthorityState', 'companion_authority_state', 'companion_id'],
+  ['principalContactBindings', 'principal_contact_bindings', 'binding_id'],
+  ['principalRoleGrants', 'principal_role_grants', 'grant_id'],
+  ['principalMergeAliases', 'principal_merge_aliases', 'source_principal_id'],
+  ['authorizationAuditEvents', 'authorization_audit_events', 'occurred_at, event_id'],
+  ['contactAuthorityIntents', 'contact_authority_intents', 'created_at, companion_id, intent_id'],
+  ['contactAuthorityResources', 'contact_authority_resources', 'companion_id, intent_id, kind, resource_id'],
+  ['contactAuthorityReceipts', 'contact_authority_receipts', 'created_at, companion_id, intent_id, phase'],
+  ['hubDeviceHumanAttachments', 'hub_device_human_attachments', 'created_at, attachment_id'],
+];
+const SNAPSHOT_PAGE_ROWS = 1_000;
+
+async function* snapshotPages(
   client: import('pg').PoolClient,
   table: typeof FLEET_AUTH_DURABLE_TABLES[number],
   orderBy: string,
-): Promise<Record<string, unknown>[]> {
+): AsyncGenerator<Record<string, unknown>[]> {
   // Table/order expressions are closed constants owned by this module.
-  const result = await client.query<{ value: Record<string, unknown> }>(
-    `SELECT to_jsonb(row_value) AS value
+  await client.query(
+    `DECLARE snapshot_rows NO SCROLL CURSOR FOR
+     SELECT to_jsonb(row_value) AS value
      FROM (SELECT * FROM ${FLEET_AUTH_SCHEMA_NAME}."${table}" ORDER BY ${orderBy}) AS row_value`,
   );
-  return result.rows.map(row => row.value);
+  let page: Record<string, unknown>[];
+  do {
+    const fetched = await client.query<{ value: Record<string, unknown> }>(
+      `FETCH ${SNAPSHOT_PAGE_ROWS} FROM snapshot_rows`,
+    );
+    page = fetched.rows.map(row => row.value);
+    if (page.length > 0) yield page;
+  } while (page.length === SNAPSHOT_PAGE_ROWS);
+  await client.query('CLOSE snapshot_rows');
 }
 
-async function captureFleetAuthSnapshot(
+/**
+ * The snapshot document in pieces that add up to what `JSON.stringify` writes
+ * with an indent of two. The audit log only ever grows, and the process that
+ * backs it up carries the model calls of the whole fleet: it must not read,
+ * format or write the document in one go.
+ */
+async function* fleetAuthSnapshotDocument(
   client: import('pg').PoolClient,
-  postgresSnapshot: string,
-  capturedAt: string,
-): Promise<{ authorityLineageId: string; value: Record<string, unknown> }> {
-  const authorityState = await selectJsonRows(client, 'authority_state', 'singleton');
-  const authorityLineageId = authorityState[0]?.authority_lineage_id;
+  origin: { capturedAt: string; postgresSnapshot: string; authorityLineageId: string },
+): AsyncGenerator<string> {
+  const emptyDocument = JSON.stringify({
+    schemaVersion: 6,
+    ...origin,
+    durable: Object.fromEntries(SNAPSHOT_COLLECTIONS.map(([key]) => [key, []])),
+  }, null, 2);
+  for (const [index, text] of `${emptyDocument}\n`.split('[]').entries()) {
+    yield text;
+    const collection = SNAPSHOT_COLLECTIONS[index];
+    if (!collection) return;
+    const [, table, orderBy] = collection;
+    let before = '[';
+    for await (const rows of snapshotPages(client, table, orderBy)) {
+      const withoutBrackets = JSON.stringify(rows, null, 2).slice(1, -'\n]'.length);
+      yield before + withoutBrackets.replaceAll('\n', '\n    ');
+      before = ',';
+    }
+    yield before === ',' ? '\n    ]' : '[]';
+  }
+}
+
+async function readAuthorityLineageId(client: import('pg').PoolClient): Promise<string> {
+  const result = await client.query<{ authority_lineage_id: string | null }>(
+    `SELECT authority_lineage_id FROM ${FLEET_AUTH_SCHEMA_NAME}.authority_state WHERE singleton = TRUE`,
+  );
+  const authorityLineageId = result.rows[0]?.authority_lineage_id;
   if (typeof authorityLineageId !== 'string' || !/^[0-9a-f]{64}$/u.test(authorityLineageId)) {
     throw new Error('Fleet auth backup requires a provisioned authority lineage');
   }
-  return {
-    authorityLineageId,
-    value: {
-      schemaVersion: 6,
-      capturedAt,
-      postgresSnapshot,
-      authorityLineageId,
-      durable: {
-        authorityState,
-        humanPrincipals: await selectJsonRows(client, 'human_principals', 'principal_id'),
-        providerSubjects: await selectJsonRows(client, 'provider_subjects', 'provider, subject_id'),
-        providerSubjectHistory: await selectJsonRows(client, 'provider_subject_history', 'recorded_at, event_id'),
-        providerSubjectTombstones: await selectJsonRows(client, 'provider_subject_tombstones', 'provider, subject_id'),
-        companionAuthorityState: await selectJsonRows(client, 'companion_authority_state', 'companion_id'),
-        principalContactBindings: await selectJsonRows(client, 'principal_contact_bindings', 'binding_id'),
-        principalRoleGrants: await selectJsonRows(client, 'principal_role_grants', 'grant_id'),
-        principalMergeAliases: await selectJsonRows(client, 'principal_merge_aliases', 'source_principal_id'),
-        authorizationAuditEvents: await selectJsonRows(client, 'authorization_audit_events', 'occurred_at, event_id'),
-        contactAuthorityIntents: await selectJsonRows(client, 'contact_authority_intents', 'created_at, companion_id, intent_id'),
-        contactAuthorityResources: await selectJsonRows(client, 'contact_authority_resources', 'companion_id, intent_id, kind, resource_id'),
-        contactAuthorityReceipts: await selectJsonRows(client, 'contact_authority_receipts', 'created_at, companion_id, intent_id, phase'),
-        hubDeviceHumanAttachments: await selectJsonRows(
-          client,
-          'hub_device_human_attachments',
-          'created_at, attachment_id',
-        ),
-      },
-    },
-  };
-}
-
-function writeJsonDurable(path: string, value: unknown): void {
-  writeFileDurableAtomicSync(path, `${JSON.stringify(value, null, 2)}\n`);
+  return authorityLineageId;
 }
 
 /**
@@ -273,22 +289,24 @@ export async function runFleetAuthConsistentBackup(options: {
         postgresSchema: descriptor.schema,
         ownerRole: descriptor.ownerRole,
         runtimeRoles: [...descriptor.runtimeRoles].sort(),
-        ...hashFile(path),
+        ...await hashFile(path),
       });
     }
 
     const fleetAuthSnapshotPath = join(backupDir, FLEET_AUTH_SNAPSHOT_NAME);
-    const fleetAuthSnapshot = await captureFleetAuthSnapshot(
-      client,
-      snapshot.postgres_snapshot,
+    const origin = {
       capturedAt,
-    );
-    writeJsonDurable(fleetAuthSnapshotPath, fleetAuthSnapshot.value);
+      postgresSnapshot: snapshot.postgres_snapshot,
+      authorityLineageId: await readAuthorityLineageId(client),
+    };
     artifacts.push({
       kind: 'fleet_auth',
       path: relative(backupDir, fleetAuthSnapshotPath),
       postgresSchema: FLEET_AUTH_SCHEMA_NAME,
-      ...hashFile(fleetAuthSnapshotPath),
+      ...await writeFileDurableAtomic(
+        fleetAuthSnapshotPath,
+        fleetAuthSnapshotDocument(client, origin),
+      ),
     });
 
     // Validation proves the copied owner file is canonical; the byte copy
@@ -301,18 +319,16 @@ export async function runFleetAuthConsistentBackup(options: {
     artifacts.push({
       kind: 'fleet_auth_config',
       path: relative(backupDir, ownerDestination),
-      ...hashFile(ownerDestination),
+      ...await hashFile(ownerDestination),
     });
 
     const manifest: FleetAuthBackupManifest = {
       schemaVersion: FLEET_AUTH_BACKUP_MANIFEST_SCHEMA_VERSION,
-      capturedAt,
-      postgresSnapshot: snapshot.postgres_snapshot,
-      authorityLineageId: fleetAuthSnapshot.authorityLineageId,
+      ...origin,
       artifacts,
     };
     const manifestPath = join(backupDir, FLEET_AUTH_BACKUP_MANIFEST_NAME);
-    writeJsonDurable(manifestPath, manifest);
+    writeFileDurableAtomicSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
     await client.query('COMMIT');
     client.release();
     client = undefined;
@@ -390,7 +406,9 @@ function parseArtifact(value: unknown, index: number): FleetAuthBackupArtifact {
   };
 }
 
-export function verifyFleetAuthBackupManifest(manifestPath: string): FleetAuthBackupManifest {
+export async function verifyFleetAuthBackupManifest(
+  manifestPath: string,
+): Promise<FleetAuthBackupManifest> {
   const canonicalManifestPath = resolve(manifestPath);
   const backupDir = dirname(canonicalManifestPath);
   let parsed: unknown;
@@ -456,11 +474,12 @@ export function verifyFleetAuthBackupManifest(manifestPath: string): FleetAuthBa
       postgresSchemas.add(artifact.postgresSchema);
     }
     if (!existsSync(artifactPath)) throw new Error(`Fleet auth backup artifact is missing: ${artifact.path}`);
-    if (!lstatSync(artifactPath).isFile()) {
+    const stats = lstatSync(artifactPath);
+    if (!stats.isFile()) {
       throw new Error(`Fleet auth backup artifact is not a regular file: ${artifact.path}`);
     }
-    const actual = hashFile(artifactPath);
-    if (actual.sha256 !== artifact.sha256 || actual.sizeBytes !== artifact.sizeBytes) {
+    if (stats.size !== artifact.sizeBytes
+      || (await hashFile(artifactPath)).sha256 !== artifact.sha256) {
       throw new Error(`Fleet auth backup artifact digest mismatch: ${artifact.path}`);
     }
   }
@@ -475,22 +494,6 @@ export function verifyFleetAuthBackupManifest(manifestPath: string): FleetAuthBa
     authorityLineageId: parsed.authorityLineageId,
     artifacts,
   };
-}
-
-export type FleetAuthRestoreOptions = Omit<VerifiedFleetAuthRestoreOptions, 'manifest'>;
-
-export async function restoreFleetAuthSnapshot(
-  options: FleetAuthRestoreOptions,
-): Promise<FleetAuthRestoreResult> {
-  const manifest = verifyFleetAuthBackupManifest(options.manifestPath);
-  return await restoreVerifiedFleetAuthSnapshot({ ...options, manifest });
-}
-
-export async function verifyFleetAuthSnapshotRestore(
-  options: FleetAuthRestoreOptions,
-): Promise<FleetAuthRestoreResult> {
-  const manifest = verifyFleetAuthBackupManifest(options.manifestPath);
-  return await verifyVerifiedFleetAuthSnapshotRestore({ ...options, manifest });
 }
 
 // Deliberately local to avoid importing the authority-floor implementation

@@ -200,12 +200,16 @@ export function extractBoundaryFactsFromEntries(
   return extracted.slice(-maxFacts);
 }
 
+/** The words of a conversation that decide how much a boundary memory is raised. */
+export function boundaryQueryWords(contextText: string): ReadonlySet<string> {
+  return new Set(tokenize(contextText).filter(token => token.length >= 3 && !STOPWORD_TAGS.has(token)));
+}
+
 export function computeBoundarySimilarityBoost(
-  contextText: string,
+  queryWords: ReadonlySet<string>,
   memory: Pick<PurrMemory, 'text' | 'tags'>,
 ): number {
-  const queryTokens = tokenize(contextText).filter(token => token.length >= 3 && !STOPWORD_TAGS.has(token));
-  if (queryTokens.length === 0) return 1;
+  if (queryWords.size === 0) return 1;
 
   const memoryTokens = new Set<string>([
     ...tokenize(memory.text).filter(token => token.length >= 3),
@@ -214,11 +218,11 @@ export function computeBoundarySimilarityBoost(
   if (memoryTokens.size === 0) return 1;
 
   let overlap = 0;
-  for (const token of new Set(queryTokens)) {
+  for (const token of queryWords) {
     if (memoryTokens.has(token)) overlap++;
   }
 
   if (overlap === 0) return 1;
-  const overlapRatio = overlap / new Set(queryTokens).size;
+  const overlapRatio = overlap / queryWords.size;
   return 1 + Math.min(0.65, overlapRatio * 0.85);
 }

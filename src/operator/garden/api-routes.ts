@@ -141,7 +141,10 @@ import type { AdminSubjectVisibleAuditService } from './services/subject-visible
 import { privacyBreakGlassResourceSelectorDigest } from '../../shared/contracts/privacy-break-glass.js';
 import { buildAdminPrivacyBreakGlassRoutes } from './routes/privacy-break-glass-routes.js';
 import type { AdminPrivacyBreakGlassService } from './services/privacy-break-glass-service.js';
-import { buildAdminJournalStatus } from './services/journal-status-service.js';
+import {
+  buildAdminJournalStatus,
+  countJournalsNeedingAttention,
+} from './services/journal-status-service.js';
 import { createComponentLogger } from '../../shared/logger.js';
 
 export type { AdminApiRoute, AuthorizedAdminApiRoute } from './routes/types.js';
@@ -1489,25 +1492,33 @@ export function buildAdminApiRoutes(options: {
     // ── Values Timeline ──
     {
       method: 'GET',
+      match: exactPath('/api/admin/values/attention'),
+      handle: (_req, res) => {
+        sendJson(res, 200, {
+          attentionCount: countJournalsNeedingAttention(scheduler, Date.now()),
+        }, { 'Cache-Control': 'no-store' });
+      },
+    },
+    {
+      method: 'GET',
       match: exactPath('/api/admin/values/status'),
       handle: (_req, res) => {
-        try {
-          sendJson(res, 200, buildAdminJournalStatus({
-            valuesJournal,
-            reflectionMetacognitionJournal,
-            reflectionDailyJournal,
-            reflectionJournal,
-            scheduler,
-          }), { 'Cache-Control': 'no-store' });
-        } catch (error) {
-          log.error('Companion journal status read failed', {
-            error: toSanitizedMessage(error, 'unknown error'),
-          });
-          sendJson(res, 503, {
-            error: 'Companion journal status unavailable',
-            code: 'journal_status_unavailable',
-          }, { 'Cache-Control': 'no-store' });
-        }
+        buildAdminJournalStatus({
+          valuesJournal,
+          reflectionMetacognitionJournal,
+          scheduler,
+        }).then(
+          status => sendJson(res, 200, status, { 'Cache-Control': 'no-store' }),
+          (error) => {
+            log.error('Companion journal status read failed', {
+              error: toSanitizedMessage(error, 'unknown error'),
+            });
+            sendJson(res, 503, {
+              error: 'Companion journal status unavailable',
+              code: 'journal_status_unavailable',
+            }, { 'Cache-Control': 'no-store' });
+          },
+        );
       },
     },
     {

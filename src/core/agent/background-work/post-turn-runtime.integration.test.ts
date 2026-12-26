@@ -21,6 +21,7 @@ import {
   PostgresTurnRecordEligibilityFence,
   TURN_RECORD_ELIGIBILITY_FENCE_POOL_LANE,
 } from '../../../persistence/postgres/turn-record-eligibility-fence.js';
+import { createDefaultPostgresSessionAdapters } from '../../../persistence/sessions/postgres-adapters.js';
 import { SessionStore } from '../../../persistence/sessions/store.js';
 import { LLMClient } from '../../../primitives/llm/client.js';
 import { PiProviderRuntime } from '../../../primitives/llm/provider-runtime.js';
@@ -108,6 +109,7 @@ interface World {
   databaseUrl: string;
   sessionsDir: string;
   pool: Pool;
+  usage: PostgresModelUsageStore;
   endpoint: ScriptedOpenAIEndpoint;
   gateway: LLMProviderPort;
   /** Whom the turns are with. */
@@ -211,6 +213,7 @@ async function createWorld(): Promise<World> {
     databaseUrl,
     sessionsDir,
     pool,
+    usage,
     endpoint,
     gateway: boundary.client,
     contactId: 'contact-ines',
@@ -234,7 +237,14 @@ async function startAgent(
     lane: TURN_RECORD_ELIGIBILITY_FENCE_POOL_LANE,
     max: 4,
   });
+  const sessionPool = createPostgresPool(world.databaseUrl, { schema: SCHEMA, max: 4 });
+  const { transcriptProjection, turnRecordStore, exactSessionProjection } = await createDefaultPostgresSessionAdapters(
+    world.databaseUrl,
+    { schema: SCHEMA, sessionsDir: world.sessionsDir, pool: sessionPool },
+  );
   const sessionStore = new SessionStore(world.sessionsDir, {
+    transcriptProjection,
+    turnRecordStore,
     turnRecordEligibilityFence: new PostgresTurnRecordEligibilityFence(fencePool, SCHEMA),
   });
   const sessionManager = new SessionManager(sessionStore, config);
@@ -265,7 +275,7 @@ async function startAgent(
       if (payload.kind !== 'emotion_appraisal') return;
       emotion.releaseNarrativeEmotionAppraisal({
         sessionChannelId: payload.emotionSessionId,
-        driftDecision: payload.driftDecision,
+        turnId: payload.source.turnId,
       });
     },
     executor: input => executePostTurnBackgroundWork(input, {
@@ -459,6 +469,8 @@ async function startAgent(
     stopped = true;
     await supervisor.stop();
     await store.close();
+    await exactSessionProjection.flushPendingWrites();
+    await sessionPool.end();
     await fencePool.end();
   };
   cleanups.push(stop);
@@ -498,6 +510,7 @@ async function createMemories(world: World) {
 
 /** Every booked model call, with what it was for and whose turn caused it. */
 async function bookedCalls(world: World): Promise<unknown[]> {
+  await world.usage.finishOpenBookings();
   return (await world.pool.query(`
     SELECT turn_id, session_id, origin_stage, charge_lane, status
     FROM model_usage_events ORDER BY recorded_at_ms
@@ -645,6 +658,28 @@ describe('emotion appraisal after a turn (qph02)', () => {
     expect(latest.jobIds.emotion_appraisal).toBeDefined();
     expect(await agent.store.get(latest.jobIds.emotion_appraisal!)).toMatchObject({ state: 'succeeded' });
     expect(await bookedCalls(world)).toEqual([expect.objectContaining({ turn_id: latest.turnId })]);
+  }, INTEGRATION_TIMEOUT_MS);
+
+  it('tells the way back too when that turn ends while the first shift is still being written down', async () => {
+    const world = await createWorld();
+    const agent = await startAgent(world);
+    await agent.completeTurn('We planted the beans today.', CONTENT);
+    await agent.settle();
+
+    let write!: (summary: string) => void;
+    const written = new Promise<string>(resolve => { write = resolve; });
+    world.endpoint.enqueue('complete', { reply: () => written });
+    const asked = world.endpoint.nextArrival();
+    const shaken = await agent.completeTurn('The storm wrecked the greenhouse.', SHAKEN);
+    await asked;
+    const relieved = await agent.completeTurn('The insurance pays for all of it.', CONTENT);
+    write('The greenhouse is gone.');
+    await agent.settle();
+
+    expect(agent.emotion.getEmotionAppraisalChain(SESSION_ID)).toEqual([
+      expect.objectContaining({ turnId: shaken.turnId, vad: SHAKEN, summary: 'The greenhouse is gone.' }),
+      expect.objectContaining({ turnId: relieved.turnId, vad: CONTENT }),
+    ]);
   }, INTEGRATION_TIMEOUT_MS);
 
   it('ends an appraisal a newer mood shift replaced as superseded, not as completed', async () => {

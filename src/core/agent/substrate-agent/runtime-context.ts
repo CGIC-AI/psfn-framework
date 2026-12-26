@@ -1130,9 +1130,10 @@ export async function resolveAuthorContext(input: {
     // flag on the contact's channel identities. The bond activates for this
     // turn only when the CURRENT exact identity is itself bonded — an
     // alternate account on the same platform never inherits the opt-in.
+    // An archived contact keeps a picture of identities that may be somebody else's by now.
     const currentIdentity = normalizeIdentity(channel, input.message.authorId);
     const bondedIdentities: ContactChannelIdentity[] =
-      (contact.channels ?? [])
+      (contact.archivedAt ? [] : contact.channels ?? [])
         .filter(link => link.bonded === true)
         .map(link => normalizeIdentity(link.channel, link.userId));
     const channelBond: TurnChannelBondInput | undefined =
@@ -1140,7 +1141,12 @@ export async function resolveAuthorContext(input: {
         identity.channel === currentIdentity.channel
         && identity.userId === currentIdentity.userId
       ))
-        ? { currentIdentity, bondedIdentities, trustLevel: contact.trustLevel }
+        ? {
+          currentIdentity,
+          bondedIdentities,
+          conversationChannelIds: (contact.conversationChannels ?? []).map(({ channelId }) => channelId),
+          trustLevel: contact.trustLevel,
+        }
         : undefined;
     return {
       trustLevel: contact.trustLevel,

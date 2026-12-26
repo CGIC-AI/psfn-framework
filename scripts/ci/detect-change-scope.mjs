@@ -29,8 +29,11 @@ export function detectChangeScope(paths) {
   ) || paths.some((path) => (
     /^tsconfig[^/]*\.json$/.test(path) && path !== 'tsconfig.companion-id-types.json'
   ));
-  const rootBuildContract = matches(/^(?:tsup\.config\.ts|tsconfig\.tsup\.json)$/)
-    || paths.some((path) => ROOT_DTS_ENTRYPOINTS.includes(path));
+  // tsup enters gateway, agent and operator through their entry.ts, so its list does not name the
+  // main.ts that composes the process. A change there needs the full gate all the same.
+  const rootBuildContract = matches(
+    /^(?:tsup\.config\.ts|tsconfig\.tsup\.json|src\/app\/(?:gateway|agent|operator)\/main\.ts)$/,
+  ) || paths.some((path) => ROOT_DTS_ENTRYPOINTS.includes(path));
   const rootRuntime = rootProduct || rootScriptProduct || rootToolchain;
   const rootTestOnly = [...rootSourcePaths, ...rootScriptPaths].some(isRootTestPath) && !rootRuntime;
   const rootCompileContract = matches(/^tests\//);

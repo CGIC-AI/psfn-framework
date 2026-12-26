@@ -92,8 +92,11 @@ export async function screenChatMessageBody(
 
   const canonicalContactId = input.canonicalContactId?.trim();
   let chatBodyContext: Parameters<IntakeScreeningService['screen']>[1]['chatBodyContext'];
+  // Trust only relaxes what would be enforced, and global shadow enforces
+  // nothing: there no message waits for the contact store.
   if (
-    canonicalContactId
+    input.screening.globalMode !== 'shadow'
+    && canonicalContactId
     && input.channelClass
     && input.conversationScope
     && input.contactStore

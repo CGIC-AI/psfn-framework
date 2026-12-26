@@ -96,8 +96,9 @@ export async function evaluateReflectionNoveltyGate(input: {
     ? Date.parse(watermark.lastProcessedAt)
     : Number.NaN;
 
-  const newEntriesSinceLastReflection = sessionManager
-    .getRecentSourceMessages(activityChannelId, REFLECTION_NOVELTY_ENTRY_SCAN_LIMIT)
+  const recentEntries = await sessionManager
+    .getRecentSourceMessages(activityChannelId, REFLECTION_NOVELTY_ENTRY_SCAN_LIMIT);
+  const newEntriesSinceLastReflection = recentEntries
     .filter((entry) => {
       const timestamp = normalizeFiniteTimestamp((entry as { timestamp?: unknown }).timestamp);
       if (timestamp === undefined) return false;

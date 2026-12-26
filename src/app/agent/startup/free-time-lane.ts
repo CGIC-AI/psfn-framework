@@ -315,7 +315,8 @@ export function registerFreeTimeLane(deps: FreeTimeLaneDeps): void {
     // reply ends the block; staying quiet / loafing is a valid outcome.
     invokeTurn: async ({ lane, channelId, turnIndex, content }) => {
       if (turnIndex === 0) entryDisclosureLineage.clear();
-      const messageId = `free-time-${lane}-${turnIndex}-${Date.now()}`;
+      const startedAtMs = Date.now();
+      const messageId = `free-time-${lane}-${turnIndex}-${startedAtMs}`;
       let completedDisclosureLineage: DisclosureLineage | undefined;
       const response = await agentLoop.handleMessage(
         {
@@ -335,7 +336,11 @@ export function registerFreeTimeLane(deps: FreeTimeLaneDeps): void {
         // Located by the turn's own source message, not a recent-entry window
         // that interleaved system/tool entries can push the reply out of
         // (psfn-framework-993cv).
-        const assistantEntry = sessionManager.findAssistantEntryForSourceMessage(channelId, messageId);
+        const assistantEntry = sessionManager.findAssistantEntryForSourceMessage(
+          channelId,
+          messageId,
+          startedAtMs,
+        );
         if (assistantEntry) {
           entryDisclosureLineage.set(
             sessionEntryLineageKey(assistantEntry),
@@ -401,9 +406,9 @@ export function registerFreeTimeLane(deps: FreeTimeLaneDeps): void {
       return outcome;
     },
     resolveWorkspaceChannelId: () => selectedWorkspace?.sessionId ?? freeTimeWorkspaceChannelId(),
-    resolveContactDmSessionId: (contactId) => (
+    resolveContactDmSessionId: async (contactId) => (
       selectedContactDm?.contactId === contactId
-        ? sessionManager.resolveSessionOfSourceChannel(selectedContactDm.channelId)
+        ? await sessionManager.resolveSessionOfSourceChannel(selectedContactDm.channelId)
         : null
     ),
     resolveEntryDisclosureLineage: (entry) => entryDisclosureLineage.get(sessionEntryLineageKey(entry)),

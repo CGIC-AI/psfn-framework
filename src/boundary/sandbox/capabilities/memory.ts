@@ -364,6 +364,7 @@ export function createMemoryCapabilities(options: CreateMemoryCapabilitiesOption
       limit,
       channelId: visibility.channelId,
       audienceChannelId: visibility.audienceChannelId,
+      ownConversation: visibility.ownConversation,
       trustLevel: visibility.trustLevel,
       channelDisclosure: {
         channelPrivacy: visibility.channelVisibility,

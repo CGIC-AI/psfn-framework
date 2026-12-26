@@ -53,7 +53,7 @@ function claimSource(ref: string, channelId: string): BiographicalClaimSource {
 function makeRevalidator(sources: readonly BiographicalClaimSource[]): BiographicalSourceRevalidator {
   const byRef = new Map(sources.map(item => [item.ref, item]));
   return {
-    revalidate: async refs => {
+    revalidate: async sourceSets => sourceSets.map(refs => {
       const currentSources = refs.map(item => byRef.get(item.ref));
       if (currentSources.some(item => item === undefined)) {
         return {
@@ -66,7 +66,7 @@ function makeRevalidator(sources: readonly BiographicalClaimSource[]): Biographi
         status: 'valid',
         currentSources: currentSources as BiographicalClaimSource[],
       };
-    },
+    }),
   };
 }
 

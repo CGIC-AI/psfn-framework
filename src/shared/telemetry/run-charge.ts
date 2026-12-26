@@ -352,6 +352,8 @@ function createChargeEvent(input: {
   timestampMs: number;
   quota: number;
 }): RunChargeEvent {
+  // Charge events are kept; which channels are a person's own is proven anew for every turn.
+  const { ownConversation, ...correlation } = input.correlation ?? {};
   return {
     eventId: input.eventId?.trim() || randomUUID(),
     timestampMs: input.timestampMs,
@@ -362,7 +364,7 @@ function createChargeEvent(input: {
     spentAfter: input.spentAfter,
     remainingAfter: Math.max(0, input.quota - input.spentAfter),
     lineage: input.lineage,
-    ...(input.correlation ?? {}),
+    ...correlation,
     ...(input.details ? { details: input.details } : {}),
   };
 }

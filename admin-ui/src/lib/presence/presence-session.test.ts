@@ -252,6 +252,24 @@ describe('the line to her', () => {
     expect(page.sockets).toHaveLength(2);
   });
 
+  it('says that the account is linked to no contact here, and keeps the line', async () => {
+    const page = setup();
+    await page.openLine();
+    page.session.send('Hello');
+    const { requestId } = page.sockets[0]!.frames('conversation.interact')[0]!;
+    page.sockets[0]!.message({ type: 'result', requestId, ok: false, error: { code: 'contact_unlinked' } });
+    await page.flush();
+    expect(page.view()).toMatchObject({
+      phase: 'here', heard: null, notice: expect.stringMatching(/not linked to a contact here.*owner of this installation/u),
+    });
+
+    page.session.send('And now?');
+    reply(page.sockets[0]!, 'There you are.');
+    await page.flush();
+    expect(page.view()).toMatchObject({ phase: 'here', notice: null, subtitle: 'There you are.' });
+    expect(page.sockets).toHaveLength(1);
+  });
+
   it('does not give back what she is already answering', async () => {
     const page = setup();
     await page.openLine();
@@ -360,15 +378,15 @@ describe('talking with her', () => {
     const page = setup();
     await page.openLine();
     expect(page.session.send('How are you?')).toBe(true);
-    expect(page.view()).toMatchObject({ phase: 'thinking', heard: 'How are you?', canStop: true });
+    expect(page.view()).toMatchObject({ phase: 'thinking', heard: 'How are you?', canStop: true, said: 1 });
     const { requestId } = page.sockets[0]!.frames('conversation.interact')[0]!;
     page.sockets[0]!.message({ type: 'delta', requestId, sequence: 0, text: 'Very ' });
     await page.flush();
-    expect(page.view()).toMatchObject({ phase: 'speaking', subtitle: 'Very ' });
+    expect(page.view()).toMatchObject({ phase: 'speaking', subtitle: 'Very ', said: 2 });
     expect(turnOf(page.view().phase)).toBe('talking');
     reply(page.sockets[0]!, 'Very well.');
     await page.flush();
-    expect(page.view()).toMatchObject({ phase: 'here', subtitle: 'Very well.', canStop: false });
+    expect(page.view()).toMatchObject({ phase: 'here', subtitle: 'Very well.', canStop: false, said: 2 });
     await vi.advanceTimersByTimeAsync(3_700);
     expect(page.view().subtitle).toBeNull();
   });

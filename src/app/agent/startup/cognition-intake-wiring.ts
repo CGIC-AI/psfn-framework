@@ -6,7 +6,7 @@
 
 import type { SubstrateAgent } from '../../../core/agent/substrate-agent.js';
 import type { SessionManager } from '../../../core/session/manager.js';
-import { maybeCreateIntakeScreeningService } from '../../../core/cogsec/intake/screening.js';
+import type { ObservationQueue } from '../../../core/cogsec/observation-queue.js';
 import { createIntakeQuarantineStore } from '../../../core/cogsec/intake/quarantine-store.js';
 import {
   createQuarantineDecisionEscalationObserver,
@@ -14,15 +14,14 @@ import {
 } from '../../../core/cogsec/intake/quarantine-escalation-producer.js';
 import { resolveIntakeQuarantinePath } from '../../../persistence/layout.js';
 import type { AgentPersistenceRuntime } from '../../../persistence/runtime-factory.js';
-import { COGSEC_INTAKE_FIREWALL_ISSUER_ID } from '../../../shared/contracts/cogsec-receipt.js';
 import type { EventBus } from '../../../shared/event-bus.js';
 import type { HumanEscalationLedgerPort } from '../../../shared/escalation/contracts.js';
 import { emitGardenQueueChanged } from '../../../shared/garden-queue-change.js';
 import {
-  intakeReceiptTtlMs,
   loadIntakePolicyConfig,
   type IntakePolicyConfig,
 } from '../../../system/config/intake-policy-config.js';
+import { createAgentIntakeScreening } from './cogsec-observation-wiring.js';
 
 interface AgentCognitionIntakeLogger {
   info(message: string, payload?: Record<string, unknown>): void;
@@ -38,6 +37,8 @@ interface AgentCognitionIntakeDeps {
   humanEscalationStore: HumanEscalationLedgerPort;
   fleetSystemHumanEscalationStore?: HumanEscalationLedgerPort | null;
   cogSecReceiptStore: AgentPersistenceRuntime['cogSecReceiptStore'];
+  /** The agent's queue in global shadow; null where the caller waits. */
+  observations: ObservationQueue | null;
   sessionManager: SessionManager;
   agentLoop: SubstrateAgent;
   log: AgentCognitionIntakeLogger;
@@ -45,7 +46,7 @@ interface AgentCognitionIntakeDeps {
 
 interface AgentCognitionIntakeRuntime {
   intakePolicy: IntakePolicyConfig;
-  intakeScreening: ReturnType<typeof maybeCreateIntakeScreeningService>;
+  intakeScreening: ReturnType<typeof createAgentIntakeScreening>;
 }
 
 export function wireAgentCognitionIntake(
@@ -60,6 +61,7 @@ export function wireAgentCognitionIntake(
     humanEscalationStore,
     fleetSystemHumanEscalationStore,
     cogSecReceiptStore,
+    observations,
     sessionManager,
     agentLoop,
     log,
@@ -107,9 +109,11 @@ export function wireAgentCognitionIntake(
       },
     },
   );
-  const intakeScreening = maybeCreateIntakeScreeningService({
+  const intakeScreening = createAgentIntakeScreening({
     policy: intakePolicy,
     actor: 'agent:intake-screening',
+    receiptStore: cogSecReceiptStore,
+    observations,
     onFailClosed: (event) => {
       void eventBus.emit('intake.screening.fail_closed', event).catch((error: unknown) => {
         log.error('Failed to emit fail-closed intake screening alert event', {
@@ -117,11 +121,6 @@ export function wireAgentCognitionIntake(
           error: String(error),
         });
       });
-    },
-    receipts: {
-      store: cogSecReceiptStore,
-      issuerId: COGSEC_INTAKE_FIREWALL_ISSUER_ID,
-      ttlMs: intakeReceiptTtlMs(intakePolicy.receipts),
     },
     quarantine: {
       hold: (input: Parameters<typeof intakeQuarantineWriter.hold>[0]) => {

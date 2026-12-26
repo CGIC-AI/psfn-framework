@@ -1,23 +1,18 @@
 import { getCurrentSlotStart } from '../../../core/scheduler/scheduler.js';
 import type { RecurringCadence, ScheduledTask } from '../../../core/scheduler/types.js';
+import type { ReflectionJournalActivity } from '../../../persistence/journals/reflection-metacognition-journal.js';
 import type {
-  AdminReflectionDailyJournalApi,
-  AdminReflectionJournalApi,
   AdminReflectionMetacognitionJournalApi,
   AdminScheduledTaskView,
   AdminSchedulerApi,
   AdminValuesJournalApi,
 } from '../admin-contract.js';
 
-const CONCERN_ROUTE_TEMPLATE_ID = 'concern_route';
-const REFLECTION_JOURNAL_COUNT_LIMIT = Number.MAX_SAFE_INTEGER;
-
 export type AdminJournalStreamId =
   | 'values'
   | 'metacognition'
   | 'daily'
-  | 'reflection'
-  | 'concerns';
+  | 'reflection';
 
 export type AdminJournalRunHealth =
   | 'healthy'
@@ -60,8 +55,6 @@ export interface AdminJournalStatusData {
 export interface BuildAdminJournalStatusOptions {
   valuesJournal?: AdminValuesJournalApi | null;
   reflectionMetacognitionJournal?: AdminReflectionMetacognitionJournalApi | null;
-  reflectionDailyJournal?: AdminReflectionDailyJournalApi | null;
-  reflectionJournal?: AdminReflectionJournalApi | null;
   scheduler?: AdminSchedulerApi | null;
   now?: () => number;
 }
@@ -89,12 +82,8 @@ function unavailableStream(): AdminJournalStreamStatus {
   return { available: false, count: null, latestAt: null };
 }
 
-function populatedStream(entries: readonly { at: string }[]): AdminJournalStreamStatus {
-  return {
-    available: true,
-    count: entries.length,
-    latestAt: latestIso(entries.map(entry => entry.at)),
-  };
+function activityStream(activity: ReflectionJournalActivity | undefined): AdminJournalStreamStatus {
+  return activity ? { available: true, ...activity } : unavailableStream();
 }
 
 function schedulerTasks(scheduler: AdminSchedulerApi | null | undefined): Array<
@@ -154,48 +143,54 @@ function buildTaskStatus(
   };
 }
 
-export function buildAdminJournalStatus(
+function buildReviewStatuses(
+  scheduler: AdminSchedulerApi | null | undefined,
+  nowMs: number,
+): AdminJournalStatusData['tasks'] {
+  const tasks = schedulerTasks(scheduler);
+  return {
+    daily: buildTaskStatus(tasks, 'reflection:daily-review', nowMs),
+    weekly: buildTaskStatus(tasks, 'reflection:weekly-review', nowMs),
+  };
+}
+
+function countReviewsNeedingAttention(tasks: AdminJournalStatusData['tasks']): number {
+  return Number(tasks.daily.attentionRequired) + Number(tasks.weekly.attentionRequired);
+}
+
+/** The number in the menu. It is asked for constantly, so it opens no journal. */
+export function countJournalsNeedingAttention(
+  scheduler: AdminSchedulerApi | null | undefined,
+  nowMs: number,
+): number {
+  return countReviewsNeedingAttention(buildReviewStatuses(scheduler, nowMs));
+}
+
+export async function buildAdminJournalStatus(
   options: BuildAdminJournalStatusOptions,
-): AdminJournalStatusData {
+): Promise<AdminJournalStatusData> {
   const nowMs = (options.now ?? Date.now)();
   if (!Number.isFinite(nowMs)) throw new Error('Journal status timestamp must be finite');
 
+  const activity = await options.reflectionMetacognitionJournal?.readActivity();
   const valuesEntries = options.valuesJournal?.list();
-  const metacognitionEntries = options.reflectionMetacognitionJournal?.listRecent();
-  const dailyEntries = options.reflectionDailyJournal?.listRecent();
-  const reflectionEntries = options.reflectionJournal?.listRecent({
-    limit: REFLECTION_JOURNAL_COUNT_LIMIT,
-  });
-  const reflections = reflectionEntries?.filter(
-    entry => entry.templateId !== CONCERN_ROUTE_TEMPLATE_ID,
-  );
-  const concerns = reflectionEntries?.filter(
-    entry => entry.templateId === CONCERN_ROUTE_TEMPLATE_ID,
-  );
-  const tasks = schedulerTasks(options.scheduler);
-  const dailyTask = buildTaskStatus(tasks, 'reflection:daily-review', nowMs);
-  const weeklyTask = buildTaskStatus(tasks, 'reflection:weekly-review', nowMs);
+  const tasks = buildReviewStatuses(options.scheduler, nowMs);
 
   return {
     generatedAt: new Date(nowMs).toISOString(),
     streams: {
       values: valuesEntries
-        ? populatedStream(valuesEntries.map(entry => ({ at: entry.createdAt })))
+        ? {
+            available: true,
+            count: valuesEntries.length,
+            latestAt: latestIso(valuesEntries.map(entry => entry.createdAt)),
+          }
         : unavailableStream(),
-      metacognition: metacognitionEntries
-        ? populatedStream(metacognitionEntries.map(entry => ({ at: entry.occurredAt })))
-        : unavailableStream(),
-      daily: dailyEntries
-        ? populatedStream(dailyEntries.map(entry => ({ at: entry.createdAt })))
-        : unavailableStream(),
-      reflection: reflections
-        ? populatedStream(reflections.map(entry => ({ at: entry.createdAt })))
-        : unavailableStream(),
-      concerns: concerns
-        ? populatedStream(concerns.map(entry => ({ at: entry.createdAt })))
-        : unavailableStream(),
+      metacognition: activityStream(activity?.metacognition),
+      daily: activityStream(activity?.daily),
+      reflection: activityStream(activity?.reflection),
     },
-    tasks: { daily: dailyTask, weekly: weeklyTask },
-    attentionCount: Number(dailyTask.attentionRequired) + Number(weeklyTask.attentionRequired),
+    tasks,
+    attentionCount: countReviewsNeedingAttention(tasks),
   };
 }

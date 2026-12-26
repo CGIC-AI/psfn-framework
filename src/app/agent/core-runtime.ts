@@ -137,20 +137,21 @@ import {
   createOrdinaryIntakeSinkDenialRecorder,
 } from '../../core/cogsec/intake/sink-gate-incidents.js';
 import { maybeCreateIntakeSinkGate } from '../../core/cogsec/intake/sink-gates.js';
-import { maybeCreateIntakeScreeningService } from '../../core/cogsec/intake/screening.js';
-import {
-  createCogSecArtifactAdmission,
-  type CogSecArtifactAdmissionPort,
-} from '../../core/cogsec/intake/durable-admission.js';
+import type { ObservationQueue } from '../../core/cogsec/observation-queue.js';
+import type { CogSecArtifactAdmissionPort } from '../../core/cogsec/intake/durable-admission.js';
 import type { CogSecReceiptStorePort } from '../../core/cogsec/receipts/contracts.js';
 import type { CustodySnapshotStorePort } from '../../core/cogsec/disclosure/custody-snapshot.js';
 import type { EgressDeliveryRecordStorePort } from '../../core/cogsec/disclosure/index.js';
 import { COGSEC_INTAKE_FIREWALL_ISSUER_ID } from '../../shared/contracts/cogsec-receipt.js';
-import {
-  intakeReceiptTtlMs,
-  loadIntakePolicyConfig,
-} from '../../system/config/intake-policy-config.js';
+import { loadIntakePolicyConfig } from '../../system/config/intake-policy-config.js';
 import { createComponentLogger } from '../../shared/logger.js';
+import {
+  createAgentArtifactAdmission,
+  createAgentCustodyStore,
+  createAgentIntakeScreening,
+  createAgentObservations,
+  createAgentPictureScreening,
+} from './startup/cogsec-observation-wiring.js';
 import { createSelfStatusTool } from '../../core/tools/self-status.js';
 import { createSelfStatusMemoryStatsProvider } from './self-status-memory-stats.js';
 import {
@@ -377,6 +378,8 @@ export interface AgentCoreRuntime {
    * admit what they generate through the same gate as every other writer.
    */
   wikiAdmissionGate: WikiAdmissionGate | null;
+  /** What this process observes beside its work; null unless CogSec runs in global shadow. */
+  cogSecObservations: ObservationQueue | null;
   letterService: LetterService;
   doingMirrorService: DoingMirrorService;
   closeWikiRuntime: () => Promise<void>;
@@ -634,6 +637,7 @@ export async function buildAgentCoreRuntime(options: AgentCoreRuntimeOptions): P
   // (persona_mutation), the contact tool (trust_mutation), and the substrate
   // agent's egress tool guard (tool_egress + lethal-trifecta invariant).
   const intakePolicy = loadIntakePolicyConfig(pathSnapshot.systemDataDir);
+  const cogSecObservations = createAgentObservations(intakePolicy.mode);
   const intakeSinkGate = maybeCreateIntakeSinkGate({
     policy: intakePolicy,
     actor: 'agent:intake-sink-gate',
@@ -655,26 +659,20 @@ export async function buildAgentCoreRuntime(options: AgentCoreRuntimeOptions): P
   // makes a screen REUSABLE: without it every admission check re-scans, which
   // is correct but wasteful, and with it a byte-identical skill or wiki
   // document proves its admission across a restart from the receipt alone.
-  const localArtifactIntakeScreening = maybeCreateIntakeScreeningService({
+  const receiptStore = options.cogSecReceiptStore;
+  const localArtifactIntakeScreening = createAgentIntakeScreening({
     policy: intakePolicy,
     actor: 'agent:local-artifact-intake',
-    ...(options.cogSecReceiptStore
-      ? {
-        receipts: {
-          store: options.cogSecReceiptStore,
-          issuerId: COGSEC_INTAKE_FIREWALL_ISSUER_ID,
-          ttlMs: intakeReceiptTtlMs(intakePolicy.receipts),
-        },
-      }
-      : {}),
+    ...(receiptStore ? { receiptStore } : {}),
+    observations: cogSecObservations,
   });
-  const receiptStore = options.cogSecReceiptStore;
   function createArtifactAdmission(
     kind: 'skill' | 'wiki_document',
   ): CogSecArtifactAdmissionPort | undefined {
     if (!receiptStore || !localArtifactIntakeScreening) return undefined;
-    return createCogSecArtifactAdmission({
+    return createAgentArtifactAdmission({
       kind,
+      observations: cogSecObservations,
       screening: localArtifactIntakeScreening,
       receipts: receiptStore,
       trustedIssuerIds: [COGSEC_INTAKE_FIREWALL_ISSUER_ID],
@@ -745,11 +743,12 @@ export async function buildAgentCoreRuntime(options: AgentCoreRuntimeOptions): P
     backgroundWorkStore: options.backgroundWorkStore,
     backgroundWorkTuning: options.backgroundWorkTuning,
     ...(options.custodySnapshotStore
-      ? { custodySnapshotStore: options.custodySnapshotStore }
+      ? { custodySnapshotStore: createAgentCustodyStore(options.custodySnapshotStore, cogSecObservations) }
       : {}),
     ...(options.egressDeliveryRecordStore
       ? { egressDeliveryRecordStore: options.egressDeliveryRecordStore }
       : {}),
+    ...(cogSecObservations ? { cogSecObservations } : {}),
     ...(options.backgroundWorkWelfare ? { backgroundWorkWelfare: options.backgroundWorkWelfare } : {}),
     ...(options.automataRuntime
       ? {
@@ -928,7 +927,8 @@ export async function buildAgentCoreRuntime(options: AgentCoreRuntimeOptions): P
       managedRootDir: resolvePersonalSkillsDir(pathSnapshot.workspaceRoot),
       // psfn-framework-1fjvm.1: no skill's frontmatter, description, or body
       // reaches model context or executes until its exact document bytes hold
-      // an admitted CogSec receipt or are admitted by a fresh screen.
+      // an admitted CogSec receipt or are admitted by a fresh screen. In global
+      // shadow skills are used at once and admitted beside.
       ...(skillAdmission ? { admission: skillAdmission } : {}),
     },
     {
@@ -971,7 +971,7 @@ export async function buildAgentCoreRuntime(options: AgentCoreRuntimeOptions): P
     intake: selfAuthoredMutationIntake,
     // psfn-framework-1fjvm.2: generated, imported, and restored wiki documents
     // are not served into prompts until their exact canonical bytes are
-    // admitted.
+    // admitted; in global shadow they are served at once and admitted beside.
     ...(wikiAdmission ? { admission: wikiAdmission } : {}),
     ...(config.companionId ? { companionId: config.companionId } : {}),
     systemDataDir: pathSnapshot.systemDataDir,
@@ -1013,11 +1013,10 @@ export async function buildAgentCoreRuntime(options: AgentCoreRuntimeOptions): P
   agentLoop.imageVisionReviewer = imageVisionReviewer;
   agentLoop.generatedImageAssetPreparer = createGeneratedImageAssetPreparer(config);
   // htm9.8: vision intake screening — every inbound image attachment is
-  // screened via the gateway (`intake.screen_image`) before it can become a
-  // vision block; the gateway answers 'skipped' when the firewall is off.
-  agentLoop.visionIntakeScreener = {
-    screenImageIntake: (input) => gateway.screenImageIntake(input),
-  };
+  // screened via the gateway (`intake.screen_image`), where the policy enforces
+  // before it can become a vision block; the gateway answers 'skipped' when the
+  // firewall is off.
+  agentLoop.visionIntakeScreener = createAgentPictureScreening(gateway, cogSecObservations);
   agentLoop.sight = new CompanionSight({
     reviewer: imageVisionReviewer,
     screening: () => sessionManager.intakeScreening,
@@ -1348,6 +1347,7 @@ export async function buildAgentCoreRuntime(options: AgentCoreRuntimeOptions): P
     toolConformanceRunner,
     sharedWorldWikiCaretaker: wikiRuntime.sharedWorldCaretaker,
     wikiAdmissionGate: wikiRuntime.admissionGate,
+    cogSecObservations,
     letterService,
     doingMirrorService,
     closeWikiRuntime: wikiRuntime.close,

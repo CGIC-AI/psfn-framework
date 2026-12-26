@@ -1,4 +1,6 @@
+import { existsSync } from 'node:fs';
 import { appendJsonLine, readJsonLines } from '../jsonl.js';
+import { scanJsonlFileBackward } from '../jsonl-segments.js';
 import { createComponentLogger } from '../../shared/logger.js';
 import type { ValuesMetacognitiveFlag } from '../../faculties/values/narrative-context-types.js';
 import {
@@ -13,6 +15,9 @@ import type { ReflectionExecutionSource } from './reflection-substrate.js';
 
 const log = createComponentLogger('ReflectionMetacognitionJournal');
 const ERROR_PREFIX = 'Reflection metacognition journal';
+/** How many of the newest entries are looked up when rows may be missing. */
+const MISSING_ROWS_BATCH = 20;
+const MISSING_ROWS_CHUNK_BYTES = 64 * 1024;
 
 export type ReflectionMetacognitionEntryKind = 'reflection_run' | 'reflection_mutation';
 
@@ -21,8 +26,38 @@ export type ReflectionMutationSnapshot = JsonPrimitive | ReflectionMutationSnaps
   [key: string]: ReflectionMutationSnapshot;
 };
 
+export interface ReflectionJournalActivity {
+  count: number;
+  latestAt: string | null;
+}
+
+/** A run is filed in up to three journals; a mutation in the metacognition journal only. */
+export type ReflectionActivity = Record<
+  'metacognition' | 'daily' | 'reflection',
+  ReflectionJournalActivity
+>;
+
+/** What the next reflection is told about an earlier run. */
+export interface RecentReflectionRun {
+  /** The run's id in the journal that was asked for. */
+  id: string;
+  templateId: string;
+  channelId: string;
+  mode: 'agent' | 'deliberation';
+  executionSource: ReflectionExecutionSource;
+  createdAt: string;
+  reflection: string;
+}
+
 export interface ReflectionMetacognitionMirrorStore {
   mirrorEntry(entry: ReflectionMetacognitionJournalEntry): Promise<void>;
+  /** Which of these entries the table holds. */
+  findMirroredIds(ids: readonly string[]): Promise<Set<string>>;
+  readActivity(): Promise<ReflectionActivity>;
+  /** The newest runs filed in that journal, newest first. */
+  listRecentRuns(journal: 'daily' | 'reflection', limit: number): Promise<RecentReflectionRun[]>;
+  /** When each template last ran, by template id. */
+  readLastRunTimes(): Promise<Map<string, number>>;
 }
 
 export interface ReflectionMetacognitionJournalListOptions {
@@ -340,6 +375,9 @@ export class ReflectionMetacognitionJournalStore {
   private readonly filePath: string;
   private readonly now: () => number;
   private readonly mirror?: ReflectionMetacognitionMirrorStore;
+  /** Unchecked at a start, because the previous process may have lost its last rows. */
+  private tableState: 'unchecked' | 'complete' | 'behind' = 'unchecked';
+  private tableWork: Promise<unknown> = Promise.resolve();
 
   constructor(
     filePath: string,
@@ -361,17 +399,17 @@ export class ReflectionMetacognitionJournalStore {
       : normalizeRunEntry(input, this.now);
 
     appendJsonLine(this.filePath, entry);
-    if (this.mirror) {
-      try {
-        await this.mirror.mirrorEntry(entry);
-      } catch (error) {
-        log.warn('Failed to mirror reflection metacognition entry into database backend', {
-          id: entry.id,
-          kind: entry.kind,
-          error: String(error),
-        });
+    await this.useTable(async (table) => {
+      if (this.tableState !== 'complete') {
+        await this.writeMissingRows(table);
+        return;
       }
-    }
+      try {
+        await table.mirrorEntry(entry);
+      } catch (error) {
+        this.reportBehind(error);
+      }
+    });
 
     log.debug('Persisted reflection metacognition entry', {
       id: entry.id,
@@ -380,6 +418,102 @@ export class ReflectionMetacognitionJournalStore {
       processId: entry.processId,
     });
     return entry;
+  }
+
+  /** How many entries each journal holds; null when no table is wired. */
+  async readActivity(): Promise<ReflectionActivity | null> {
+    return await this.askTable(table => table.readActivity()) ?? null;
+  }
+
+  async listRecentRuns(
+    journal: 'daily' | 'reflection',
+    limit: number,
+  ): Promise<RecentReflectionRun[]> {
+    return await this.askTable(table => table.listRecentRuns(journal, limit)) ?? [];
+  }
+
+  async readLastRunTimes(): Promise<Map<string, number>> {
+    return await this.askTable(table => table.readLastRunTimes()) ?? new Map();
+  }
+
+  private async askTable<T>(
+    question: (table: ReflectionMetacognitionMirrorStore) => Promise<T>,
+  ): Promise<T | undefined> {
+    return await this.useTable(async (table) => {
+      if (this.tableState !== 'complete') await this.writeMissingRows(table);
+      return await question(table);
+    });
+  }
+
+  /** One use after the other, so that no question misses a row that is still being written. */
+  private useTable<T>(
+    use: (table: ReflectionMetacognitionMirrorStore) => Promise<T>,
+  ): Promise<T> | undefined {
+    const { mirror } = this;
+    if (!mirror) return undefined;
+    const result = this.tableWork.then(() => use(mirror));
+    this.tableWork = result.catch(() => undefined);
+    return result;
+  }
+
+  private async writeMissingRows(table: ReflectionMetacognitionMirrorStore): Promise<void> {
+    try {
+      const missing = await this.findMissingEntries(table);
+      // Oldest first: when this breaks off, the rows still missing are the newest again.
+      for (const entry of missing.reverse()) await table.mirrorEntry(entry);
+      this.tableState = 'complete';
+      if (missing.length > 0) {
+        log.info('Wrote the entries that were missing in the reflections table', {
+          entries: missing.length,
+        });
+      }
+    } catch (error) {
+      this.reportBehind(error);
+    }
+  }
+
+  private reportBehind(error: unknown): void {
+    if (this.tableState !== 'behind') {
+      log.warn('The reflections table is behind its journal; it catches up when it is next used', {
+        error: String(error),
+      });
+    }
+    this.tableState = 'behind';
+  }
+
+  /**
+   * Rows go missing while the database is away, so they are the newest ones: the journal is read
+   * from its end only until the older half of what was read is completely in the table.
+   */
+  private async findMissingEntries(
+    table: ReflectionMetacognitionMirrorStore,
+  ): Promise<ReflectionMetacognitionJournalEntry[]> {
+    for (let count = MISSING_ROWS_BATCH; ; count *= 2) {
+      const newest = this.readNewest(count);
+      const stored = await table.findMirroredIds(newest.map(entry => entry.id));
+      if (newest.length < count || newest.slice(count / 2).every(entry => stored.has(entry.id))) {
+        return newest.filter(entry => !stored.has(entry.id));
+      }
+    }
+  }
+
+  private readNewest(count: number): ReflectionMetacognitionJournalEntry[] {
+    const newest: ReflectionMetacognitionJournalEntry[] = [];
+    if (!existsSync(this.filePath)) return newest;
+    scanJsonlFileBackward(this.filePath, { chunkBytes: MISSING_ROWS_CHUNK_BYTES }, (line) => {
+      if (line.trim().length === 0) return false;
+      try {
+        const entry = normalizePersistedEntry(JSON.parse(line) as unknown);
+        if (entry) newest.push(entry);
+      } catch (error) {
+        log.warn('Skipping unreadable reflection metacognition journal line', {
+          filePath: this.filePath,
+          error: String(error),
+        });
+      }
+      return newest.length >= count;
+    });
+    return newest;
   }
 
   listRecent(

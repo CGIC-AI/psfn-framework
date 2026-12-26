@@ -313,8 +313,8 @@ async function runRipgrepSearch(params: SessionGrepRunnerParams): Promise<Sessio
 
     params.signal?.addEventListener('abort', abortHandler, { once: true });
 
-    child.stderr!.on('data', (chunk: Buffer | string) => {
-      stderr += chunk.toString();
+    child.stderr!.setEncoding('utf8').on('data', (text: string) => {
+      stderr += text;
     });
 
     child.on('error', (error) => {

@@ -75,7 +75,8 @@ export interface RunLLMStreamAttemptInput {
   requestOptions: LLMRequestOptions;
   candidate: RoutingCandidate;
   callbacks?: StreamCallbacks;
-  accountingInputTokens: number;
+  /** Counted when first asked: only an attempt without a usage report needs it. */
+  accountingInputTokens: () => number;
   transportSignal: AbortSignal;
   attemptIndex: number;
   usageAttempt: number;
@@ -86,7 +87,7 @@ export interface RunLLMStreamAttemptInput {
   correlation: ResolvedCorrelationMetadata | undefined;
   deferMissingRequiredToolCall?: boolean;
   reserveCost: () => Promise<void>;
-  recordUsage: (record: StreamUsageRecord) => Promise<void>;
+  recordUsage: (record: StreamUsageRecord) => void;
   throwIfAborted: () => void;
 }
 
@@ -306,9 +307,9 @@ export async function runLLMStreamAttempt(
     }
     const partialOutput = `${content}${reasoning}`;
     const partialUsage = emittedData && !providerCompleted
-      ? estimatePartialAttemptUsage(partialOutput, input.accountingInputTokens)
+      ? estimatePartialAttemptUsage(partialOutput, input.accountingInputTokens())
       : undefined;
-    await input.recordUsage({
+    input.recordUsage({
       inputTokens: partialUsage?.input ?? 0,
       outputTokens: partialUsage?.output ?? 0,
       usageDetails: partialUsage,
@@ -345,7 +346,7 @@ export async function runLLMStreamAttempt(
     } catch (error) {
       const err = error instanceof Error ? error : new Error(String(error));
       markErrorAsNonRetryable(err);
-      await input.recordUsage({
+      input.recordUsage({
         inputTokens: response.inputTokens,
         outputTokens: response.outputTokens,
         usageDetails: response.usageDetails,
@@ -368,7 +369,7 @@ export async function runLLMStreamAttempt(
       input.correlation,
       input.attemptIndex,
     );
-    await input.recordUsage({
+    input.recordUsage({
       inputTokens: response.inputTokens,
       outputTokens: response.outputTokens,
       usageDetails: response.usageDetails,
@@ -406,7 +407,7 @@ export async function runLLMStreamAttempt(
     model: String(input.model.id),
     hasContent: !!content,
   });
-  const incompleteUsage = estimatePartialAttemptUsage(`${content}${reasoning}`, input.accountingInputTokens);
+  const incompleteUsage = estimatePartialAttemptUsage(`${content}${reasoning}`, input.accountingInputTokens());
   const incompleteResponse: LLMResponse = {
     content,
     ...(reasoning ? { reasoning } : {}),
@@ -433,7 +434,7 @@ export async function runLLMStreamAttempt(
   if (!deferredContractError) {
     assertUsableProviderResponse(incompleteResponse, input.candidate);
   }
-  await input.recordUsage({
+  input.recordUsage({
     inputTokens: incompleteUsage.input,
     outputTokens: incompleteUsage.output,
     usageDetails: incompleteUsage,

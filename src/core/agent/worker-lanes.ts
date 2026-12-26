@@ -293,6 +293,9 @@ export function resolveRuntimeLaneClassForPostTurnActionKind(
     || normalized === 'memory.near-turn.run'
     || normalized === 'memory.episode-synthesis.run'
     || normalized === 'memory.external.process'
+    // A background task that gave way to a conversation (preempted-task-retry.ts):
+    // trying again before the conversation pauses only repeats its preparation.
+    || normalized.startsWith('scheduler.preempted_retry:')
   ) {
     return MAINTENANCE_REFLECTION_RUNTIME_CLASS;
   }

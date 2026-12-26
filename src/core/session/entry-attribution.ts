@@ -369,6 +369,14 @@ export function normalizeSessionEntryAttribution(
   };
 }
 
+/** Why an author id is the runtime's own, or null when it is that of somebody who writes to the companion. */
+export function detectInternalAuthorId(authorId: string): string | null {
+  if (authorId === 'scheduler') return 'scheduler_author';
+  if (authorId.startsWith('system:')) return 'system_author_prefix';
+  if (authorId.startsWith('internal:')) return 'internal_author_prefix';
+  return null;
+}
+
 /**
  * Write-time authorship integrity detector (charter laws 17/19, section 8.2).
  *
@@ -383,10 +391,8 @@ export function detectInternalOriginForUserAttribution(
   entry: Pick<SessionEntry, 'content' | 'authorId' | 'authorName' | 'metadata' | 'channelId'>
     & Partial<ParsedTurnMetadata>,
 ): string | null {
-  const authorId = entry.authorId?.trim() ?? '';
-  if (authorId === 'scheduler') return 'scheduler_author';
-  if (authorId.startsWith('system:')) return 'system_author_prefix';
-  if (authorId.startsWith('internal:')) return 'internal_author_prefix';
+  const internalAuthor = detectInternalAuthorId(entry.authorId?.trim() ?? '');
+  if (internalAuthor) return internalAuthor;
 
   if (isIntentionAppraisalArtifact(entry)) return 'intention_appraisal_artifact';
 

@@ -1,6 +1,12 @@
 import { isCogSecInvalidatedSummaryContent, isCogSecTombstoneContent } from '../cogsec/tombstones.js';
 import { isRecord, toRecordView } from '../../shared/utils/types.js';
-import { parseContinuityEntryProvenance } from './continuity-provenance.js';
+import {
+  isBondedForeignEntry,
+  parseChannelBondEntryMarker,
+  sourceIdOfForeignEntry,
+  toForeignEntry,
+} from './channel-bond-entry.js';
+import { parseContinuityEntryProvenance, type ContinuityEntryProvenance } from './continuity-provenance.js';
 import type { SessionEntry } from './types.js';
 import { shouldPersistSessionChannel } from './session-channel-persistence.js';
 
@@ -46,11 +52,25 @@ function isRedactedContent(content: unknown): boolean {
     && (isCogSecTombstoneContent(content) || isCogSecInvalidatedSummaryContent(content));
 }
 
+/** What the source of a copy has to agree with. A line of a bonded channel says it by itself. */
+function readSourceProvenance(entry: SessionEntry): Pick<
+  ContinuityEntryProvenance,
+  'sourceChannelId' | 'sourceRole' | 'recordedAt' | 'sourceEntryId'
+> | null {
+  if (!isBondedForeignEntry(entry)) return parseContinuityEntryProvenance(entry.metadata);
+  return {
+    sourceChannelId: entry.originChannelId ?? entry.channelId,
+    sourceRole: entry.role,
+    recordedAt: entry.timestamp,
+    sourceEntryId: sourceIdOfForeignEntry(entry),
+  };
+}
+
 function readContinuitySourceRef(value: unknown): ContinuitySourceRef | null {
   if (!isRecord(value)) return null;
   const entry = value as unknown as SessionEntry;
   const sourceChannelId = typeof entry.channelId === 'string' ? entry.channelId.trim() : '';
-  const provenance = parseContinuityEntryProvenance(entry.metadata);
+  const provenance = readSourceProvenance(entry);
   if (!sourceChannelId || !provenance || !isValidL0Id(provenance.sourceEntryId)) return null;
   return {
     entry,
@@ -63,13 +83,22 @@ function sourceEntryMatchesContinuity(
   source: SessionEntry,
   ref: ContinuitySourceRef,
 ): boolean {
-  const provenance = parseContinuityEntryProvenance(ref.entry.metadata);
+  const provenance = readSourceProvenance(ref.entry);
   if (!provenance) return false;
   return source.id === ref.sourceEntryId
     && source.channelId === ref.sourceChannelId
     && source.role === provenance.sourceRole
     && source.timestamp === provenance.recordedAt
     && (source.originChannelId ?? source.channelId) === provenance.sourceChannelId;
+}
+
+function withSourceContent(copy: SessionEntry, source: SessionEntry): SessionEntry {
+  const marker = parseChannelBondEntryMarker(copy.metadata);
+  if (!marker) return { ...copy, content: source.content };
+  // Of a line of a bonded channel no more is kept than its marker.
+  const { sourceChannelId, answeredByMovement } = marker;
+  return toForeignEntry(source, sourceChannelId, answeredByMovement ? { answeredByMovement } : {})
+    ?? { ...copy, content: source.content };
 }
 
 function withRedactedContinuityContent(value: unknown): SessionEntry {
@@ -86,9 +115,10 @@ function withRedactedContinuityContent(value: unknown): SessionEntry {
 }
 
 /**
- * Resolve frozen continuity copies against their immutable origin L0 rows.
+ * Resolve frozen copies of other channels' lines (continuity rows, and the
+ * lines of bonded channels) against their immutable origin L0 rows.
  * Calls are grouped into one inclusive range per source session and bounded by
- * the supplied continuity array. Every unprovable state heals to a redaction
+ * the supplied array. Every unprovable state heals to a redaction
  * notice; origin resolver failures never expose the secondary-index plaintext.
  */
 export function resolveContinuityEntryContent(
@@ -153,7 +183,7 @@ export function resolveContinuityEntryContent(
         } else if (isRedactedContent(source.content)) {
           reason = 'source_redacted';
         } else {
-          return { ...ref.entry, content: source.content };
+          return withSourceContent(ref.entry, source);
         }
       }
     }

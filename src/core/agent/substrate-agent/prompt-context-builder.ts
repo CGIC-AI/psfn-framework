@@ -45,6 +45,7 @@ import {
   type ResolvedAuthorContext,
   type UserRuntimeProfile,
 } from './runtime-context.js';
+import type { OwnConversation } from '../../../shared/contracts/own-conversation.js';
 import type { ScratchpadProvider } from '../contracts.js';
 import type { ToolRuntimeFacade } from './tool-runtime-facade.js';
 import type { EmotionSelfModelRuntime } from './emotion-self-model-runtime.js';
@@ -151,6 +152,7 @@ export class PromptContextBuilder {
     conversationScope: ConversationScope,
     participantRelationshipEdges: readonly ParticipantRelationshipEdgeInput[],
     capturedSessionReads: CapturedSessionReads,
+    ownConversation: OwnConversation | undefined,
   ): Promise<Record<string, string>> {
     // Owner-bound read: this builder runs inside the admitted turn's captured
     // session scope, where the raw SessionManager.getRecentMessages fails closed
@@ -171,6 +173,12 @@ export class PromptContextBuilder {
         }
         return true;
       });
+    // The last word may have been said in another of the person's own channels.
+    const lastMessageReceivedAtMs = ownConversation
+      ? Math.max(latestPriorMessage?.timestamp ?? 0, capturedSessionReads.getLatestMessageAt(
+        ownConversation.slice(1).flatMap(channel => channel.sessionIds),
+      ))
+      : latestPriorMessage?.timestamp ?? null;
     const activeToolCounts = this.deps.toolRuntimeFacade.resolveActiveToolCounts();
     const analysisWorkbenchAvailable = this.deps.toolRuntimeFacade
       .getAdaptiveToolRuntimeState()
@@ -241,7 +249,7 @@ export class PromptContextBuilder {
         },
       }),
       behavioralNotesBlock: this.buildBehavioralNotesContextBlock(canonicalContactKey),
-      lastMessageReceivedAtMs: latestPriorMessage?.timestamp ?? null,
+      lastMessageReceivedAtMs,
       recentChannelEntries: recentMessages,
       currentUserRuntimeProfile: resolvedCurrentUserRuntimeProfile,
       recentActiveParticipantRuntimeProfiles,

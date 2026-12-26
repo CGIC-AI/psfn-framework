@@ -1,5 +1,6 @@
 import { resolveAudienceChannelId } from '../../primitives/llm/request-context.js';
 import { isCompanionDmChannel } from '../../shared/contracts/companion-channels.js';
+import { isOwnChannel, type OwnConversation } from '../../shared/contracts/own-conversation.js';
 import type { TrustLevel } from '../../system/trust/types.js';
 import type { ScratchpadEntry, ScratchpadProvenance } from './scratchpad-types.js';
 
@@ -17,6 +18,8 @@ export interface ScratchpadViewer {
   /** The conversation that receives the result, when it is not `channelId` (a delegated worker). */
   audienceChannelId?: string;
   trustLevel?: TrustLevel;
+  /** The person's private channels that are one conversation with `channelId`. */
+  ownConversation?: OwnConversation;
 }
 
 export function canViewerSeeScratchpadEntry(entry: ScratchpadEntry, viewer: ScratchpadViewer): boolean {
@@ -24,7 +27,10 @@ export function canViewerSeeScratchpadEntry(entry: ScratchpadEntry, viewer: Scra
     case 'companion_global':
       return true;
     case 'conversation':
-      return viewer.channelId !== undefined && entry.provenance.channelId === viewer.channelId;
+      return viewer.channelId !== undefined && (
+        entry.provenance.channelId === viewer.channelId
+        || isOwnChannel(viewer.ownConversation, entry.provenance.channelId)
+      );
     case 'unknown':
       return viewer.trustLevel === 'primary'
         && !isCompanionDmChannel(resolveAudienceChannelId(viewer));

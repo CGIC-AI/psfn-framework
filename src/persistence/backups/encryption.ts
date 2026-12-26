@@ -4,7 +4,7 @@ import {
   createDecipheriv,
   createHash,
   randomBytes,
-  scryptSync,
+  scrypt,
 } from 'node:crypto';
 import {
   createReadStream,
@@ -20,7 +20,8 @@ import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import type { Readable, Writable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { writeJsonAtomic } from '../../shared/utils/fs.js';
+import { promisify } from 'node:util';
+import { hashFile, writeJsonAtomic } from '../../shared/utils/fs.js';
 import { isRecord } from '../../shared/utils/types.js';
 
 export const ENCRYPTED_BACKUP_PAYLOAD_NAME = 'snapshot.tar.gz.enc';
@@ -86,16 +87,20 @@ function assertUsablePassphrase(encryption: BackupEncryptionRuntimeConfig): stri
   return passphrase;
 }
 
-function deriveKey(passphrase: string, salt: Buffer): Buffer {
-  return scryptSync(passphrase, salt, 32, SCRYPT_PARAMS);
+const scryptAsync = promisify<string, Buffer, number, typeof SCRYPT_PARAMS, Buffer>(scrypt);
+
+async function deriveKey(passphrase: string, salt: Buffer): Promise<Buffer> {
+  return await scryptAsync(passphrase, salt, 32, SCRYPT_PARAMS);
 }
 
-function hashFile(path: string): { sha256: string; sizeBytes: number } {
-  const bytes = readFileSync(path);
-  return {
-    sha256: createHash('sha256').update(bytes).digest('hex'),
-    sizeBytes: bytes.length,
-  };
+async function assertPayloadIntact(
+  payloadPath: string,
+  manifest: EncryptedBackupManifest,
+): Promise<void> {
+  const current = await hashFile(payloadPath);
+  if (current.sha256 !== manifest.encryptedSha256 || current.sizeBytes !== manifest.encryptedSizeBytes) {
+    throw new Error(`Encrypted backup payload hash mismatch: ${payloadPath}`);
+  }
 }
 
 function readManifestString(
@@ -130,8 +135,8 @@ function describeProcessError(binary: string, code: number | null, signal: NodeJ
 
 function waitForProcess(child: TarProcess, binary: string): Promise<void> {
   let stderr = '';
-  child.stderr.on('data', (chunk: Buffer) => {
-    stderr += chunk.toString('utf-8');
+  child.stderr.setEncoding('utf8').on('data', (text: string) => {
+    stderr += text;
   });
   return new Promise((resolve, reject) => {
     child.once('error', reject);
@@ -228,7 +233,7 @@ export async function encryptBackupDirectory(options: {
   const passphrase = assertUsablePassphrase(options.encryption);
   const salt = randomBytes(16);
   const iv = randomBytes(12);
-  const key = deriveKey(passphrase, salt);
+  const key = await deriveKey(passphrase, salt);
   const cipher = createCipheriv('aes-256-gcm', key, iv);
   const tarBinary = options.encryption.tarBinary?.trim() || 'tar';
   const payloadPath = join(options.outputDir, ENCRYPTED_BACKUP_PAYLOAD_NAME);
@@ -239,9 +244,21 @@ export async function encryptBackupDirectory(options: {
     stdio: ['ignore', 'pipe', 'pipe'],
   });
 
+  // Digest of what is written, not of what is read back: only so does the later
+  // check of the package compare the disk with something other than itself.
+  const hash = createHash('sha256');
+  let sizeBytes = 0;
+  async function* digested(pieces: AsyncIterable<Buffer>): AsyncGenerator<Buffer> {
+    for await (const piece of pieces) {
+      hash.update(piece);
+      sizeBytes += piece.length;
+      yield piece;
+    }
+  }
+
   try {
     await Promise.all([
-      pipeline(tar.stdout, cipher, createWriteStream(payloadPath, { mode: 0o600 })),
+      pipeline(tar.stdout, cipher, digested, createWriteStream(payloadPath, { mode: 0o600 })),
       waitForProcess(tar, tarBinary),
     ]);
   } catch (error) {
@@ -250,7 +267,7 @@ export async function encryptBackupDirectory(options: {
   }
 
   const authTag = cipher.getAuthTag();
-  const { sha256, sizeBytes } = hashFile(payloadPath);
+  const sha256 = hash.digest('hex');
   const manifest: EncryptedBackupManifest = {
     schemaVersion: 1,
     encryptedAt: new Date((options.now ?? (() => Date.now()))()).toISOString(),
@@ -293,15 +310,12 @@ export async function decryptEncryptedBackupPackage(options: {
   if (!existsSync(payloadPath)) {
     throw new Error(`Encrypted backup payload missing: ${payloadPath}`);
   }
-  const current = hashFile(payloadPath);
-  if (current.sha256 !== manifest.encryptedSha256 || current.sizeBytes !== manifest.encryptedSizeBytes) {
-    throw new Error(`Encrypted backup payload hash mismatch: ${payloadPath}`);
-  }
+  await assertPayloadIntact(payloadPath, manifest);
 
   const passphrase = assertUsablePassphrase(options.encryption);
   const salt = Buffer.from(manifest.kdfParams.saltBase64, 'base64');
   const iv = Buffer.from(manifest.ivBase64, 'base64');
-  const key = deriveKey(passphrase, salt);
+  const key = await deriveKey(passphrase, salt);
   const decipher = createDecipheriv('aes-256-gcm', key, iv);
   decipher.setAuthTag(Buffer.from(manifest.authTagBase64, 'base64'));
   const tarBinary = options.encryption.tarBinary?.trim() || 'tar';
@@ -351,7 +365,9 @@ export async function decryptEncryptedBackupToTemp(
   };
 }
 
-export function assertEncryptedBackupPackage(encryptedBackupDir: string): EncryptedBackupManifest {
+export async function assertEncryptedBackupPackage(
+  encryptedBackupDir: string,
+): Promise<EncryptedBackupManifest> {
   const manifest = readEncryptedBackupManifest(encryptedBackupDir);
   const payloadPath = join(encryptedBackupDir, manifest.payloadFile);
   if (!existsSync(payloadPath)) {
@@ -361,9 +377,6 @@ export function assertEncryptedBackupPackage(encryptedBackupDir: string): Encryp
   if (!stats.isFile()) {
     throw new Error(`Encrypted backup payload is not a file: ${payloadPath}`);
   }
-  const current = hashFile(payloadPath);
-  if (current.sha256 !== manifest.encryptedSha256 || current.sizeBytes !== manifest.encryptedSizeBytes) {
-    throw new Error(`Encrypted backup payload hash mismatch: ${payloadPath}`);
-  }
+  await assertPayloadIntact(payloadPath, manifest);
   return manifest;
 }

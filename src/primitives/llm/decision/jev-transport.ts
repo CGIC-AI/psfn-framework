@@ -11,8 +11,8 @@
 //
 // pi-ai only speaks chat completions, so this is a separate, deliberately small
 // HTTP client. The endpoint is ALPHA: any response outside the documented
-// shape, and any snapshot other than the pinned one, is a typed failure that
-// the decision runtime answers locally. Nothing here throws on a bad response.
+// shape, and any snapshot other than the pinned one, is a typed failure; what
+// happens then is up to the decision runtime. Nothing here throws on a bad response.
 // Error bodies are never surfaced: they can echo the submitted state.
 
 import { isRecord } from '../../../shared/utils/types.js';
@@ -43,7 +43,7 @@ export interface JevTransportResult {
 /**
  * Zero-retention routing is not optional: the Decisions request always asks
  * OpenRouter for ZDR endpoints that do not collect data, with no fallback to a
- * provider that would. A routing refusal is an ordinary failure (local answers).
+ * provider that would. A routing refusal is an ordinary failure.
  */
 const PRIVATE_PROVIDER_PREFERENCES = { zdr: true, data_collection: 'deny', allow_fallbacks: false } as const;
 
@@ -100,7 +100,7 @@ export async function requestJevDecision(
     if (!response.ok) return failed('error', status);
     text = await response.text();
   } catch {
-    // Network or abort failure; the runtime answers locally.
+    // Network or abort failure.
     return failed(options.signal.aborted ? 'aborted' : 'error');
   }
 

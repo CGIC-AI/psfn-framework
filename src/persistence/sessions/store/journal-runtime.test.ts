@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { buildMessageJournalEntry, buildTurnTombstoneJournalEntry } from '../../journals/journal/entries.js';
-import { createFilesystemSessionArchivePort } from '../../journals/journal/port.js';
+import { createFilesystemSessionArchivePort, type SessionArchiveHandle } from '../../journals/journal/port.js';
 import { buildSessionHmacKeyring, signJournalEntry } from '../../journals/journal-utils.js';
 import { SessionJournalRuntime } from './journal-runtime.js';
 import { createKeyringIntegrityProvider, type ChannelCache, type ChannelIndexEntry } from '../store-primitives.js';
@@ -207,7 +207,7 @@ describe('SessionJournalRuntime', () => {
     const archive = runtime.openArchive(channelId, filePath);
     port.writeJournalFile(archive, [tamperedTombstone, tamperedMessage]);
 
-    const cache = runtime.loadChannel(archive);
+    const cache = runtime.loadChannelChain([archive]);
     const rendered = cache.entries.map(entry => entry.content).join('\n');
     // The leading tombstone must NOT have consumed the run's single notice, so
     // the first rendered failed message shows the full boilerplate, not a bare
@@ -215,6 +215,74 @@ describe('SessionJournalRuntime', () => {
     expect(rendered).toContain('<unverified_history>');
     expect(rendered).not.toContain('<unverified_history continued>');
     expect(rendered.match(/<unverified_history>/g)).toHaveLength(1);
+  });
+
+  /** Eight signed lines in two files, five in the first; every look ahead reaches two lines. */
+  function openLookAheadChain() {
+    const dir = mkdtempSync(join(tmpdir(), 'psfn-session-journal-ahead-'));
+    dirs.push(dir);
+    const channelId = 'ch-ahead';
+    const keyring = buildSessionHmacKeyring({ serializedKeys: 'v1:ahead-test-key', activeVersion: 'v1' });
+    if (!keyring) throw new Error('Expected a test keyring');
+    let previousHmac: string | null = null;
+    const lines = [1, 2, 3, 4, 5, 6, 7, 8].map((id) => {
+      const signed = signJournalEntry(
+        buildMessageJournalEntry(id, { channelId, role: 'user', content: `line ${id}`, timestamp: id * 1_000 }),
+        keyring,
+        previousHmac,
+      );
+      previousHmac = signed._hmac ?? null;
+      return signed;
+    });
+
+    const provider = createKeyringIntegrityProvider(keyring);
+    if (!provider) throw new Error('Expected an integrity provider');
+    const verifyAhead = vi.fn((_lines: readonly JournalEntry[], from: number, _previousHmac: string | null) => from + 2);
+    const port = createFilesystemSessionArchivePort();
+    const runtime = new SessionJournalRuntime({ ...provider, verifyAhead }, port);
+    const archives = [lines.slice(0, 5), lines.slice(5)].map((part, index) => {
+      const archive = runtime.openArchive(channelId, join(dir, `session-${index}.jsonl`));
+      port.writeJournalFile(archive, part);
+      return archive;
+    });
+    return { runtime, archives, lines, verifyAhead };
+  }
+
+  it('looks ahead from where the last look ended, and across files', () => {
+    const { runtime, archives, lines, verifyAhead } = openLookAheadChain();
+
+    expect(runtime.loadChannelChain(archives).entries.map(entry => entry.id)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+    expect(verifyAhead.mock.calls).toEqual([
+      [lines.slice(0, 5), 0, null],
+      [lines.slice(0, 5), 2, lines[1]!._hmac],
+      [lines.slice(0, 5), 4, lines[3]!._hmac],
+      [lines.slice(5), 0, lines[4]!._hmac],
+      [lines.slice(5), 2, lines[6]!._hmac],
+    ]);
+  });
+
+  // Each look: the lines it was given, and where among them it starts.
+  it.each<[string, (runtime: SessionJournalRuntime, archives: SessionArchiveHandle[]) => SessionEntry[], unknown[]]>([
+    ['the newest messages', (runtime, archives) => runtime.readRecentEntriesFromTailChain(archives, 5), [
+      [[4, 5, 6, 7, 8], 0], [[4, 5, 6, 7, 8], 2], [[4, 5, 6, 7, 8], 4],
+    ]],
+    ['the page before a line', (runtime, archives) => runtime.readEntriesBefore(archives, 9, 5), [
+      [[4, 5, 6, 7, 8], 0], [[4, 5, 6, 7, 8], 2], [[4, 5, 6, 7, 8], 4],
+    ]],
+    ['a range', (runtime, archives) => runtime.readEntriesInRangeFromChain(archives, 4, 8, 9), [
+      [[6, 7, 8], 0], [[6, 7, 8], 2], [[1, 2, 3, 4, 5], 0], [[1, 2, 3, 4, 5], 2], [[1, 2, 3, 4, 5], 4],
+    ]],
+    ['a range up to the end', (runtime, archives) => runtime.readEntriesInRangeFromChain(archives, 4, 9, 8), [
+      [[6, 7, 8], 0], [[6, 7, 8], 2], [[3, 4, 5], 0], [[3, 4, 5], 2],
+    ]],
+  ])('looks ahead when it reads %s', (_label, read, looks) => {
+    const { runtime, archives, lines, verifyAhead } = openLookAheadChain();
+
+    expect(read(runtime, archives).map(entry => entry.id)).toEqual([4, 5, 6, 7, 8]);
+    expect(verifyAhead.mock.calls.map(([given, from]) => [given.map(line => line.id), from])).toEqual(looks);
+    for (const [given, from, previousHmac] of verifyAhead.mock.calls) {
+      expect(previousHmac).toBe(lines[given[from]!.id - 2]?._hmac ?? null);
+    }
   });
 
   it('emits one content-free integrity-failure event on a broken run, deduped across reads (bead g59z)', () => {
@@ -252,7 +320,7 @@ describe('SessionJournalRuntime', () => {
     const archive = runtime.openArchive(channelId, filePath);
     port.writeJournalFile(archive, [good, tampered2, tampered3]);
 
-    runtime.loadChannel(archive);
+    runtime.loadChannelChain([archive]);
     expect(events).toHaveLength(1);
     expect(events[0]).toMatchObject({
       channelId,
@@ -266,7 +334,7 @@ describe('SessionJournalRuntime', () => {
 
     // Re-reading the same broken session with an unchanged signature must NOT
     // re-emit (in-memory dedup mirrors the render-side collapse).
-    runtime.loadChannel(archive);
+    runtime.loadChannelChain([archive]);
     expect(events).toHaveLength(1);
   });
 
@@ -298,7 +366,7 @@ describe('SessionJournalRuntime', () => {
     const archive = runtime.openArchive(channelId, filePath);
     port.writeJournalFile(archive, entries);
 
-    runtime.loadChannel(archive);
+    runtime.loadChannelChain([archive]);
     expect(emitted).toBe(0);
   });
 
@@ -399,7 +467,7 @@ describe('SessionJournalRuntime', () => {
     // The bounded window starts at the physical archive beginning
     // (oldestMessageIndex === 0), which previously skipped the canonical replay
     // and with it the incident emission.
-    const messages = runtime.readEntriesBefore(archive, 4, 10);
+    const messages = runtime.readEntriesBefore([archive], 4, 10);
     expect(events).toHaveLength(1);
     expect(events[0]).toMatchObject({
       channelId,
@@ -465,7 +533,7 @@ describe('SessionJournalRuntime', () => {
     const fingerprintSpy = vi.spyOn(port, 'fingerprintArchive')
       .mockImplementation(() => generations.shift() ?? 'generation-2');
 
-    expect(runtime.loadChannel(archive).entries.map(entry => entry.content)).toEqual([
+    expect(runtime.loadChannelChain([archive]).entries.map(entry => entry.content)).toEqual([
       'stable after retry',
     ]);
     expect(fingerprintSpy).toHaveBeenCalledTimes(4);

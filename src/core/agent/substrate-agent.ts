@@ -30,7 +30,7 @@ import type { AppCache } from '../../shared/cache/types.js';
 import { RUNTIME_LAYOUT_MODE, resolveRuntimeLayoutMode } from '../../persistence/layout.js';
 import type { SessionManager } from '../session/manager.js';
 import { formatAttributedSystemContent } from '../session/entry-attribution.js';
-import type { AgentResponse, Attachment, CorrelationMetadata, MessagePromptOverride, ResponseStyle, SubstrateMessage } from '../../shared/contracts/runtime.js';
+import type { AgentResponse, Attachment, CorrelationMetadata, MessagePromptOverride, ResponseStyle, SubstrateMessage, TurnModelLane } from '../../shared/contracts/runtime.js';
 import { resolveHealthEventOwner } from '../../shared/contracts/health-event.js';
 import type { PlacesRegistryConfig } from '../../shared/contracts/places-registry.js';
 import type { CapabilityTier, CoreSubstrateConfig } from '../../system/config/runtime-config-contracts.js';
@@ -47,6 +47,7 @@ import {
 } from '../../system/trust/policy.js';
 import type { DisclosureLineage } from '../cogsec/disclosure/contracts.js';
 import type { CustodySnapshotStorePort } from '../cogsec/disclosure/custody-snapshot.js';
+import type { ObservationQueue } from '../cogsec/observation-queue.js';
 import type {
   ActiveTurnEgressCustody,
   CompletedTurnEgressCustody,
@@ -83,7 +84,7 @@ import { createEventBridge, withPrivateThinking, type EventBridge } from './even
 import { createComponentLogger } from '../../shared/logger.js';
 import { ReasoningEffortRuntime } from './reasoning-effort/runtime.js';
 import { isOwnTimeReasoningLane, resolveReasoningEffortLane } from './reasoning-effort/lanes.js';
-import { resolveRoutingCandidates } from '../../primitives/llm/routing.js';
+import { resolveCompanionStreamRoute } from './stream-model-selection.js';
 import type {
   ReflectionNudgePort,
   SkillsRuntimePromptPort,
@@ -326,6 +327,11 @@ export interface SubstrateAgentOptions {
    * behaves exactly as before this bead.
    */
   egressDeliveryRecordStore?: EgressDeliveryRecordStorePort;
+  /**
+   * Carries records that only serve the watching out beside the turn. Wired in
+   * global shadow only; absent, the turn waits for them.
+   */
+  cogSecObservations?: ObservationQueue;
 }
 
 function requireBackgroundWorkTuning(
@@ -679,7 +685,7 @@ export class SubstrateAgent {
     this.reasoningEffortRuntime = new ReasoningEffortRuntime({
       getSettings: () => this.config.reasoningEffort,
       catalogue: this.runtime,
-      resolvePurposeCandidate: (purpose) => resolveRoutingCandidates(this.config, purpose)[0],
+      resolvePurposeCandidate: (purpose) => resolveCompanionStreamRoute(this.config, purpose).candidates[0],
       logger: log,
       onChange: (change) => {
         void this.eventBus.emit('agent.reasoning_effort.changed', change);
@@ -755,7 +761,7 @@ export class SubstrateAgent {
           if (payload.kind !== 'emotion_appraisal') return;
           const released = this.emotionSelfModelRuntime.releaseNarrativeEmotionAppraisal({
             sessionChannelId: payload.emotionSessionId,
-            driftDecision: payload.driftDecision,
+            turnId: payload.source.turnId,
           });
           log.debug('Terminal emotion appraisal reservation resolved', {
             jobId,
@@ -848,6 +854,7 @@ export class SubstrateAgent {
         store: options.egressDeliveryRecordStore,
         companionId: this.config.companionId,
         getCogSecMode: () => this.cogSecMode,
+        observations: options.cogSecObservations,
       })
       : null;
     installContextCoherenceMonitor({
@@ -1037,9 +1044,9 @@ export class SubstrateAgent {
     });
   }
 
-  /** Ensure the model is resolved before calling agent.prompt() */
-  private ensureModel(message?: SubstrateMessage): void {
-    this.refreshModelFromConfig('turn-start', message);
+  /** Ensure the model is resolved before calling agent.prompt(), and name the lane it answers for */
+  private ensureModel(message?: SubstrateMessage): TurnModelLane | undefined {
+    return this.refreshModelFromConfig('turn-start', message);
   }
 
   /**
@@ -1240,7 +1247,7 @@ export class SubstrateAgent {
     reason: 'startup' | 'turn-start' | 'settings-update',
     message?: SubstrateMessage,
     resolutionFailurePolicy: 'retain-current' | 'propagate' = 'retain-current',
-  ): void {
+  ): TurnModelLane | undefined {
     const nextState = refreshModelFromConfigForRuntime({
       reason,
       config: this.config,
@@ -1257,6 +1264,7 @@ export class SubstrateAgent {
     });
     this.modelResolved = nextState.modelResolved;
     this.modelSignature = nextState.modelSignature;
+    return nextState.lane;
   }
 
   registerTool(tool: AgentTool<any>, category: ToolCategory = 'core'): void {
@@ -1753,9 +1761,7 @@ export class SubstrateAgent {
       throw new Error('Durable background work supervisor is not configured');
     }
     await runBackgroundWorkTick({
-      recoverHandoffs: () => this.backgroundWorkHandoffRecoveryRuntime.recover(
-        input => supervisor.recoverHandoff(input),
-      ),
+      recoverHandoffs: () => this.backgroundWorkHandoffRecoveryRuntime.recover(supervisor),
       tick: () => supervisor.tick(),
     });
   }
@@ -1842,6 +1848,10 @@ export class SubstrateAgent {
       }
       // The end of a turn that gives way is one like any other, so whoever has waited longest comes next.
       if (turnControl.signal?.aborted || this.turnRunReservation.isIdle()) return runTurn();
+      log.warn('Agent busy; holding the message until in-flight work finishes', {
+        channelId: message.channelId,
+        messageId: message.id,
+      });
       await settledOrAborted(this.turnRunReservation.waitForNextEnd(), turnControl.signal);
     }
   }
@@ -1962,6 +1972,7 @@ export class SubstrateAgent {
         buildTurnBudgetCharacteristics: (turnMessage, taskKind) => buildTurnBudgetCharacteristicsForRuntime(
           turnMessage,
           taskKind,
+          this.config.modelPurposeSelection,
         ),
         resolveAuthorContext: (turnMessage) => this.promptContextBuilder.resolveAuthorContext(turnMessage),
         viewerCeiling: () => this.viewerCeiling,
@@ -2029,6 +2040,7 @@ export class SubstrateAgent {
           conversationScope,
           participantRelationshipEdges,
           capturedSessionReads,
+          ownConversation,
         ) => this.promptContextBuilder.buildDynamicPromptTemplateVariables(
           turnMessage,
           resolvedUserName,
@@ -2048,6 +2060,7 @@ export class SubstrateAgent {
           conversationScope,
           participantRelationshipEdges,
           capturedSessionReads,
+          ownConversation,
         ),
         setCurrentSelfModelState: async (state, snapshotRef, metacognitiveFlags) => {
           this.currentInternalState = state;
@@ -2216,19 +2229,21 @@ export class SubstrateAgent {
   findRecordedIcpInitiation(
     channelId: string,
     sourceMessageId: string,
+    sinceMs?: number,
   ): {
     content: string;
     correlation: import('../../shared/contracts/icp-autonomy.js').IcpConversationCorrelation;
     recoveryResponse: AgentResponse;
   } | null {
-    return this.sessionManager.findRecordedIcpInitiation(channelId, sourceMessageId);
+    return this.sessionManager.findRecordedIcpInitiation(channelId, sourceMessageId, sinceMs);
   }
 
   findIcpDeliveryObservation(
     channelId: string,
     sourceMessageId: string,
+    sinceMs?: number,
   ): import('../session/icp-delivery-recovery.js').IcpDeliveryObservation | null {
-    return this.sessionManager.findIcpDeliveryObservation(channelId, sourceMessageId);
+    return this.sessionManager.findIcpDeliveryObservation(channelId, sourceMessageId, sinceMs);
   }
 
   /** Durable recipient envelope used to bind restart replay to original L0 truth. */

@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
+import { readFileState } from '../../shared/utils/file-state.js';
 import { writeJsonAtomic } from '../../shared/utils/fs.js';
 import { isRecord } from '../../shared/utils/types.js';
 
@@ -242,11 +243,13 @@ function createLogicalSessionId(sourceChannelId: string, now: Date): string {
 export class SessionRouteStore {
   private readonly filePath: string;
   private readonly now: () => Date;
+  private fileState: string;
   private state: SessionRouteState;
 
   constructor(filePath: string, options: { now?: () => Date } = {}) {
     this.filePath = filePath;
     this.now = options.now ?? (() => new Date());
+    this.fileState = readFileState(filePath);
     this.state = this.load();
   }
 
@@ -259,12 +262,16 @@ export class SessionRouteStore {
 
   /**
    * Gateway, agent, and Garden are separate processes over the same owner file.
-   * Route reads therefore reload the atomic snapshot instead of trusting the
+   * Route reads therefore follow the atomic snapshot instead of trusting the
    * constructor-time copy; otherwise Garden can append released intake to a
-   * session that the agent has already retired.
+   * session that the agent has already retired. One turn asks more than a
+   * hundred times, so the snapshot is read again only once it has changed.
    */
   private refresh(): void {
+    const fileState = readFileState(this.filePath);
+    if (fileState === this.fileState) return;
     this.state = this.load();
+    this.fileState = fileState;
   }
 
   resolve(sourceChannelId: string): string | null {
@@ -365,15 +372,15 @@ export class SessionRouteStore {
       reason,
       retiredSessions: nextRetired.map(cloneRetiredSession),
     };
-    this.state = {
+    // Not kept in memory: a reset counts once it is in the file.
+    writeJsonAtomic(this.filePath, {
       version: SESSION_ROUTE_STATE_VERSION,
       updatedAt: timestamp,
       routes: {
         ...this.state.routes,
         [sourceChannelId]: route,
       },
-    };
-    this.persist();
+    } satisfies SessionRouteState);
     return {
       sourceChannelId,
       oldLogicalSessionId,
@@ -389,9 +396,5 @@ export class SessionRouteStore {
     }
     const raw = readFileSync(this.filePath, 'utf-8');
     return parseSessionRouteState(JSON.parse(raw) as unknown);
-  }
-
-  private persist(): void {
-    writeJsonAtomic(this.filePath, this.state);
   }
 }

@@ -32,7 +32,7 @@ import {
   assertValidPostgresSchemaName,
   createPostgresPool,
   ensurePostgresSchemaWithAdvisoryLock,
-  queryOne,
+  queryOne, queryRows,
   withPostgresClient,
 } from '../postgres.js';
 import {
@@ -288,6 +288,54 @@ function validateEnqueueInput(input: EnqueueBackgroundWorkInput): EnqueueBackgro
   };
 }
 
+function validateHandoffJobs(
+  inputValues: readonly EnqueueBackgroundWorkInput[],
+): EnqueueBackgroundWorkInput[] {
+  if (inputValues.length > 4) throw new Error('Background work handoff supports at most four jobs');
+  const inputs = inputValues.map(validateEnqueueInput);
+  const first = inputs[0]!;
+  const kinds = new Set<string>();
+  for (const input of inputs) {
+    if (input.logicalSessionId !== first.logicalSessionId
+      || input.sourceTurnId !== first.sourceTurnId
+      || input.sourceRequestId !== first.sourceRequestId
+      || input.sourceChannelId !== first.sourceChannelId
+      || input.createdAtMs !== first.createdAtMs) {
+      throw new Error('Background work batch must bind to one canonical turn');
+    }
+    if (kinds.has(input.kind)) throw new Error(`Duplicate background work kind in batch: ${input.kind}`);
+    kinds.add(input.kind);
+  }
+  return inputs;
+}
+
+function assertRecoveryManifest(input: BackgroundWorkHandoffRecoveryInput): void {
+  if (input.originalManifestFingerprint === undefined) return;
+  if (!/^[a-f0-9]{64}$/u.test(input.originalManifestFingerprint)) {
+    throw new Error('Background work recovery manifest fingerprint must be a SHA-256 digest');
+  }
+  if (input.jobs.some(job => job.kind === 'emotion_appraisal')) {
+    throw new Error('Legacy background work recovery must exclude the retired emotion appraisal');
+  }
+}
+
+/** What the ledger holds if it accepted this handoff; nothing for one that recovery refuses. */
+function expectedReceipt(handoff: BackgroundWorkHandoffRecoveryInput) {
+  try {
+    assertRecoveryManifest(handoff);
+    const jobs = validateHandoffJobs(handoff.jobs);
+    const first = jobs.at(0);
+    return first && {
+      logicalSessionId: first.logicalSessionId,
+      sourceTurnId: first.sourceTurnId,
+      manifestFingerprint: fingerprintBackgroundWorkHandoff(jobs),
+      originalManifestFingerprint: handoff.originalManifestFingerprint,
+    };
+  } catch {
+    return undefined;
+  }
+}
+
 function assertIdempotentReplay(
   incumbent: StoredBackgroundWorkJob,
   input: EnqueueBackgroundWorkInput,
@@ -402,16 +450,33 @@ export class PostgresBackgroundWorkStore implements BackgroundWorkStorePort, Bac
   async recoverBatch(
     input: BackgroundWorkHandoffRecoveryInput,
   ): Promise<BackgroundWorkEnqueueResult[]> {
-    const originalManifestFingerprint = input.originalManifestFingerprint;
-    if (originalManifestFingerprint !== undefined
-      && !/^[a-f0-9]{64}$/u.test(originalManifestFingerprint)) {
-      throw new Error('Background work recovery manifest fingerprint must be a SHA-256 digest');
-    }
-    if (originalManifestFingerprint !== undefined
-      && input.jobs.some(job => job.kind === 'emotion_appraisal')) {
-      throw new Error('Legacy background work recovery must exclude the retired emotion appraisal');
-    }
-    return this.enqueueBatchWithReceipt(input.jobs, originalManifestFingerprint);
+    assertRecoveryManifest(input);
+    return this.enqueueBatchWithReceipt(input.jobs, input.originalManifestFingerprint);
+  }
+
+  async acceptedHandoffs(
+    handoffs: readonly BackgroundWorkHandoffRecoveryInput[],
+  ): Promise<readonly boolean[]> {
+    if (handoffs.length === 0) return [];
+    const receipts = handoffs.map(expectedReceipt);
+    const rows = await queryRows<{ accepted: boolean }>(this.pool, `
+      SELECT EXISTS (
+        SELECT 1
+        FROM agent_background_work_handoffs handoff
+        WHERE handoff.logical_session_id = asked.logical_session_id
+          AND handoff.source_turn_id = asked.source_turn_id
+          AND handoff.manifest_fingerprint IN (asked.manifest_fingerprint, asked.original_fingerprint)
+      ) AS accepted
+      FROM unnest($1::text[], $2::text[], $3::text[], $4::text[]) WITH ORDINALITY
+        AS asked(logical_session_id, source_turn_id, manifest_fingerprint, original_fingerprint, position)
+      ORDER BY asked.position
+    `, [
+      receipts.map(receipt => receipt?.logicalSessionId ?? null),
+      receipts.map(receipt => receipt?.sourceTurnId ?? null),
+      receipts.map(receipt => receipt?.manifestFingerprint ?? null),
+      receipts.map(receipt => receipt?.originalManifestFingerprint ?? null),
+    ]);
+    return rows.map(row => row.accepted);
   }
 
   private async enqueueBatchWithReceipt(
@@ -419,21 +484,8 @@ export class PostgresBackgroundWorkStore implements BackgroundWorkStorePort, Bac
     originalManifestFingerprint?: string,
   ): Promise<BackgroundWorkEnqueueResult[]> {
     if (inputValues.length === 0) return [];
-    if (inputValues.length > 4) throw new Error('Background work handoff supports at most four jobs');
-    const inputs = inputValues.map(validateEnqueueInput);
+    const inputs = validateHandoffJobs(inputValues);
     const first = inputs[0]!;
-    const kinds = new Set<string>();
-    for (const input of inputs) {
-      if (input.logicalSessionId !== first.logicalSessionId
-        || input.sourceTurnId !== first.sourceTurnId
-        || input.sourceRequestId !== first.sourceRequestId
-        || input.sourceChannelId !== first.sourceChannelId
-        || input.createdAtMs !== first.createdAtMs) {
-        throw new Error('Background work batch must bind to one canonical turn');
-      }
-      if (kinds.has(input.kind)) throw new Error(`Duplicate background work kind in batch: ${input.kind}`);
-      kinds.add(input.kind);
-    }
     return withPostgresClient(this.pool, async (client) => {
       // Serialize enqueue/supersession decisions per logical session so two
       // replicas cannot both leave competing auto-compaction jobs runnable.
@@ -852,13 +904,19 @@ export class PostgresBackgroundWorkStore implements BackgroundWorkStorePort, Bac
           SELECT
             admissible.job_id,
             admissible.logical_session_id,
-            admissible.created_at_ms,
-            admissible.updated_at_ms,
+            MIN(admissible.created_at_ms) OVER (
+              PARTITION BY admissible.logical_session_id
+            ) AS waiting_since_ms,
             admissible.kind,
             admissible.via_welfare,
             ROW_NUMBER() OVER (
               PARTITION BY admissible.logical_session_id
               ORDER BY
+                -- An extraction takes minutes, the other kinds take seconds. In a
+                -- conversation that goes on, extractions pile up, and a
+                -- compaction or an appraisal behind all of them would come too
+                -- late for the prompts it is meant for.
+                (admissible.kind = 'memory_extraction') ASC,
                 admissible.updated_at_ms ASC,
                 admissible.created_at_ms ASC,
                 CASE admissible.kind
@@ -875,7 +933,7 @@ export class PostgresBackgroundWorkStore implements BackgroundWorkStorePort, Bac
         FROM ranked
         WHERE session_rank = 1
         ORDER BY
-          created_at_ms ASC,
+          waiting_since_ms ASC,
           CASE kind
             WHEN 'intention_post_turn_hooks' THEN 0
             WHEN 'emotion_appraisal' THEN 1

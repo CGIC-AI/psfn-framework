@@ -1,0 +1,125 @@
+/* What lies over her, in the app and in the Garden: glass, dark over a dark room and pale over a bright one. */
+[data-tone="dark"] {
+  --stage-ink: #f6f1e7;
+  --stage-quiet: rgba(246, 241, 231, 0.76);
+  --stage-link: #e7d2a1;
+  --stage-glass: rgba(26, 28, 35, 0.52);
+  --stage-line: rgba(255, 255, 255, 0.2);
+  --stage-hover: rgba(255, 255, 255, 0.1);
+  --stage-pressed: rgba(255, 255, 255, 0.2);
+  --stage-veil: transparent, rgba(20, 22, 28, 0.2) 18%, rgba(20, 22, 28, 0.64) 48%, rgba(20, 22, 28, 0.84);
+  --stage-halo: 0 1px 3px rgba(10, 11, 14, 0.8);
+  /* The wall of her studio, so that nothing flashes when the picture arrives. */
+  --stage-edge: #22252d;
+  --stage-wall: radial-gradient(ellipse 50% 50% at 50% 42%, #4c505c, var(--stage-edge));
+}
+
+[data-tone="bright"] {
+  --stage-ink: #2c2822;
+  --stage-quiet: rgba(44, 40, 34, 0.8);
+  --stage-link: #7a5a16;
+  --stage-glass: rgba(255, 253, 249, 0.68);
+  --stage-line: rgba(255, 255, 255, 0.8);
+  --stage-hover: rgba(44, 40, 34, 0.08);
+  --stage-pressed: rgba(201, 163, 90, 0.38);
+  --stage-veil: transparent, rgba(250, 247, 242, 0.3) 48%, rgba(250, 247, 242, 0.5);
+  --stage-halo: 0 0 5px rgba(255, 253, 249, 0.95);
+  --stage-edge: #dcd6cd;
+  --stage-wall: linear-gradient(#e6e3de, var(--stage-edge));
+}
+
+/* The view takes the window, or what the keyboard of a phone leaves of it. */
+:root [data-full-screen] {
+  position: fixed;
+  inset: var(--shown-top, 0) 0 auto;
+  height: var(--shown-height, 100dvh);
+  min-height: 0;
+  /* While the keyboard moves there is more wall below her, and not the page behind. */
+  box-shadow: 0 0 0 100vmax var(--stage-edge);
+  container-type: size;
+}
+
+:root:has([data-full-screen]) {
+  overflow: hidden;
+}
+
+.full-screen-button {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 1px solid var(--stage-line);
+  border-radius: 50%;
+  background: var(--stage-glass);
+  color: var(--stage-ink);
+  backdrop-filter: blur(16px);
+}
+
+.full-screen-button svg {
+  width: 1.3rem;
+  height: 1.3rem;
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 2;
+}
+
+.full-screen-hint {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  max-width: 26rem;
+  margin: 0;
+  padding: 0.3rem 0.4rem 0.3rem 1rem;
+  border: 1px solid var(--stage-line);
+  border-radius: 1.4rem;
+  background: var(--stage-glass);
+  color: var(--stage-ink);
+  font-size: 0.9rem;
+  line-height: 1.35;
+  backdrop-filter: blur(16px);
+  pointer-events: auto;
+}
+
+p.full-screen-hint button {
+  flex: none;
+  min-height: 44px;
+  padding: 0 0.8rem;
+  border: 0;
+  border-radius: 1rem;
+  background: transparent;
+  color: inherit;
+  font-weight: 700;
+}
+
+/* It can wait for the end of her words, and until the keyboard of a phone is gone. With either it takes the room that her
+   face needs. */
+[data-full-screen]:is([data-covered], :has(.presence-subtitle, .presence-subtitles)) .full-screen-hint {
+  display: none;
+}
+
+/* While nobody does anything she is what one sees. What is in use stays, and so does what the keyboard is at. Browsers
+   say that of every list with the focus, and a list keeps it when the mouse has closed it. One that does not know `:open`
+   yet would drop the rule, but not with `:where` around it. (The Garden's build takes an `:is` away again.) */
+[data-full-screen] .fades {
+  transition: opacity 160ms ease;
+}
+
+[data-full-screen="quiet"] .fades:not([data-in-use], :focus-visible, :has(:focus-visible, [aria-expanded="true"])),
+[data-full-screen="quiet"]:not([data-keys]) .fades:has(select:focus:not(:where(:open))) {
+  /* Over whatever a page says of its controls: nobody can aim at one that has faded. */
+  opacity: 0 !important;
+  pointer-events: none !important;
+  transition-duration: 700ms;
+}
+
+/* A phone's keyboard leaves room for her face, her words and the field with its button. What can wait is gone for as
+   long as the keyboard is there, and not only while the field has the focus: an iPhone takes that away when somebody
+   presses the button, which must not move under the finger. */
+@container (max-height: 36rem) {
+  [data-covered] .fades:not(.full-screen-button, [data-in-use], :has(input:not([hidden]))) {
+    display: none;
+  }
+}

@@ -51,6 +51,7 @@ type PhysicalPostgresPoolFactory = (
 
 const postgresPoolOwnerContext = new AsyncLocalStorage<PostgresPoolOwner>();
 const activePostgresPoolOwners = new Set<PostgresPoolOwner>();
+const physicalPoolByLease = new WeakMap<Pool, Pool>();
 
 /**
  * A runtime authority needs enough room for one long-held client (for example
@@ -63,9 +64,11 @@ const activePostgresPoolOwners = new Set<PostgresPoolOwner>();
  * named lane, never on the shared one. Named lanes sit on top of that ceiling
  * and idle out when unused. Per companion these are the TurnRecord eligibility
  * fence (8), ICP fatigue leases (2), ICP policy holds (2) and the fleet
- * maintenance preemption signal (1). All pools together let a companion agent
- * open 25 connections and the gateway 18, so three companions (93) still fit a
- * server with the default limit of 100. Count again before adding a lane.
+ * maintenance preemption signal (1); the process that books model calls has one
+ * more for budget alerts while they are sent (2). All pools together let a
+ * companion agent open 25 connections and the gateway 20, so three companions
+ * (95) still fit a server with the default limit of 100. Count again before
+ * adding a lane.
  */
 const RUNTIME_POSTGRES_AUTHORITY_POOL_CAPACITY = 3;
 
@@ -223,7 +226,7 @@ export class PostgresPoolOwner {
       }
       await this.closeEntry(entry);
     };
-    return new Proxy(entry.pool, {
+    const lease = new Proxy(entry.pool, {
       get: (target, property) => {
         if (property === 'end') {
           return (callback?: (error?: Error) => void): Promise<void> => {
@@ -240,6 +243,8 @@ export class PostgresPoolOwner {
         return typeof value === 'function' ? value.bind(target) : value;
       },
     });
+    physicalPoolByLease.set(lease, entry.pool);
+    return lease;
   }
 
   private async closeEntry(entry: OwnedPostgresPoolEntry): Promise<void> {
@@ -269,6 +274,11 @@ export function acquireOwnedPostgresPool(
 ): Pool | null {
   const owner = postgresPoolOwnerContext.getStore();
   return owner?.acquire(connectionString, options, createPhysicalPool) ?? null;
+}
+
+/** The pool whose connections this one hands out: itself unless it is a lease. */
+export function physicalPostgresPool(pool: Pool): Pool {
+  return physicalPoolByLease.get(pool) ?? pool;
 }
 
 export function getPostgresPoolTelemetry(): PostgresPoolOwnerTelemetry[] {

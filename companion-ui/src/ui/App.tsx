@@ -21,9 +21,11 @@ import {
   routeFleetApprovalDecision,
 } from '../lib/fleet-approval-routing.js';
 import { splitApprovals } from '../lib/approvals.js';
-import { deriveArtifactShelfState, readArtifactPreview } from '../lib/artifacts.js';
+import { deriveArtifactShelfState } from '../lib/artifacts.js';
 import { FleetSessionClient } from '../lib/fleet-session.js';
 import { markConversation } from '../lib/fleet-session-renewal.js';
+import { fullScreen } from '../lib/full-screen.js';
+import { readStartView, rememberView } from '../lib/start-view.js';
 import {
   getServiceWorkerUpdateReady,
   subscribeToServiceWorkerUpdates,
@@ -56,6 +58,7 @@ import {
   type CompanionUiRuntimeConfig,
 } from './config.js';
 import { ToastLayer } from './context-layers.js';
+import { FullScreenButton } from './full-screen.js';
 import { OverlayFrame } from './overlay-drawer.js';
 import {
   describeLocationNotice,
@@ -90,7 +93,7 @@ export function App({ onAccessSettled }: {
   const [overlay, setOverlay] = useState<OverlayDrawer>(null);
   const [activityFilter, setActivityFilter] = useState<ActivityFilter>('all');
   const [spriteAnimations, setSpriteAnimations] = useState(true);
-  const [activeView, setActiveView] = useState<CompanionView>('thread');
+  const [activeView, setActiveView] = useState<CompanionView>(readStartView);
   const [locationEnabled, setLocationEnabled] = useState(false);
   const [now, setNow] = useState(() => Date.now());
   const updateReady = useSyncExternalStore(
@@ -98,6 +101,7 @@ export function App({ onAccessSettled }: {
     getServiceWorkerUpdateReady,
     () => false,
   );
+  const shellRef = useRef<HTMLElement>(null);
   const fleetSessionRef = useRef<FleetSessionClient | null>(null);
   const storeRef = useRef<HubStreamStore | null>(null);
   const threadMemoryRef = useRef(new CompanionThreadMemory());
@@ -283,8 +287,17 @@ export function App({ onAccessSettled }: {
     };
   }, []);
 
+  // A link has done its work now. A reload follows what the person chooses from here on.
+  useEffect(() => { rememberView(activeView); }, []);
+  function chooseView(view: CompanionView) {
+    setActiveView(view);
+    rememberView(view);
+  }
+
   useEffect(() => {
     if (overlay === null) return undefined;
+    // A drawer belongs to the whole page.
+    fullScreen.leave();
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
       if (event.key === 'Escape') setOverlay(null);
     };
@@ -353,7 +366,10 @@ export function App({ onAccessSettled }: {
     () => splitApprovals(approvals, fleet.activeCompanionId, fleet.roster),
     [approvals, fleet.activeCompanionId, fleet.roster],
   );
-  const artifacts = useMemo(() => deriveArtifactShelfState(streamState), [streamState]);
+  const artifacts = useMemo(
+    () => deriveArtifactShelfState(streamState, fleet.activeCompanionId),
+    [fleet.activeCompanionId, streamState],
+  );
   const connectionTone = getConnectionTone(streamState.connection, connecting);
   const spriteState = deriveSpriteState(streamState, traces, browserMic.state.phase === 'active', connecting);
   const microphoneNotice = ['requesting', 'active', 'error'].includes(browserMic.state.phase) ? browserMic.state.detail : null;
@@ -674,18 +690,8 @@ export function App({ onAccessSettled }: {
     }
   }
 
-  function previewArtifact(artifactId: string) {
-    const store = storeRef.current;
-    if (!store || access.state !== 'signed_in') return;
-    try {
-      readArtifactPreview(store, streamState, artifactId);
-    } catch {
-      // The transport error event owns Partner-visible denial state.
-    }
-  }
-
   return (
-    <main className={`app-shell ${activeView === 'avatar' && display.mode === 'model' && body.avatar ? 'on-stage' : ''}`}
+    <main ref={shellRef} className={`app-shell ${activeView === 'avatar' && display.mode === 'model' && body.avatar ? 'on-stage' : ''}`}
       data-tone={isBright(display.scene) ? 'bright' : 'dark'}>
       <div className="ornament ornament-left" aria-hidden />
       <div className="ornament ornament-right" aria-hidden />
@@ -727,7 +733,7 @@ export function App({ onAccessSettled }: {
 
       <CompanionViewLayout
         activeView={activeView}
-        onViewChange={setActiveView}
+        onViewChange={chooseView}
         thread={(
           <>
             <ThreadView
@@ -814,6 +820,7 @@ export function App({ onAccessSettled }: {
           />
         )}
       />
+      {activeView === 'avatar' && <FullScreenButton view={shellRef} />}
       <SightTiles sight={sight} label={identityLabel} />
       <ToastLayer
         approvals={approvalsHere}
@@ -821,7 +828,6 @@ export function App({ onAccessSettled }: {
         error={streamState.failure?.message ?? touch.error ?? configError}
         locationNotice={locationNotice}
         onApprovalDecision={(id, decision) => { void decideApproval(id, decision); }}
-        onArtifactPreview={previewArtifact}
         updateReady={updateReady}
         voiceNotice={composer.voiceNotice ?? sight.problem ?? (activeView === 'avatar' ? null : microphoneNotice)}
       />

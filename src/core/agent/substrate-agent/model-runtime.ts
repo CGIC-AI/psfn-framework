@@ -1,5 +1,10 @@
 import type { Model } from '@earendil-works/pi-ai';
-import type { MessageModelOverride, ModelPurpose, SubstrateMessage } from '../../../shared/contracts/runtime.js';
+import type {
+  MessageModelOverride,
+  ModelPurpose,
+  SubstrateMessage,
+  TurnModelLane,
+} from '../../../shared/contracts/runtime.js';
 import type { CoreSubstrateConfig } from '../../../system/config/runtime-config-contracts.js';
 import { toErrorMessage } from '../../../shared/utils/errors.js';
 import {
@@ -13,6 +18,11 @@ import type { ProviderRuntime } from '../../../primitives/llm/provider-runtime.j
 export interface ModelRuntimeState {
   modelResolved: boolean;
   modelSignature: string | null;
+}
+
+export interface ModelRefreshResult extends ModelRuntimeState {
+  /** What the mounted model was resolved for; absent when that failed and the model of before stays. */
+  lane?: TurnModelLane;
 }
 
 export type ModelRefreshReason = 'startup' | 'turn-start' | 'settings-update';
@@ -134,14 +144,15 @@ interface RefreshModelFromConfigParams {
 
 export function refreshModelFromConfig(
   params: RefreshModelFromConfigParams,
-): ModelRuntimeState {
+): ModelRefreshResult {
   const override = normalizeTurnModelOverride(params.message);
   const workerExecution = resolveTurnWorkerExecutionPolicy(params.message);
   const purpose = override ? null : resolveTurnModelPurpose(params.message);
+  const lane = purpose ?? 'named';
   const nextSignature = getTurnModelSignature(params.config, params.runtime, params.message);
 
   if (params.state.modelResolved && params.state.modelSignature === nextSignature) {
-    return params.state;
+    return { ...params.state, lane };
   }
 
   try {
@@ -169,6 +180,7 @@ export function refreshModelFromConfig(
     return {
       modelResolved: true,
       modelSignature: nextSignature,
+      lane,
     };
   } catch (error) {
     const err = error instanceof Error ? error : new Error(String(error));

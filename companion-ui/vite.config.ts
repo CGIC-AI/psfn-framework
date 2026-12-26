@@ -11,5 +11,17 @@ export default defineConfig({
   build: {
     outDir: 'dist',
     sourcemap: true,
+    // While a release is rolled out, a new script can be missing for a moment. When a preload has asked for
+    // it, WebKit takes it for missing until the app is closed.
+    modulePreload: false,
+    rollupOptions: {
+      output: {
+        // Libraries change less often than the app. In files of their own a device keeps them over most releases.
+        manualChunks: (id) => {
+          if (!id.includes('/node_modules/')) return undefined;
+          return /\/node_modules\/(?:three|@pixiv)\//u.test(id) ? 'three' : 'libraries';
+        },
+      },
+    },
   },
 });

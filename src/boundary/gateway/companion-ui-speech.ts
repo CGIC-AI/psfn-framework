@@ -45,8 +45,8 @@ export interface CompanionUiSpeechSocket {
 }
 
 export interface GatewayCompanionUiSpeechOptions {
-  /** Throws where the provider is not configured or this companion may not use it. */
-  readonly createConnector: (companionId: CompanionId) => StreamingTtsConnector;
+  /** Null where she has speech switched off. Throws where the provider is not configured or she may not use it. */
+  readonly createConnector: (companionId: CompanionId) => StreamingTtsConnector | null;
   readonly sentences: SegmenterConfig;
 }
 
@@ -119,8 +119,7 @@ export class GatewayCompanionUiSpeech {
 
   available(companionId: CompanionId): boolean {
     try {
-      this.options.createConnector(companionId);
-      return true;
+      return this.options.createConnector(companionId) !== null;
     } catch (error) {
       log.warn('This companion cannot speak in the Companion UI', { companionId, error: toErrorMessage(error) });
       return false;
@@ -132,7 +131,9 @@ export class GatewayCompanionUiSpeech {
   }
 
   connector(companionId: CompanionId): StreamingTtsConnector {
-    return this.options.createConnector(companionId);
+    const connector = this.options.createConnector(companionId);
+    if (!connector) throw new Error('Companion speech is unavailable');
+    return connector;
   }
 
   /** Splits a reply that is being written, by the same measure as {@link sentences}. */

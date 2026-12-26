@@ -19,6 +19,7 @@ import {
   BackgroundWorkDeferredError,
   BackgroundWorkPermanentError,
   BackgroundWorkSupervisor,
+  isBackgroundWorkClaimYield,
   type BackgroundWorkSupervisorOptions,
 } from './supervisor.js';
 import type { BackgroundWorkSupervisorTuning } from './config.js';
@@ -236,6 +237,12 @@ class MemoryBackgroundWorkStore implements BackgroundWorkStorePort {
     return this.enqueueBatch(input.jobs);
   }
 
+  async acceptedHandoffs(
+    inputs: readonly BackgroundWorkHandoffRecoveryInput[],
+  ): Promise<readonly boolean[]> {
+    return inputs.map(input => input.jobs.every(job => this.jobs.has(job.jobId)));
+  }
+
   async beginForeground(input: {
     logicalSessionId: string;
     leaseOwner: string;
@@ -313,10 +320,16 @@ class MemoryBackgroundWorkStore implements BackgroundWorkStorePort {
         )))
       .filter(job => !excluded.has(job.logicalSessionId) && !runningSessions.has(job.logicalSessionId));
     const sessionCandidates = new Map<string, StoredBackgroundWorkJob>();
+    const waitingSince = new Map<string, number>();
     for (const job of eligible) {
+      waitingSince.set(
+        job.logicalSessionId,
+        Math.min(job.createdAtMs, waitingSince.get(job.logicalSessionId) ?? Infinity),
+      );
       const current = sessionCandidates.get(job.logicalSessionId);
       if (!current || (
-        job.updatedAtMs - current.updatedAtMs
+        Number(job.kind === 'memory_extraction') - Number(current.kind === 'memory_extraction')
+        || job.updatedAtMs - current.updatedAtMs
         || job.createdAtMs - current.createdAtMs
         || backgroundWorkKindPriority(job.kind) - backgroundWorkKindPriority(current.kind)
         || job.jobId.localeCompare(current.jobId)
@@ -326,7 +339,7 @@ class MemoryBackgroundWorkStore implements BackgroundWorkStorePort {
     }
     const candidate = [...sessionCandidates.values()]
       .sort((left, right) => (
-        left.createdAtMs - right.createdAtMs
+        waitingSince.get(left.logicalSessionId)! - waitingSince.get(right.logicalSessionId)!
         || backgroundWorkKindPriority(left.kind) - backgroundWorkKindPriority(right.kind)
         || left.jobId.localeCompare(right.jobId)
       ))
@@ -1115,6 +1128,43 @@ describe('BackgroundWorkSupervisor', () => {
       state: 'succeeded',
       attemptCount: 0,
     });
+  });
+
+  it.each([
+    { reason: 'a live turn', refuse: async () => 'foreground_active' as const, yielded: true },
+    { reason: 'another owner', refuse: async () => 'lease_lost' as const, yielded: true },
+    { reason: 'a shutdown', refuse: undefined, yielded: true },
+    {
+      reason: 'a database that cannot be asked',
+      refuse: async () => { throw new Error('timeout exceeded when trying to connect'); },
+      yielded: false,
+    },
+  ])('says whether a claim refused at its write boundary has yielded: $reason', async ({ refuse, yielded }) => {
+    const store = new MemoryBackgroundWorkStore();
+    if (refuse) vi.spyOn(store, 'commitEffectBoundary').mockImplementationOnce(refuse);
+    let refusal: unknown;
+    let stopped: Promise<void> | undefined;
+    const supervisor = createBackgroundWorkSupervisor({
+      store,
+      eventBus: new EventBus(),
+      now: () => 1_000,
+      executor: async ({ effects }) => {
+        await effects.run('durable-sink', async (crossBoundary) => {
+          if (!refuse) stopped = supervisor.stop();
+          await crossBoundary().catch((error: unknown) => {
+            refusal = error;
+            throw error;
+          });
+        });
+      },
+    });
+    await supervisor.enqueue([makeInput('session-a', 'turn-a')]);
+    await supervisor.tick();
+    await supervisor.waitForIdle();
+    await stopped;
+
+    expect(refusal).toBeInstanceOf(Error);
+    expect(isBackgroundWorkClaimYield(refusal)).toBe(yielded);
   });
 
   it('fails closed via outcome_unknown when a preemption defer arrives AFTER the effect boundary (mmo9.5.1)', async () => {

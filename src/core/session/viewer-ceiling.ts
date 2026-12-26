@@ -1,4 +1,5 @@
 import { getRequestContext, resolveAudienceChannelId } from '../../primitives/llm/request-context.js';
+import type { OwnConversation } from '../../shared/contracts/own-conversation.js';
 import { normalizeChannelPrivacy, type ChannelPrivacy } from '../../system/trust/context-envelope.js';
 import type { TrustLevel } from '../../system/trust/types.js';
 import { TRUST_LEVELS, trustOrd } from '../../system/trust/types.js';
@@ -23,6 +24,8 @@ export interface ViewerCeiling {
   readonly channelPrivacy: ChannelPrivacy;
   /** The conversation the worker was spawned from, and that receives its result. */
   readonly sourceChannelId: string;
+  /** What that conversation reads as its own, as it was at the spawn. */
+  readonly ownConversation?: OwnConversation;
 }
 
 /** Room privacy from least to most disclosing. */
@@ -53,6 +56,17 @@ export function captureViewerCeilingFromRequest(workerKind: string): ViewerCeili
     );
   }
   return { trustLevel, channelPrivacy, sourceChannelId };
+}
+
+/**
+ * The ceiling of an automaton. It answers the conversation it was spawned from
+ * and talks to nobody else, so it may look things up in that person's other
+ * private channels too. A shard has a chat of its own and may not.
+ */
+export function captureAutomatonCeilingFromRequest(): ViewerCeiling {
+  const ceiling = captureViewerCeilingFromRequest('Automata spawn');
+  const ownConversation = getRequestContext()?.ownConversation;
+  return ownConversation?.[0]?.channelId === ceiling.sourceChannelId ? { ...ceiling, ownConversation } : ceiling;
 }
 
 /** Whether the current request carries an admitted viewer (trust and room). */

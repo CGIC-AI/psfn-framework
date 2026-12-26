@@ -214,15 +214,19 @@ export async function applySocialContextRankingAdjustments(
   if (!socialContext) return [...candidates];
 
   const queryTokens = new Set(tokenizeForExplicitMatch(contextText));
-  const adjusted = await Promise.all(candidates.map(async candidate => ({
-    ...candidate,
-    score: candidate.score * await resolveSocialContextScoreMultiplier(
-      contactStore,
-      candidate.memory,
-      queryTokens,
-      socialContext,
-    ),
-  })));
+  // Many memories belong to a few people. Each of them is read once, and one after the other: a
+  // search takes no more than two of the connections that everybody shares.
+  const multipliers = new Map<string | undefined, number>();
+  const adjusted: ScoredMemory[] = [];
+  for (const candidate of candidates) {
+    const contactId = candidate.memory.contactId?.trim();
+    let multiplier = multipliers.get(contactId);
+    if (multiplier === undefined) {
+      multiplier = await resolveSocialContextScoreMultiplier(contactStore, contactId, queryTokens, socialContext);
+      multipliers.set(contactId, multiplier);
+    }
+    adjusted.push({ ...candidate, score: candidate.score * multiplier });
+  }
   return adjusted.sort((left, right) => right.score - left.score);
 }
 
@@ -252,22 +256,24 @@ export async function collectContactEmotionalMemories(
   memoryStore: MemoryStorePort,
   canonicalContactId: string,
 ): Promise<PurrMemory[]> {
-  return (await memoryStore
-    .getMemoriesByContact(canonicalContactId, 12))
+  return selectContactEmotionalMemories(await memoryStore.getMemoriesByContact(canonicalContactId, 12));
+}
+
+/** The first of a contact's memories, in the order the store lists them. */
+export function selectContactEmotionalMemories(contactMemories: readonly PurrMemory[]): PurrMemory[] {
+  return contactMemories
+    .slice(0, 12)
     .filter(memory => !isInternalMemoryArtifact(memory));
 }
 
+/** What may be recalled unasked: memories with the contact, else of the channel, else the last used. */
 export async function collectProactiveRecallCandidates(
   memoryStore: MemoryStorePort,
   channelId: string,
-  canonicalContactId?: string,
+  contactMemories: readonly PurrMemory[] = [],
 ): Promise<PurrMemory[]> {
-  if (canonicalContactId) {
-    const byContact = (await memoryStore
-      .getMemoriesByContact(canonicalContactId, 24))
-      .filter(memory => !isInternalMemoryArtifact(memory));
-    if (byContact.length > 0) return byContact;
-  }
+  const byContact = contactMemories.filter(memory => !isInternalMemoryArtifact(memory));
+  if (byContact.length > 0) return byContact;
 
   const byChannel = (await memoryStore
     .getMemoriesByChannel(channelId, 24))
@@ -319,11 +325,10 @@ function buildRelatedContactContext(
 
 async function resolveSocialContextScoreMultiplier(
   contactStore: ContactStorePort | null,
-  memory: Pick<PurrMemory, 'contactId'>,
+  contactId: string | undefined,
   queryTokens: ReadonlySet<string>,
   socialContext: RetrievalSocialContext,
 ): Promise<number> {
-  const contactId = memory.contactId?.trim();
   if (!contactId) return 1;
   if (contactId === socialContext.canonicalContactId) return 1.1;
 

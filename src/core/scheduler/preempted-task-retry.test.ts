@@ -44,6 +44,26 @@ describe('registerDurablePreemptedTaskRetry', () => {
     expect(run).toHaveBeenCalledWith('2026-09-25');
   });
 
+  it('queues a run for a given time and tells the run when it was due at first', async () => {
+    const actions = fakeActions();
+    const run = vi.fn(async () => undefined);
+    const retry = registerDurablePreemptedTaskRetry({
+      actions, taskId: 'wake', retryDelayMs: () => 60_000, run,
+    });
+
+    expect(retry.deferUntil('2026-09-25', { fromMs: 1_000, runAtMs: 500_000 })).toBe(true);
+    expect(actions.enqueue).toHaveBeenCalledWith(expect.objectContaining({
+      kind: 'scheduler.preempted_retry:wake',
+      dedupeKey: 'scheduler.preempted_retry:wake:2026-09-25',
+      payload: { scope: '2026-09-25', deferredFromMs: 1_000 },
+      runAt: 500_000,
+    }));
+
+    const handler = actions.handlers.get('scheduler.preempted_retry:wake')!;
+    await handler({ id: 'a', payload: { scope: '2026-09-25', deferredFromMs: 1_000 } } as never);
+    expect(run).toHaveBeenCalledWith('2026-09-25', 1_000);
+  });
+
   it('leaves every other failure to the caller', () => {
     const actions = fakeActions();
     const retry = registerDurablePreemptedTaskRetry({
@@ -58,6 +78,8 @@ describe('registerDurablePreemptedTaskRetry', () => {
       actions: fakeActions('dropped_budget'), taskId: 'wake', retryDelayMs: () => 60_000, run: vi.fn(),
     });
     expect(() => refused.deferIfPreempted(PREEMPTED, 'x')).toThrow('could not be queued durably');
+    // Nothing has been tried yet, so the caller goes on without the queue.
+    expect(refused.deferUntil('x', { fromMs: 1_000, runAtMs: 500_000 })).toBe(false);
     const zero = registerDurablePreemptedTaskRetry({
       actions: fakeActions(), taskId: 'wake', retryDelayMs: () => 0, run: vi.fn(),
     });

@@ -1,4 +1,5 @@
 import type { TurnRecord } from '../../../shared/contracts/runtime.js';
+import { createComponentLogger } from '../../../shared/logger.js';
 import {
   parseTurnRecordBackgroundWorkHandoffRecovery,
   type BackgroundWorkHandoffRecoveryInput,
@@ -17,6 +18,8 @@ import {
 } from './recovery-contract.js';
 import { recoverHistoricalBackgroundWorkHandoffs } from './tick-runtime.js';
 
+const log = createComponentLogger('BackgroundWorkHandoffRecovery');
+
 export interface BackgroundWorkHandoffRecoverySessionPort {
   streamRecoverableBackgroundWorkTurnRecords(
     signal?: AbortSignal,
@@ -33,9 +36,14 @@ export interface BackgroundWorkHandoffRecoverySessionPort {
   ): Promise<void>;
 }
 
-export type BackgroundWorkHandoffEnqueue = (
-  input: BackgroundWorkHandoffRecoveryInput,
-) => Promise<void>;
+/** The durable queue as the recovery sees it. */
+export interface BackgroundWorkHandoffQueue {
+  recoverHandoff(input: BackgroundWorkHandoffRecoveryInput): Promise<void>;
+  /** For each handoff: does the queue already hold exactly this one? Asking changes nothing. */
+  acceptedHandoffs(
+    inputs: readonly BackgroundWorkHandoffRecoveryInput[],
+  ): Promise<readonly boolean[]>;
+}
 
 /**
  * Owns the complete startup handoff recovery state machine so SubstrateAgent
@@ -52,14 +60,14 @@ export class BackgroundWorkHandoffRecoveryRuntime {
 
   constructor(private readonly sessions: BackgroundWorkHandoffRecoverySessionPort) {}
 
-  async recover(enqueue: BackgroundWorkHandoffEnqueue): Promise<void> {
+  async recover(queue: BackgroundWorkHandoffQueue): Promise<void> {
     if (this.abortRequested) {
       throw new DOMException('Background work handoff recovery was aborted', 'AbortError');
     }
     if (!this.activeRecovery) {
       const abortController = new AbortController();
       this.activeAbortController = abortController;
-      this.activeRecovery = this.run(enqueue, abortController.signal)
+      this.activeRecovery = this.run(queue, abortController.signal)
         .catch((error: unknown) => {
           if (error instanceof BackgroundWorkHandoffRetryCapacityError) {
             this.capacityBlocked = true;
@@ -82,7 +90,7 @@ export class BackgroundWorkHandoffRecoveryRuntime {
   }
 
   private async run(
-    enqueue: BackgroundWorkHandoffEnqueue,
+    queue: BackgroundWorkHandoffQueue,
     signal: AbortSignal,
   ): Promise<void> {
     const recoverPending = async (): Promise<void> => {
@@ -90,7 +98,7 @@ export class BackgroundWorkHandoffRecoveryRuntime {
         BACKGROUND_WORK_HANDOFF_RECOVERY_BATCH_SIZE,
         async (record) => {
           const input = parseTurnRecordBackgroundWorkHandoffRecovery(record);
-          if (input.jobs.length > 0) await enqueue(input);
+          if (input.jobs.length > 0) await queue.recoverHandoff(input);
         },
         signal,
       );
@@ -129,16 +137,24 @@ export class BackgroundWorkHandoffRecoveryRuntime {
           enumerationState.evidenceOwnerSkipped = true;
         },
       );
-      const completionTrackedRecords = (async function* () {
-        for await (const record of records) yield record;
+      const recordsToHandOver = (async function* () {
+        for await (const page of inPages(records)) {
+          signal.throwIfAborted();
+          const accepted = await acceptedByQueue(queue, page);
+          for (const [index, record] of page.entries()) {
+            if (accepted[index]) continue;
+            signal.throwIfAborted();
+            yield record;
+          }
+        }
         enumerationState.complete = true;
       })();
       try {
         await recoverHistoricalBackgroundWorkHandoffs(
-          completionTrackedRecords,
+          recordsToHandOver,
           async (record) => {
             const input = workerValidatedRecoveryInput(record);
-            if (input.jobs.length > 0) await enqueue(input);
+            if (input.jobs.length > 0) await queue.recoverHandoff(input);
           },
           record => this.sessions.deferWorkerValidatedBackgroundWorkHandoffRecovery(record),
         );
@@ -161,6 +177,44 @@ export class BackgroundWorkHandoffRecoveryRuntime {
       }
     }
     await recoverPending();
+  }
+}
+
+/** When the history breaks off, what was read before is still handed over. */
+async function* inPages(records: AsyncIterable<TurnRecord>): AsyncGenerator<TurnRecord[]> {
+  let page: TurnRecord[] = [];
+  try {
+    for await (const record of records) {
+      page.push(record);
+      if (page.length < BACKGROUND_WORK_HANDOFF_RECOVERY_BATCH_SIZE) continue;
+      yield page;
+      page = [];
+    }
+  } catch (error) {
+    if (page.length > 0) yield page;
+    throw error;
+  }
+  if (page.length > 0) yield page;
+}
+
+/**
+ * Nearly all recorded turns were handed over long ago, and handing one over
+ * again costs a write transaction. A page with a faulty record, or one that
+ * could not be asked about, counts as new: the queue decides about each
+ * handoff and names what is wrong with it.
+ */
+async function acceptedByQueue(
+  queue: BackgroundWorkHandoffQueue,
+  page: readonly TurnRecord[],
+): Promise<readonly boolean[]> {
+  try {
+    return await queue.acceptedHandoffs(page.map(workerValidatedRecoveryInput));
+  } catch (error) {
+    log.warn('Handing over a page of recorded turns without knowing which are new', {
+      turns: page.length,
+      errorName: error instanceof Error ? error.name : 'UnknownError',
+    });
+    return page.map(() => false);
   }
 }
 

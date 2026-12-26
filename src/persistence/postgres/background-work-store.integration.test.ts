@@ -10,6 +10,7 @@ import {
   fingerprintBackgroundWorkPayload,
   stableBackgroundWorkStringify,
   type AutoCompactionBackgroundPayload,
+  type BackgroundWorkHandoffRecoveryInput,
   type BackgroundWorkPayload,
   type ClaimedBackgroundWorkJob,
   type EnqueueBackgroundWorkInput,
@@ -21,6 +22,7 @@ import {
   type BackgroundWorkSupervisorOptions,
 } from '../../core/agent/background-work/supervisor.js';
 import type { BackgroundWorkSupervisorTuning } from '../../core/agent/background-work/config.js';
+import { BackgroundWorkHandoffRecoveryRuntime } from '../../core/agent/background-work/handoff-recovery-runtime.js';
 import { EventBus } from '../../shared/event-bus.js';
 import { createPostgresPool, ensurePostgresSchemaExists } from '../postgres.js';
 import {
@@ -28,9 +30,11 @@ import {
   startPostgresTestHarness,
   type PostgresTestHarness,
 } from '../../test-support/postgres-test-harness.js';
+import { recordStatements } from '../../test-support/recorded-statements.js';
 import { PostgresBackgroundWorkStore } from './background-work-store.js';
+import { ensureIntentionSchema } from './intention-schema.js';
+import { PostgresPoolOwner, runWithPostgresPoolOwner } from './pool-owner.js';
 import { PostgresTurnRecordEligibilityFence } from './turn-record-eligibility-fence.js';
-import { SessionStore } from '../sessions/store.js';
 import { createTurnId } from '../../core/turns/id.js';
 import type { TurnRecord } from '../../shared/contracts/runtime.js';
 import { buildSessionMetadataWithTurn } from '../../core/session/turn-provenance.js';
@@ -53,12 +57,12 @@ import { buildSubsystemOutputRef } from '../../shared/contracts/subsystem-output
 import { schedulePostTurnWork } from '../../core/agent/substrate-agent/turn-execution/post-turn-scheduling.js';
 import { executePostTurnBackgroundWork } from '../../core/agent/background-work/post-turn-runtime.js';
 import { InMemoryMemoryStore } from '../../test-support/in-memory-memory-store.js';
+import { openSessionStore } from '../../test-support/in-memory-turn-record-rows.js';
 import { createTestPostgresContactStore } from '../../test-support/postgres-contact-store.js';
 import { createTestPostgresIntentionPorts } from '../../test-support/postgres-intention-ports.js';
 import { createAutomatedConcernRuntime } from '../../core/intention/concern-candidates.js';
 import type { DurableConcernCandidateReviewSnapshot } from '../../core/intention/concern-candidate-review-snapshot.js';
 import { AdminSessionDataService } from '../../operator/garden/services/session-service.js';
-import { ensureIntentionPostgresSchema } from '../../core/intention/postgres-adapters/connection.js';
 import { PostgresActiveConcernStore } from '../../core/intention/postgres-adapters/concerns-adapter.js';
 import { createConcernStorePort } from '../../core/intention/concern-store-port.js';
 
@@ -219,11 +223,12 @@ function makeCompactionInput(
 function makeFourJobBatch(
   logicalSessionId: string,
   turnId: string,
+  createdAtMs = 100,
 ): EnqueueBackgroundWorkInput[] {
-  const memory = makeInput(logicalSessionId, turnId);
-  const source = (memory.payload as MemoryExtractionBackgroundPayload).source;
+  const memory = makeInput(logicalSessionId, turnId).payload as MemoryExtractionBackgroundPayload;
+  const source = { ...memory.source, createdAtMs };
   const payloads: BackgroundWorkPayload[] = [
-    memory.payload,
+    { ...memory, source },
     {
       schemaVersion: 1,
       kind: 'intention_post_turn_hooks',
@@ -743,6 +748,177 @@ describe('PostgresBackgroundWorkStore', () => {
       })).rejects.toThrow('Background work handoff replay fingerprint mismatch');
     } finally {
       await Promise.all([inspectionPool.end(), store.close()]);
+    }
+  });
+
+  it('confirms a page of accepted handoffs in one read, however long the page is', async () => {
+    const database = await harness.createDatabase();
+    const schema = 'accepted_handoffs_page';
+    const owner = new PostgresPoolOwner('test');
+    try {
+      await runWithPostgresPoolOwner(owner, async () => {
+        const pool = createPostgresPool(database.databaseUrl, { schema });
+        const statements = recordStatements(pool);
+        const store = await PostgresBackgroundWorkStore.connect(database.databaseUrl, { schema });
+        const handoffs = Array.from({ length: 32 }, (_, index) => ({
+          jobs: makeFourJobBatch(`session-${String(index % 3)}`, `turn-${String(index)}`),
+        }));
+        for (const { jobs } of handoffs) await store.enqueueBatch(jobs);
+        // Retention removes the jobs of old turns; the ledger of accepted turns stays.
+        await pool.query("DELETE FROM agent_background_work_jobs WHERE source_turn_id <> 'turn-0'");
+        const statementsFor = async (asked: typeof handoffs): Promise<string[]> => {
+          statements.length = 0;
+          expect(await store.acceptedHandoffs(asked)).toEqual(asked.map(() => true));
+          return [...statements];
+        };
+
+        const forTwo = await statementsFor(handoffs.slice(0, 2));
+        const forAll = await statementsFor(handoffs);
+
+        expect(forAll).toEqual(forTwo);
+        expect(forAll).toHaveLength(1);
+      });
+    } finally {
+      await owner.close();
+    }
+  });
+
+  it('confirms only a handoff that recovery would accept as the same one', async () => {
+    const database = await harness.createDatabase();
+    const store = await PostgresBackgroundWorkStore.connect(database.databaseUrl, {
+      schema: 'accepted_handoffs_exact',
+    });
+    try {
+      const accepted = makeFourJobBatch('session-a', 'turn-a');
+      await store.enqueueBatch(accepted);
+      const legacy = makeLegacyFourJobBatch('session-a', 'turn-legacy');
+      const repaired = legacy.filter(input => input.kind !== 'emotion_appraisal');
+      const originalManifestFingerprint = fingerprintBackgroundWorkHandoff(legacy);
+      await store.recoverBatch({ jobs: repaired });
+
+      const handoffs: Array<[string, BackgroundWorkHandoffRecoveryInput, boolean]> = [
+        ['the same', { jobs: accepted }, true],
+        ['the same in another order', { jobs: [...accepted].reverse() }, true],
+        ['a turn never handed over', { jobs: makeFourJobBatch('session-a', 'turn-b') }, false],
+        ['the same turn id in another session', { jobs: makeFourJobBatch('session-b', 'turn-a') }, false],
+        ['another attempt limit', {
+          jobs: accepted.map((input, index) => (index === 0 ? { ...input, maxAttempts: 4 } : input)),
+        }, false],
+        ['a job fewer', { jobs: accepted.slice(1) }, false],
+        ['a payload that does not match its fingerprint', {
+          jobs: accepted.map(input => ({ ...input, payloadFingerprint: 'e'.repeat(64) })),
+        }, false],
+        ['no job at all', { jobs: [] }, false],
+        ['a repaired one, accepted as repaired', { jobs: repaired, originalManifestFingerprint }, true],
+        ['a repaired one that kept the retired job', {
+          jobs: accepted,
+          originalManifestFingerprint: fingerprintBackgroundWorkHandoff(accepted),
+        }, false],
+        ['a repaired one with a malformed original', {
+          jobs: repaired,
+          originalManifestFingerprint: 'not-a-digest',
+        }, false],
+      ];
+
+      expect(await store.acceptedHandoffs(handoffs.map(([, handoff]) => handoff)))
+        .toEqual(handoffs.map(([, , confirmed]) => confirmed));
+      expect(await store.acceptedHandoffs([])).toEqual([]);
+
+      // Whatever it confirms, handing it over adds nothing.
+      for (const [name, handoff, confirmed] of handoffs) {
+        if (!confirmed) continue;
+        const outcomes = (await store.recoverBatch(handoff)).map(result => result.outcome);
+        expect(outcomes, name).toEqual(handoff.jobs.map(() => 'deduplicated'));
+      }
+    } finally {
+      await store.close();
+    }
+  });
+
+  it('confirms a repaired handoff by its original receipt', async () => {
+    const database = await harness.createDatabase();
+    const schema = 'accepted_handoffs_legacy';
+    const store = await PostgresBackgroundWorkStore.connect(database.databaseUrl, { schema });
+    const inspectionPool = createPostgresPool(database.databaseUrl, { schema, max: 1 });
+    try {
+      const original = makeLegacyFourJobBatch('legacy-session', 'legacy-turn');
+      const jobs = original.filter(input => input.kind !== 'emotion_appraisal');
+      const originalManifestFingerprint = fingerprintBackgroundWorkHandoff(original);
+      await inspectionPool.query(`
+        INSERT INTO agent_background_work_handoffs (
+          logical_session_id, source_turn_id, manifest_fingerprint, accepted_at_ms
+        ) VALUES ('legacy-session', 'legacy-turn', $1, 100)
+      `, [originalManifestFingerprint]);
+
+      expect(await store.acceptedHandoffs([
+        { jobs, originalManifestFingerprint },
+        { jobs, originalManifestFingerprint: 'f'.repeat(64) },
+        { jobs },
+      ])).toEqual([true, false, false]);
+    } finally {
+      await Promise.all([inspectionPool.end(), store.close()]);
+    }
+  });
+
+  it('hands over at a start only the recorded turns that the ledger does not hold', async () => {
+    const database = await harness.createDatabase();
+    const schema = 'start_with_history';
+    const owner = new PostgresPoolOwner('test');
+    try {
+      await runWithPostgresPoolOwner(owner, async () => {
+        const pool = createPostgresPool(database.databaseUrl, { schema });
+        const statements = recordStatements(pool);
+        const store = await PostgresBackgroundWorkStore.connect(database.databaseUrl, { schema });
+        const recorded = Array.from({ length: 1_004 }, (_, index) => (
+          [makeInput('session-a', `turn-${String(index)}`)]
+        ));
+        const missing = new Set([3, 500, 1_003]);
+        for (const [index, jobs] of recorded.entries()) {
+          if (missing.has(index)) continue;
+          await store.enqueueBatch(index === 40 ? [{ ...jobs[0]!, maxAttempts: 9 }] : jobs);
+        }
+        const rows = async (): Promise<Array<{ turn: string; row: string }>> => (await pool.query(`
+          SELECT handoff.source_turn_id AS turn, md5(handoff::text || job::text) AS row
+          FROM agent_background_work_handoffs handoff
+          JOIN agent_background_work_jobs job USING (logical_session_id, source_turn_id)
+          ORDER BY handoff.source_turn_id
+        `)).rows as Array<{ turn: string; row: string }>;
+        const before = await rows();
+        const handedOver: string[] = [];
+        const refused: string[] = [];
+        const runtime = new BackgroundWorkHandoffRecoveryRuntime({
+          streamRecoverableBackgroundWorkTurnRecords: async function* () {
+            for (const jobs of recorded) {
+              yield {
+                status: 'completed', turnId: jobs[0]!.sourceTurnId, backgroundWorkHandoff: { schemaVersion: 1, jobs },
+              } as unknown as TurnRecord;
+            }
+          },
+          deferWorkerValidatedBackgroundWorkHandoffRecovery: record => { refused.push(record.turnId); },
+          recoverPendingBackgroundWorkHandoffs: async () => 0,
+          quarantineCorruptBackgroundWorkHandoffRecoveryOwner: async () => undefined,
+        });
+        statements.length = 0;
+
+        await expect(runtime.recover({
+          recoverHandoff: async (input) => {
+            handedOver.push(input.jobs[0]!.sourceTurnId);
+            await store.recoverBatch(input);
+          },
+          acceptedHandoffs: inputs => store.acceptedHandoffs(inputs),
+        })).rejects.toThrow('Background work handoff replay fingerprint mismatch');
+
+        expect(handedOver).toEqual(['turn-3', 'turn-40', 'turn-500', 'turn-1003']);
+        expect(refused).toEqual(['turn-40']);
+        expect(statements.filter(statement => statement === 'BEGIN')).toHaveLength(4);
+        expect(statements.length).toBeLessThan(80);
+        const after = await rows();
+        expect(after.filter(({ turn }) => !handedOver.includes(turn)))
+          .toEqual(before.filter(({ turn }) => turn !== 'turn-40'));
+        expect(after).toHaveLength(1_004);
+      });
+    } finally {
+      await owner.close();
     }
   });
 
@@ -1774,9 +1950,9 @@ describe('PostgresBackgroundWorkStore', () => {
     const sessionsDir = mkdtempSync(join(tmpdir(), 'psfn-background-source-fence-'));
     const firstFence = new PostgresTurnRecordEligibilityFence(firstFencePool, 'companion_a');
     const secondFence = new PostgresTurnRecordEligibilityFence(secondFencePool, 'companion_a');
-    const reader = new SessionStore(sessionsDir, { turnRecordEligibilityFence: firstFence });
-    const writer = new SessionStore(sessionsDir, { turnRecordEligibilityFence: secondFence });
-    const unfencedWriter = new SessionStore(sessionsDir);
+    const reader = openSessionStore(sessionsDir, { turnRecordEligibilityFence: firstFence });
+    const writer = openSessionStore(sessionsDir, { turnRecordEligibilityFence: secondFence });
+    const unfencedWriter = openSessionStore(sessionsDir);
 
     const prepareClaim = async (logicalSessionId: string, turnId: TurnRecord['turnId']) => {
       reader.append({
@@ -1978,9 +2154,9 @@ describe('PostgresBackgroundWorkStore', () => {
     const sessionsDir = mkdtempSync(join(tmpdir(), 'psfn-background-consumed-fence-'));
     const consumerFence = new PostgresTurnRecordEligibilityFence(consumerPool, 'companion_a');
     const writerFence = new PostgresTurnRecordEligibilityFence(writerPool, 'companion_a');
-    const consumer = new SessionStore(sessionsDir, { turnRecordEligibilityFence: consumerFence });
-    const writer = new SessionStore(sessionsDir, { turnRecordEligibilityFence: writerFence });
-    const unfencedWriter = new SessionStore(sessionsDir);
+    const consumer = openSessionStore(sessionsDir, { turnRecordEligibilityFence: consumerFence });
+    const writer = openSessionStore(sessionsDir, { turnRecordEligibilityFence: writerFence });
+    const unfencedWriter = openSessionStore(sessionsDir);
     const logicalSessionId = 'api:cross-turn-consumed-fence';
     const olderTurnId = createTurnId();
     const sourceTurnId = createTurnId();
@@ -2172,10 +2348,10 @@ describe('PostgresBackgroundWorkStore', () => {
     const sessionsDir = mkdtempSync(join(tmpdir(), 'psfn-background-icp-projected-fence-'));
     const consumerFence = new PostgresTurnRecordEligibilityFence(consumerPool, 'companion_a');
     const writerFence = new PostgresTurnRecordEligibilityFence(writerPool, 'companion_a');
-    const consumerStore = new SessionStore(sessionsDir, {
+    const consumerStore = openSessionStore(sessionsDir, {
       turnRecordEligibilityFence: consumerFence,
     });
-    const writerStore = new SessionStore(sessionsDir, {
+    const writerStore = openSessionStore(sessionsDir, {
       turnRecordEligibilityFence: writerFence,
     });
     const config = {
@@ -2377,13 +2553,13 @@ describe('PostgresBackgroundWorkStore', () => {
       max: 2,
     });
     const sessionsDir = mkdtempSync(join(tmpdir(), 'psfn-background-empty-snapshot-'));
-    const consumer = new SessionStore(sessionsDir, {
+    const consumer = openSessionStore(sessionsDir, {
       turnRecordEligibilityFence: new PostgresTurnRecordEligibilityFence(
         consumerPool,
         'companion_a',
       ),
     });
-    const writer = new SessionStore(sessionsDir, {
+    const writer = openSessionStore(sessionsDir, {
       turnRecordEligibilityFence: new PostgresTurnRecordEligibilityFence(
         writerPool,
         'companion_a',
@@ -2538,7 +2714,7 @@ describe('PostgresBackgroundWorkStore', () => {
       max: 2,
     });
     const sessionsDir = mkdtempSync(join(tmpdir(), 'psfn-background-noncontiguous-'));
-    const consumerStore = new SessionStore(sessionsDir, {
+    const consumerStore = openSessionStore(sessionsDir, {
       turnRecordEligibilityFence: new PostgresTurnRecordEligibilityFence(
         consumerPool,
         'companion_a',
@@ -2645,7 +2821,7 @@ describe('PostgresBackgroundWorkStore', () => {
       max: 2,
     });
     const sessionsDir = mkdtempSync(join(tmpdir(), 'psfn-background-interval-reach-'));
-    const consumerStore = new SessionStore(sessionsDir, {
+    const consumerStore = openSessionStore(sessionsDir, {
       turnRecordEligibilityFence: new PostgresTurnRecordEligibilityFence(
         consumerPool,
         'companion_a',
@@ -2785,7 +2961,7 @@ describe('PostgresBackgroundWorkStore', () => {
       max: 2,
     });
     const sessionsDir = mkdtempSync(join(tmpdir(), 'psfn-output-projection-e2e-'));
-    const sessionStore = new SessionStore(sessionsDir, {
+    const sessionStore = openSessionStore(sessionsDir, {
       turnRecordEligibilityFence: new PostgresTurnRecordEligibilityFence(
         fencePool,
         'companion_a',
@@ -3041,14 +3217,14 @@ describe('PostgresBackgroundWorkStore', () => {
         },
       });
 
-      const persisted = sessionManager.findSourceRecordedTurn(channelId, channelId, turnId)!;
+      const persisted = (await sessionManager.findRecordedTurn(channelId, turnId))!;
       expect(persisted.extractedMemoryIds).toHaveLength(1);
       expect(persisted.concernDeltaRefs).toHaveLength(1);
       expect(persisted.contactDeltaRefs).toHaveLength(1);
       expect(JSON.stringify(persisted)).not.toContain('felt worried and asked');
-      expect(sessionStore.getRecentTurnRecords(channelId, 10).map(record => record.turnId))
+      expect((await sessionStore.getRecentTurnRecords(channelId, 10)).map(record => record.turnId))
         .toEqual([turnId]);
-      await expect(sessionManager.isSourceRecordedTurnEligible(
+      await expect(sessionStore.isSourceTurnRecordEligible(
         channelId,
         channelId,
         turnId,
@@ -3202,7 +3378,7 @@ describe('PostgresBackgroundWorkStore', () => {
       schema: 'companion_a',
       max: 4,
     });
-    await ensureIntentionPostgresSchema(pool);
+    await ensureIntentionSchema(pool);
     let idCounter = 0;
     const concernStore = createConcernStorePort(new PostgresActiveConcernStore(
       pool,
@@ -3269,7 +3445,7 @@ describe('PostgresBackgroundWorkStore', () => {
       schema: 'companion_a',
       max: 4,
     });
-    await ensureIntentionPostgresSchema(pool);
+    await ensureIntentionSchema(pool);
     let idCounter = 0;
     const concernStore = createConcernStorePort(new PostgresActiveConcernStore(
       pool,
@@ -3595,6 +3771,45 @@ describe('PostgresBackgroundWorkStore', () => {
       expect(result.staleDiscardedJobIds).toEqual([oldest.jobId]);
       expect((await store.get(oldest.jobId))?.state).toBe('stale_discarded');
       expect((await store.get(newest.jobId))?.state).toBe('queued');
+    } finally {
+      await store.close();
+    }
+  });
+
+  it('runs the waiting extractions of a conversation after its other jobs and keeps its place among the conversations', async () => {
+    const database = await harness.createDatabase();
+    const store = await PostgresBackgroundWorkStore.connect(database.databaseUrl, { schema: 'companion_a' });
+    try {
+      for (const input of [
+        ...makeFourJobBatch('session-a', 'turn-1', 100),
+        ...makeFourJobBatch('session-b', 'turn-2', 200),
+        ...makeFourJobBatch('session-a', 'turn-3', 300),
+      ]) await store.enqueue(input);
+
+      const order: string[] = [];
+      for (;;) {
+        const claim = await store.claimNext({
+          leaseOwner: 'worker', nowMs: 1_000, leaseDurationMs: 1_000, excludedLogicalSessionIds: [],
+        });
+        if (!claim) break;
+        order.push(`${claim.logicalSessionId} ${claim.sourceTurnId} ${claim.kind}`);
+        await store.complete({
+          jobId: claim.jobId, leaseOwner: claim.leaseOwner, expectedRevision: claim.revision, nowMs: 1_000,
+        });
+      }
+      expect(order).toEqual([
+        'session-a turn-1 intention_post_turn_hooks',
+        'session-a turn-1 emotion_appraisal',
+        'session-a turn-3 intention_post_turn_hooks',
+        'session-a turn-3 emotion_appraisal',
+        'session-a turn-3 auto_compaction',
+        'session-a turn-1 memory_extraction',
+        'session-b turn-2 intention_post_turn_hooks',
+        'session-b turn-2 emotion_appraisal',
+        'session-b turn-2 auto_compaction',
+        'session-b turn-2 memory_extraction',
+        'session-a turn-3 memory_extraction',
+      ]);
     } finally {
       await store.close();
     }

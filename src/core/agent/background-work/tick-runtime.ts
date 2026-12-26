@@ -62,33 +62,23 @@ export async function recoverHistoricalBackgroundWorkHandoffs<T>(
 }
 
 /**
- * Advance queued work even when an independently recoverable handoff is
- * poisoned. Recovery errors remain visible to the scheduler; they cannot
- * starve unrelated durable jobs that were already accepted by the store.
+ * Queued work does not wait for the recovery: at a start that reads the whole
+ * turn history, and a poisoned handoff must not starve jobs that the store has
+ * accepted already. The errors of both stay visible to the scheduler.
  */
 export async function runBackgroundWorkTick(
   operations: BackgroundWorkTickOperations,
 ): Promise<void> {
-  let recoveryFailed = false;
-  let recoveryError: unknown;
-  try {
-    await operations.recoverHandoffs();
-  } catch (error) {
-    recoveryFailed = true;
-    recoveryError = error;
+  const [recovery, tick] = await Promise.allSettled([
+    operations.recoverHandoffs(),
+    operations.tick(),
+  ]);
+  if (recovery.status === 'rejected' && tick.status === 'rejected') {
+    throw new AggregateError(
+      [recovery.reason, tick.reason],
+      'Background work handoff recovery and supervisor tick both failed',
+    );
   }
-
-  try {
-    await operations.tick();
-  } catch (tickError) {
-    if (recoveryFailed) {
-      throw new AggregateError(
-        [recoveryError, tickError],
-        'Background work handoff recovery and supervisor tick both failed',
-      );
-    }
-    throw tickError;
-  }
-
-  if (recoveryFailed) throw recoveryError;
+  if (recovery.status === 'rejected') throw recovery.reason;
+  if (tick.status === 'rejected') throw tick.reason;
 }

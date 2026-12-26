@@ -126,6 +126,28 @@ describe('scheduled operator alerts', () => {
     }));
   });
 
+  it('says that a backup is complete when only its copy on the mirror failed', async () => {
+    const { notifier, notify } = makeFakeNotifier();
+
+    await createBackupFailureAlertHandler(notifier, 'PSFN')({
+      taskId: 'scheduled-backup',
+      taskName: 'Scheduled backup',
+      error: '20261225T030000000Z not copied within 1800 seconds',
+      timestamp: 1,
+      mirrorOnly: true,
+    });
+
+    expect(notify).toHaveBeenCalledOnce();
+    expect(notify).toHaveBeenCalledWith(expect.objectContaining({
+      title: 'PSFN backup mirror failure',
+      message: [
+        'PSFN scheduled backup is complete, but its copy on the mirror failed.',
+        'Task: Scheduled backup (scheduled-backup)',
+        'Error: 20261225T030000000Z not copied within 1800 seconds',
+      ].join('\n'),
+    }));
+  });
+
   it('alerts on non-backup scheduled task failures', async () => {
     const { notifier, notify } = makeFakeNotifier();
     const handler = createScheduledTaskFailureAlertHandler(notifier, 'PSFN');
@@ -357,8 +379,9 @@ describe('model budget threshold alerts', () => {
     },
   };
 
-  it('claims an exact durable identity before concurrent delivery', async () => {
-    const { notifier, notify } = makeFakeNotifier();
+  it('claims an exact durable identity once, also for calls over the limit while its alert is being sent', async () => {
+    const answer = Promise.withResolvers<{ status: 'sent'; topic: string }>();
+    const notify = vi.fn(() => answer.promise);
     const recordDelivery = vi.fn();
     const durableClaim = {
       attempt: 1,
@@ -367,23 +390,23 @@ describe('model budget threshold alerts', () => {
       recordDelivery: vi.fn(async () => {}),
       release: vi.fn(async () => {}),
     };
-    const alertStore = {
-      claimModelBudgetOperatorAlert: vi.fn()
-        .mockResolvedValueOnce(durableClaim)
-        .mockResolvedValueOnce(null),
-    };
+    const alertStore = { claimModelBudgetOperatorAlert: vi.fn(async () => durableClaim) };
     const handler = createModelBudgetThresholdAlertHandler({
-      notifier,
+      notifier: { notify } as unknown as NotificationPort,
       companionName: 'PSFN',
       companionId,
       alertStore,
       recordDelivery,
     });
 
-    await Promise.all([handler(thresholdEvent), handler(thresholdEvent)]);
+    const sending = handler(thresholdEvent);
+    await handler(thresholdEvent);
+    await handler(thresholdEvent);
+    answer.resolve({ status: 'sent', topic: 'ops' });
+    await sending;
+    await handler(thresholdEvent);
 
-    expect(alertStore.claimModelBudgetOperatorAlert).toHaveBeenCalledTimes(2);
-    expect(alertStore.claimModelBudgetOperatorAlert).toHaveBeenCalledWith({
+    expect(alertStore.claimModelBudgetOperatorAlert).toHaveBeenCalledExactlyOnceWith({
       companionId,
       thresholdReason: 'daily_budget_exceeded',
       windowKey: '2026-08-20',
@@ -391,6 +414,27 @@ describe('model budget threshold alerts', () => {
     expect(notify).toHaveBeenCalledOnce();
     expect(durableClaim.recordDelivery).toHaveBeenCalledOnce();
     expect(recordDelivery).toHaveBeenCalledOnce();
+  });
+
+  it('asks the ledger once per window for an alert that was delivered before the start', async () => {
+    const { notifier, notify } = makeFakeNotifier();
+    const claimModelBudgetOperatorAlert = vi.fn(async () => null);
+    const handler = createModelBudgetThresholdAlertHandler({
+      notifier,
+      companionName: 'PSFN',
+      companionId,
+      alertStore: { claimModelBudgetOperatorAlert },
+      recordDelivery: vi.fn(),
+    });
+
+    await handler(thresholdEvent);
+    await handler(thresholdEvent);
+    expect(claimModelBudgetOperatorAlert).toHaveBeenCalledTimes(1);
+
+    await handler({ ...thresholdEvent, budget: { ...thresholdEvent.budget, dayKey: '2026-08-21' } });
+    await handler({ ...thresholdEvent, reason: 'monthly_budget_exceeded' });
+    expect(claimModelBudgetOperatorAlert).toHaveBeenCalledTimes(3);
+    expect(notify).not.toHaveBeenCalled();
   });
 
   it('delivers once per threshold window and records successful delivery evidence', async () => {
@@ -496,6 +540,8 @@ describe('model budget threshold alerts', () => {
     await expect(handler(thresholdEvent)).rejects.toThrow('postgres evidence write failed');
     expect(durableRecordDelivery).toHaveBeenCalledOnce();
     expect(release).toHaveBeenCalledOnce();
+    await expect(handler(thresholdEvent)).rejects.toThrow('postgres evidence write failed');
+    expect(durableRecordDelivery).toHaveBeenCalledTimes(2);
   });
 });
 

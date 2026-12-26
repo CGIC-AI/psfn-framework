@@ -33,6 +33,8 @@ import {
   type MemorySubjectAuthorizedQuery,
   type MemorySubjectAuthorizedRestore,
   type MemorySubjectAuthorizedWrite,
+  type RecentMemoryText,
+  type RoomScopedMemoryQuery,
   type ScratchpadAddResult,
   type ScratchpadEntry,
   type ScratchpadEntryCreateOptions,
@@ -48,8 +50,10 @@ import {
   type MemoryScopeQuery,
   type PurrMemory,
 } from '../faculties/memory/types.js';
+import { toRecentMemoryText } from './active-memory-pages.js';
 import {
   classifyInMemorySubject,
+  mayNameScopeKind,
   mutateInMemoryAuthorizedSubjects,
   persistInMemoryAuthorizedSubject,
   queryInMemoryAuthorizedAdmin,
@@ -318,6 +322,10 @@ export class InMemoryMemoryStore {
       .slice(offset, offset + limit);
   }
 
+  listRecentMemoryTexts(limit: number): RecentMemoryText[] {
+    return this.listActiveMemories({ limit }).map(toRecentMemoryText);
+  }
+
   listActiveMemoriesInWindow(options: import('../faculties/memory/memory-store-port.js').ActiveMemoryWindowOptions): {
     memories: PurrMemory[];
     saturated: boolean;
@@ -360,13 +368,13 @@ export class InMemoryMemoryStore {
         if (options.preferenceOnly && !isPreferenceMemory(memory)) return false;
         if (options.startDate !== undefined && memory.extractedAt < options.startDate) return false;
         if (options.endDate !== undefined && memory.extractedAt > options.endDate) return false;
+        if (options.scopeKindCandidates && !mayNameScopeKind(memory, options.scopeKindCandidates)) return false;
         return true;
       })
       .sort((left, right) => right.extractedAt - left.extractedAt || right.id.localeCompare(left.id));
     return {
       memories: filtered.slice(offset, offset + limit),
       total: filtered.length,
-      privacySummary: this.getAdminMemoryPrivacySummary(),
     };
   }
 
@@ -497,6 +505,13 @@ export class InMemoryMemoryStore {
   getMemorySubjectClassification(memoryId: string) {
     return classifyInMemorySubject(this, memoryId);
   }
+
+  async getMemorySubjectClassifications(memoryIds: readonly string[]) {
+    const classifications = await Promise.all(memoryIds.map(async id => await classifyInMemorySubject(this, id.trim())));
+    return new Map(classifications.flatMap(found => found ? [[found.memoryId, found] as const] : []));
+  }
+
+  ping(): void {}
 
   getStats(): MemoryStoreStats {
     const memories = this.getAllActiveMemories();
@@ -646,6 +661,19 @@ export class InMemoryMemoryStore {
         memory.provenance?.channelId === channelId
         || memory.sourceRef.startsWith(`${channelId}:`)
       ))
+      .slice(0, limit);
+  }
+
+  listRoomScopedMemoriesSince(query: RoomScopedMemoryQuery): PurrMemory[] {
+    const { roomChannelIds, addressModes, sinceMs, sinceId, limit } = query;
+    return this.getAllActiveMemories()
+      .filter(({ id, extractedAt, sourceRef, provenance }) => (
+        (extractedAt > sinceMs || (extractedAt === sinceMs && sinceId !== undefined && id > sinceId))
+        && provenance?.channelId
+        && provenance.addressMode && addressModes.includes(provenance.addressMode)
+        && roomChannelIds.some(channelId => sourceRef.startsWith(`${channelId}:`))
+      ))
+      .sort((left, right) => left.extractedAt - right.extractedAt || (left.id < right.id ? -1 : 1))
       .slice(0, limit);
   }
 

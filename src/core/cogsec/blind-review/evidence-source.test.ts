@@ -47,7 +47,7 @@ function publicPrivacy(turnId = 'turn-1', requestId = 'request-1'): TurnRecord['
 }
 
 function sourceOver(records: TurnRecord[], options: { retired?: boolean } = {}) {
-  const getRecentSourceTurnRecords = vi.fn(() => records);
+  const getRecentSourceTurnRecords = vi.fn(async () => records);
   const source = createTurnRecordBlindReviewEvidenceSource({
     recentSessionLimit: 4,
     maxToolNamesPerItem: 12,

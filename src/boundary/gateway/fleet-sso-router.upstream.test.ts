@@ -32,9 +32,11 @@ interface ResponseProbe {
   readonly response: {
     statusCode: number;
     destroyed: boolean;
+    headersSent: boolean;
     writableEnded: boolean;
     writeHead: ReturnType<typeof vi.fn>;
     end: ReturnType<typeof vi.fn>;
+    destroy: ReturnType<typeof vi.fn>;
   };
   body(): string;
 }
@@ -44,13 +46,18 @@ function responseProbe(): ResponseProbe {
   const response = {
     statusCode: 200,
     destroyed: false,
+    headersSent: false,
     writableEnded: false,
     writeHead: vi.fn((status: number) => {
       response.statusCode = status;
+      response.headersSent = true;
     }),
     end: vi.fn((body?: Buffer) => {
       responseBody = body ?? Buffer.alloc(0);
       response.writableEnded = true;
+    }),
+    destroy: vi.fn(() => {
+      response.destroyed = true;
     }),
   };
   return {
@@ -415,6 +422,31 @@ describe('Fleet SSO Garden upstream failures', () => {
     expect(denialLogger.warn).toHaveBeenCalledWith(
       'Fleet Garden upstream unavailable',
       expect.objectContaining({ cause: 'socket_error', status: 502 }),
+    );
+  });
+
+  it('ends an answer that breaks off on its way, instead of starting another one', async () => {
+    httpRequest.mockImplementationOnce((_options: RequestOptions, callback: (response: unknown) => void) => (
+      Object.assign(new EventEmitter(), {
+        write: vi.fn(),
+        end: () => queueMicrotask(() => {
+          const answer = Object.assign(new EventEmitter(), { statusCode: 200, headers: {}, pipe: vi.fn() });
+          callback(answer);
+          answer.emit('error', Object.assign(new Error('aborted'), { code: 'ECONNRESET' }));
+        }),
+      })
+    ));
+    const denialLogger = { warn: vi.fn() };
+    const router = createRouter(3211, denialLogger);
+    const probe = responseProbe();
+
+    await router.handle(incomingRequest({ authenticated: true }), probe.response as never);
+
+    expect(probe.response.writeHead).toHaveBeenCalledTimes(1);
+    expect(probe.response.destroy).toHaveBeenCalledTimes(1);
+    expect(denialLogger.warn).toHaveBeenCalledWith(
+      'Fleet Garden upstream unavailable',
+      expect.objectContaining({ cause: 'socket_error' }),
     );
   });
 

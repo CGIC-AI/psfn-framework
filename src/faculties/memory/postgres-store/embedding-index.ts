@@ -63,10 +63,10 @@ const HNSW_M = 16;
 const HNSW_EF_CONSTRUCTION = 64;
 
 // ANN candidate-pool sizing. The ANN scan retrieves `candidatePool` nearest
-// neighbours; a larger pool raises recall after post-filtering (threshold, scope,
-// subject authorization) at a bounded cost. ef_search is pinned to at least the
-// pool so the graph-search breadth matches what the query intends to keep. On
-// pgvector >= 0.8 iterative scans additionally make a filtered top-k exact up to
+// neighbours; a larger pool raises recall after post-filtering (scope, subject
+// authorization) at a bounded cost. ef_search is pinned to at least the pool so
+// the graph-search breadth matches what the query intends to keep. On pgvector
+// >= 0.8 iterative scans additionally make a filtered top-k exact up to
 // hnsw.max_scan_tuples; below that the oversample is a best-effort recall floor.
 export const ANN_CANDIDATE_OVERSAMPLE = 4;
 export const ANN_MIN_CANDIDATES = 200;
@@ -99,19 +99,43 @@ export function annEfSearch(candidatePool: number): number {
 }
 
 /**
- * Distance expression an ANN query must order by so the HNSW index is used. The
- * left operand casts the column to the fixed dimension to match the indexed
- * expression exactly; the right operand casts the query parameter to the same
- * dimension. Both sides are numerically identical to the unbounded `<=>` used in
- * the SELECT/threshold, so similarity scoring is unchanged.
+ * The nearest `l2_memories memory` rows that meet `where`, less those below the
+ * similarity threshold.
+ *
+ * The order repeats the indexed expression, cast to the fixed dimension, because
+ * the HNSW index serves no other; its distance is numerically identical to the
+ * one that scores the similarity.
+ *
+ * The index hands rows out from near to far until the candidate pool is full. A
+ * threshold inside that scan never fills the pool when fewer rows than that are
+ * similar enough, and the iterative scan then goes through the whole index to
+ * look for the rest. Outside, it cuts the far end off the same rows. Whatever
+ * decides which rows count at all (scope, subject authorization) belongs in
+ * `where`, because it has to be known before the pool is full.
+ *
+ * The rows come back unsorted, see {@link runAnnTunedQuery}.
  */
-export function embeddingAnnOrderExpression(
-  column: string,
-  queryParameter: string,
-  embeddingDims: number,
-): string {
-  const dims = assertEmbeddingDims(embeddingDims);
-  return `${column}::vector(${dims}) <=> ${queryParameter}::vector(${dims})`;
+export function nearestMemoriesSql(query: {
+  columns: string;
+  where: string;
+  embeddingDims: number;
+  embeddingParameter: string;
+  thresholdParameter: string;
+  candidatePoolParameter: string;
+}): string {
+  const dims = assertEmbeddingDims(query.embeddingDims);
+  return `
+    SELECT * FROM (
+      SELECT ${query.columns},
+        1 - (memory.embedding <=> ${query.embeddingParameter}::vector) AS similarity
+      FROM l2_memories memory
+      WHERE memory.embedding IS NOT NULL
+        AND vector_dims(memory.embedding) = ${dims}
+        AND (${query.where})
+      ORDER BY memory.embedding::vector(${dims}) <=> ${query.embeddingParameter}::vector(${dims}) ASC
+      LIMIT ${query.candidatePoolParameter}
+    ) nearest
+    WHERE similarity >= ${query.thresholdParameter}`;
 }
 
 /**
@@ -311,6 +335,10 @@ export async function detectPgvectorIterativeScanSupport(pool: Pool): Promise<bo
  * (via set_config with is_local = true) is scoped to this statement and never
  * leaks onto a pooled connection. Errors roll back and rethrow; a rollback
  * failure is surfaced (never swallowed) as an AggregateError.
+ *
+ * An iterative scan reaches some near rows only after farther ones. In strict
+ * order it throws those away, so a person with few memories would lose some of
+ * them. In relaxed order it returns them late, and the caller sorts the result.
  */
 export async function runAnnTunedQuery<T extends QueryResultRow>(
   pool: Pool,
@@ -323,7 +351,7 @@ export async function runAnnTunedQuery<T extends QueryResultRow>(
     await client.query('BEGIN');
     await client.query(`SELECT set_config('hnsw.ef_search', $1, true)`, [String(annEfSearch(tuning.efSearch))]);
     if (tuning.iterativeScan) {
-      await client.query(`SELECT set_config('hnsw.iterative_scan', 'strict_order', true)`);
+      await client.query(`SELECT set_config('hnsw.iterative_scan', 'relaxed_order', true)`);
     }
     const result = await client.query<T>(text, [...values]);
     await client.query('COMMIT');

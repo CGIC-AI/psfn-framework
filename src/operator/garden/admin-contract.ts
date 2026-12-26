@@ -15,7 +15,10 @@ import type {
 import type { ManagedSkillRecord as RuntimeManagedSkillRecord } from '../../faculties/skills/store.js';
 import type { ValuesJournalEntry } from '../../faculties/values/store.js';
 import type { ReflectionJournalEntry } from '../../persistence/journals/reflection-journal.js';
-import type { ReflectionMetacognitionJournalEntry } from '../../persistence/journals/reflection-metacognition-journal.js';
+import type {
+  ReflectionActivity,
+  ReflectionMetacognitionJournalEntry,
+} from '../../persistence/journals/reflection-metacognition-journal.js';
 import type { ReflectionDailyJournalEntry } from '../../persistence/journals/reflection-substrate.js';
 import type { ModelDiscoveryBackend } from '../../primitives/llm/discovery.js';
 import type {
@@ -142,6 +145,7 @@ export interface AdminValuesJournalApi {
 
 export interface AdminReflectionMetacognitionJournalApi {
   listRecent(options?: { limit?: number }): ReflectionMetacognitionJournalEntry[];
+  readActivity(): Promise<ReflectionActivity | null>;
 }
 
 export interface AdminReflectionDailyJournalApi {

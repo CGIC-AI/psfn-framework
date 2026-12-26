@@ -9,12 +9,11 @@ import {
 import { isRfc4122Uuid } from '../../shared/utils/types.js';
 import {
   createPostgresPool,
-  ensurePostgresSchema,
   ensurePostgresSchemaExists,
   queryOne,
   queryRows,
 } from '../postgres.js';
-import { POSTGRES_INTENTION_MIGRATIONS } from './migrations.js';
+import { ensureIntentionSchema } from './intention-schema.js';
 import { requireSafeInteger } from './row-guards.js';
 import type { SocialOutreachHealthSummary } from '../../shared/contracts/companion-system-monitor.js';
 
@@ -53,7 +52,7 @@ export class PostgresSocialImpulseOutreachStore implements SocialImpulseOutreach
     });
     try {
       if (options.schema) await ensurePostgresSchemaExists(pool, options.schema);
-      await ensurePostgresSchema(pool, POSTGRES_INTENTION_MIGRATIONS);
+      await ensureIntentionSchema(pool);
       return new PostgresSocialImpulseOutreachStore(pool);
     } catch (error) {
       await pool.end().catch(() => undefined);

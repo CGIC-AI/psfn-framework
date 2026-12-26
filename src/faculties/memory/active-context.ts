@@ -15,6 +15,7 @@ import type { TurnRetrievalQueryEmbedding } from '../../shared/retrieval-query-e
 import type { ArtifactSensitivitySource } from '../../shared/contracts/artifact-sensitivity.js';
 import type { DisclosureMemorySource } from '../../core/cogsec/disclosure/generation-lineage.js';
 import type { RolledOutSessionBoundary } from '../../core/session/rolled-out-session-boundary.js';
+import type { OwnConversation } from '../../shared/contracts/own-conversation.js';
 
 export type ActiveMemoryRefreshStatus = 'ready' | 'refreshing' | 'degraded';
 
@@ -37,6 +38,11 @@ export interface ActiveMemoryContextRequest {
    * of the request identity.
    */
   conversationScope?: ConversationScope;
+  /**
+   * The private channels that are one conversation with this turn. Part of the
+   * request identity: what was recalled with them is not shown without them.
+   */
+  ownConversation?: OwnConversation;
   turnId?: string;
   requestId?: string;
   companionId?: string;
@@ -118,6 +124,7 @@ export function resolveActiveMemoryContextIdentity(
     | 'channelMeta'
     | 'canonicalContactId'
     | 'conversationScope'
+    | 'ownConversation'
     | 'scopeQuery'
     | 'callerContext'
     | 'retrievalMode'
@@ -137,6 +144,9 @@ export function resolveActiveMemoryContextIdentity(
     subjectKey,
     `session:${sessionChannelKey}`,
     `audience:${request.conversationScope?.audienceChannelId ?? ''}`,
+    ...(request.ownConversation
+      ? [`own:${request.ownConversation.map(channel => channel.sessionIds[0]).sort().join(',')}`]
+      : []),
     `trust:${trustLevel}`,
     `visibility:${channelVisibility}`,
     `scope:${visibilityScope}`,

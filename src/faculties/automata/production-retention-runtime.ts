@@ -89,7 +89,10 @@ export function createProductionAutomataRetentionRuntime(options: {
     classifications: options.retentionStore,
     proofs,
   });
-  const filesystem = createFilesystemExactSessionPurgeSurfaces(options.sessionsDir);
+  const filesystem = createFilesystemExactSessionPurgeSurfaces(
+    options.sessionsDir,
+    options.projection.pool,
+  );
   const surfaces: Record<AutomataSessionPurgeSurface, ExactSessionSurfacePurgePort> = {
     redis_tail_pointers: options.redisTail
       ? new RedisExactSessionTailPurgeSurface(options.redisTail)

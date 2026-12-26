@@ -47,10 +47,15 @@ test('harness changes execute harness regressions rather than only policy checks
 });
 
 test('companion UI changes execute browser behavior as well as component tests', () => {
-  for (const path of ['companion-ui/src/App.tsx', 'companion-ui/e2e/companion-application.spec.ts']) {
+  for (const path of [
+    'companion-ui/src/App.tsx',
+    'companion-ui/e2e/companion-application.spec.ts',
+    'admin-ui/src/lib/presence/PresencePage.svelte',
+  ]) {
     const gate = selectedGate(path, 'companion-browser');
     assert.ok(gate, path);
     assert.deepEqual([gate.executable, ...gate.args], ['npm', 'run', 'verify:companion-browser']);
+    assert.ok(gate.contentInputs.include.some(input => input.test(path)), `${path} must be part of what the result stands for`);
   }
 });
 

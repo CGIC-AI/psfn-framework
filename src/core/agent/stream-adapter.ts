@@ -32,15 +32,13 @@ import {
   requiresThinkingDisabledForRequiredTools,
   resolveRegisteredModel,
 } from '../../primitives/llm/models.js';
-import {
-  resolveRoutingCandidates,
-  type RoutingCandidate,
-  type RoutingPurpose,
-} from '../../primitives/llm/routing.js';
+import type { RoutingCandidate, RoutingPurpose } from '../../primitives/llm/routing.js';
 import { buildCandidateModelHint, enforceImportRoutingPolicy } from '../../primitives/llm/model-hint-routing.js';
 import {
   isCompanionSelectedSlot,
   resolveCompanionStreamRoute,
+  resolveTurnStreamRoute,
+  type TurnStreamRoute,
 } from './stream-model-selection.js';
 import {
   DEFAULT_BASE_DELAY_MS,
@@ -183,7 +181,8 @@ export function createSubstrateStreamFn(
   const wrappedStreamFn: SubstrateStreamFn = async (model, context, options) => {
     const requestContext = getRequestContext();
     const correlationFields = toCorrelationLogFields(requestContext);
-    const purpose = resolveStreamBudgetPurpose(requestContext);
+    const route = resolveTurnStreamRoute(config, requestContext, context.messages);
+    const { purpose } = route;
     const processName = requestContext?.originStage ?? requestContext?.purpose ?? 'agent.stream.prompt';
     const service = requestContext?.callType ?? 'chat';
     const callerMaxTokens = resolveCallerMaxTokens(
@@ -192,7 +191,7 @@ export function createSubstrateStreamFn(
     );
     const routedCandidates = resolveStreamCandidates(
       config,
-      purpose,
+      route,
       model,
       callerMaxTokens,
     );
@@ -1016,19 +1015,6 @@ function resolveStreamMaxTokens(model: Model<any>, optionsMaxTokens: unknown, fa
   return fallback;
 }
 
-function resolveStreamBudgetPurpose(context: Partial<CorrelationMetadata> | undefined): RoutingPurpose {
-  const raw = context?.purpose?.toLowerCase() ?? '';
-  if (raw.includes('vision')) return 'vision';
-  if (raw.includes('reasoning')) return 'reasoning';
-  if (raw.includes('summary')) return 'summary';
-  if (raw.includes('extraction')) return 'extraction';
-  if (raw.includes('import')) return 'import_processing';
-  if (raw.includes('background')) return 'background';
-  if (raw.includes('context')) return 'context';
-  if (raw.includes('longcontext') || raw.includes('long_context')) return 'context';
-  return 'chat';
-}
-
 function resolveStreamReasoningLevel(candidate: RoutingCandidate): ModelThinkingEffort | undefined {
   if (candidate.thinkingEnabled === false) return undefined;
   if (candidate.thinkingEffort) return candidate.thinkingEffort;
@@ -1038,7 +1024,7 @@ function resolveStreamReasoningLevel(candidate: RoutingCandidate): ModelThinking
 
 function resolveStreamCandidates(
   config: CoreSubstrateConfig,
-  purpose: RoutingPurpose,
+  { purpose, candidates: routingCandidates, selectedSlotKey }: TurnStreamRoute,
   model: Model<any>,
   callerMaxTokens: number | undefined,
 ): RoutingCandidate[] {
@@ -1048,10 +1034,6 @@ function resolveStreamCandidates(
     model,
     callerMaxTokens,
   );
-  const {
-    candidates: routingCandidates,
-    selectedSlotKey,
-  } = resolveCompanionStreamRoute(config, purpose);
   const adjustedRoutingCandidates = routingCandidates.map(candidate => (
     callerMaxTokens === undefined
       ? candidate
@@ -1265,11 +1247,8 @@ export function resolveModelSelection(
   _runtime: ProviderRuntime,
   purpose: ModelPurpose = 'chat',
 ): RoutingCandidate {
-  const routingPurpose = toRoutingPurpose(purpose);
-  const candidates = resolveRoutingCandidates(config, routingPurpose) as RoutingCandidate[];
-  if (candidates.length > 0) {
-    return candidates[0]!;
-  }
+  const [selected] = resolveCompanionStreamRoute(config, purpose).candidates;
+  if (selected) return selected;
 
   throw new Error(
     `No eligible model configured for purpose '${purpose}'. ` +
@@ -1333,11 +1312,4 @@ function ensurePurposeInputCapabilities(
     ...model,
     input: [...nextInput, 'image'],
   };
-}
-
-function toRoutingPurpose(purpose: ModelPurpose): RoutingPurpose {
-  if (purpose === 'context') {
-    return 'context';
-  }
-  return purpose;
 }

@@ -1,6 +1,9 @@
 import { Pool, type PoolClient, type PoolConfig, type QueryResult, type QueryResultRow } from 'pg';
+import { createComponentLogger } from '../shared/logger.js';
+import { sleep } from '../shared/utils/timing.js';
 import { isRecord } from '../shared/utils/types.js';
 import type { PostgresConnectionOptions } from './postgres/connection-options.js';
+import { installPostgresDeadline } from './postgres/deadline.js';
 import { acquireOwnedPostgresPool } from './postgres/pool-owner.js';
 import {
   assertPostgresRuntimeDdlAllowed,
@@ -16,6 +19,8 @@ export type {
   PostgresPoolOwnerTelemetry,
 } from './postgres/pool-owner.js';
 export type { PostgresConnectionOptions } from './postgres/connection-options.js';
+
+const log = createComponentLogger('Postgres');
 
 // Postgres identifiers are bounded to 63 bytes (NAMEDATALEN - 1). We deliberately
 // stay inside that limit and only admit a strict, lowercase-first identifier so a
@@ -115,7 +120,22 @@ function createRawPostgresPool(
   }
   const pool = new Pool(config);
   installBindParameterNulStripping(pool);
+  installPostgresDeadline(pool);
+  surviveBrokenConnections(pool);
   return pool;
+}
+
+/**
+ * A connection can break while no statement runs on it, and without a listener
+ * that error ends the process. There is nothing else to do about it: the pool
+ * lets go of the connection and opens another one when it needs it.
+ */
+function surviveBrokenConnections(pool: Pool): void {
+  pool.on('connect', (client) => {
+    client.on('error', error => log.warn('A PostgreSQL connection broke', { error }));
+  });
+  // For an idle connection the pool repeats what its client has just reported.
+  pool.on('error', () => undefined);
 }
 
 /** Marks a client whose `query` has already been wrapped, so re-acquiring a
@@ -227,13 +247,75 @@ export async function withPostgresClient<T>(
   }
 }
 
+/**
+ * How long a schema change waits for one table. Longer than the second after
+ * which PostgreSQL ends an autovacuum that is in the way (`deadlock_timeout`);
+ * below that a table being vacuumed would refuse every try.
+ */
+const WAIT_BRIEFLY_FOR_TABLES_SQL = "SET LOCAL lock_timeout = '1500ms'";
+const LOCK_NOT_AVAILABLE_SQLSTATE = '55P03';
+
+/**
+ * Pauses between the tries of a schema change. None is long, because a start
+ * may sleep through one of them after its table is free. Together about a
+ * minute: more than the dump of a backup keeps the tables, less than a starting
+ * process may stay silent before it is restarted.
+ */
+const SCHEMA_CHANGE_PAUSES_MS = [1_000, 2_000, 3_000, ...Array.from({ length: 10 }, () => 4_000)];
+
+/**
+ * One schema change in one transaction that nobody waits long behind.
+ *
+ * Every start runs its migration chains again, and `ALTER TABLE ... IF NOT
+ * EXISTS` or a trigger that is dropped and created asks for an exclusive lock
+ * even when nothing changes. Everybody who wants the table after such a request
+ * queues behind it. So a table another transaction keeps (a dump, a long
+ * report) is waited for only briefly; then the change rolls back, lets the
+ * others pass and starts over.
+ *
+ * `lockKey` serializes the change across processes. That wait has no limit: it
+ * comes first, while this transaction holds no table yet.
+ */
+export async function withPostgresSchemaChange<T>(
+  pool: Pool,
+  lockKey: readonly [number, number] | null,
+  change: (client: PoolClient) => Promise<T>,
+): Promise<T> {
+  for (let refusals = 0; ; refusals += 1) {
+    try {
+      return await withPostgresClient(pool, async (client) => {
+        if (lockKey) {
+          await client.query('SELECT pg_advisory_xact_lock($1::integer, $2::integer)', [...lockKey]);
+        }
+        await client.query(WAIT_BRIEFLY_FOR_TABLES_SQL);
+        return await change(client);
+      });
+    } catch (error) {
+      if (!isRecord(error) || error.code !== LOCK_NOT_AVAILABLE_SQLSTATE) throw error;
+      const pauseMs = SCHEMA_CHANGE_PAUSES_MS[refusals];
+      if (pauseMs === undefined) {
+        throw new Error(
+          `PostgreSQL schema change gave up after ${refusals + 1} tries: `
+          + 'another transaction keeps one of its tables',
+          { cause: error },
+        );
+      }
+      log.warn('Another transaction keeps a table of this schema change; trying again', {
+        tries: refusals + 1,
+        pauseMs,
+      });
+      await sleep(pauseMs);
+    }
+  }
+}
+
 export async function ensurePostgresSchema(
   pool: Pool,
   statements: readonly string[],
   options: { ddlAuthority?: PostgresRuntimeDdlAuthority } = {},
 ): Promise<void> {
   assertPostgresRuntimeDdlAllowed('ensure schema', options.ddlAuthority);
-  await withPostgresClient(pool, async (client) => {
+  await withPostgresSchemaChange(pool, null, async (client) => {
     for (const statement of statements) {
       await client.query(statement);
     }
@@ -264,11 +346,7 @@ export async function ensurePostgresSchemaWithAdvisoryLock(
   ) {
     throw new Error('Postgres advisory lock keys must be signed 32-bit integers');
   }
-  await withPostgresClient(pool, async (client) => {
-    await client.query('SELECT pg_advisory_xact_lock($1::integer, $2::integer)', [
-      namespaceKey,
-      migrationKey,
-    ]);
+  await withPostgresSchemaChange(pool, lockKey, async (client) => {
     for (const statement of statements) {
       await client.query(statement);
     }

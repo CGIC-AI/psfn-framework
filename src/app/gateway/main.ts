@@ -1,6 +1,6 @@
 // ── Gateway Entry Point ──
 // Host-side process that holds secrets and proxies all external interactions.
-// Run: npx tsx src/app/gateway/main.ts
+// Run: npm run gateway (entry.ts loads this file and starts it)
 
 import '../../shared/utils/load-dotenv.js';
 import { assertRuntimeCredentials } from '../../system/config/runtime-credentials.js';
@@ -78,8 +78,8 @@ import {
   createSignalShutdownHandler,
   installSignalHandlers,
   registerProcessErrorHandlers,
-  FATAL_ERROR_MESSAGE,
 } from '../startup/support/signal-shutdown.js';
+import { FATAL_ERROR_MESSAGE, refuseDirectStart } from '../startup/support/early-stop.js';
 import { resolveGatewayApiSurfaceBindings, startOptionalGatewayApiServer } from './api-surface.js';
 import { listExternalChannelAdapters } from '../../channels/external/plugin.js';
 import {
@@ -129,6 +129,7 @@ import { resolveGatewayFleetAuthSecrets } from '../../system/config/fleet-auth-c
 import { resolveCompanionDatabaseTopology } from '../../system/config/companion-database-config.js';
 import { grantFleetModelUsageReadAccess } from '../../persistence/postgres/model-usage-access.js';
 import { grantGatewayAuditReaderAccess } from '../../persistence/postgres/gateway-audit-reader-access.js';
+import { BackupMirrorError } from '../../persistence/backups/backup-mirror.js';
 import { resolveBackupRuntimeConfig } from '../../persistence/backups/config.js';
 import { resolveKubernetesHelmBackupConfig } from '../../persistence/backups/kubernetes-helm.js';
 import { migrateFleetAuthSchema } from '../../persistence/postgres/fleet-auth/schema.js';
@@ -151,10 +152,10 @@ import {
 import {
   createRuntimeHealthDetectorCycle,
 } from '../../shared/observability/health-detectors/runtime.js';
+import { createGatewayCompanionConfigResolver } from './companion-config-resolver.js';
 import { createGatewayFleetChargePolicyResolver } from './fleet-charge-policy-resolver.js';
+import { createSharedDeviceQuietHours } from './shared-device-quiet-hours.js';
 import { parseVerifiedDiscordContactAuthoritySnapshot } from '../../shared/contracts/contact-authority-snapshot.js';
-import { evaluateProactiveOutboundTimeGate } from '../../core/intention/proactive-time-gate.js';
-import { createFleetOutwardQuietHoursResolver } from '../../core/scheduler/quiet-hours-release-stagger.js';
 import {
   loadTestingHarnessGardenAdminConfig,
   resolveTestingHarnessGardenVerifierConfig,
@@ -188,6 +189,9 @@ import {
 } from '../../persistence/postgres/runtime-readiness.js';
 
 const log = createComponentLogger('Gateway');
+
+/** Long enough for a second try at a row; a database that stays away must not hold up the stop. */
+const BOOKING_SHUTDOWN_GRACE_MS = 3_000;
 const postgresPoolOwner = new PostgresPoolOwner('gateway');
 
 assertRuntimeCredentials(process.env);
@@ -239,6 +243,7 @@ async function main(): Promise<void> {
     entrypoint: RUNTIME_MODE.GATEWAY_AGENT,
     env,
     logger: log,
+    settingsOf: config.multiCompanion === true ? 'fleet' : 'companion',
   });
   configureOperationalLogPersistence({
     logsDir: startupHydration.pathSnapshot.runtimePathLayout.logsDir,
@@ -251,20 +256,6 @@ async function main(): Promise<void> {
     startupHydration.pathSnapshot.workspacePath,
     startupHydration.pathSnapshot.runtimePathLayout.backupsDir,
   ];
-  // Per-companion outward quiet window (psfn-framework-m7jf2): in a
-  // multi-companion fleet each companion's release is offset by its manifest
-  // ordinal across scheduler.json fleetStagger.windowMs, mirroring the agent.
-  // Resolved per call so it tracks the live scheduler config like before.
-  const fleetCompanionIds = config.multiCompanion === true && config.companionFleet
-    ? config.companionFleet.companions.map(companion => companion.companionId)
-    : null;
-  const resolveCompanionOutwardQuietHours = (companionId: string) => (fleetCompanionIds
-    ? createFleetOutwardQuietHoursResolver({
-        quietHours: startupHydration.schedulerConfig.episodicProcessing,
-        fleetCompanionIds,
-        windowMs: startupHydration.schedulerConfig.fleetStagger.windowMs,
-      })(companionId)
-    : startupHydration.schedulerConfig.episodicProcessing);
   const companionDatabaseTopology = config.companionFleet
     ? (() => {
         if (!config.credentialVault || !config.postgresDatabaseUrl) {
@@ -391,6 +382,14 @@ async function main(): Promise<void> {
     });
   }
 
+  // With one companion the config is hers already.
+  const configForCompanion = config.multiCompanion === true && config.companionFleet
+    ? createGatewayCompanionConfigResolver({
+      config,
+      sharedSettings: startupHydration.effectiveRuntimeSettings,
+      companions: config.companionFleet.companions,
+    })
+    : undefined;
   const resolveFleetChargePolicy = config.multiCompanion === true && config.companionFleet
     ? createGatewayFleetChargePolicyResolver({
       companions: config.companionFleet.companions,
@@ -733,12 +732,14 @@ async function main(): Promise<void> {
       scheduler: fleetAuthBackupScheduler,
       cycleOptions,
       config: backupConfig,
+      mirrorBudgetMs: startupHydration.schedulerConfig.healthDetectors.stuckJobs.schedulerTaskBudgetMs,
       onBackupFailure: async (error) => {
         await eventBus.emit('backup.failed', {
           taskId: SCHEDULED_BACKUP_TASK_ID,
           taskName: SCHEDULED_BACKUP_TASK_NAME,
           error: error instanceof Error ? error.message : String(error),
           timestamp: Date.now(),
+          mirrorOnly: error instanceof BackupMirrorError,
         });
       },
     });
@@ -836,6 +837,7 @@ async function main(): Promise<void> {
             privilegedCore.intakeScreening.screeningFor(companionId),
         }
       : {}),
+    ...(configForCompanion ? { configForCompanion } : {}),
     log,
     enableDiscordEvidenceLifecycle: fleetAuthPersistence?.discordEvidenceLifecycle !== undefined,
   });
@@ -1145,12 +1147,17 @@ async function main(): Promise<void> {
     ...(companionChannelLane ? { companionChannels: companionChannelLane } : {}),
     ...(icpAutonomyStore ? { icpAutonomyStore } : {}),
     ...(icpInitiationPolicyAuthority ? { icpInitiationPolicyAuthority } : {}),
-    // Each companion is held to its own fleet release offset (m7jf2), the same
-    // one its agent lanes apply, so the gateway never releases it earlier.
-    sharedSatelliteQuietHoursAllows: (nowMs, companionId) => evaluateProactiveOutboundTimeGate({
-      nowMs,
-      quietHours: resolveCompanionOutwardQuietHours(companionId),
-    }).allowed,
+    sharedSatelliteQuietHoursAllows: createSharedDeviceQuietHours({
+      settings: () => startupHydration.schedulerConfig,
+      ...(configForCompanion && config.companionFleet
+        ? {
+            fleet: {
+              companionIds: config.companionFleet.companions.map(({ companionId }) => companionId),
+              configForCompanion,
+            },
+          }
+        : {}),
+    }),
     ...(welfareGrantVerifier ? { welfareGrantVerifier } : {}),
     shardApprovalWorkloads: shardWorkloadRegistry,
     ...(fleetAuthPersistence?.contactLifecycleAuthority
@@ -1365,6 +1372,7 @@ async function main(): Promise<void> {
     adminHost,
     adminPort,
     config,
+    ...(configForCompanion ? { configForCompanion } : {}),
     env: process.env,
     eligibilityGate,
     gateway,
@@ -1449,6 +1457,8 @@ async function main(): Promise<void> {
 
     stopPromise = (async () => {
       await runShutdownSequence([
+        // First: an agent that got in now would be cut off a few seconds later, with a message in hand.
+        { step: 'stop accepting agent connections', action: () => gateway.stopAcceptingAgents() },
         { step: 'stop debug observer', action: () => stopDebugObserver() },
         { step: 'stop model price refresh', action: () => modelPriceBook.stop() },
         { step: 'stop runtime health watchdog', action: () => healthDetectorScheduler.stop() },
@@ -1473,6 +1483,13 @@ async function main(): Promise<void> {
         { step: 'stop channel adapters', action: () => stopGatewayChannelSurfaces(channelSurfaces) },
         { step: 'stop models.json reload watcher', action: () => modelsOwnerFileReload.close() },
         { step: 'dispose intake screening', action: () => privilegedCore.intakeScreening.dispose() },
+        {
+          step: 'finish open usage bookings',
+          action: async () => {
+            const open = await privilegedServices.modelUsageStore?.finishOpenBookings(BOOKING_SHUTDOWN_GRACE_MS);
+            if (open) log.error('Stopping with usage bookings that are not written', { open });
+          },
+        },
         { step: 'stop runtime incident alerts', action: () => detachIncidentAlerts() },
         { step: 'stop runtime health stream', action: () => detachHealthEventStream() },
         { step: 'close runtime health stream', action: async () => { await healthEventStore.close(); } },
@@ -1519,8 +1536,12 @@ function serializeMessage(msg: SubstrateMessage): Record<string, unknown> {
   };
 }
 
-runWithPostgresPoolOwner(postgresPoolOwner, main).catch(async (err) => {
-  log.error(FATAL_ERROR_MESSAGE, { error: err });
-  await postgresPoolOwner.close().catch(() => undefined);
-  process.exit(1);
-});
+export function start(): void {
+  runWithPostgresPoolOwner(postgresPoolOwner, main).catch(async (err) => {
+    log.error(FATAL_ERROR_MESSAGE, { error: err });
+    await postgresPoolOwner.close().catch(() => undefined);
+    process.exit(1);
+  });
+}
+
+refuseDirectStart();

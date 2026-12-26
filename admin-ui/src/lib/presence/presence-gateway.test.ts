@@ -30,6 +30,7 @@ describe('Presence at the gateway', { timeout: 20_000 }, () => {
     const browser = { token };
     const phases: string[] = [];
     const returned: string[] = [];
+    const notices: Array<string | null> = [];
     const cookie = () => surface.sessionCookie(browser.token);
     const request = (async (path: string) => {
       const [response] = await once(get({
@@ -43,6 +44,7 @@ describe('Presence at the gateway', { timeout: 20_000 }, () => {
     session = new PresenceSession('wss://unused.example.test/ws', (view: PresenceView) => {
       if (phases.at(-1) !== view.phase) phases.push(view.phase);
       if (view.returned) returned.push(view.returned);
+      if (notices.at(-1) !== view.notice) notices.push(view.notice);
     }, {
       access: () => readAccess(companionId, request),
       openSocket: () => surface.dial(companionId, { Cookie: cookie() }) as unknown as SatelliteHubWebSocketLike,
@@ -51,7 +53,7 @@ describe('Presence at the gateway', { timeout: 20_000 }, () => {
       createPlayer: () => ({ open: () => true, play() {}, stop() {}, close() {}, analyser: null }),
     });
     const reaches = (phase: string) => eventually(() => { expect(phases.at(-1)).toBe(phase); }, 8_000);
-    return { browser, phases, returned, reaches };
+    return { browser, phases, returned, notices, reaches };
   }
 
   it('connects where the gateway does not host the PWA', async () => {
@@ -62,6 +64,22 @@ describe('Presence at the gateway', { timeout: 20_000 }, () => {
     expect(page.phases).toEqual(['connecting', 'here']);
     expect(session!.send('hello')).toBe(true);
     await eventually(() => { expect(turns()).toEqual(['hello']); });
+  });
+
+  it('says that an account is linked to no contact here, for as long as that is so', async () => {
+    surface = await startCompanionUiSurface();
+    surface.authority.grant(PERSON_ONE, COMPANION_ONE, 'member');
+    surface.contactIds.delete(PERSON_ONE.contactId);
+    const page = open(COMPANION_ONE, surface.authority.signIn(PERSON_ONE));
+    await page.reaches('here');
+    session!.send('hello');
+    await eventually(() => { expect(page.notices.at(-1)).toMatch(/not linked to a contact here/u); });
+    surface.contactIds.add(PERSON_ONE.contactId);
+    session!.send('and now?');
+    await eventually(() => { expect(turns()).toEqual(['and now?']); });
+    await page.reaches('here');
+    expect(page.notices.at(-1)).toBeNull();
+    expect(page.phases).not.toContain('lost');
   });
 
   it('connects a person whose only role is at a companion that is not the default of the PWA', async () => {

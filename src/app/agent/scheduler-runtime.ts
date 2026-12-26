@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 
+import { BackupMirrorError } from '../../persistence/backups/backup-mirror.js';
 import type { BackupRuntimeConfig } from '../../persistence/backups/config.js';
 import {
   SCHEDULED_BACKUP_TASK_ID,
@@ -564,6 +565,7 @@ export interface RegisterAgentDatabaseBackupLaneOptions {
     | 'characterCardPath'
   >;
   backupConfig: BackupRuntimeConfig;
+  mirrorBudgetMs: number;
   pathSnapshot: RuntimePathSnapshot;
   env?: NodeJS.ProcessEnv;
 }
@@ -590,6 +592,7 @@ export function registerAgentDatabaseBackupLane(
       taskName: SCHEDULED_BACKUP_TASK_NAME,
       error: error instanceof Error ? error.message : String(error),
       timestamp: Date.now(),
+      mirrorOnly: error instanceof BackupMirrorError,
     });
   };
   const kubernetesHelm = resolveKubernetesHelmBackupConfig(options.env ?? process.env);
@@ -615,6 +618,7 @@ export function registerAgentDatabaseBackupLane(
         scheduler: options.scheduler,
         fleetOptions,
         config: options.backupConfig,
+        mirrorBudgetMs: options.mirrorBudgetMs,
         onBackupFailure,
       });
       log.info('Fleet backups enabled (leader)', {
@@ -670,6 +674,7 @@ export function registerAgentDatabaseBackupLane(
     characterCardPath: options.config.characterCardPath,
     characterCardHistoryPath: resolveCharacterCardHistoryPath(options.pathSnapshot.companionDataDir),
     config: options.backupConfig,
+    mirrorBudgetMs: options.mirrorBudgetMs,
     onBackupFailure,
   });
   log.info('Scheduled backups enabled', {
@@ -869,6 +874,7 @@ export function buildAgentSchedulerRuntime(
     eventBus: options.eventBus,
     config: options.config,
     backupConfig: options.backupConfig,
+    mirrorBudgetMs: options.schedulerConfig.healthDetectors.stuckJobs.schedulerTaskBudgetMs,
     pathSnapshot: options.pathSnapshot,
     ...(options.env ? { env: options.env } : {}),
   });
@@ -928,14 +934,13 @@ export function buildAgentSchedulerRuntime(
     && options.socialGraphWatermarkStore
   ) {
     const contactStore = options.contactStore;
-    const memoryStore = options.memoryStore;
     const builderCadence = options.schedulerConfig.socialGraphBuilder;
     const socialGraphBuilder = new SocialGraphBuilderWorker({
       memoryReader: createSocialGraphBuilderMemoryReader({
         listRoomChannelIds: async () => (
           await contactStore.listKnownRooms({ limit: builderCadence.scanMemoryLimit })
         ).map(room => room.channelId),
-        getMemoriesByChannel: (channelId, limit) => memoryStore.getMemoriesByChannel(channelId, limit),
+        memoryStore: options.memoryStore,
       }),
       contacts: contactStore,
       proposalStore: options.socialGraphProposalStore,

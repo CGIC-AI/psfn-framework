@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import {
@@ -206,6 +206,95 @@ describe('reflection substrate stores', () => {
       toReflectionDailyJournalProvenanceRef(recentDaily[0]!),
       toReflectionProcessLogProvenanceRef(recentProcesses[0]!),
     ]);
+  });
+
+  describe('finding runs in the process logs', () => {
+    const startedMs = Date.parse('2026-03-01T08:00:00.000Z');
+    const DAY_MS = 86_400_000;
+
+    function appendRun(
+      store: ReflectionProcessLogStore,
+      day: number,
+      stages: Array<'started' | 'completed' | 'failed'>,
+      templateId = 'daily-review',
+      executionSource: 'scheduled' | 'manual' = 'scheduled',
+    ): string {
+      const processId = buildReflectionProcessId(
+        `${templateId}-${executionSource}`,
+        () => startedMs + day * DAY_MS,
+      );
+      for (const [index, stage] of stages.entries()) {
+        store.append({
+          processId,
+          processLabel: 'Review',
+          processType: 'reflection_deliberation',
+          stage,
+          executionSource,
+          templateId,
+          templateName: 'Review',
+          channelId: `internal:reflection:${templateId}`,
+          prompt: 'Review the day.',
+          ...(stage === 'completed' ? { reflection: `Day ${String(day)}` } : {}),
+          ...(stage === 'failed' ? { error: `Day ${String(day)} failed` } : {}),
+          createdAt: new Date(startedMs + day * DAY_MS + index * 60_000).toISOString(),
+        });
+      }
+      return processId;
+    }
+
+    /** Reading a directory fails, so a store that opens an older run is found out. */
+    function forbidReading(rootDir: string, processId: string): void {
+      rmSync(join(rootDir, `${processId}.jsonl`));
+      mkdirSync(join(rootDir, `${processId}.jsonl`));
+    }
+
+    it('opens only the newest runs until it has enough entries', () => {
+      const rootDir = join(tempDir, 'processes');
+      const store = new ReflectionProcessLogStore(rootDir);
+      const old = Array.from({ length: 12 }, (_, day) => appendRun(store, day, ['started', 'completed']));
+      appendRun(store, 12, ['started', 'failed']);
+      appendRun(store, 13, ['started', 'completed'], 'musing', 'manual');
+      appendRun(store, 14, ['started']);
+      for (const processId of old) forbidReading(rootDir, processId);
+
+      expect(store.listRecent({ limit: 2, stages: ['completed', 'failed'] })
+        .map(entry => entry.reflection ?? entry.error)).toEqual(['Day 13', 'Day 12 failed']);
+    });
+
+    it('does not go back for ever when no run says how it ended', () => {
+      const rootDir = join(tempDir, 'processes');
+      const store = new ReflectionProcessLogStore(rootDir);
+      const longAgo = appendRun(store, 0, ['started', 'completed']);
+      for (let day = 1; day <= 60; day += 1) appendRun(store, day, ['started']);
+      forbidReading(rootDir, longAgo);
+
+      expect(store.listRecent({ limit: 2, stages: ['completed', 'failed'] })).toEqual([]);
+    });
+
+    it('finds the newest run with a label without opening the others', () => {
+      const rootDir = join(tempDir, 'processes');
+      const store = new ReflectionProcessLogStore(rootDir);
+      const others = [
+        appendRun(store, 0, ['started', 'completed']),
+        appendRun(store, 1, ['started', 'failed'], 'musing'),
+        appendRun(store, 4, ['started'], 'daily-review', 'manual'),
+        appendRun(store, 5, ['started'], 'daily-review-scheduled-extra'),
+      ];
+      const daily = appendRun(store, 2, ['started', 'failed']);
+      const musing = appendRun(store, 3, ['started'], 'musing');
+      for (const processId of others) forbidReading(rootDir, processId);
+
+      const runs = store.readNewestRuns([
+        'daily-review-scheduled', 'musing-scheduled', 'weekly-review-scheduled',
+      ]);
+
+      expect([...runs].map(([label, entries]) => (
+        [label, entries.map(entry => [entry.processId, entry.stage])]
+      ))).toEqual([
+        ['daily-review-scheduled', [[daily, 'started'], [daily, 'failed']]],
+        ['musing-scheduled', [[musing, 'started']]],
+      ]);
+    });
   });
 
   it('assembles a contact-scoped reflection context bundle with live chat, memories, and follow-ups', () => {

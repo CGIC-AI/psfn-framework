@@ -35,6 +35,7 @@ function currentScratchpadViewer(): ScratchpadViewer {
     ...(viewer.channelId ? { channelId: viewer.channelId } : {}),
     ...(viewer.audienceChannelId ? { audienceChannelId: viewer.audienceChannelId } : {}),
     ...(viewer.trustLevel ? { trustLevel: viewer.trustLevel } : {}),
+    ...(viewer.ownConversation ? { ownConversation: viewer.ownConversation } : {}),
   };
 }
 

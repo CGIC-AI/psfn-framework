@@ -1,11 +1,12 @@
 import { createHash, generateKeyPairSync, randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import {
   DEFAULT_POSTGRES_TEST_IMAGE,
   startPostgresTestHarness,
   type PostgresTestHarness,
 } from '../../../test-support/postgres-test-harness.js';
-import { createPostgresPool } from '../../postgres.js';
+import { recordStatements } from '../../../test-support/recorded-statements.js';
+import { createPostgresPool, PostgresPoolOwner, runWithPostgresPoolOwner } from '../../postgres.js';
 import {
   chmodSync,
   mkdtempSync,
@@ -58,9 +59,12 @@ import { PostgresDiscordEvidenceStore } from './discord-evidence-store.js';
 import { digestDiscordEvidence } from '../../../boundary/fleet-auth/discord-evidence-types.js';
 import {
   runFleetAuthConsistentBackup as runFleetAuthConsistentBackupProduction,
-  restoreFleetAuthSnapshot,
   verifyFleetAuthBackupManifest,
 } from '../../backups/fleet-auth-coordinator.js';
+import {
+  restoreVerifiedFleetAuthSnapshot,
+  type VerifiedFleetAuthRestoreOptions,
+} from '../../backups/fleet-auth-restore.js';
 
 const TIMEOUT_MS = 120_000;
 const ROLES: FleetAuthDatabaseRoles = {
@@ -131,6 +135,14 @@ function runFleetAuthConsistentBackup(
   });
 }
 
+async function restoreFleetAuthSnapshot(
+  options: Omit<VerifiedFleetAuthRestoreOptions, 'manifest'>,
+) {
+  return await restoreVerifiedFleetAuthSnapshot({
+    ...options,
+    manifest: await verifyFleetAuthBackupManifest(options.manifestPath),
+  });
+}
 
 beforeAll(async () => {
   harness = await startPostgresTestHarness({ image: DEFAULT_POSTGRES_TEST_IMAGE });
@@ -2149,7 +2161,7 @@ describe('fleet_auth Postgres authority boundary', () => {
           );
         },
       });
-      const manifest = verifyFleetAuthBackupManifest(result.manifestPath);
+      const manifest = await verifyFleetAuthBackupManifest(result.manifestPath);
       expect(manifest.authorityLineageId).toBe(floor.trustedHost.lineageId);
       expect(manifest.artifacts.map(artifact => artifact.kind).sort()).toEqual([
         'companion',
@@ -3427,5 +3439,187 @@ describe('fleet_auth Postgres authority boundary', () => {
       await runtime.end();
       rmSync(floorRoot, { recursive: true, force: true });
     }
+  }, TIMEOUT_MS);
+});
+
+describe('the audit log in a backup', () => {
+  type AuditEvent = Record<string, unknown> & { event_id: string };
+
+  let root: string;
+  let source: Awaited<ReturnType<typeof freshDatabase>>;
+  let floors: FleetAuthAuthorityFloorStore;
+
+  beforeEach(async () => {
+    root = mkdtempSync(join(tmpdir(), 'psfn-fleet-auth-audit-log-'));
+    mkdirSync(join(root, 'system-data'));
+    writeFleetAuthTestConfig(join(root, 'system-data'));
+    mkdirSync(join(root, 'authority'), { mode: 0o700 });
+    floors = new FleetAuthAuthorityFloorStore(join(root, 'authority'));
+    source = await migratedDatabase();
+    await reconcileThroughCoordinator(
+      source.backupUrl,
+      floors.open({ activationGeneration: 1, databaseHasDurableAuthority: false }),
+    );
+    await query(source.migrationUrl, `
+      CREATE SCHEMA companion_alpha;
+      CREATE TABLE companion_alpha.snapshot_probe (value TEXT NOT NULL);
+      CREATE SCHEMA shared;
+      CREATE TABLE shared.snapshot_probe (value TEXT NOT NULL);
+      GRANT USAGE ON SCHEMA companion_alpha, shared TO ${quoteIdentifier(ROLES.backupRestore)};
+      GRANT SELECT ON ALL TABLES IN SCHEMA companion_alpha, shared TO ${quoteIdentifier(ROLES.backupRestore)};
+    `);
+  }, TIMEOUT_MS);
+
+  afterEach(() => {
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  async function query<Row extends object>(
+    databaseUrl: string,
+    statement: string,
+    values: unknown[] = [],
+  ): Promise<Row[]> {
+    const pool = createPostgresPool(databaseUrl, { max: 1 });
+    try {
+      return (await pool.query<Row>(statement, values)).rows;
+    } finally {
+      await pool.end();
+    }
+  }
+
+  async function migratedDatabase() {
+    const database = await freshDatabase();
+    await migrateFleetAuthSchema({ databaseUrl: database.migrationUrl, roles: ROLES });
+    return database;
+  }
+
+  async function addEvents(count: number): Promise<void> {
+    await query(source.runtimeUrl, `
+      INSERT INTO ${FLEET_AUTH_SCHEMA_NAME}.authorization_audit_events
+        (event_id, actor_context, action, resource, decision, reason_code, companion_id,
+         authority_generation, global_auth_epoch, occurred_at, decision_id, decision_context)
+      SELECT gen_random_uuid(), '{"kind":"human"}', 'garden.read', 'garden:' || n, 'allow',
+             CASE WHEN n % 2 = 0 THEN 'role_grant' END, CASE WHEN n % 3 = 0 THEN gen_random_uuid() END,
+             1, 1, clock_timestamp() - n * interval '1 second', gen_random_uuid(),
+             jsonb_build_object('nested', jsonb_build_array(n, NULL), 'text', E'\u00e4 "\\" },\n      {')
+      FROM generate_series(1, $1::int) AS n
+    `, [count]);
+  }
+
+  async function auditLog(databaseUrl: string): Promise<AuditEvent[]> {
+    const rows = await query<{ event: AuditEvent }>(databaseUrl, `
+      SELECT to_jsonb(event) AS event
+      FROM ${FLEET_AUTH_SCHEMA_NAME}.authorization_audit_events AS event
+      ORDER BY occurred_at, event_id
+    `);
+    return rows.map(row => row.event);
+  }
+
+  /** The operation, and every statement it sends to this database. */
+  async function recorded<T>(
+    databaseUrl: string,
+    operation: () => Promise<T>,
+  ): Promise<{ result: T; statements: string[] }> {
+    const owner = new PostgresPoolOwner('test');
+    try {
+      return await runWithPostgresPoolOwner(owner, async () => {
+        const statements = recordStatements(createPostgresPool(databaseUrl));
+        return { result: await operation(), statements };
+      });
+    } finally {
+      await owner.close();
+    }
+  }
+
+  const backUp = () => recorded(source.backupUrl, () => runFleetAuthConsistentBackup({
+    databaseUrl: source.backupUrl,
+    roles: FAMILY_ROLES,
+    schemas: [
+      { kind: 'companion', schema: 'companion_alpha', ownerRole: COMPANION_ROLE, runtimeRoles: [COMPANION_ROLE] },
+      { kind: 'shared', schema: 'shared', ownerRole: FAMILY_ROLES.sharedMigration, runtimeRoles: [COMPANION_ROLE] },
+    ],
+    systemDataDir: join(root, 'system-data'),
+    backupDir: join(root, `backup-${randomUUID()}`),
+  }));
+
+  const restore = (
+    manifestPath: string,
+    target: Awaited<ReturnType<typeof freshDatabase>>,
+  ) => recorded(target.backupUrl, () => restoreFleetAuthSnapshot({
+    manifestPath,
+    databaseUrl: target.backupUrl,
+    schemaOwnerDatabaseUrl: target.migrationUrl,
+    roles: ROLES,
+    authorityFloors: floors,
+    activationGeneration: 1,
+  }));
+
+  it('is read from a cursor, page by page, and written as one document', async () => {
+    await addEvents(2_500);
+
+    const { result: backup, statements } = await backUp();
+
+    expect(statements.filter(statement => statement.includes('authorization_audit_events')))
+      .toEqual([expect.stringMatching(/^DECLARE \w+ NO SCROLL CURSOR FOR\s/u)]);
+    expect(statements.filter(statement => /FETCH/iu.test(statement) && !/^FETCH \d+ FROM /u.test(statement)))
+      .toEqual([]);
+    const text = readFileSync(backup.fleetAuthSnapshotPath, 'utf8');
+    const document = JSON.parse(text) as { durable: { authorizationAuditEvents: AuditEvent[] } };
+    expect(text === `${JSON.stringify(document, null, 2)}\n`).toBe(true);
+    expect(document.durable.authorizationAuditEvents).toEqual(await auditLog(source.backupUrl));
+    expect((await verifyFleetAuthBackupManifest(backup.manifestPath)).artifacts).toContainEqual({
+      kind: 'fleet_auth',
+      path: 'fleet-auth.snapshot.json',
+      postgresSchema: FLEET_AUTH_SCHEMA_NAME,
+      sha256: createHash('sha256').update(text).digest('hex'),
+      sizeBytes: Buffer.byteLength(text),
+    });
+  }, TIMEOUT_MS);
+
+  it('costs a restore as many statements for 903 events as for 3', async () => {
+    const statementsToRestore = async (): Promise<number> => {
+      const { result: backup } = await backUp();
+      const target = await migratedDatabase();
+      const { statements } = await restore(backup.manifestPath, target);
+      const events = await auditLog(source.backupUrl);
+      const restored = new Map((await auditLog(target.backupUrl)).map(event => [event.event_id, event]));
+      expect(events.map(event => restored.get(event.event_id))).toEqual(events);
+      return statements.length;
+    };
+    await addEvents(3);
+    const forFew = await statementsToRestore();
+    await addEvents(900);
+
+    expect(await statementsToRestore()).toBe(forFew);
+  }, TIMEOUT_MS);
+
+  /** Restores three events into a database that holds one of them, or something like it. */
+  async function restoreOver(held: (event: AuditEvent) => AuditEvent) {
+    await addEvents(3);
+    const { result: backup } = await backUp();
+    const events = await auditLog(source.backupUrl);
+    const target = await migratedDatabase();
+    await query(target.runtimeUrl, `
+      INSERT INTO ${FLEET_AUTH_SCHEMA_NAME}.authorization_audit_events
+      SELECT * FROM jsonb_populate_record(NULL::${FLEET_AUTH_SCHEMA_NAME}.authorization_audit_events, $1)
+    `, [held(events.find(event => event.decision_id !== null)!)]);
+    return { events, target, restoring: restore(backup.manifestPath, target) };
+  }
+
+  it('is accepted by a restore that finds an event already there', async () => {
+    const { events, restoring } = await restoreOver(event => event);
+
+    expect((await restoring).result.importedRows).toBe(events.length - 1);
+  }, TIMEOUT_MS);
+
+  it.each<[string, (event: AuditEvent) => AuditEvent]>([
+    ['the event with another action', event => ({ ...event, action: 'garden.write' })],
+    ['another event with its decision', event => ({ ...event, event_id: randomUUID() })],
+  ])('is refused by a restore that finds %s', async (_name, held) => {
+    const { target, restoring } = await restoreOver(held);
+
+    await expect(restoring)
+      .rejects.toThrow('Fleet auth restore found a conflicting durable authorization audit event');
+    expect(await auditLog(target.backupUrl)).toHaveLength(1);
   }, TIMEOUT_MS);
 });

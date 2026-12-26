@@ -594,7 +594,8 @@ export function makeLeakProbeStore(memories: ScopedMemory[]): MemoryStorePort {
     getMemoriesByContact: () => [],
     getMemoriesByChannel: () => [],
     getAllActiveMemories: () => memories,
-    listActiveMemories: async () => memories,
+    listRecentMemoryTexts: async (limit: number) => memories.slice(0, limit),
+    getByIds: async (ids: readonly string[]) => memories.filter(memory => ids.includes(memory.id)),
   } as unknown as MemoryStorePort;
 }
 

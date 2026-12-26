@@ -15,6 +15,8 @@ import {
   type AutomataBusCurrentFindingReadScope,
   type AutomataBusEventReadScope,
   type AutomataBusReadScope,
+  type AutomataBusReviewOutcomeReadScope,
+  type AutomataBusRunReadScope,
   type AutomataBusSqlPool,
   type PersistedAutomataBusCurrentFinding,
 } from './postgres-store.js';
@@ -171,9 +173,24 @@ export class PostgresAutomataBusRuntimeStore {
     return await this.store.readHistory(input);
   }
 
+  async readRunHistory(input: AutomataBusRunReadScope): Promise<AutomataBusEvent[]> {
+    this.assertCompanion(input.companionId);
+    return await this.store.readRunHistory(input);
+  }
+
+  async readReviewOutcomes(input: AutomataBusReviewOutcomeReadScope): Promise<AutomataBusEvent[]> {
+    this.assertCompanion(input.companionId);
+    return await this.store.readReviewOutcomes(input);
+  }
+
   async readEventById(input: AutomataBusEventReadScope): Promise<AutomataBusEvent | null> {
     this.assertCompanion(input.companionId);
     return await this.store.readEventById(input);
+  }
+
+  async readVisibleEventById(input: AutomataBusEventReadScope): Promise<AutomataBusEvent | null> {
+    this.assertCompanion(input.companionId);
+    return await this.store.readVisibleEventById(input);
   }
 
   async readCurrentFindingsByEventIds(

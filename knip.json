@@ -4,9 +4,9 @@
     ".": {
       "entry": [
         "src/app/startup/index.ts",
-        "src/app/agent/main.ts",
-        "src/app/gateway/main.ts",
-        "src/app/operator/main.ts",
+        "src/app/agent/entry.ts",
+        "src/app/gateway/entry.ts",
+        "src/app/operator/entry.ts",
         "src/app/e2e/contact-lifecycle-certification/agent-process.ts",
         "src/app/e2e/icp-certification/agent-process.ts",
         "src/app/maintenance/force-episodic-synthesis.ts",

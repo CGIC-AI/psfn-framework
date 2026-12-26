@@ -1969,6 +1969,26 @@ describe('listRecentlyActiveChannels (real session manager)', () => {
     const active = mgr.listRecentlyActiveChannels({ lookbackMs: 72 * 60 * 60_000, nowMs });
     expect(active.map(channel => channel.sessionId)).toContain('discord:dm-chatty');
   });
+
+  it('lists what was written since a time, across a session reset and a restart', () => {
+    // The reset is written to the data folder and would reach the next run of this file.
+    const start = () => new SessionManager(new SessionStore(dir), { ...makeConfig(), dataDir: dir }, new EventBus());
+    const running = start();
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(DAY1_EVENING));
+    running.recordUserMessage('discord:dm-alpha', 'the evening before', 'user-1', 'Partner');
+    running.recordUserMessage('satellite:bedroom', 'goodnight', 'user-1', 'Partner');
+    vi.setSystemTime(new Date(DAY2_MORNING));
+    running.recordUserMessage('discord:dm-alpha', 'in the morning', 'user-1', 'Partner');
+    running.recordAssistantMessage('discord:dm-alpha', 'an answer');
+    running.resetSourceChannelSession({ sourceChannelId: 'discord:dm-alpha', reason: 'fresh start' });
+    running.recordUserMessage('discord:dm-alpha', 'after the reset', 'user-1', 'Partner');
+
+    for (const manager of [running, start()]) {
+      expect(manager.listUserEntriesSince(DAY2_MORNING).map(({ content }) => content).sort())
+        .toEqual(['after the reset', 'in the morning']);
+    }
+  });
 });
 
 describe('day-scoped catch-up summary (2x37.5)', () => {

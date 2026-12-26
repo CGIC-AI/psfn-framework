@@ -109,23 +109,22 @@ export function createBiographicalAliasResolver(
         kind: 'nickname',
         status: 'active',
       });
-      const now = options.now?.() ?? new Date();
-      const aliases: string[] = [];
-      const seen = new Set<string>();
-      for (const claim of claims) {
+      const candidates = claims.flatMap(claim => {
         const alias = aliasForSpeaker(claim, contact.id);
-        if (alias === undefined) continue;
-        if (alias.trim().length < options.minAliasLength) continue;
-        if (seen.has(alias)) continue;
-        // The same read-time source revalidation the portable projection
-        // applies. A quarantined, tombstoned, revoked or vanished source
-        // withdraws the alias immediately, without a separate lifecycle path.
-        const revalidation = await options.revalidator.revalidate(claim.sources, now);
-        if (revalidation.status !== 'valid') continue;
-        seen.add(alias);
-        aliases.push(alias);
-      }
-      return aliases;
+        return alias === undefined || alias.trim().length < options.minAliasLength
+          ? []
+          : [{ alias, sources: claim.sources }];
+      });
+      // The same read-time source revalidation the portable projection
+      // applies. A quarantined, tombstoned, revoked or vanished source
+      // withdraws the alias immediately, without a separate lifecycle path.
+      const revalidations = await options.revalidator.revalidate(
+        candidates.map(candidate => candidate.sources),
+        options.now?.() ?? new Date(),
+      );
+      return [...new Set(candidates.flatMap(({ alias }, index) => (
+        revalidations[index]?.status === 'valid' ? [alias] : []
+      )))];
     },
   };
 }

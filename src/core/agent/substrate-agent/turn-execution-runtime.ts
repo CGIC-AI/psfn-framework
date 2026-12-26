@@ -287,6 +287,7 @@ function evaluateHumanAttentionPressure(input: {
     channelContext,
     timestampMs: input.timestampMs,
     sourceMessageId: input.message.id,
+    sourceMessageAtMs: input.message.timestamp.getTime(),
     turnId: input.turnId,
   });
 }
@@ -1003,7 +1004,7 @@ export async function handleMessageForTurn(
       await runtime.sessionManager.recordTurn(suppressedTurnRecord);
       return suppressedResponse;
     }
-    runtime.ensureModel(message);
+    const modelLane = runtime.ensureModel(message);
     responseModel = runtime.agent.state.model.id;
     // lpxg3.1: stage the turn's perception BEFORE retrieval so a meaningful
     // image can cue the recent episode, relationship, biography or wiki entry
@@ -1192,7 +1193,7 @@ export async function handleMessageForTurn(
           taskKind,
           turnCallType,
           turnCorrelationBase,
-          viewerRequestContext,
+          viewerRequestContext: { ...viewerRequestContext, modelLane },
           baseVisionToolRequestContext,
           toolTurnOutcome,
           turnSnapshot: turnSnapshot!,

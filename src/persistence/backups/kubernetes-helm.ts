@@ -97,11 +97,11 @@ function assertChartAndBackupRootsDoNotOverlap(chartSourceDir: string, backupDir
   }
 }
 
-export function captureKubernetesHelmSnapshot(options: {
+export async function captureKubernetesHelmSnapshot(options: {
   config: KubernetesHelmBackupConfig;
   backupDir: string;
   now?: () => number;
-}): KubernetesHelmSnapshotCaptureResult {
+}): Promise<KubernetesHelmSnapshotCaptureResult> {
   const config = validateKubernetesHelmBackupConfig(options.config);
   assertChartAndBackupRootsDoNotOverlap(config.chartSourceDir, options.backupDir);
   const chartInspection = verifyKubernetesHelmRecoveryChart(
@@ -119,7 +119,7 @@ export function captureKubernetesHelmSnapshot(options: {
     );
   }
   const now = options.now ?? (() => Date.now());
-  const chart = captureTreeSnapshot({
+  const chart = await captureTreeSnapshot({
     sourceDir: config.chartSourceDir,
     backupDir: options.backupDir,
     treeDirName: KUBERNETES_HELM_CHART_DIR_NAME,
@@ -213,9 +213,9 @@ function readRecoveryManifest(backupDir: string): KubernetesHelmRecoveryManifest
   };
 }
 
-export function verifyKubernetesHelmSnapshot(
+export async function verifyKubernetesHelmSnapshot(
   backupDir: string,
-): KubernetesHelmSnapshotVerificationResult {
+): Promise<KubernetesHelmSnapshotVerificationResult> {
   const manifest = readRecoveryManifest(backupDir);
   const descriptorPath = join(backupDir, KUBERNETES_HELM_DESCRIPTOR_NAME);
   const chartManifestPath = join(backupDir, KUBERNETES_HELM_CHART_MANIFEST_NAME);
@@ -240,7 +240,7 @@ export function verifyKubernetesHelmSnapshot(
   }
 
   const descriptor = readKubernetesHelmRecoveryDescriptor(backupDir);
-  const chart = verifyTreeSnapshot(
+  const chart = await verifyTreeSnapshot(
     backupDir,
     KUBERNETES_HELM_CHART_DIR_NAME,
     KUBERNETES_HELM_CHART_MANIFEST_NAME,

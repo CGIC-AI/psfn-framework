@@ -821,11 +821,13 @@ export function createWebSocketRpcServer(
  * Exponential-backoff-with-jitter delay for the Nth failed connect attempt.
  * Delay doubles each attempt up to `maxDelayMs`, then equal-jitter is applied
  * (result in [capped/2, capped]) so concurrent agents do not retry in lockstep.
+ * With the defaults 30 attempts are a multi-minute startup budget that outlasts
+ * gateway readiness.
  */
 export function computeReconnectDelayMs(
   attempt: number,
-  baseDelayMs: number,
-  maxDelayMs: number,
+  baseDelayMs = 1000,
+  maxDelayMs = 10_000,
 ): number {
   const exponent = Math.max(0, attempt - 1);
   const capped = Math.min(maxDelayMs, baseDelayMs * 2 ** exponent);
@@ -847,11 +849,8 @@ export function createSocketClient(
   const {
     socketPath,
     reconnect = true,
-    // Exponential backoff from this base, capped by reconnectMaxDelayMs, gives a
-    // multi-minute startup budget that outlasts gateway readiness instead of the
-    // former fixed ~10s window.
-    reconnectDelayMs = 1000,
-    reconnectMaxDelayMs = 10_000,
+    reconnectDelayMs,
+    reconnectMaxDelayMs,
     maxReconnectAttempts = 30,
   } = options;
 
@@ -910,11 +909,8 @@ export function createWebSocketRpcClient(
     url,
     tls,
     reconnect = true,
-    // Exponential backoff from this base, capped by reconnectMaxDelayMs, gives a
-    // multi-minute startup budget that outlasts gateway readiness instead of the
-    // former fixed ~10s window.
-    reconnectDelayMs = 1000,
-    reconnectMaxDelayMs = 10_000,
+    reconnectDelayMs,
+    reconnectMaxDelayMs,
     maxReconnectAttempts = 30,
   } = options;
   const tlsOptions = loadGatewayRpcClientTlsOptions(tls);

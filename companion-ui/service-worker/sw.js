@@ -1,10 +1,11 @@
 const CACHE_NAME = __PSFN_COMPANION_UI_CACHE_NAME__;
 const APP_SCOPE = __PSFN_COMPANION_UI_APP_SCOPE__;
-const APP_SHELL = __PSFN_COMPANION_UI_PRECACHE_URLS__;
+/** The SHA-256 of every file that has to be there without a network, by its path. */
+const APP_SHELL = new Map(__PSFN_COMPANION_UI_APP_SHELL__);
 const CACHE_PREFIX = 'psfn-companion-ui-';
 const LEGACY_CACHE_NAMES = new Set(['psfn-satellite-mobile-chat-app-v1']);
 const CACHE_FIRST_PATHS = new Set(
-  APP_SHELL.filter((path) => path !== APP_SCOPE && path !== `${APP_SCOPE}index.html`),
+  [...APP_SHELL.keys()].filter((path) => path !== APP_SCOPE && path !== `${APP_SCOPE}index.html`),
 );
 const SHELL_PATHS = new Set([APP_SCOPE, `${APP_SCOPE}index.html`]);
 
@@ -25,18 +26,39 @@ function isCacheableStaticResponse(request, response) {
     && !response.headers.has('set-cookie');
 }
 
+async function digestOf(response) {
+  const digest = await crypto.subtle.digest('SHA-256', await response.arrayBuffer());
+  return btoa(String.fromCharCode(...new Uint8Array(digest)));
+}
+
+/** The page names the files it starts with. One of another release names some that this one does not have. */
+async function isPageOfThisRelease(response) {
+  const named = (await response.text()).match(new RegExp(`${APP_SCOPE}assets/[^"]+`, 'gu'));
+  return named?.every((path) => APP_SHELL.has(path)) ?? false;
+}
+
 async function precacheAppShell() {
-  const entries = await Promise.all(APP_SHELL.map(async (path) => {
+  const entries = await Promise.all([...APP_SHELL].map(async ([path, digest]) => {
     // The gateway hands these files only to somebody who is signed in, so they are
     // asked for as the person who has the page open. An answer that depends on who
     // asks is refused below, the sign-in page among them.
     const request = new Request(new URL(path, self.location.origin), {
-      cache: 'reload',
+      // Asks whether the copy that the page has just loaded is still good, instead of loading it a second time.
+      cache: 'no-cache',
       credentials: 'same-origin',
     });
+    // An earlier release has left most of the files on this device, and few of them change.
+    const kept = await caches.match(request);
+    if (kept && isCacheableStaticResponse(request, kept) && await digestOf(kept.clone()) === digest) {
+      return { request, response: kept };
+    }
     const response = await fetch(request);
     if (!isCacheableStaticResponse(request, response)) {
       throw new Error(`Refusing to precache non-public companion-ui asset: ${path}`);
+    }
+    // While a release is rolled out, the page can still come from the one before it.
+    if (SHELL_PATHS.has(path) && !await isPageOfThisRelease(response.clone())) {
+      throw new Error(`Refusing to precache a page of another release: ${path}`);
     }
     return { request, response };
   }));
@@ -152,7 +174,9 @@ self.addEventListener('fetch', (event) => {
     event.respondWith(fetchNavigation(request));
     return;
   }
-  if (CACHE_FIRST_PATHS.has(url.pathname)) {
+  // What a worker lets pass, WebKit loads from the network, past its own cache. So the worker answers
+  // for every hashed file, also for those it does not keep.
+  if (CACHE_FIRST_PATHS.has(url.pathname) || url.pathname.startsWith(`${APP_SCOPE}assets/`)) {
     event.respondWith(fetchCachedResource(request));
   }
 });

@@ -42,6 +42,20 @@
       "note": "psfn-framework-p4rmp: legacy Garden wishlist routes over the doing-mirror lifecycle plus the pre-lifecycle closed-wish reconcile, against the real containerized PostgreSQL harness. Focused local full-file wall baseline was 0.56s on 2026-09-07 with a warm harness slot; 120s matches the repo integration cap and preserves headroom for cold image startup and shared harness-slot contention."
     },
     {
+      "file": "src/operator/garden/services/episodic-memory-service.integration.test.ts",
+      "timeoutMs": 120000,
+      "measuredBaselineMs": 1000,
+      "baselineSource": "measured",
+      "note": "Garden episode list and thread list over 30 and over 1,001 episodes against the real containerized PostgreSQL harness. Focused local full-file wall was 1.0s on 2026-12-25 with a warm harness slot; 120s matches the repo integration cap and preserves headroom for cold image startup and shared harness-slot contention."
+    },
+    {
+      "file": "src/operator/garden/services/memory-service.integration.test.ts",
+      "timeoutMs": 120000,
+      "measuredBaselineMs": 700,
+      "baselineSource": "measured",
+      "note": "Garden memory list, search and managed scopes over 5 and over 60 memories, and the managed scopes of operator, owner and member, against the real containerized PostgreSQL harness. Focused local test time was 0.7s on 2026-12-25 with a warm harness slot; 120s matches the repo integration cap and preserves headroom for cold image startup and shared harness-slot contention."
+    },
+    {
       "file": "src/persistence/postgres/doing-mirror-migration.integration.test.ts",
       "timeoutMs": 120000,
       "measuredBaselineMs": 500,
@@ -224,6 +238,13 @@
       "note": "o61vb.7/.8 biographical persistence and canonical dump/restore suite against the real containerized Postgres harness. Worst observed dump/restore case was 11.701s under the full maxWorkers=8 pre-PR gate on 2026-08-10; the shared 90s integration cap preserves 7.69x headroom for cold-start and shared-heavy-phase variance."
     },
     {
+      "file": "src/faculties/memory/biographical/batched-reads.integration.test.ts",
+      "timeoutMs": 120000,
+      "measuredBaselineMs": 4700,
+      "baselineSource": "measured",
+      "note": "Statement counts of one biography projection and of one page of the review panel for a small and for a large number of claims (up to 200 claims with 400 source memories, written one by one), and the projection's answer for every kind of grant and broken source, against the real containerized Postgres harness. Focused local full-file wall was 4.6s on 2026-12-25 with a warm harness slot; 120s matches the repo integration cap and preserves headroom for cold image startup and shared harness-slot contention."
+    },
+    {
       "file": "src/faculties/memory/postgres-store.integration.test.ts",
       "timeoutMs": 120000,
       "measuredBaselineMs": null,
@@ -233,9 +254,9 @@
     {
       "file": "src/faculties/memory/postgres-store/whole-corpus-reads.integration.test.ts",
       "timeoutMs": 120000,
-      "measuredBaselineMs": 1200,
+      "measuredBaselineMs": 20600,
       "baselineSource": "measured",
-      "note": "psfn-framework-dnaqt: keyset page scans and the bounded recently-accessed recall slice against the real containerized PostgreSQL harness, raw and through the subject-authorized proxy. Focused local full-file wall was 1.19s on 2026-09-24 with a warm harness slot; 120s matches the repo integration cap and preserves headroom for cold image startup and shared harness-slot contention."
+      "note": "psfn-framework-dnaqt: keyset page scans, the bounded recently-accessed recall slice, vector searches over a populated HNSW index, the room read of the social graph builder and the health request against the real containerized PostgreSQL harness, raw and through the subject-authorized proxy. Focused local full-file wall was 20.6s on 2026-12-25 on a busy machine, the slowest test 4.95s; 120s matches the repo integration cap and preserves headroom for cold image startup and shared harness-slot contention."
     },
     {
       "file": "src/faculties/memory/postgres-store/l2-read-model.integration.test.ts",
@@ -873,6 +894,20 @@
       "measuredBaselineMs": 5100,
       "baselineSource": "measured",
       "note": "psfn-framework-qph02: production post-turn scheduling, supervisor and executor over the real pgvector PostgreSQL harness, with each model call crossing the agent/gateway RPC into the real LLMClient, budget and usage ledger. Focused full-file wall time measured 4.4-5.1s over 16 runs on 2026-12-24 with a warm harness slot; 120s matches the repo integration cap and leaves headroom for a cold image start and shared harness-slot contention."
+    },
+    {
+      "file": "src/persistence/sessions/turn-record-store.integration.test.ts",
+      "timeoutMs": 120000,
+      "measuredBaselineMs": 2000,
+      "baselineSource": "measured",
+      "note": "Recorded turns in the real containerized PostgreSQL: the same answers as from the files, no text of a withdrawn message kept, two processes counting once, and an older backup catching up. Focused full-file wall time measured 1.2-1.9s on 2026-12-25 with a warm harness slot; 120s matches the repo integration cap and leaves headroom for a cold image start and shared harness-slot contention."
+    },
+    {
+      "file": "src/persistence/sessions/turn-record-readers.integration.test.ts",
+      "timeoutMs": 120000,
+      "measuredBaselineMs": 8000,
+      "baselineSource": "measured",
+      "note": "Every reader of recorded turns over 12 and over 120 turns in the real containerized PostgreSQL, counting statements and opened files. Focused full-file wall time measured 0.9-1.2s on 2026-12-25 with a warm harness slot and 8s on a loaded host; 120s matches the repo integration cap and leaves headroom for a cold image start and shared harness-slot contention."
     }
   ]
 }

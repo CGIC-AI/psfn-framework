@@ -2,8 +2,6 @@ import { createHash } from 'node:crypto';
 import {
   mkdirSync,
   mkdtempSync,
-  readdirSync,
-  readlinkSync,
   renameSync,
   rmSync,
   statSync,
@@ -30,6 +28,7 @@ import type { SubstrateAgent } from '../../core/agent/substrate-agent.js';
 import type { SessionManager } from '../../core/session/manager.js';
 import { avatarFilePath, avatarManifestPath } from '../../shared/contracts/avatar-manifest.js';
 import { EventBus } from '../../shared/event-bus.js';
+import { openFilesBelow } from '../../test-support/open-files.js';
 import { CompanionAvatarRoute } from './companion-avatar-route.js';
 import {
   FleetAuthorizationDeniedError,
@@ -123,15 +122,6 @@ describe('companion avatar route', () => {
     put(avatarPath(companionId, 'manifest.json'), JSON.stringify(manifest));
   };
 
-  /** Files of the companions this process holds open. */
-  const openFiles = (): number => readdirSync('/proc/self/fd').filter((descriptor) => {
-    try {
-      return readlinkSync(`/proc/self/fd/${descriptor}`).startsWith(root);
-    } catch {
-      return false;
-    }
-  }).length;
-
   const open_ = async (path: string, headers: OutgoingHttpHeaders, method = 'GET'): Promise<IncomingMessage> =>
     await new Promise((resolve, reject) => {
       httpRequest({ host: '127.0.0.1', port, method, path, headers: { Host: HOST, ...headers } }, resolve)
@@ -194,7 +184,7 @@ describe('companion avatar route', () => {
   afterEach(async () => {
     vi.useRealTimers();
     // Served, refused or broken off: no request leaves a file open.
-    await vi.waitFor(() => { expect(openFiles()).toBe(0); });
+    await vi.waitFor(() => { expect(openFilesBelow(root)).toBe(0); });
     await server?.stop();
     server = undefined;
     await new Promise<void>(resolve => bareServer ? bareServer.close(() => resolve()) : resolve());
@@ -628,10 +618,10 @@ describe('companion avatar route', () => {
 
     it('closes the file without a fuss when the browser goes away', async () => {
       const response = await open_(putHuge(), SIGNED_IN);
-      expect(openFiles()).toBe(1);
+      expect(openFilesBelow(root)).toBe(1);
       response.destroy();
       await handled();
-      expect(openFiles()).toBe(0);
+      expect(openFilesBelow(root)).toBe(0);
       expect(warn).not.toHaveBeenCalled();
     });
 
@@ -640,10 +630,10 @@ describe('companion avatar route', () => {
         host: '127.0.0.1', port, path: putHuge(), headers: { Host: HOST, ...SIGNED_IN },
       }).on('error', () => undefined);
       waiting.end();
-      await vi.waitFor(() => { expect(openFiles()).toBe(1); }, { interval: 1 });
+      await vi.waitFor(() => { expect(openFilesBelow(root)).toBe(1); }, { interval: 1 });
       waiting.destroy();
       await handled();
-      expect(openFiles()).toBe(0);
+      expect(openFilesBelow(root)).toBe(0);
       expect(warn).not.toHaveBeenCalled();
     });
   });

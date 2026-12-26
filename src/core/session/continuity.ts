@@ -3,9 +3,9 @@
 // Each user gets a single JSONL file: user_<userId>.jsonl
 // This is a secondary index — the primary audit trail stays in per-channel JSONL files.
 
-import { mkdirSync, existsSync } from 'node:fs';
+import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { sanitizeChannelId } from '../../persistence/sessions/store.js';
+import { sanitizeChannelId } from '../../persistence/sessions/store-file-contracts.js';
 import type { SessionEntry } from './types.js';
 import {
   classifyChannelDisclosure,
@@ -18,8 +18,9 @@ import {
   appendJournalEntry,
   buildMessageJournalEntry,
   journalToSessionEntry,
-  readJournalFile,
+  readJournalTailEntries,
 } from '../../persistence/journals/journal-utils.js';
+import { createComponentLogger } from '../../shared/logger.js';
 import {
   buildContinuityEntryMetadata,
 } from './continuity-provenance.js';
@@ -27,6 +28,8 @@ export {
   parseContinuityEntryProvenance,
   type ContinuityEntryProvenance,
 } from './continuity-provenance.js';
+
+const log = createComponentLogger('UserContinuity');
 
 /** Default cap for continuity entries per user. */
 const DEFAULT_CONTINUITY_LIMIT = 20;
@@ -69,19 +72,19 @@ export class UserContinuityStore {
     let cache = this.users.get(userId);
     if (cache) return cache;
 
-    const fp = this.userFilePath(userId);
-    cache = { entries: [], nextId: 1, filePath: fp };
-
-    if (existsSync(fp)) {
-      const { entries, maxId } = readJournalFile(fp);
-      for (const entry of entries) {
-        const message = journalToSessionEntry(entry);
-        if (message) {
-          cache.entries.push(message);
-        }
-      }
-      cache.nextId = maxId + 1;
+    const filePath = this.userFilePath(userId);
+    const { entries, quarantined } = readJournalTailEntries(filePath, {
+      messageLimit: this.maxEntries,
+      includeBoundaryEntry: false,
+    });
+    if (quarantined.length > 0) {
+      log.warn('Lines of a continuity file could not be read', { count: quarantined.length });
     }
+    cache = {
+      entries: entries.map(journalToSessionEntry).filter(message => message !== null),
+      nextId: Math.max(0, ...entries.map(entry => entry.id)) + 1,
+      filePath,
+    };
 
     this.users.set(userId, cache);
     return cache;

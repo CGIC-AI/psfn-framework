@@ -1,5 +1,5 @@
 import type { RunChargeLedgerEntry } from './charge-ledger.js';
-import type { ModelUsageEvent } from './model-usage.js';
+import type { ModelUsageEvent, ModelUsageTotals } from './model-usage.js';
 import { roundModelUsageUsd } from './model-usage-accounting.js';
 import type {
   ChargeCostAllocation,
@@ -32,7 +32,6 @@ export function emptyChargeCostMetrics(): MutableChargeCostMetrics {
     providerCostUsd: 0,
     estimatedCostUsd: 0,
     effectiveCostUsd: 0,
-    unknownCostCalls: 0,
   };
 }
 
@@ -68,7 +67,6 @@ export function addUsageToChargeCostMetrics(
   target.providerCostUsd = roundChargeCost(target.providerCostUsd + eventCost(event, 'providerCostUsd'));
   target.estimatedCostUsd = roundChargeCost(target.estimatedCostUsd + eventCost(event, 'estimatedCostUsd'));
   target.effectiveCostUsd = roundChargeCost(target.effectiveCostUsd + eventCost(event, 'effectiveCostUsd'));
-  if (event.costSource === 'none') target.unknownCostCalls += 1;
 }
 
 export function addChargeCostMetrics(
@@ -88,7 +86,15 @@ export function addChargeCostMetrics(
   target.providerCostUsd = roundChargeCost(target.providerCostUsd + source.providerCostUsd);
   target.estimatedCostUsd = roundChargeCost(target.estimatedCostUsd + source.estimatedCostUsd);
   target.effectiveCostUsd = roundChargeCost(target.effectiveCostUsd + source.effectiveCostUsd);
-  target.unknownCostCalls += source.unknownCostCalls;
+}
+
+export function chargeCostMetricsOfUsageTotals(totals: ModelUsageTotals): ChargeCostMetrics {
+  return {
+    ...emptyChargeCostMetrics(),
+    ...totals,
+    effectiveCostUsd: totals.totalCostUsd,
+    dollarsPerChargeUnit: null,
+  };
 }
 
 export function finalizeChargeCostMetrics(
@@ -151,11 +157,5 @@ export function createChargeCostBreakdowns(
   return {
     byLane: breakdown(allocation => allocation.group.lane),
     bySurface: breakdown(allocation => allocation.group.surface),
-    byRun: breakdown(allocation => allocation.group.runId),
-    byRootRun: breakdown(allocation => allocation.group.rootRunId),
-    byCompanion: breakdown(allocation => allocation.usage.attribution.companionId),
-    byModel: breakdown(allocation => `${allocation.usage.provider}:${allocation.usage.model}`),
-    byChannel: breakdown(allocation => allocation.usage.attribution.channelId),
-    byDay: breakdown(allocation => new Date(allocation.usage.recordedAtMs).toISOString().slice(0, 10)),
   };
 }

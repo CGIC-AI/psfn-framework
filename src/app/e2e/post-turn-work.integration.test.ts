@@ -1,5 +1,3 @@
-import { readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 
 import { GatewayApiRuntime } from '../../channels/api/gateway-runtime.js';
@@ -68,14 +66,17 @@ it('finishes the background work of each turn at once and books it to that turn 
       }, { timeout: 10_000, interval: 100 });
     }
     // The second turn is the first with enough conversation to extract from.
-    const { rows: extractionCharges } = await pool.query(`
-      SELECT job.state, usage.charge_lane
-      FROM model_usage_events usage
-      JOIN agent_background_work_jobs job
-        ON job.kind = 'memory_extraction' AND job.source_turn_id = usage.turn_id
-      WHERE usage.purpose = 'extraction'
-    `);
-    expect(extractionCharges).toEqual([{ state: 'succeeded', charge_lane: 'maintenance' }]);
+    // Its usage row is written beside the model's answer.
+    await vi.waitFor(async () => {
+      const { rows: extractionCharges } = await pool.query(`
+        SELECT job.state, usage.charge_lane
+        FROM model_usage_events usage
+        JOIN agent_background_work_jobs job
+          ON job.kind = 'memory_extraction' AND job.source_turn_id = usage.turn_id
+        WHERE usage.purpose = 'extraction'
+      `);
+      expect(extractionCharges).toEqual([{ state: 'succeeded', charge_lane: 'maintenance' }]);
+    }, { timeout: 10_000, interval: 100 });
   } finally {
     await pool.end();
     await runtime.stop();
@@ -87,12 +88,6 @@ it('answers the next message while a job of the last answer is still running', a
   if (!postgres) throw new Error('Postgres test harness is unavailable');
   const { databaseUrl } = await postgres.createDatabase();
   const fixture = createIcpCertificationFixture({ databaseUrl, topology: 'single_companion' });
-  // A hosted provider serves a turn and a job side by side. On a single slot
-  // the turn would take the job's place at the model, and the job would wait.
-  const providersPath = join(fixture.systemDataDir, 'providers.json');
-  const registry = JSON.parse(readFileSync(providersPath, 'utf8')) as { providers: object[] };
-  registry.providers = registry.providers.map(provider => ({ ...provider, capacity: 2 }));
-  writeFileSync(providersPath, JSON.stringify(registry));
   const extraction = Promise.withResolvers<void>();
   let extractionsStarted = 0;
   const replies: string[] = [];

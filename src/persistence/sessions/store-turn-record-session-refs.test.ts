@@ -5,9 +5,9 @@ import { tmpdir } from 'node:os';
 import type { SessionEntry } from '../../core/session/types.js';
 import { buildContinuityEntryMetadata } from '../../core/session/continuity-provenance.js';
 import type { TurnRecord } from '../../shared/contracts/runtime.js';
-import type { TurnRecordStorePort } from './turn-record-store-port.js';
 import { createTurnId } from '../../core/turns/id.js';
-import { SessionStore } from './store.js';
+import { createInMemoryTurnRecordStore, openSessionStore } from '../../test-support/in-memory-turn-record-rows.js';
+import { appendTurnRecordWithRotation, TURN_RECORD_SEGMENT_MAX_BYTES } from './turn-records.js';
 import {
   REDACTED_MESSAGE_PLACEHOLDER,
   WITHHELD_WIRE_BODY_MARKER,
@@ -29,10 +29,8 @@ import {
 /** Persist a record with its verbatim inline recentEntries intact (no ref) — the
  * exact pre-9ree "old fat" on-disk shape — by bypassing the session-entry slim
  * that SessionStore.appendTurnRecord normally applies. */
-function appendFatTurnRecord(store: SessionStore, record: TurnRecord): void {
-  (store as unknown as {
-    turnRecordStore: { appendTurnRecord(record: TurnRecord): void };
-  }).turnRecordStore.appendTurnRecord(record);
+function appendFatTurnRecord(dir: string, record: TurnRecord): void {
+  appendTurnRecordWithRotation(dir, record, TURN_RECORD_SEGMENT_MAX_BYTES);
 }
 
 const dirs: string[] = [];
@@ -114,44 +112,27 @@ function buildTurnRecord(
 }
 
 describe('SessionStore turn-record session-entry diet (psfn-framework-9ree)', () => {
-  it('reads tool-usage metadata without resolving old-fat session context', () => {
+  it('reads tool-usage metadata without resolving old-fat session context', async () => {
     const dir = makeDir();
     const channelId = 'api:usage-projection';
-    const turnId = createTurnId();
-    const readRecentTurnRecords = vi.fn(() => {
-      throw new Error('full TurnRecord read must not run for usage aggregation');
-    });
-    const readRecentTurnRecordUsage = vi.fn(() => [{
-      turnId,
-      startedAt: 1,
-      toolCalls: [{
-        toolName: 'repo',
-        outcome: 'success' as const,
-      }],
-    }]);
-    const turnRecordStore = {
-      appendTurnRecord: vi.fn(),
-      readRecentTurnRecords,
-      readRecentTurnRecordUsage,
-      findTurnRecord: vi.fn(() => null),
-    } as unknown as TurnRecordStorePort;
-    const store = new SessionStore(dir, { turnRecordStore });
+    const turnRecordStore = createInMemoryTurnRecordStore(dir);
+    const store = openSessionStore(dir, { turnRecordStore });
+    const id = store.append({ channelId, role: 'user', content: 'a partner line', timestamp: 1_000 });
+    const record = buildTurnRecord(channelId, store.getRecent(channelId, 10), []);
+    record.userMessage = { ...record.userMessage, sessionEntryId: id };
+    record.toolCalls = [{ toolName: 'repo', outcome: 'success', resultText: 'what the tool found' }];
+    appendFatTurnRecord(dir, record);
+    const readCaptured = vi.spyOn(turnRecordStore, 'readFullTurnRecord');
 
-    const usage = (store as unknown as {
-      getRecentTurnRecordUsage(
-        sourceChannelId: string,
-        limit: number,
-      ): ReturnType<typeof readRecentTurnRecordUsage>;
-    }).getRecentTurnRecordUsage(channelId, 32);
-
-    expect(usage).toEqual(readRecentTurnRecordUsage());
-    expect(readRecentTurnRecordUsage).toHaveBeenCalledWith(channelId, 32);
-    expect(readRecentTurnRecords).not.toHaveBeenCalled();
+    expect(await store.getRecentTurnRecordUsage(channelId, 32)).toEqual([
+      { turnId: record.turnId, startedAt: 1, toolCalls: [{ toolName: 'repo', outcome: 'success', isError: false }] },
+    ]);
+    expect(readCaptured).not.toHaveBeenCalled();
   });
 
-  it('erases the verbatim recentEntries copy from disk and reconstructs it from L0 on read', () => {
+  it('erases the verbatim recentEntries copy from disk and reconstructs it from L0 on read', async () => {
     const dir = makeDir();
-    const store = new SessionStore(dir);
+    const store = openSessionStore(dir);
     const channelId = 'api:diet';
     store.append({ channelId, role: 'user', content: 'first partner line', timestamp: 1_000 });
     store.append({ channelId, role: 'assistant', content: 'first companion line', timestamp: 2_000 });
@@ -162,7 +143,7 @@ describe('SessionStore turn-record session-entry diet (psfn-framework-9ree)', ()
     // No plan.messages here so the ONLY copy of the bodies is recentEntries;
     // proving they vanish from the turn-record file proves the dedup.
     const record = buildTurnRecord(channelId, entries, []);
-    void store.appendTurnRecord(record);
+    await store.appendTurnRecord(record);
 
     const persisted = readTurnRecordFile(dir);
     expect(persisted).toContain('recentEntriesRef');
@@ -171,7 +152,7 @@ describe('SessionStore turn-record session-entry diet (psfn-framework-9ree)', ()
     expect(persisted).not.toContain('second partner line');
 
     // On read: reconstructed transparently from the journal.
-    const read = store.getRecentTurnRecords(channelId, 10);
+    const read = await store.getRecentTurnRecords(channelId, 10);
     expect(read).toHaveLength(1);
     const ctx = (read[0]!.observability!.snapshot as unknown as { sessionContext: { recentEntries: SessionEntry[] } }).sessionContext;
     expect(ctx.recentEntries.map(e => e.content)).toEqual([
@@ -182,9 +163,9 @@ describe('SessionStore turn-record session-entry diet (psfn-framework-9ree)', ()
     expect((ctx as unknown as Record<string, unknown>).recentEntriesRef).toBeUndefined();
   });
 
-  it('never resurrects an entry that is gone from L0, and masks its rendered message', () => {
+  it('never resurrects an entry that is gone from L0, and masks its rendered message', async () => {
     const dir = makeDir();
-    const store = new SessionStore(dir);
+    const store = openSessionStore(dir);
     const channelId = 'api:gone';
     store.append({ channelId, role: 'user', content: 'kept line', timestamp: 1_000 });
     const entries = store.getRecent(channelId, 10);
@@ -192,14 +173,14 @@ describe('SessionStore turn-record session-entry diet (psfn-framework-9ree)', ()
     const phantom: SessionEntry = { id: 9_999, channelId, role: 'user', content: 'REDACTED SECRET', timestamp: 4_000 };
     const captured = [...entries, phantom];
     const record = buildTurnRecord(channelId, captured, captured.map(message));
-    void store.appendTurnRecord(record);
+    await store.appendTurnRecord(record);
 
     // recentEntries never carries the phantom body verbatim — only its id.
     const persisted = readTurnRecordFile(dir);
     expect(persisted).toContain('"recentEntriesRef"');
     expect(persisted).toContain('9999');
 
-    const read = store.getRecentTurnRecords(channelId, 10);
+    const read = await store.getRecentTurnRecords(channelId, 10);
     const snapshot = read[0]!.observability!.snapshot as unknown as {
       sessionContext: { recentEntries: SessionEntry[] };
       plan: { messages: Array<{ content: string }> };
@@ -216,7 +197,7 @@ describe('SessionStore turn-record session-entry diet (psfn-framework-9ree)', ()
   it('redaction-gates a pre-9ree fat record: a since-tombstoned L0 entry surfaces the marker, never the captured plaintext', async () => {
     const dir = makeDir();
     const companionRoot = join(dir, 'companion-data');
-    const store = new SessionStore(dir);
+    const store = openSessionStore(dir);
     const channelId = 'api:oldfat';
 
     const secretId = store.append({ channelId, role: 'user', content: 'my SECRET pre-9ree line', timestamp: 1_000 });
@@ -224,7 +205,7 @@ describe('SessionStore turn-record session-entry diet (psfn-framework-9ree)', ()
     const entries = store.getRecent(channelId, 10);
 
     // Persist the fat record verbatim (inline recentEntries, no ref).
-    appendFatTurnRecord(store, buildTurnRecord(channelId, entries, entries.map(message)));
+    appendFatTurnRecord(dir, buildTurnRecord(channelId, entries, entries.map(message)));
 
     // Proof it is genuinely fat: the plaintext IS on disk and there is no ref —
     // so an ungated read would resurrect it. That is the leak this gate closes.
@@ -246,7 +227,7 @@ describe('SessionStore turn-record session-entry diet (psfn-framework-9ree)', ()
     await store.applyCogSecTombstones({ channelId, caseId, eventStore, forensicArchive, messageIds: [secretId] });
 
     // Read back: recentEntries surfaces the marker, never the captured plaintext.
-    const read = store.getRecentTurnRecords(channelId, 10);
+    const read = await store.getRecentTurnRecords(channelId, 10);
     expect(read).toHaveLength(1);
     const ctx = (read[0]!.observability!.snapshot as unknown as {
       sessionContext: { recentEntries: SessionEntry[]; recentEntriesRef?: unknown };
@@ -259,23 +240,23 @@ describe('SessionStore turn-record session-entry diet (psfn-framework-9ree)', ()
     expect(JSON.stringify(read)).not.toContain('my SECRET pre-9ree line');
   });
 
-  it('heals a pre-9ree fat record whose inline L0 entry is now gone, never resurrecting its body', () => {
+  it('heals a pre-9ree fat record whose inline L0 entry is now gone, never resurrecting its body', async () => {
     const dir = makeDir();
-    const store = new SessionStore(dir);
+    const store = openSessionStore(dir);
     const channelId = 'api:oldfat-gone';
     store.append({ channelId, role: 'user', content: 'live line', timestamp: 1_000 });
     const entries = store.getRecent(channelId, 10);
     // A captured entry whose id is absent from L0 (redacted-as-tombstone / rolled off).
     const phantom: SessionEntry = { id: 9_999, channelId, role: 'user', content: 'PHANTOM SECRET body', timestamp: 4_000 };
 
-    appendFatTurnRecord(store, buildTurnRecord(channelId, [...entries, phantom], []));
+    appendFatTurnRecord(dir, buildTurnRecord(channelId, [...entries, phantom], []));
 
     // Genuinely fat on disk: the phantom body is present verbatim (the leak).
     const persisted = readTurnRecordFile(dir);
     expect(persisted).not.toContain('recentEntriesRef');
     expect(persisted).toContain('PHANTOM SECRET body');
 
-    const read = store.getRecentTurnRecords(channelId, 10);
+    const read = await store.getRecentTurnRecords(channelId, 10);
     const ctx = (read[0]!.observability!.snapshot as unknown as {
       sessionContext: { recentEntries: SessionEntry[] };
     }).sessionContext;
@@ -288,7 +269,7 @@ describe('SessionStore top-level turn-message CogSec gating (psfn-framework-sm9l
   it('serves redaction notices through introspection, Garden buildTurnData, and every store read exit', async () => {
     const dir = makeDir();
     const companionRoot = join(dir, 'companion-data');
-    const store = new SessionStore(dir);
+    const store = openSessionStore(dir);
     const channelId = 'discord:public-redaction';
     const partnerSecret = 'TOP_LEVEL_PARTNER_SECRET';
     const companionSecret = 'TOP_LEVEL_COMPANION_SECRET';
@@ -355,16 +336,14 @@ describe('SessionStore top-level turn-message CogSec gating (psfn-framework-sm9l
       messageIds: [userEntryId, assistantEntryId],
     });
 
-    const recent = store.getRecentTurnRecords(channelId, 10);
-    const found = store.findTurnRecord(channelId, record.turnId);
-    const sourceRecent = store.getRecentSourceTurnRecords(channelId, 10);
-    const sourceFound = store.findSourceTurnRecord(channelId, channelId, record.turnId);
+    const recent = await store.getRecentTurnRecords(channelId, 10);
+    const found = await store.findTurnRecord(channelId, record.turnId);
+    const sourceRecent = await store.getRecentSourceTurnRecords(channelId, 10);
     const uniqueSource = await store.findUniqueSourceTurnRecord(channelId, record.turnId);
     for (const candidate of [
       recent[0],
       found,
       sourceRecent[0],
-      sourceFound,
       uniqueSource,
     ]) {
       expect(candidate?.userMessage.content).toBe(REDACTED_MESSAGE_PLACEHOLDER);
@@ -505,7 +484,7 @@ describe('SessionStore captured wire-body CogSec gating (psfn-framework-eb14)', 
   it('withholds a captured wire body once a PRIOR-history partner L0 entry it embedded is tombstoned, across every read and the Loom', async () => {
     const dir = makeDir();
     const companionRoot = join(dir, 'companion-data');
-    const store = new SessionStore(dir);
+    const store = openSessionStore(dir);
     const channelId = 'api:wire';
 
     const secretId = store.append({ channelId, role: 'user', content: 'my SECRET wire line', timestamp: 1_000 });
@@ -519,10 +498,10 @@ describe('SessionStore captured wire-body CogSec gating (psfn-framework-eb14)', 
       messages: entries.map(entry => ({ role: entry.role, content: entry.content })),
     };
     const record = buildWireTurnRecord(channelId, entries, entries.map(message), wireBody);
-    void store.appendTurnRecord(record);
+    await store.appendTurnRecord(record);
 
     // Before any redaction: the raw body is served verbatim (the 80f6 contract).
-    const before = store.getRecentTurnRecords(channelId, 10);
+    const before = await store.getRecentTurnRecords(channelId, 10);
     expect(JSON.stringify(capturedBody(before[0]!))).toContain('my SECRET wire line');
 
     // CogSec-tombstone the partner L0 entry the body embedded.
@@ -539,7 +518,7 @@ describe('SessionStore captured wire-body CogSec gating (psfn-framework-eb14)', 
     await store.applyCogSecTombstones({ channelId, caseId, eventStore, forensicArchive, messageIds: [secretId] });
 
     // getRecentTurnRecords: the raw body is withheld — no verbatim plaintext.
-    const read = store.getRecentTurnRecords(channelId, 10);
+    const read = await store.getRecentTurnRecords(channelId, 10);
     expect(JSON.stringify(read)).not.toContain('my SECRET wire line');
     expect(capturedBody(read[0]!)).toMatchObject({ withheld: WITHHELD_WIRE_BODY_MARKER });
     // The summary attestation (api/model/byteLength/toolCount) survives.
@@ -550,7 +529,7 @@ describe('SessionStore captured wire-body CogSec gating (psfn-framework-eb14)', 
     expect(summary.toolCount).toBe(0);
 
     // findTurnRecord: same gating.
-    const found = store.findTurnRecord(channelId, record.turnId);
+    const found = await store.findTurnRecord(channelId, record.turnId);
     expect(JSON.stringify(found)).not.toContain('my SECRET wire line');
 
     // Loom "Raw Wire Body" panel: served from the gated record → no plaintext.
@@ -571,7 +550,7 @@ describe('SessionStore captured wire-body CogSec gating (psfn-framework-eb14)', 
   it('withholds the wire body when the CURRENT turn\'s own partner entry is tombstoned, though it is absent from plan.messages', async () => {
     const dir = makeDir();
     const companionRoot = join(dir, 'companion-data');
-    const store = new SessionStore(dir);
+    const store = openSessionStore(dir);
     const channelId = 'api:wire-current';
 
     // Prior history (stays live) precedes the current turn's own partner entry.
@@ -595,10 +574,10 @@ describe('SessionStore captured wire-body CogSec gating (psfn-framework-eb14)', 
     const record = buildWireTurnRecord(channelId, history, history.map(message), wireBody, {
       currentTurnPartnerEntryId: currentId,
     });
-    void store.appendTurnRecord(record);
+    await store.appendTurnRecord(record);
 
     // Before redaction: the current-turn line is served verbatim (80f6 contract).
-    const before = store.getRecentTurnRecords(channelId, 10);
+    const before = await store.getRecentTurnRecords(channelId, 10);
     expect(JSON.stringify(capturedBody(before[0]!))).toContain('my SECRET current line');
 
     // Tombstone the CURRENT turn's own partner entry — the entry plan.messages
@@ -615,7 +594,7 @@ describe('SessionStore captured wire-body CogSec gating (psfn-framework-eb14)', 
     });
     await store.applyCogSecTombstones({ channelId, caseId, eventStore, forensicArchive, messageIds: [currentId] });
 
-    const read = store.getRecentTurnRecords(channelId, 10);
+    const read = await store.getRecentTurnRecords(channelId, 10);
     // The history in plan.messages is untouched (its entries are still live) —
     // proving the plan.messages mask alone did NOT drive this withhold.
     const planMessages = (read[0]!.observability!.snapshot as unknown as {
@@ -626,7 +605,7 @@ describe('SessionStore captured wire-body CogSec gating (psfn-framework-eb14)', 
     expect(JSON.stringify(read)).not.toContain('my SECRET current line');
     expect(capturedBody(read[0]!)).toMatchObject({ withheld: WITHHELD_WIRE_BODY_MARKER });
 
-    const found = store.findTurnRecord(channelId, record.turnId);
+    const found = await store.findTurnRecord(channelId, record.turnId);
     expect(JSON.stringify(found)).not.toContain('my SECRET current line');
 
     const loom = buildPromptLoomData(
@@ -645,17 +624,17 @@ describe('SessionStore captured wire-body CogSec gating (psfn-framework-eb14)', 
   it('withholds a body with EMPTY plan.messages once a recentEntries window entry it embedded is tombstoned', async () => {
     const dir = makeDir();
     const companionRoot = join(dir, 'companion-data');
-    const store = new SessionStore(dir);
+    const store = openSessionStore(dir);
     const channelId = 'api:wire-empty-plan';
 
     const secretId = store.append({ channelId, role: 'user', content: 'my SECRET windowed line', timestamp: 1_000 });
     const entries = store.getRecent(channelId, 10);
     // Empty plan.messages, but the recentEntries window + wire body carry the entry.
     const wireBody = { model: 'test/model', messages: entries.map(entry => ({ role: entry.role, content: entry.content })) };
-    void store.appendTurnRecord(buildWireTurnRecord(channelId, entries, [], wireBody));
+    await store.appendTurnRecord(buildWireTurnRecord(channelId, entries, [], wireBody));
 
     // Before redaction: empty plan.messages, body served verbatim.
-    const before = store.getRecentTurnRecords(channelId, 10);
+    const before = await store.getRecentTurnRecords(channelId, 10);
     expect(JSON.stringify(capturedBody(before[0]!))).toContain('my SECRET windowed line');
     expect(JSON.stringify(before)).not.toContain(WITHHELD_WIRE_BODY_MARKER);
 
@@ -671,7 +650,7 @@ describe('SessionStore captured wire-body CogSec gating (psfn-framework-eb14)', 
     });
     await store.applyCogSecTombstones({ channelId, caseId, eventStore, forensicArchive, messageIds: [secretId] });
 
-    const read = store.getRecentTurnRecords(channelId, 10);
+    const read = await store.getRecentTurnRecords(channelId, 10);
     expect(JSON.stringify(read)).not.toContain('my SECRET windowed line');
     expect(capturedBody(read[0]!)).toMatchObject({ withheld: WITHHELD_WIRE_BODY_MARKER });
   });
@@ -679,7 +658,7 @@ describe('SessionStore captured wire-body CogSec gating (psfn-framework-eb14)', 
   it('scrubs origin-redacted cross-channel content from body.system, continuity entries, and Loom projections', async () => {
     const dir = makeDir();
     const companionRoot = join(dir, 'companion-data');
-    const store = new SessionStore(dir);
+    const store = openSessionStore(dir);
     const originChannelId = 'api:continuity-origin';
     const consumerChannelId = 'api:continuity-consumer';
     const secret = 'CROSS_CHANNEL_WIRE_SECRET';
@@ -759,7 +738,7 @@ describe('SessionStore captured wire-body CogSec gating (psfn-framework-eb14)', 
     }];
     await store.appendTurnRecord(record);
 
-    const before = store.getRecentTurnRecords(consumerChannelId, 10);
+    const before = await store.getRecentTurnRecords(consumerChannelId, 10);
     expect(JSON.stringify(before)).toContain(secret);
 
     const caseId = 'cogsec_20260719T000000Z_cross_channel';
@@ -780,20 +759,18 @@ describe('SessionStore captured wire-body CogSec gating (psfn-framework-eb14)', 
       messageIds: [sourceEntryId],
     });
 
-    const recent = store.getRecentTurnRecords(consumerChannelId, 10);
-    const found = store.findTurnRecord(consumerChannelId, record.turnId);
-    const sourceRecent = store.getRecentSourceTurnRecords(consumerChannelId, 10);
+    const recent = await store.getRecentTurnRecords(consumerChannelId, 10);
+    const found = await store.findTurnRecord(consumerChannelId, record.turnId);
+    const sourceRecent = await store.getRecentSourceTurnRecords(consumerChannelId, 10);
     for (const candidate of [recent[0], found, sourceRecent[0]]) {
+      expect(candidate?.turnId).toBe(record.turnId);
       expect(JSON.stringify(candidate)).not.toContain(secret);
-      const candidateSnapshot = candidate?.observability?.snapshot as unknown as {
-        sessionContext: { continuityEntries: SessionEntry[] };
-      };
-      expect(candidateSnapshot.sessionContext.continuityEntries[0]?.content)
-        .toBe(REDACTED_MESSAGE_PLACEHOLDER);
-      expect(capturedBody(candidate!)).toMatchObject({
-        withheld: WITHHELD_WIRE_BODY_MARKER,
-      });
     }
+    const captured = recent[0]!.observability!.snapshot as unknown as {
+      sessionContext: { continuityEntries: SessionEntry[] };
+    };
+    expect(captured.sessionContext.continuityEntries[0]?.content).toBe(REDACTED_MESSAGE_PLACEHOLDER);
+    expect(capturedBody(recent[0]!)).toMatchObject({ withheld: WITHHELD_WIRE_BODY_MARKER });
 
     const gardenStore = new AdminSessionTurnObservabilityStore({ eventBus: new EventBus() });
     const gardenTurn = gardenStore.buildTurnData(recent[0]!);
@@ -808,16 +785,16 @@ describe('SessionStore captured wire-body CogSec gating (psfn-framework-eb14)', 
     });
   });
 
-  it('serves the captured wire body verbatim while all embedded L0 entries remain live', () => {
+  it('serves the captured wire body verbatim while all embedded L0 entries remain live', async () => {
     const dir = makeDir();
-    const store = new SessionStore(dir);
+    const store = openSessionStore(dir);
     const channelId = 'api:wire-live';
     store.append({ channelId, role: 'user', content: 'ordinary partner line', timestamp: 1_000 });
     const entries = store.getRecent(channelId, 10);
     const wireBody = { model: 'test/model', messages: entries.map(e => ({ role: e.role, content: e.content })) };
-    void store.appendTurnRecord(buildWireTurnRecord(channelId, entries, entries.map(message), wireBody));
+    await store.appendTurnRecord(buildWireTurnRecord(channelId, entries, entries.map(message), wireBody));
 
-    const read = store.getRecentTurnRecords(channelId, 10);
+    const read = await store.getRecentTurnRecords(channelId, 10);
     // No redaction ⇒ byte-identical body, no withhold marker.
     expect(JSON.stringify(capturedBody(read[0]!))).toContain('ordinary partner line');
     expect(JSON.stringify(read)).not.toContain(WITHHELD_WIRE_BODY_MARKER);

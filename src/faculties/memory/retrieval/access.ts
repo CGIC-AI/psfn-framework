@@ -14,6 +14,7 @@ import type {
   RetrievalAccessScope,
 } from '../types.js';
 import type { ConversationScope } from '../../../core/session/conversation-scope.js';
+import { isOwnSession, type OwnConversation } from '../../../shared/contracts/own-conversation.js';
 import {
   createEmptyMemoryWithheldSummary,
   incrementMemoryWithheldRelevanceBand,
@@ -60,10 +61,18 @@ export interface RetrievalRoomVisibilityContext {
    * DM-only allowance fails closed.
    */
   conversationScope?: ConversationScope;
+  /** The private channels that are one conversation with this turn; what was lived there is its own. */
+  ownConversation?: OwnConversation;
 }
 
 function isScopeDirectMessage(roomVisibility: RetrievalRoomVisibilityContext | undefined): boolean {
   return roomVisibility?.conversationScope?.kind === 'dm';
+}
+
+/** A memory names the session it was made in, which is not the room's id once the owner has reset it. */
+function isContactRoom(roomVisibility: RetrievalRoomVisibilityContext | undefined, roomId: string): boolean {
+  return roomVisibility?.canonicalContactRoomIds?.has(roomId) === true
+    || isOwnSession(roomVisibility?.ownConversation, roomId);
 }
 
 /** The asking viewer's gates, applied to every memory read. */
@@ -208,13 +217,13 @@ function isPrimaryPrivateDmSubject(
   const source = resolveMemorySourceRoom(memory);
   if (source.inconsistent) return false;
   if (subjectContactId === canonicalContactId) return true;
-  if (source.roomId && options.roomVisibility?.canonicalContactRoomIds?.has(source.roomId)) {
+  if (source.roomId && isContactRoom(options.roomVisibility, source.roomId)) {
     return true;
   }
 
   const hasForeignNonInternalRoom = source.roomId !== undefined
     && !source.roomId.startsWith('internal:')
-    && !options.roomVisibility?.canonicalContactRoomIds?.has(source.roomId);
+    && !isContactRoom(options.roomVisibility, source.roomId);
 
   return memory.scopeRef?.kind !== 'conversation'
     && !hasRoomContextScopeTag(memory)
@@ -277,7 +286,7 @@ function evaluateRoomVisibilityDecision(
   if (isSameBoundExternalRoom(source.roomId, currentRoomId, memory, options)) return undefined;
 
   if (isScopeDirectMessage(roomVisibility)) {
-    if (roomVisibility.canonicalContactRoomIds?.has(source.roomId)) {
+    if (isContactRoom(roomVisibility, source.roomId)) {
       return undefined;
     }
     return {

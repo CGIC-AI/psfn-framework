@@ -42,6 +42,8 @@ import type {
   MemoryStoreUpdateOptions,
   MemoryPatchEvent,
   MemoryUndoSoftDeleteOptions,
+  RecentMemoryText,
+  RoomScopedMemoryQuery,
   ScratchpadAddResult,
   ScratchpadEntry,
   ScratchpadEntryCreateOptions,
@@ -97,7 +99,7 @@ import {
 } from './postgres-store/embedding-index.js';
 import {
   MEMORY_SUBJECT_SELECT_COLUMNS,
-  getMemorySubjectClassification as loadMemorySubjectClassification,
+  getMemorySubjectClassifications as loadMemorySubjectClassifications,
   queryAuthorizedMemorySubjects as runAuthorizedMemorySubjectQuery,
 } from './postgres-store/subject-queries.js';
 import { queryAuthorizedMemorySubjectAdmin as runAuthorizedMemorySubjectAdmin } from './postgres-store/subject-admin-queries.js';
@@ -691,6 +693,10 @@ class PostgresMemoryStore implements PostgresMemoryStorePort {
     return await this.readModel.listActiveMemories(options);
   }
 
+  async listRecentMemoryTexts(limit: number): Promise<RecentMemoryText[]> {
+    return await this.readModel.listRecentMemoryTexts(limit);
+  }
+
   async listActiveMemoriesInWindow(
     options: ActiveMemoryWindowOptions,
   ): Promise<ActiveMemoryWindowResult> {
@@ -742,11 +748,19 @@ class PostgresMemoryStore implements PostgresMemoryStorePort {
   async getMemorySubjectClassification(
     memoryId: string,
   ): Promise<MemorySubjectClassification | undefined> {
+    return (await this.getMemorySubjectClassifications([memoryId])).get(memoryId.trim());
+  }
+
+  async getMemorySubjectClassifications(
+    memoryIds: readonly string[],
+  ): Promise<ReadonlyMap<string, MemorySubjectClassification>> {
     if (this.transactionContext.getStore()) {
       throw new Error('Memory subject classification reads are unavailable inside a memory-store transaction');
     }
+    // Nothing asked, nothing to wait for.
+    if (memoryIds.length === 0) return new Map();
     await this.persistChain;
-    return await loadMemorySubjectClassification(this.pool, memoryId);
+    return await loadMemorySubjectClassifications(this.pool, memoryIds);
   }
 
   async mutateAuthorizedMemorySubjects(input: MemorySubjectAuthorizedMutation): Promise<number> {
@@ -825,6 +839,10 @@ class PostgresMemoryStore implements PostgresMemoryStorePort {
     return await this.links.getEvolutionLinksForTargetMemory(targetMemoryId, relation);
   }
 
+  async ping(): Promise<void> {
+    await executeQuery(this.pool, 'SELECT 1');
+  }
+
   async getStats(): Promise<MemoryStoreStats> {
     return await this.readModel.getStats();
   }
@@ -851,6 +869,10 @@ class PostgresMemoryStore implements PostgresMemoryStorePort {
 
   async getMemoriesByChannel(channelId: string, limit: number): Promise<PurrMemory[]> {
     return await this.readModel.getMemoriesByChannel(channelId, limit);
+  }
+
+  async listRoomScopedMemoriesSince(query: RoomScopedMemoryQuery): Promise<PurrMemory[]> {
+    return await this.readModel.listRoomScopedMemoriesSince(query);
   }
 
   async getMemoriesByContact(contactId: string, limit: number): Promise<PurrMemory[]> {

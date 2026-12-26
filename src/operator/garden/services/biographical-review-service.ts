@@ -488,6 +488,11 @@ function claimView(
   };
 }
 
+interface ClaimWithRebuilds {
+  readonly claim: BiographicalClaim;
+  readonly rebuilds: readonly BiographicalRebuildRequest[];
+}
+
 export class AdminBiographicalReviewService {
   constructor(private readonly deps: {
     readonly store: BiographicalProfileStorePort;
@@ -537,16 +542,47 @@ export class AdminBiographicalReviewService {
   }
 
   /**
-   * The exact staging record for one claim. A claim id is unique to one
-   * candidate row, so this is the claim's own review state; other rows share
-   * only the content digest.
+   * The exact staging records of these claims, by claim id. A claim id is
+   * unique to one candidate row, so this is each claim's own review state;
+   * other rows share only the content digest.
    */
-  private async candidateFor(
+  private async candidatesFor(
     store: BiographicalProfileStorePort,
-    claimId: string,
-  ): Promise<BiographicalCandidateRecord | undefined> {
-    const rows = await store.listCandidates({ claimId, limit: this.deps.queryLimit });
-    return rows.at(-1);
+    claimIds: readonly string[],
+  ): Promise<Map<string, BiographicalCandidateRecord>> {
+    const candidates = await store.listCandidates({ claimIds, limit: claimIds.length });
+    return new Map(candidates.map(candidate => [candidate.claimId, candidate]));
+  }
+
+  private async withRebuilds(
+    claims: readonly BiographicalClaim[],
+    status?: BiographicalRebuildRequest['status'],
+  ): Promise<ClaimWithRebuilds[]> {
+    if (claims.length === 0) return [];
+    const rebuilds = Map.groupBy(await this.deps.store.listRebuilds({
+      claimIds: claims.map(claim => claim.id),
+      ...(status !== undefined ? { status } : {}),
+      limit: this.deps.queryLimit,
+    }), rebuild => rebuild.claimId);
+    return claims.map(claim => ({ claim, rebuilds: rebuilds.get(claim.id) ?? [] }));
+  }
+
+  private async claimViews(
+    entries: readonly ClaimWithRebuilds[],
+  ): Promise<AdminBiographicalClaimView[]> {
+    if (entries.length === 0) return [];
+    const [grants, candidates] = await Promise.all([
+      this.deps.store.listGrants(entries.map(({ claim }) => claim.claimDigest)),
+      this.candidatesFor(this.deps.store, entries.map(({ claim }) => claim.id)),
+    ]);
+    const grantsByClaimDigest = Map.groupBy(grants, grant => grant.claimDigest);
+    return entries.map(({ claim, rebuilds }) => claimView(
+      claim,
+      rebuilds,
+      grantsByClaimDigest.get(claim.claimDigest) ?? [],
+      this.now(),
+      candidates.get(claim.id),
+    ));
   }
 
   async listClaims(
@@ -561,21 +597,10 @@ export class AdminBiographicalReviewService {
         limit: this.deps.queryLimit,
         ...subjectFilter,
       });
-      const views = await Promise.all(claims.map(async claim => {
-        const [rebuilds, grants, candidate] = await Promise.all([
-          this.deps.store.listRebuilds({ claimId: claim.id, limit: this.deps.queryLimit }),
-          this.deps.store.listGrantsForClaim(claim.id),
-          this.candidateFor(this.deps.store, claim.id),
-        ]);
-        return claimView(claim, rebuilds, grants, this.now(), candidate);
-      }));
-      return { claims: views };
+      return { claims: await this.claimViews(await this.withRebuilds(claims)) };
     }
 
-    const authorized: Array<{
-      readonly claim: BiographicalClaim;
-      readonly rebuilds: readonly BiographicalRebuildRequest[];
-    }> = [];
+    const authorized: ClaimWithRebuilds[] = [];
     let offset = 0;
     while (authorized.length < this.deps.queryLimit) {
       const candidates = await this.deps.store.listClaims({
@@ -585,15 +610,7 @@ export class AdminBiographicalReviewService {
         ...subjectFilter,
       });
       if (candidates.length === 0) break;
-      const evaluated = await Promise.all(candidates.map(async claim => ({
-        claim,
-        rebuilds: await this.deps.store.listRebuilds({
-          claimId: claim.id,
-          status: 'pending',
-          limit: this.deps.queryLimit,
-        }),
-      })));
-      for (const candidate of evaluated) {
+      for (const candidate of await this.withRebuilds(candidates, 'pending')) {
         if (claimVisibleToSubject(candidate.claim, candidate.rebuilds, access)) {
           authorized.push(candidate);
           if (authorized.length === this.deps.queryLimit) break;
@@ -602,14 +619,7 @@ export class AdminBiographicalReviewService {
       offset += candidates.length;
       if (candidates.length < this.deps.queryLimit) break;
     }
-    const views = await Promise.all(authorized.map(async ({ claim, rebuilds }) => {
-      const [grants, candidate] = await Promise.all([
-        this.deps.store.listGrantsForClaim(claim.id),
-        this.candidateFor(this.deps.store, claim.id),
-      ]);
-      return claimView(claim, rebuilds, grants, this.now(), candidate);
-    }));
-    return { claims: views };
+    return { claims: await this.claimViews(authorized) };
   }
 
   async getClaim(
@@ -624,19 +634,20 @@ export class AdminBiographicalReviewService {
     const pendingRebuilds = access === null
       ? []
       : await this.deps.store.listRebuilds({
-        claimId: claim.id,
+        claimIds: [claim.id],
         status: 'pending',
         limit: this.deps.queryLimit,
       });
     if (access !== null && !claimVisibleToSubject(claim, pendingRebuilds, access)) {
       throw new BiographicalReviewError('claim-not-found', 'biographical claim not found');
     }
-    const [grants, rebuilds, audits, candidate] = await Promise.all([
-      this.deps.store.listGrantsForClaim(claim.id),
-      this.deps.store.listRebuilds({ claimId: claim.id, limit: this.deps.queryLimit }),
+    const [grants, rebuilds, audits, candidates] = await Promise.all([
+      this.deps.store.listGrants([claim.claimDigest]),
+      this.deps.store.listRebuilds({ claimIds: [claim.id], limit: this.deps.queryLimit }),
       this.deps.store.listReviewAudits(claim.id, this.deps.queryLimit),
-      this.candidateFor(this.deps.store, claim.id),
+      this.candidatesFor(this.deps.store, [claim.id]),
     ]);
+    const candidate = candidates.get(claim.id);
     return {
       claim: claimView(claim, rebuilds, grants, this.now(), candidate),
       grants,
@@ -682,7 +693,7 @@ export class AdminBiographicalReviewService {
     const initialPendingRebuilds = access === null
       ? []
       : await this.deps.store.listRebuilds({
-        claimId: initial.id,
+        claimIds: [initial.id],
         status: 'pending',
         limit: this.deps.queryLimit,
       });
@@ -699,7 +710,7 @@ export class AdminBiographicalReviewService {
           throw new BiographicalReviewError('claim-not-found', 'biographical claim not found');
         }
         const pendingRebuilds = await store.listRebuilds({
-          claimId: claim.id,
+          claimIds: [claim.id],
           status: 'pending',
           limit: this.deps.queryLimit,
         });
@@ -722,7 +733,7 @@ export class AdminBiographicalReviewService {
         // Staged claims are governed by the receipt-gated candidate machine.
         // Reading it here is what stops the claim-only approve/deny path from
         // becoming an operator bypass around companion review.
-        const staged = await this.candidateFor(store, claim.id);
+        const staged = (await this.candidatesFor(store, [claim.id])).get(claim.id);
         const stagingOpen = staged !== undefined && staged.stage !== 'active'
           && staged.stage !== 'rejected' && staged.stage !== 'superseded';
 
@@ -871,7 +882,7 @@ export class AdminBiographicalReviewService {
           if (claim.status !== 'active' || input.grantedSensitivity === undefined) {
             throw new BiographicalReviewError('invalid-state', 'only an active claim can be re-granted');
           }
-          const existingGrants = await store.listGrantsForClaim(claim.id);
+          const existingGrants = await store.listGrants([claim.claimDigest]);
           const nowMs = this.now().getTime();
           if (existingGrants.some(grant =>
             grant.sourceSetDigest === input.sourceSetDigest

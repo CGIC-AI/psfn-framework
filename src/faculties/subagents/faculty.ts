@@ -1,5 +1,5 @@
 import {
-  captureViewerCeilingFromRequest,
+  captureAutomatonCeilingFromRequest,
   hasAdmittedViewerContext,
   type ViewerCeiling,
 } from '../../core/session/viewer-ceiling.js';
@@ -365,7 +365,7 @@ export class SubagentFaculty implements SubagentControlPort {
     // viewer; every other spawn without an admitted viewer is refused.
     const viewerCeiling: ViewerCeiling | null = request.message && !hasAdmittedViewerContext()
       ? null
-      : captureViewerCeilingFromRequest('Automata spawn');
+      : captureAutomatonCeilingFromRequest();
     const subagentId = `subagent-${randomUUID()}`;
     const executionChannelId = normalizeExecutionChannelId(request.executionChannelId)
       ?? `subagent:${subagentId}`;

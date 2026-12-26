@@ -106,7 +106,7 @@ function parseArgs(argv: string[]): CliArgs {
   return args;
 }
 
-function resolveDefaultBackupRootDir(args: CliArgs): string {
+async function resolveDefaultBackupRootDir(args: CliArgs): Promise<string> {
   if (args.backupRootDir) {
     return resolve(args.backupRootDir);
   }
@@ -116,7 +116,7 @@ function resolveDefaultBackupRootDir(args: CliArgs): string {
     return resolve(envBackupRootDir);
   }
 
-  return ensureRepositoryBackupRestoreFixture();
+  return await ensureRepositoryBackupRestoreFixture();
 }
 
 function resolveLatestBackupDir(backupRootDir: string): string {
@@ -180,7 +180,7 @@ function listSessionSnapshotFiles(sessionSnapshotDir: string): string[] {
 
 async function main(): Promise<void> {
   const args = parseArgs(process.argv.slice(2));
-  const backupRootDir = args.backupDir ? undefined : resolveDefaultBackupRootDir(args);
+  const backupRootDir = args.backupDir ? undefined : await resolveDefaultBackupRootDir(args);
   const requestedBackupDir = resolve(args.backupDir ?? resolveLatestBackupDir(backupRootDir!));
   const encryptedManifestPath = join(requestedBackupDir, ENCRYPTED_BACKUP_MANIFEST_NAME);
   const encryptedManifest = existsSync(encryptedManifestPath)
@@ -214,17 +214,17 @@ async function main(): Promise<void> {
       : undefined;
 
     const companionTreeVerification = existsSync(join(backupDir, COMPANION_TREE_MANIFEST_NAME))
-      ? verifyCompanionTreeSnapshot(backupDir)
+      ? await verifyCompanionTreeSnapshot(backupDir)
       : undefined;
     const workspaceTreeVerification = existsSync(join(backupDir, WORKSPACE_TREE_MANIFEST_NAME))
-      ? verifyWorkspaceTreeSnapshot(backupDir)
+      ? await verifyWorkspaceTreeSnapshot(backupDir)
       : undefined;
     const systemConfigVerification = existsSync(join(backupDir, SYSTEM_CONFIG_MANIFEST_NAME))
-      ? verifySystemConfigSnapshot(backupDir)
+      ? await verifySystemConfigSnapshot(backupDir)
       : undefined;
-    const backupContents = verifyBackupContentsManifest(backupDir);
+    const backupContents = await verifyBackupContentsManifest(backupDir);
     const kubernetesHelmVerification = backupContents.kubernetesHelmRecovery === 'required'
-      ? verifyKubernetesHelmSnapshot(backupDir)
+      ? await verifyKubernetesHelmSnapshot(backupDir)
       : undefined;
 
     console.log(JSON.stringify({

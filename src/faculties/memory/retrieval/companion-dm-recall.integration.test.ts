@@ -285,9 +285,10 @@ function episode(
   channelId: string,
   participantContactIds: string[],
   spanChannels: readonly string[] = [channelId],
+  day = '2026-07-10',
 ): EpisodeCreateInput {
-  const startedAt = '2026-07-10T18:00:00.000Z';
-  const endedAt = '2026-07-10T18:30:00.000Z';
+  const startedAt = `${day}T18:00:00.000Z`;
+  const endedAt = `${day}T18:30:00.000Z`;
   return {
     id,
     threadId: `thread:${id}`,
@@ -381,7 +382,11 @@ beforeAll(async () => {
   });
   const icpEpisodes = [
     { ...episode('ep-icp', ICP_EPISODE, COMPANION_DM, [vesperId]), meaning: PRIVATE_MEANINGS.own },
-    { ...episode('ep-icp-later', ICP_LATER_EPISODE, COMPANION_DM, [vesperId]), meaning: PRIVATE_MEANINGS.linked },
+    // Two days later, so the timeline of the first day comes to it only through their arc.
+    {
+      ...episode('ep-icp-later', ICP_LATER_EPISODE, COMPANION_DM, [vesperId], [COMPANION_DM], '2026-07-12'),
+      meaning: PRIVATE_MEANINGS.linked,
+    },
   ];
   for (const { meaning, ...icpEpisode } of icpEpisodes) {
     await episodicStore.createCompanionAuthoredEpisode({
@@ -430,6 +435,8 @@ async function recall(input: {
   spawnedFrom?: string;
   query?: string;
   selfReflection?: boolean;
+  /** Chat entries before this have left the live tail, so their episodes stand in for them. */
+  rolledOutBefore?: string;
 }): Promise<string[]> {
   const query = input.query ?? QUERY;
   const channelMeta = input.room ? { isDirectMessage: false, privacyLevel: input.room } : { isDirectMessage: true };
@@ -452,6 +459,9 @@ async function recall(input: {
     canonicalContactId: input.contactId,
     conversationScope,
     ...(input.selfReflection ? { callerContext: { accessScope: 'companion_self_reflection' } } : {}),
+    ...(input.rolledOutBefore
+      ? { rolledOutSessionBoundary: { sessionId: input.channelId, beforeMs: Date.parse(input.rolledOutBefore) } }
+      : {}),
   });
   expect(active?.refreshStatus).toBe('ready');
   if (input.selfReflection) return [active!.contextBlock];
@@ -602,6 +612,16 @@ describe('her meaning of a companion-chat episode', () => {
     }
     expect(await useMemoryTool(context, { action: 'episode_search', query: 'sobbed divorce' }))
       .toContain('No visible canonical episodes matched');
+  });
+
+  it('stays out of the episodes that stand in for chat entries no longer shown', async () => {
+    const [active] = await recall({
+      channelId: COMPANION_DM, contactId: vesperId, trust: 'primary', query: 'Good morning.',
+      rolledOutBefore: '2026-07-20T00:00:00.000Z',
+    });
+    expect(active).toContain(ICP_EPISODE);
+    expect(active).toContain(ICP_LATER_EPISODE);
+    expectNothingPrivate(active!);
   });
 
   it('stays out of the sandbox episode search', async () => {

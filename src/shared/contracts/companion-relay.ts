@@ -80,12 +80,20 @@ export const COMPANION_EMBODIMENT_CAPABILITY = 'embodiment.v1' as const;
  */
 export const COMPANION_UI_SPEECH_CAPABILITY = 'speech.v1' as const;
 
+/**
+ * Opt-in Companion UI wire capability: this page knows the failure code
+ * `contact_unlinked` and can say what it means. A page that does not list it
+ * would take the code for a broken frame, so it gets `internal_error` instead.
+ */
+export const COMPANION_UI_CONTACT_UNLINKED_CAPABILITY = 'contact.unlinked.v1' as const;
+
 /** Optional Companion UI capabilities, in their canonical negotiation order. */
 export const COMPANION_UI_OPTIONAL_EVENT_CAPABILITIES = Object.freeze([
   COMPANION_UI_REPLY_DELTAS_CAPABILITY,
   COMPANION_UI_THREAD_HISTORY_CAPABILITY,
   COMPANION_EMBODIMENT_CAPABILITY,
   COMPANION_UI_SPEECH_CAPABILITY,
+  COMPANION_UI_CONTACT_UNLINKED_CAPABILITY,
 ] as const);
 
 export const COMPANION_APPROVAL_RESOLUTION_STATUSES = [

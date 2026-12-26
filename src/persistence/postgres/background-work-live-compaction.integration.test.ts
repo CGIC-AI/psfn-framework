@@ -31,6 +31,7 @@ import type {
 import { EventBus } from '../../shared/event-bus.js';
 import type { SubstrateConfig } from '../../system/config/runtime-config-contracts.js';
 import { OutboundReplyDeduper } from '../../system/lifecycle/outbound-reply-dedupe.js';
+import { openSessionStore } from '../../test-support/in-memory-turn-record-rows.js';
 import {
   DEFAULT_POSTGRES_TEST_IMAGE,
   startPostgresTestHarness,
@@ -94,7 +95,7 @@ describe('auto-compaction next to a live chat turn', () => {
     cleanups.push(async () => await fencePool.end());
     const sessionsDir = mkdtempSync(join(tmpdir(), 'live-compaction-'));
     cleanups.push(() => rmSync(sessionsDir, { recursive: true, force: true }));
-    const sessionStore = new SessionStore(sessionsDir, {
+    const sessionStore = openSessionStore(sessionsDir, {
       turnRecordEligibilityFence: new PostgresTurnRecordEligibilityFence(fencePool, SCHEMA),
     });
     const sessionManager = new SessionManager(sessionStore, {

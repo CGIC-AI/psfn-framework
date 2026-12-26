@@ -1,14 +1,18 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import {
   chmodSync,
   existsSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
+  statSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Scheduler } from '../../core/scheduler/scheduler.js';
 import { EventBus } from '../../shared/event-bus.js';
@@ -20,7 +24,8 @@ import { describeStartupOwnerFileChecks } from '../../system/config/startup-owne
 import type { FleetAuthFamilyDatabaseRoles } from '../postgres/fleet-auth/schema.js';
 import { FleetAuthAuthorityFloorStore } from '../postgres/fleet-auth/authority-floor.js';
 import type { BackupRuntimeConfig } from './config.js';
-import { verifyWorkspaceTreeSnapshot } from './companion-tree.js';
+import { verifyBackupContentsManifest } from './backup-contents.js';
+import { verifyCompanionTreeSnapshot, verifyWorkspaceTreeSnapshot } from './companion-tree.js';
 import {
   decryptEncryptedBackupPackage,
   ENCRYPTED_BACKUP_MANIFEST_NAME,
@@ -35,6 +40,7 @@ import {
 import {
   registerScheduledFleetAuthBackupTask,
   runFleetAuthConsistentBackupCycle,
+  runFleetBackupCycle,
   SCHEDULED_BACKUP_TASK_ID,
   type FleetAuthConsistentBackupCycleOptions,
 } from './service.js';
@@ -49,6 +55,63 @@ import {
   type FleetAuthConsistentBackupCycleResult,
 } from './fleet-auth-cycle.js';
 import { restoreFleetCompanionSlice } from './fleet-restore.js';
+import { verifySystemConfigSnapshot } from './system-config-tree.js';
+
+/** Every file call so far with its paths, the asynchronous ones included. */
+const fileCalls = vi.hoisted((): string[] => []);
+/** The synchronous ones: the process does nothing else during any of them. */
+const synchronousCalls = vi.hoisted((): string[] => []);
+/** Those of them that took a file of more than a megabyte in one piece. */
+const takenInOnePiece = vi.hoisted((): string[] => []);
+vi.mock('node:fs', async (importOriginal) => {
+  const fs = await importOriginal<typeof import('node:fs')>();
+  const path = await import('node:path');
+  const wholeFileCalls = ['copyFileSync', 'cpSync', 'readFileSync'];
+  const largestFileSize = (target: string): number => {
+    const stats = fs.statSync(target, { throwIfNoEntry: false });
+    return stats?.isDirectory()
+      ? Math.max(0, ...fs.readdirSync(target).map(name => largestFileSize(path.join(target, name))))
+      : stats?.size ?? 0;
+  };
+  const watched = (name: string, call: (...args: unknown[]) => unknown) => (
+    Object.assign((...args: unknown[]) => {
+      const [target] = args;
+      fileCalls.push(`${name} ${args.filter(argument => typeof argument === 'string').join(' ')}`);
+      if (name.endsWith('Sync')) synchronousCalls.push(`${name} ${String(target)}`);
+      if (wholeFileCalls.includes(name)
+        && typeof target === 'string'
+        && largestFileSize(target) > 1_000_000) {
+        takenInOnePiece.push(`${name} ${path.basename(target)}`);
+      }
+      return call(...args);
+    }, call)
+  );
+  return Object.fromEntries(Object.entries(fs).map(([name, value]) => [
+    name,
+    /^[a-z]/u.test(name) && typeof value === 'function'
+      ? watched(name, value as (...args: unknown[]) => unknown)
+      : value as unknown,
+  ]));
+});
+
+/** Set where the system does not let the backup give a dump its second name. */
+const links = vi.hoisted(() => ({ refused: false }));
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const fs = await importOriginal<typeof import('node:fs/promises')>();
+  const link = async (...args: Parameters<typeof fs.link>): Promise<void> => {
+    if (links.refused) throw Object.assign(new Error('EPERM: link'), { code: 'EPERM' });
+    await fs.link(...args);
+  };
+  return Object.fromEntries(Object.entries({ ...fs, link }).map(([name, value]) => [
+    name,
+    typeof value === 'function'
+      ? (...args: unknown[]) => {
+        fileCalls.push(`${name} ${args.filter(argument => typeof argument === 'string').join(' ')}`);
+        return (value as (...args: unknown[]) => unknown)(...args);
+      }
+      : value as unknown,
+  ]));
+});
 
 const ROLES: FleetAuthFamilyDatabaseRoles = {
   runtime: 'auth_runtime',
@@ -88,7 +151,7 @@ function hashArtifact(path: string): Pick<FleetAuthBackupArtifact, 'sha256' | 's
 function writeFakeFamily(
   backupDir: string,
   tamperAfterManifest = false,
-  emptyCompanionDump = false,
+  companionDump: string | Buffer = 'companion-bytes\n',
 ): FleetAuthConsistentBackupResult {
   const files = [
     { kind: 'companion' as const, path: 'postgres/companion_one.dump', schema: 'companion_one' },
@@ -101,7 +164,7 @@ function writeFakeFamily(
     mkdirSync(dirname(absolutePath), { recursive: true });
     writeFileSync(
       absolutePath,
-      emptyCompanionDump && file.kind === 'companion' ? '' : `${file.kind}-bytes\n`,
+      file.kind === 'companion' ? companionDump : `${file.kind}-bytes\n`,
       'utf8',
     );
   }
@@ -261,6 +324,7 @@ function makeCycleOptions(
       sharedWorkspacePath,
       backupRootDir: config.rootDir,
       groupMode: false,
+      mirrorDir: config.mirrorDir,
     },
     authorityFloors,
     scratchSchemaOwnerDatabaseUrls: {
@@ -272,6 +336,23 @@ function makeCycleOptions(
     now: () => Date.UTC(2026, 6, 15, 15, 0, 0),
     runCoordinator,
   };
+}
+
+/** What the restore check proves about the files of a family before it touches a database. */
+async function verifyRecoveryFiles(fleetManifestPath: string): Promise<void> {
+  const companionArtifact = join(
+    dirname(fleetManifestPath),
+    'companions',
+    COMPANION_ID,
+    BACKUP_TIMESTAMP,
+  );
+  const clusterArtifact = join(dirname(fleetManifestPath), 'cluster', BACKUP_TIMESTAMP);
+  await verifyBackupContentsManifest(companionArtifact);
+  await verifyCompanionTreeSnapshot(companionArtifact);
+  await verifyWorkspaceTreeSnapshot(companionArtifact);
+  await verifyBackupContentsManifest(clusterArtifact);
+  await verifySystemConfigSnapshot(clusterArtifact);
+  await verifyWorkspaceTreeSnapshot(clusterArtifact);
 }
 
 async function restoreCompanionSliceForCycleVerification(
@@ -296,22 +377,20 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  links.refused = false;
   for (const root of roots.splice(0)) {
     rmSync(root, { recursive: true, force: true });
   }
 });
 
 describe('runFleetAuthConsistentBackupCycle', () => {
-  it('packages, retains, mirrors, and decrypts a complete consistent family', async () => {
+  it('packages, retains, and decrypts a complete consistent family', async () => {
     const root = makeRoot();
     const backupRootDir = join(root, 'backups');
-    const mirrorDir = join(root, 'mirror');
     const oldName = '20260714T150000000Z';
     mkdirSync(join(backupRootDir, oldName), { recursive: true });
-    mkdirSync(join(mirrorDir, oldName), { recursive: true });
     writeFileSync(join(backupRootDir, oldName, 'old.txt'), 'old\n');
-    writeFileSync(join(mirrorDir, oldName, 'old.txt'), 'old\n');
-    const config = makeConfig(backupRootDir, { mirrorDir, verifyRestore: true });
+    const config = makeConfig(backupRootDir, { verifyRestore: true });
     const verifyFamilyRestore = vi.fn(async () => undefined);
     const result = await runFleetAuthConsistentBackupCycle(makeCycleOptions(
       root,
@@ -323,7 +402,6 @@ describe('runFleetAuthConsistentBackupCycle', () => {
     expect(result).toMatchObject({
       manifestVerified: true,
       encrypted: true,
-      mirrorDir,
       prunedBackupDirs: [join(backupRootDir, oldName)],
       familyRestoreVerified: true,
       recoveryUnitCount: 2,
@@ -338,9 +416,6 @@ describe('runFleetAuthConsistentBackupCycle', () => {
     }));
     expect(existsSync(join(result.backupDir, ENCRYPTED_BACKUP_PAYLOAD_NAME))).toBe(true);
     expect(existsSync(join(result.backupDir, ENCRYPTED_BACKUP_MANIFEST_NAME))).toBe(true);
-    expect(existsSync(join(mirrorDir, '20260715T150000000Z', ENCRYPTED_BACKUP_PAYLOAD_NAME)))
-      .toBe(true);
-    expect(existsSync(join(mirrorDir, oldName))).toBe(false);
 
     const restoredDir = join(root, 'restored');
     await decryptEncryptedBackupPackage({
@@ -362,7 +437,7 @@ describe('runFleetAuthConsistentBackupCycle', () => {
       .toBe('companion-data\n');
     expect(readFileSync(join(companionArtifact, 'sessions/channel.jsonl'), 'utf8'))
       .toBe('{"session":true}\n');
-    expect(readFileSync(join(companionArtifact, 'notes/memories.jsonl'), 'utf8'))
+    expect(readFileSync(join(companionArtifact, 'companion-tree/notes/memories.jsonl'), 'utf8'))
       .toBe('{"memory":true}\n');
     expect(readFileSync(join(companionArtifact, 'companion/character.json'), 'utf8'))
       .toBe('{"name":"Companion"}\n');
@@ -383,6 +458,119 @@ describe('runFleetAuthConsistentBackupCycle', () => {
       .toBe('{}\n');
   });
 
+  describe('what the package stores', () => {
+    const companionArtifact = `recovery/companions/${COMPANION_ID}/${BACKUP_TIMESTAMP}`;
+
+    /** Answers with the paths that hold a content, one list for every time the package stores it. */
+    async function unpackNewBackup(
+      arrange: (companionDataDir: string) => void = () => {},
+    ): Promise<(content: string) => string[][]> {
+      const root = makeRoot();
+      const cycleOptions = makeCycleOptions(
+        root,
+        makeConfig(join(root, 'backups')),
+        async options => writeFakeFamily(options.backupDir),
+      );
+      arrange(cycleOptions.fleetBackupOptions.companions[0].companionDataDir);
+      const { backupDir } = await runFleetAuthConsistentBackupCycle(cycleOptions);
+      const restoredDir = await decryptEncryptedBackupPackage({
+        encryptedBackupDir: backupDir,
+        outputDir: join(root, 'restored'),
+        encryption: ENCRYPTION,
+      });
+      return (content) => {
+        const pathsOfFile = new Map<number, string[]>();
+        for (const entry of readdirSync(restoredDir, { recursive: true, withFileTypes: true })) {
+          const path = join(entry.parentPath, entry.name);
+          if (!entry.isFile() || readFileSync(path, 'utf8') !== content) continue;
+          const { ino } = statSync(path);
+          pathsOfFile.set(ino, [...(pathsOfFile.get(ino) ?? []), relative(restoredDir, path)].sort());
+        }
+        return [...pathsOfFile.values()].sort();
+      };
+    }
+
+    it('is every dump once under both its names, and the memory journal once', async () => {
+      const storedAs = await unpackNewBackup();
+      expect(storedAs('companion-bytes\n')).toEqual([[
+        'postgres/companion_one.dump',
+        `${companionArtifact}/database/app.companion_one.dump`,
+      ]]);
+      expect(storedAs('shared-bytes\n')).toEqual([[
+        'postgres/shared.dump',
+        `recovery/cluster/${BACKUP_TIMESTAMP}/database/app.shared.dump`,
+      ]]);
+      expect(storedAs('{"memory":true}\n')).toEqual([[
+        `${companionArtifact}/companion-tree/notes/memories.jsonl`,
+      ]]);
+    });
+
+    it('is a copy of the dump where the system refuses a second name', async () => {
+      links.refused = true;
+      const storedAs = await unpackNewBackup();
+      expect(storedAs('companion-bytes\n')).toEqual([
+        ['postgres/companion_one.dump'],
+        [`${companionArtifact}/database/app.companion_one.dump`],
+      ]);
+    });
+
+    it('is a copy of a journal that the companion folder only links to', async () => {
+      const storedAs = await unpackNewBackup((companionDataDir) => {
+        const elsewhere = `${companionDataDir}-notes`;
+        renameSync(join(companionDataDir, 'notes'), elsewhere);
+        symlinkSync(elsewhere, join(companionDataDir, 'notes'));
+      });
+      expect(storedAs('{"memory":true}\n')).toEqual([[`${companionArtifact}/notes/memories.jsonl`]]);
+    });
+  });
+
+  it('takes no large file in one piece, because the gateway answers nobody meanwhile', async () => {
+    const root = makeRoot();
+    const config = makeConfig(join(root, 'backups'), { verifyRestore: true });
+    const options = makeCycleOptions(root, config, async (coordinatorOptions) => {
+      // Random bytes stay as large in the encrypted package.
+      const family = writeFakeFamily(coordinatorOptions.backupDir, false, randomBytes(3_000_000));
+      takenInOnePiece.length = 0;
+      return family;
+    }, async ({ fleetManifestPath }) => await verifyRecoveryFiles(fleetManifestPath));
+    const [companion] = options.fleetBackupOptions.companions;
+    const picture = randomBytes(1_500_000);
+    writeFileSync(join(companion.companionDataDir, 'vault', 'picture.png'), picture);
+    writeFileSync(join(companion.personalWorkspacePath, 'journal', 'picture.png'), picture);
+    const lines = '{"content":"an ordinary line"}\n'.repeat(50_000);
+    writeFileSync(join(companion.sessionsDir, 'long.jsonl'), lines);
+    writeFileSync(join(companion.companionDataDir, 'notes', 'memories.jsonl'), lines);
+    await runFleetAuthConsistentBackupCycle(options);
+
+    expect(takenInOnePiece).toEqual([]);
+  });
+
+  it('makes no synchronous call per file, however many files the companions have', async () => {
+    const callsFor = async (fileCount: number): Promise<number> => {
+      const root = makeRoot();
+      const config = makeConfig(join(root, 'backups'), { verifyRestore: true });
+      const options = makeCycleOptions(
+        root,
+        config,
+        async coordinatorOptions => writeFakeFamily(coordinatorOptions.backupDir),
+        async ({ fleetManifestPath }) => await verifyRecoveryFiles(fleetManifestPath),
+      );
+      const [companion] = options.fleetBackupOptions.companions;
+      for (let index = 0; index < fileCount; index += 1) {
+        writeFileSync(join(companion.sessionsDir, `channel-${index}.jsonl`), '{"session":true}\n');
+        for (const tree of [companion.companionDataDir, companion.personalWorkspacePath]) {
+          mkdirSync(join(tree, 'pages', `${index}`), { recursive: true });
+          writeFileSync(join(tree, 'pages', `${index}`, 'page.md'), 'page\n');
+        }
+      }
+      synchronousCalls.length = 0;
+      await runFleetAuthConsistentBackupCycle(options);
+      return synchronousCalls.length;
+    };
+
+    expect(await callsFor(40)).toBe(await callsFor(2));
+  });
+
   it('rejects a tampered family before publishing a backup', async () => {
     const root = makeRoot();
     const backupRootDir = join(root, 'backups');
@@ -399,6 +587,25 @@ describe('runFleetAuthConsistentBackupCycle', () => {
     expect(existsSync(join(backupRootDir, '20260715T150000000Z'))).toBe(false);
   });
 
+  it('rejects a recovery dump that is not the one in the manifest', async () => {
+    const root = makeRoot();
+    const backupRootDir = join(root, 'backups');
+    const config = makeConfig(backupRootDir);
+    await expect(runFleetAuthConsistentBackupCycleImplementation(
+      makeCycleOptions(root, config, async options => writeFakeFamily(options.backupDir)),
+      {
+        formatTimestamp: () => BACKUP_TIMESTAMP,
+        runFleetBackup: async (options) => {
+          const recovery = await runFleetBackupCycle(options);
+          writeFileSync(recovery.results[0].postgresDumpPath, 'tampered\n', 'utf8');
+          return recovery;
+        },
+      },
+    )).rejects.toThrow('not bound to the exported snapshot family');
+
+    expect(existsSync(join(backupRootDir, BACKUP_TIMESTAMP))).toBe(false);
+  });
+
   it('rejects an empty dump even when restore verification is disabled', async () => {
     const root = makeRoot();
     const backupRootDir = join(root, 'backups');
@@ -407,7 +614,7 @@ describe('runFleetAuthConsistentBackupCycle', () => {
     await expect(runFleetAuthConsistentBackupCycle(makeCycleOptions(
       root,
       config,
-      async options => writeFakeFamily(options.backupDir, false, true),
+      async options => writeFakeFamily(options.backupDir, false, ''),
     ))).rejects.toThrow(/sizeBytes is invalid/);
 
     expect(existsSync(join(backupRootDir, BACKUP_TIMESTAMP))).toBe(false);
@@ -429,7 +636,7 @@ describe('runFleetAuthConsistentBackupCycle', () => {
           BACKUP_TIMESTAMP,
         );
         rmSync(join(artifactDir, 'workspace-tree/journal/marker.txt'));
-        verifyWorkspaceTreeSnapshot(artifactDir);
+        await verifyWorkspaceTreeSnapshot(artifactDir);
       },
     ))).rejects.toThrow(/missing|mismatch/i);
     expect(existsSync(join(backupRootDir, BACKUP_TIMESTAMP))).toBe(false);
@@ -524,6 +731,35 @@ function scheduledBackupHandler(scheduler: Scheduler): () => Promise<void> {
 }
 
 describe('registerScheduledFleetAuthBackupTask', () => {
+  it('touches no path of the mirror itself, because a storage that hangs holds whoever asks it', async () => {
+    const root = makeRoot();
+    const { existsSync: isThere } = await vi.importActual<typeof import('node:fs')>('node:fs');
+    // The walk through the companion's files must go round it as well.
+    const mirrorDir = join(root, 'companion-data', COMPANION_ID, 'vault', 'mirror');
+    const oldName = '20260714T150000000Z';
+    for (const place of [join(root, 'backups'), mirrorDir]) {
+      mkdirSync(join(place, oldName), { recursive: true });
+      writeFileSync(join(place, oldName, 'old.txt'), 'old\n');
+    }
+    const config = makeConfig(join(root, 'backups'), { mirrorDir });
+    const scheduler = new Scheduler(new EventBus());
+    registerScheduledFleetAuthBackupTask({
+      scheduler,
+      cycleOptions: makeCycleOptions(root, config, async options => writeFakeFamily(options.backupDir)),
+      config,
+      mirrorBudgetMs: 60_000,
+    });
+    fileCalls.length = 0;
+
+    await scheduledBackupHandler(scheduler)();
+    await vi.waitFor(() => {
+      expect(isThere(join(mirrorDir, BACKUP_TIMESTAMP, ENCRYPTED_BACKUP_PAYLOAD_NAME))).toBe(true);
+      expect(isThere(join(mirrorDir, oldName))).toBe(false);
+    }, { timeout: 20_000 });
+
+    expect(fileCalls.filter(call => call.includes(mirrorDir))).toEqual([]);
+  }, 30_000);
+
   it('records success when the gateway-owned family cycle completes', async () => {
     const root = makeRoot();
     const config = makeConfig(join(root, 'backups'));
@@ -843,7 +1079,6 @@ describe('fleet auth backup partial-failure attribution', () => {
       makeCycleOptions(root, config, async options => writeFakeFamily(options.backupDir)),
       {
         formatTimestamp: () => BACKUP_TIMESTAMP,
-        mirrorBackup: () => undefined,
         runFleetBackup: async () => ({
           mode: 'per-companion',
           backupRootDir: config.rootDir,

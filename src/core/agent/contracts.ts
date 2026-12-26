@@ -21,6 +21,7 @@ import type { WikiContextSnapshot } from '../../shared/contracts/wiki-context.js
 import type { ConversationScope } from '../session/conversation-scope.js';
 import type { DisclosureSourceContribution } from '../cogsec/disclosure/contracts.js';
 import type { MessageAddressingMetadata } from '../../shared/contracts/message-addressing.js';
+import type { OwnConversation } from '../../shared/contracts/own-conversation.js';
 import type { CurrentAuthorResolution } from '../../faculties/memory/biographical/current-author-selection.js';
 import type { SessionEntry } from '../session/types.js';
 import type { TurnRetrievalQueryEmbedding } from '../../shared/retrieval-query-embedding.js';
@@ -165,6 +166,7 @@ export interface MemoryProvider {
     conversationScope: ConversationScope;
     currentAuthor?: CurrentAuthorResolution;
     messageAddressing?: MessageAddressingMetadata;
+    ownConversation?: OwnConversation;
   }): Promise<{
     promptSection: string;
     disclosureSources: readonly DisclosureSourceContribution[];

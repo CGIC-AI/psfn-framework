@@ -1,6 +1,7 @@
-import {
+import fs, {
   existsSync,
   linkSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   renameSync,
@@ -11,23 +12,40 @@ import {
 } from 'node:fs';
 import { fromAny, fromPartial } from '@total-typescript/shoehorn';
 import { mkdir } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { resolvePersonalImagesDir } from '../../../persistence/layout.js';
 import {
-  listPinnedDirectoryNames,
+  listPinnedDirectory,
   writePinnedFileAtomic,
   type PinnedDirectory,
 } from '../../../persistence/pinned-filesystem.js';
 import { DEFAULT_REMOTE_IMAGE_MAX_BYTES } from '../../../primitives/images/inline-image.js';
+import { contentOf } from '../../../shared/utils/contained-file.js';
+import { openFilesBelow } from '../../../test-support/open-files.js';
+import { decodeGeneratedImageCursor } from './generated-image-pages.js';
 import { AdminImagesDataService } from './images-service.js';
+import type {
+  AdminGeneratedImageListData,
+  AdminGeneratedImageListQuery,
+  AdminOpenedGeneratedImage,
+} from './types.js';
 
 const tempDirs: string[] = [];
 
 function generatedImageId(relativePath: string): string {
   return Buffer.from(JSON.stringify({ rootKind: 'personal', relativePath }), 'utf8')
     .toString('base64url');
+}
+
+async function bytesOf(image: AdminOpenedGeneratedImage | null): Promise<Buffer> {
+  try {
+    return Buffer.concat(await Array.fromAsync(contentOf(image!.file)));
+  } finally {
+    await image!.file.handle.close();
+  }
 }
 
 afterEach(() => {
@@ -70,7 +88,7 @@ describe('AdminImagesDataService', () => {
       config: fromAny({ workspacePath }),
     });
 
-    await expect(service.getGeneratedImageBlob(id)).resolves.toBeNull();
+    await expect(service.openGeneratedImage(id)).resolves.toBeNull();
     await expect(service.updateGeneratedImage(id, { favorite: true }))
       .rejects.toThrow('Generated image not found');
     await expect(service.promoteGeneratedImageToReference(id, {
@@ -129,9 +147,9 @@ describe('AdminImagesDataService', () => {
       }),
     });
 
-    const blob = await service.getGeneratedImageBlob(list.images[0]!.id);
-    expect(blob?.contentType).toBe('image/png');
-    expect(blob?.data).toEqual(readFileSync(imagePath));
+    const opened = await service.openGeneratedImage(list.images[0]!.id);
+    expect(opened).toMatchObject({ fileName: 'portrait.png', contentType: 'image/png' });
+    expect(await bytesOf(opened)).toEqual(readFileSync(imagePath));
   });
 
   it('refuses a generated-image blob when an enumerated parent is swapped outside its root', async () => {
@@ -154,7 +172,7 @@ describe('AdminImagesDataService', () => {
     renameSync(dateDir, `${dateDir}.held`);
     symlinkSync(outsideDir, dateDir, 'dir');
 
-    await expect(service.getGeneratedImageBlob(listed[0]!.id)).resolves.toBeNull();
+    await expect(service.openGeneratedImage(listed[0]!.id)).resolves.toBeNull();
   });
 
   it('does not update outside metadata when an enumerated parent is swapped', async () => {
@@ -227,20 +245,93 @@ describe('AdminImagesDataService', () => {
       companionDataDir,
       config: fromAny({ workspacePath }),
       filesystem: {
-        listDirectoryNames: (directory: PinnedDirectory): string[] => {
-          const names = listPinnedDirectoryNames(directory);
+        listDirectory: (directory: PinnedDirectory) => {
+          const entries = listPinnedDirectory(directory);
           if (!swapped && directory.logicalPath === imagesRoot) {
             renameSync(dateDir, `${dateDir}.held`);
             symlinkSync(outsideDir, dateDir, 'dir');
             swapped = true;
           }
-          return names;
+          return entries;
         },
       },
     }));
 
     expect((await service.listGeneratedImages()).images).toEqual([]);
     expect(swapped).toBe(true);
+  });
+
+  it('shows nothing from a folder that leaves the gallery while it is read, and everything beside it', async () => {
+    const box = mkdtempSync(join(tmpdir(), 'psfn-images-moved-'));
+    tempDirs.push(box);
+    const imagesRoot = resolvePersonalImagesDir(join(box, 'workspace'));
+    for (const day of ['2026-10-22', '2026-10-23', '2026-10-24']) {
+      await mkdir(join(imagesRoot, day), { recursive: true });
+      writeFileSync(join(imagesRoot, day, `${day}.png`), 'inside-image');
+    }
+    const moved = join(imagesRoot, '2026-10-23');
+    const service = new AdminImagesDataService(fromAny({
+      companionDataDir: join(box, 'companion'),
+      config: fromAny({ workspacePath: join(box, 'workspace') }),
+      filesystem: {
+        listDirectory: (directory: PinnedDirectory) => {
+          const entries = listPinnedDirectory(directory);
+          if (directory.logicalPath === moved) {
+            renameSync(moved, join(box, 'outside'));
+            mkdirSync(moved);
+          }
+          return entries;
+        },
+      },
+    }));
+
+    expect((await service.listGeneratedImages()).images.map(({ fileName }) => fileName).sort())
+      .toEqual(['2026-10-22.png', '2026-10-24.png']);
+  });
+
+  it.each(['outside', 'workspace/images/elsewhere'])(
+    'does not open an image whose folder moves to %s after it was found',
+    async (target) => {
+      const box = mkdtempSync(join(tmpdir(), 'psfn-images-moved-'));
+      tempDirs.push(box);
+      const dateDir = join(resolvePersonalImagesDir(join(box, 'workspace')), '2026-10-23');
+      await mkdir(dateDir, { recursive: true });
+      writeFileSync(join(dateDir, 'portrait.png'), 'inside-image');
+      const service = new AdminImagesDataService({
+        companionDataDir: join(box, 'companion'),
+        config: fromAny({ workspacePath: join(box, 'workspace') }),
+      });
+
+      const opening = service.openGeneratedImage(generatedImageId('2026-10-23/portrait.png'));
+      renameSync(dateDir, join(box, target));
+
+      await expect(opening).resolves.toBeNull();
+      expect(openFilesBelow(box)).toBe(0);
+    },
+  );
+
+  it('finds images in folders of any name, and none behind a link', async () => {
+    const box = mkdtempSync(join(tmpdir(), 'psfn-images-odd-'));
+    tempDirs.push(box);
+    const imagesRoot = resolvePersonalImagesDir(join(box, 'workspace'));
+    const outside = join(box, 'outside');
+    for (const folder of [outside, join(imagesRoot, 'folder.png'), join(imagesRoot, 'x.png.image-meta.json')]) {
+      await mkdir(folder, { recursive: true });
+      writeFileSync(join(folder, 'inside.png'), 'an image');
+    }
+    writeFileSync(join(imagesRoot, 'notes.txt'), 'not an image');
+    writeFileSync(join(imagesRoot, 'lost.png.image-meta.json'), '{}');
+    symlinkSync(outside, join(imagesRoot, 'linked-folder'), 'dir');
+    symlinkSync(join(outside, 'inside.png'), join(imagesRoot, 'linked.png'));
+    linkSync(join(outside, 'inside.png'), join(imagesRoot, 'second-name.png'));
+    const service = new AdminImagesDataService({
+      companionDataDir: join(box, 'companion'),
+      config: fromAny({ workspacePath: join(box, 'workspace') }),
+    });
+
+    expect((await service.listGeneratedImages()).images.map(({ relativePath }) => relativePath).sort())
+      .toEqual(['folder.png/inside.png', 'x.png.image-meta.json/inside.png']);
+    await expect(service.openGeneratedImage(generatedImageId('folder.png'))).resolves.toBeNull();
   });
 
   it('rejects final-leaf symlink and hard-link aliases, then recovers for the original image', async () => {
@@ -265,18 +356,16 @@ describe('AdminImagesDataService', () => {
 
     renameSync(imagePath, heldPath);
     symlinkSync(outsidePath, imagePath);
-    await expect(service.getGeneratedImageBlob(listed[0]!.id)).resolves.toBeNull();
+    await expect(service.openGeneratedImage(listed[0]!.id)).resolves.toBeNull();
 
     unlinkSync(imagePath);
     linkSync(outsidePath, imagePath);
-    await expect(service.getGeneratedImageBlob(listed[0]!.id)).resolves.toBeNull();
+    await expect(service.openGeneratedImage(listed[0]!.id)).resolves.toBeNull();
     expect((await service.listGeneratedImages()).images).toEqual([]);
 
     unlinkSync(imagePath);
     renameSync(heldPath, imagePath);
-    await expect(service.getGeneratedImageBlob(listed[0]!.id)).resolves.toMatchObject({
-      data: Buffer.from('inside-image'),
-    });
+    expect(await bytesOf(await service.openGeneratedImage(listed[0]!.id))).toEqual(Buffer.from('inside-image'));
     expect((await service.listGeneratedImages()).images).toHaveLength(1);
   });
 
@@ -297,7 +386,7 @@ describe('AdminImagesDataService', () => {
       companionDataDir,
       config: fromAny({ workspacePath }),
       filesystem: {
-        listDirectoryNames: listPinnedDirectoryNames,
+        listDirectory: listPinnedDirectory,
         writeMetadata: (
           directory: PinnedDirectory,
           leaf: string,
@@ -338,7 +427,7 @@ describe('AdminImagesDataService', () => {
       companionDataDir,
       config: fromAny({ workspacePath }),
       filesystem: {
-        listDirectoryNames: listPinnedDirectoryNames,
+        listDirectory: listPinnedDirectory,
         writeMetadata: (
           directory: PinnedDirectory,
           leaf: string,
@@ -419,7 +508,7 @@ describe('AdminImagesDataService', () => {
     });
     const listed = (await service.listGeneratedImages()).images;
     expect(listed).toHaveLength(1);
-    await expect(service.getGeneratedImageBlob(listed[0]!.id)).resolves.toBeNull();
+    await expect(service.openGeneratedImage(listed[0]!.id)).resolves.toBeNull();
   });
 
   it('persists gallery favorites, tags, meaningful markers, and filters across service instances', async () => {
@@ -534,6 +623,102 @@ describe('AdminImagesDataService', () => {
     expect((await reloaded.listGeneratedImages({ meaningful: true, search: 'warm conversation' })).images.map((image) => image.fileName)).toEqual(['first.png']);
     expect((await reloaded.listGeneratedImages({ tags: ['missing'] })).images).toEqual([]);
     expect((await reloaded.listGeneratedImages({ favorite: false })).images.map((image) => image.fileName)).toEqual(['second.png']);
+  });
+
+  describe('a list of many images', () => {
+    let imagesDir: string;
+    let service: AdminImagesDataService;
+
+    beforeEach(() => {
+      const box = mkdtempSync(join(tmpdir(), 'psfn-images-many-'));
+      tempDirs.push(box);
+      imagesDir = resolvePersonalImagesDir(join(box, 'workspace'));
+      service = new AdminImagesDataService({
+        companionDataDir: join(box, 'companion'),
+        config: fromAny({ workspacePath: join(box, 'workspace') }),
+      });
+    });
+
+    /** One folder per image, as the image service stores them; the higher the number the newer the image. */
+    async function store(number: number, metadata: Record<string, unknown> = {}): Promise<string> {
+      const directory = join(imagesDir, '2026-12-24', `attempt-${number}`);
+      await mkdir(directory, { recursive: true });
+      const path = join(directory, `image-${number}.png`);
+      writeFileSync(path, `image ${number}`);
+      writeFileSync(`${path}.image-meta.json`, JSON.stringify({
+        schemaVersion: 1, createdAt: new Date(Date.UTC(2026, 11, 24, 0, number)).toISOString(), ...metadata,
+      }));
+      return path;
+    }
+
+    const numbers = (images: ReadonlyArray<{ fileName: string }>): number[] => (
+      images.map(({ fileName }) => Number(/\d+/u.exec(fileName)![0]))
+    );
+    const next = async (page: AdminGeneratedImageListData, query: AdminGeneratedImageListQuery = {}) => (
+      await service.listGeneratedImages({ ...query, after: decodeGeneratedImageCursor(page.nextCursor!)! })
+    );
+
+    it('goes on behind the last image it showed, whatever has changed since', async () => {
+      const paths: string[] = [];
+      for (let number = 0; number < 50; number += 1) paths.push(await store(number, { favorite: true }));
+      const first = await service.listGeneratedImages({ favorite: true });
+      expect(numbers(first.images)).toEqual(Array.from({ length: 30 }, (_, index) => 49 - index));
+      const rest = Array.from({ length: 20 }, (_, index) => 19 - index);
+
+      await store(50, { favorite: true });
+      expect(numbers((await next(first, { favorite: true })).images)).toEqual(rest);
+
+      await service.updateGeneratedImage(first.images.at(-1)!.id, { favorite: false });
+      expect(numbers((await next(first, { favorite: true })).images)).toEqual(rest);
+
+      rmSync(paths[20]!);
+      expect(numbers((await next(first, { favorite: true })).images)).toEqual(rest);
+    });
+
+    it('keeps images of the same age in the order of their names', async () => {
+      const directory = join(imagesDir, '2026-12-24');
+      await mkdir(directory, { recursive: true });
+      for (const number of [2, 3, 1, 4]) {
+        const path = join(directory, `image-${number}.png`);
+        writeFileSync(path, `image ${number}`);
+        writeFileSync(`${path}.image-meta.json`, JSON.stringify({ createdAt: '2026-12-24T10:00:00.000Z' }));
+      }
+
+      expect(numbers((await service.listGeneratedImages()).images)).toEqual([1, 2, 3, 4]);
+    });
+
+    it('lets others work between two images', async () => {
+      for (let number = 0; number < 20; number += 1) await store(number);
+      let turns = 0;
+      let listing = true;
+      const count = (): void => {
+        turns += 1;
+        if (listing) setImmediate(count);
+      };
+      setImmediate(count);
+
+      await service.listGeneratedImages();
+      listing = false;
+      expect(turns).toBeGreaterThanOrEqual(20);
+    });
+
+    it('opens a handful of files for each image', async () => {
+      const opened = async (): Promise<number> => {
+        const openSync = vi.spyOn(fs, 'openSync');
+        syncBuiltinESMExports();
+        try {
+          await service.listGeneratedImages();
+          return openSync.mock.calls.length;
+        } finally {
+          openSync.mockRestore();
+          syncBuiltinESMExports();
+        }
+      };
+      for (let number = 0; number < 10; number += 1) await store(number);
+      const forTen = await opened();
+      for (let number = 10; number < 20; number += 1) await store(number);
+      expect((await opened() - forTen) / 10).toBeLessThanOrEqual(5);
+    });
   });
 
   it('protects a companion-authored visual autobiography from operator bypass (charter 8.2)', async () => {

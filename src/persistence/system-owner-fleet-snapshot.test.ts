@@ -81,9 +81,9 @@ describe('system-owner fleet pre-migration snapshot', () => {
     return restoreRoot;
   }
 
-  it('captures split cluster/companion artifacts and rehearses a whole-fleet rollback to fresh roots', () => {
+  it('captures split cluster/companion artifacts and rehearses a whole-fleet rollback to fresh roots', async () => {
     const { runtimeRoot, systemDataDir, fleet, charge } = fixture();
-    const snapshot = captureSystemOwnerFleetSnapshot({
+    const snapshot = await captureSystemOwnerFleetSnapshot({
       systemDataDir,
       fleet,
       outputDir: join(runtimeRoot, 'backups', 'pre-owner-migration'),
@@ -98,7 +98,7 @@ describe('system-owner fleet pre-migration snapshot', () => {
     expect(existsSync(join(systemDataDir, 'charge-policy.json'))).toBe(false);
 
     const restoreRoot = provisionFreshRoots(runtimeRoot);
-    const restored = restoreSystemOwnerFleetSnapshot({
+    const restored = await restoreSystemOwnerFleetSnapshot({
       manifestPath: snapshot.manifestPath,
       restorePersistenceRoot: restoreRoot,
     });
@@ -114,9 +114,9 @@ describe('system-owner fleet pre-migration snapshot', () => {
     expect(existsSync(join(restoreRoot, 'companions', 'two', 'charge-policy.json'))).toBe(false);
   });
 
-  it('refuses a changed split artifact manifest before writing any fresh restore root', () => {
+  it('refuses a changed split artifact manifest before writing any fresh restore root', async () => {
     const { runtimeRoot, systemDataDir, fleet } = fixture();
-    const snapshot = captureSystemOwnerFleetSnapshot({
+    const snapshot = await captureSystemOwnerFleetSnapshot({
       systemDataDir,
       fleet,
       outputDir: join(runtimeRoot, 'backups', 'tampered'),
@@ -130,10 +130,10 @@ describe('system-owner fleet pre-migration snapshot', () => {
     writeFileSync(treeManifest, `${readFileSync(treeManifest, 'utf8')}\n`);
     const restoreRoot = provisionFreshRoots(runtimeRoot);
 
-    expect(() => restoreSystemOwnerFleetSnapshot({
+    await expect(restoreSystemOwnerFleetSnapshot({
       manifestPath: snapshot.manifestPath,
       restorePersistenceRoot: restoreRoot,
-    })).toThrow(/manifest digest does not match/);
+    })).rejects.toThrow(/manifest digest does not match/);
     expect(readdirSync(join(restoreRoot, 'system-data'))).toEqual([]);
     expect(readdirSync(join(restoreRoot, 'companions', 'one'))).toEqual([]);
     expect(readdirSync(join(restoreRoot, 'companions', 'two'))).toEqual([]);

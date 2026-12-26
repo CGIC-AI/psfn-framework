@@ -186,13 +186,14 @@ Key behaviors:
 - `observe` truncates text to `maxTextLength` (default 2000 chars) and rejects
   empty input.
 
-`TextEmotionClassifier` (`src/core/emotion/text-classifier.ts#L47-L100`) wraps
+`TextEmotionClassifier` (`src/core/emotion/text-classifier.ts#L48-L101`) wraps
 a HuggingFace Transformers `text-classification` pipeline: lazy single-flight
 initialization (`initPromise`), `top_k: 28`, output rows normalized and sorted
 by score (ties lexicographic), dtype restricted to the
 `TEXT_EMOTION_DTYPE_VALUES` enum (auto, fp32, fp16, q8, int8, uint8, q4, bnb4,
 q4f16), and `preload()` warmup that fails closed on error. The default pipeline
-factory sets `env.cacheDir` when configured.
+runs on a thread of its own (`src/shared/model-thread.ts`), so a text does not
+hold up the rest of the agent while it is classified.
 
 `AudioEmotionClassifier` (`src/core/emotion/audio-classifier.ts#L132-L196`) is
 a sherpa-onnx `OfflineRecognizer` with the SenseVoice model: PCM16-LE buffers
@@ -299,7 +300,8 @@ room instead of the room aggregate.
 companion's private first-person chain-of-emotion entries. It is **drift-only**:
 the mode (`drift_only` or `disabled`, default `drift_only`) admits a narrative
 appraisal only when the maximum absolute VAD-axis movement from the last
-appraised snapshot crosses `vadDeltaThreshold` (default 0.35, from
+appraised snapshot, or from the last one still waiting to be appraised, crosses
+`vadDeltaThreshold` (default 0.35, from
 `narrativeEmotionAppraisal` runtime settings). Stable turns never appraise, no
 matter how many elapse, and a first observation after restart seeds the
 baseline reference without paying for a synthetic neutral-to-current appraisal
@@ -366,18 +368,25 @@ the model call is not preempted. Direct in-process callers can skip the queue
 by supplying `internalState`/`currentEmotion`; the two state forms are mutually
 exclusive.
 
-`admitDurableDecision` (`appraisal.ts#L677-L724`) re-validates the persisted
+A reservation belongs to its turn. The appraisal runs after the turn, so several
+turns can end before the first one is written. A turn that stays in the mood of
+the last waiting appraisal reserves nothing; one that leaves it reserves its own,
+also when that leads back to the mood told before. Otherwise the chain would end
+on a mood she has already left. While a job waits because its model call was
+refused, the shift of a later turn replaces it, and its job ends superseded.
+
+`admitDurableDecision` (`appraisal.ts#L688-L738`) re-validates the persisted
 decision at admission: schema and `drift_only` mode are parsed by
 `parseNarrativeAppraisalDriftDecision` (which recomputes `vadDelta` from the
-VAD pair and rejects mismatches), the target VAD must equal the queued
-appraisal state's VAD, and stale/duplicate decisions are skipped
-(`decision_deduplicated`, `stale_decision`, `appraisal_pending`). A reference
-that a restart only seeded does not make a queued decision stale: nothing was
-appraised since, so the decision still runs.
-`releaseNarrativeAppraisal` clears a reservation only on exact decision match,
-so an older failed job cannot release a newer reservation. While a job waits
-because its model call was refused, a mood that has moved on by another
-`vadDeltaThreshold` replaces its reservation, and the older job ends superseded.
+VAD pair and rejects mismatches), and the target VAD must equal the queued
+appraisal state's VAD. A decision without a reservation in this process is
+skipped when its turn is already told (`decision_deduplicated`), when a later
+turn is (`stale_decision`), or when other turns wait (`appraisal_pending`). A
+reference that a restart only seeded does not make a queued decision stale:
+nothing was appraised since, so the decision still runs.
+`releaseNarrativeAppraisal` clears the reservation of one turn, so a failed job
+cannot release that of another. Writing an entry drops the reservations of
+earlier turns: the last entry is the mood she tells, so nothing older follows it.
 A chain entry carries the time its source turn ended, however late it was written.
 
 Every queued appraisal ends in a state that says what happened to it.
@@ -482,10 +491,11 @@ app bootstrap uses defaults.
   (900 chars).
 - **Durable decisions are re-validated**: `vadDelta` is recomputed from the VAD
   pair, target VAD must match the queued state, stale/duplicate decisions are
-  skipped, and release requires exact match.
+  skipped, and a release names the turn it belongs to.
 - **Appraisal skips, never degrades**: on a restart, first observation seeds
   the baseline without a synthetic appraisal; a pending decision suppresses
-  further reservations; a skipped run still emits a typed gate event.
+  reservations of turns that stay in its mood; a skipped run still emits a typed
+  gate event.
 - **Participant trends are bounded**: per-room cap, stale eviction, label cap,
   and a volume+displacement gate prevent any single message from swinging a
   trend line.
@@ -502,8 +512,9 @@ app bootstrap uses defaults.
   normalization, dtype validation, SenseVoice tag mapping, PCM conversion,
   env-based singleton.
 - `appraisal.test.ts` — stable state never appraises, threshold crossing,
-  restart baseline seeding, reservation dedup across worker restart, gate
-  events, cache-plan fail-closed behavior.
+  restart baseline seeding, reservation dedup across worker restart, shifts of
+  turns that end while an earlier appraisal waits, gate events, cache-plan
+  fail-closed behavior.
 - `appraisal-state.test.ts` — strict projection parse (unknown keys, ranges).
 - `scoped-emotion.test.ts` and `emotion-scoping-runtime.test.ts` — carry-over
   directionality, membership gating, global baseline seeding, concern-resolution

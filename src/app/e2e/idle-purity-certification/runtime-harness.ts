@@ -32,7 +32,7 @@ import {
 import { startIcpCertificationModelServer } from '../icp-certification/openai-fixture-server.js';
 import { provisionIcpCertificationDatabase } from '../icp-certification/process-harness.js';
 
-const PRODUCTION_AGENT_ENTRY = resolve('src/app/agent/main.ts');
+const PRODUCTION_AGENT_ENTRY = resolve('src/app/agent/entry.ts');
 const START_TIMEOUT_MS = DEFAULT_ADMIN_TRANSPORT_TIMEOUT_MS * 6;
 const STOP_TIMEOUT_MS = DEFAULT_ADMIN_TRANSPORT_TIMEOUT_MS * 2;
 const MAX_CAPTURED_OUTPUT_CHARS = DEFAULT_ADMIN_TRANSPORT_TIMEOUT_MS * 2;
@@ -61,15 +61,15 @@ class IdlePurityProductionAgent {
       resolveReady = resolvePromise;
       rejectReady = rejectPromise;
     });
-    const capture = (chunk: Buffer | string): void => {
-      output = `${output}${String(chunk)}`.slice(-MAX_CAPTURED_OUTPUT_CHARS);
+    const capture = (text: string): void => {
+      output = `${output}${text}`.slice(-MAX_CAPTURED_OUTPUT_CHARS);
       if (!ready && output.includes(READY_LOG_LINE)) {
         ready = true;
         resolveReady();
       }
     };
-    child.stdout.on('data', capture);
-    child.stderr.on('data', capture);
+    child.stdout.setEncoding('utf8').on('data', capture);
+    child.stderr.setEncoding('utf8').on('data', capture);
     child.once('error', error => rejectReady(error));
     child.once('exit', (code, signal) => {
       if (!ready) {

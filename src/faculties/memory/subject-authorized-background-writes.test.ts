@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { fromAny } from '@total-typescript/shoehorn';
+import { fromAny, fromPartial } from '@total-typescript/shoehorn';
 import { InMemoryMemoryStore } from '../../test-support/in-memory-memory-store.js';
 import {
   getRequestContext,
@@ -10,7 +10,7 @@ import {
   createSubjectAuthorizedMemoryStore,
   memorySubjectAccessContextFromCorrelation,
 } from './subject-authorized-store.js';
-import type { MemoryMaintenanceReviewInput } from './memory-store-port.js';
+import type { MemoryMaintenanceReviewInput, MemoryStorePort } from './memory-store-port.js';
 import { buildProvenanceConfidenceReviewInput } from './maintenance-review.js';
 import { MemoryWriter } from './writer.js';
 import type { PurrMemory } from './types.js';
@@ -121,18 +121,25 @@ describe('subject-authorized background memory mutations', () => {
     ]));
   });
 
-  it('stores a review whose subject the next write superseded before the review landed', async () => {
-    const { raw, store } = setup();
-    await raw.insertMemory(memory('old', {
-      provenance: { subjectContactId: 'contact-a' },
-      supersededBy: 'new',
-    }), new Float32Array([1, 0]));
-    await raw.insertMemory(memory('new', { provenance: { subjectContactId: 'contact-a' } }), new Float32Array([1, 0]));
-    expect(raw.getById('old')?.supersededBy).toBe('new');
-    const review = buildProvenanceConfidenceReviewInput(memory('old', { confidence: 0.3 }), 1)!;
-    await runWithRequestContext(DM_CONTEXT, async () => {
-      await store.upsertMemoryMaintenanceReview!(review);
-    });
+  it.each([0, 1, 2, 3])('stores a review whose subject the next write supersedes after %i of its reads', async (readsBefore) => {
+    const { raw } = setup();
+    for (const id of ['old', 'new']) raw.insertMemory(memory(id, { provenance: { subjectContactId: 'contact-a' } }));
+    let reads = 0;
+    const read = async <T>(answer: () => T | Promise<T>): Promise<T> => {
+      if (reads === readsBefore) raw.updateMemory('old', { supersededBy: 'new' });
+      reads += 1;
+      return await answer();
+    };
+    const store = createSubjectAuthorizedMemoryStore(fromPartial<MemoryStorePort>({
+      getById: async id => await read(() => raw.getById(id)),
+      queryAuthorizedMemorySubjects: async query => await read(() => raw.queryAuthorizedMemorySubjects(query)),
+      upsertMemoryMaintenanceReview: async review => raw.upsertMemoryMaintenanceReview(review),
+    }), { viewerContactId: 'contact-a' });
+
+    await store.upsertMemoryMaintenanceReview!(
+      buildProvenanceConfidenceReviewInput(memory('old', { confidence: 0.3 }), 1)!,
+    );
+
     expect(raw.listMemoryMaintenanceReviews().map(entry => entry.subjectMemoryId)).toEqual(['old']);
   });
 
@@ -167,6 +174,15 @@ describe('subject-authorized background memory mutations', () => {
       provenance: { subjectContactId: 'contact-a' },
       supersededBy: 'someone-else',
     }), new Float32Array([1, 0]));
+    await raw.insertMemory(memory('theirs-archived', {
+      provenance: { subjectContactId: 'contact-b' },
+      supersededBy: 'theirs',
+    }), new Float32Array([1, 0]));
+    await raw.insertMemory(memory('archived-and-deleted', {
+      provenance: { subjectContactId: 'contact-a' },
+      supersededBy: 'mine',
+      deletedAt: 2,
+    }), new Float32Array([1, 0]));
 
     await runWithRequestContext(DM_CONTEXT, async () => {
       for (const targetMemoryId of ['theirs', 'archived']) {
@@ -175,14 +191,24 @@ describe('subject-authorized background memory mutations', () => {
           reason: 'test', sourceRef: 'test', sourceType: 'conversation', provenanceRefs: [],
         })).rejects.toThrow('Memory access requires a trusted memory subject');
       }
-      const base = buildProvenanceConfidenceReviewInput(memory('mine', { confidence: 0.3 }), 1)!;
-      const foreignCandidate: MemoryMaintenanceReviewInput = {
+      const reviewOf = (id: string): MemoryMaintenanceReviewInput => (
+        buildProvenanceConfidenceReviewInput(memory(id, { confidence: 0.3 }), 1)!
+      );
+      const base = reviewOf('mine');
+      const naming = (candidateId: string): MemoryMaintenanceReviewInput => ({
         ...base,
-        candidateMemoryIds: ['theirs'],
-        state: { ...base.state, candidateMemoryIds: ['theirs'] },
-      };
-      await expect(store.upsertMemoryMaintenanceReview!(foreignCandidate))
-        .rejects.toThrow('Memory access requires a trusted memory subject');
+        candidateMemoryIds: [candidateId],
+        state: { ...base.state, candidateMemoryIds: [candidateId] },
+      });
+      for (const review of [
+        reviewOf('theirs-archived'),
+        reviewOf('archived-and-deleted'),
+        naming('theirs'),
+        naming('archived'),
+      ]) {
+        await expect(store.upsertMemoryMaintenanceReview!(review))
+          .rejects.toThrow('Memory access requires a trusted memory subject');
+      }
     });
     expect(raw.getEvolutionLinksForSourceMemory('mine')).toEqual([]);
     expect(raw.listMemoryMaintenanceReviews()).toEqual([]);

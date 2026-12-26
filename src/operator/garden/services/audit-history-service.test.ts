@@ -1,16 +1,19 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { appendFileSync, mkdtempSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { RunChargeEvent } from '../../../shared/contracts/runtime.js';
-import type { RunChargeLedgerData } from '../../../shared/telemetry/charge-ledger.js';
+import type { RunChargeLedgerEntry, RunChargeLedgerQuery } from '../../../shared/telemetry/charge-ledger.js';
+import { recordFileIo } from '../../../test-support/recorded-file-io.js';
 import {
   AdminAuditHistoryDataService,
   GardenAuditHistoryJsonlStore,
+  type AdminAuditHistoryQuery,
   type GatewayAuditHistoryReader,
 } from './audit-history-service.js';
 import type { FleetGardenRequestContext } from '../garden-request-context.js';
+import type { AdminAuditHistoryData } from '../types.js';
 
 const TEST_OPAQUE_ID_KEYRING = {
   activeVersion: 'v1',
@@ -83,84 +86,168 @@ function makeChargeEvent(overrides: Partial<RunChargeEvent> = {}): RunChargeEven
   };
 }
 
-function gardenAuditLine(index: number, raw: Record<string, unknown> = {}): string {
+function gardenAuditLine(entry: { timestamp: number; narrative: string }): string {
   return JSON.stringify({
     schemaVersion: 1,
     recordType: 'garden_audit_history',
     entry: {
-      id: `legacy-${index}`,
-      timestamp: index,
+      id: `garden-audit-${String(entry.timestamp)}`,
       source: 'garden',
-      sourceRecordId: `garden:${index}`,
+      sourceRecordId: `garden:${String(entry.timestamp)}:${entry.narrative}`,
       actionType: 'settings_change',
       decision: 'allowed',
-      narrative: `Audit entry ${index}`,
-      raw,
+      details: 'x'.repeat(300),
+      ...entry,
     },
   });
 }
 
-describe('GardenAuditHistoryJsonlStore', () => {
-  it('reads only a bounded recent tail and memoizes unchanged file identities', () => {
-    const path = join(makeTempDir(), 'garden-audit-history.jsonl');
-    const contents = Array.from(
-      { length: 100 },
-      (_, index) => gardenAuditLine(index, { padding: 'x'.repeat(512) }),
-    ).join('\n') + '\n';
-    writeFileSync(path, contents);
-    const observedReads: number[] = [];
-    const store = new GardenAuditHistoryJsonlStore(path, {
-      maxEntries: 10,
-      maxReadBytes: 8 * 1_024,
-      onRead: bytes => observedReads.push(bytes),
+describe('reading the Garden audit file', () => {
+  const NOW = Date.parse('2026-09-01T12:00:00.000Z');
+  const MINUTE = 60_000;
+  const DAY = 24 * 60 * MINUTE;
+
+  function serviceOn(path: string, now = NOW): AdminAuditHistoryDataService {
+    return new AdminAuditHistoryDataService({
+      gardenStore: new GardenAuditHistoryJsonlStore(path),
+      gatewayReader: null,
+      chargeLedger: null,
+      scopeId: 'companion-a',
+      opaqueIdKeyring: TEST_OPAQUE_ID_KEYRING,
+      now: () => now,
     });
+  }
 
-    const first = store.list();
-    const readsAfterFirst = [...observedReads];
-    const second = store.list();
+  /** One line a minute up to now; the narrative carries the minutes it lies back. */
+  function writeHistory(path: string, lines: number): void {
+    writeFileSync(path, Array.from({ length: lines }, (_, index) => {
+      const minutesAgo = lines - 1 - index;
+      return `${gardenAuditLine({ timestamp: NOW - minutesAgo * MINUTE, narrative: `${String(minutesAgo)} minutes ago` })}\n`;
+    }).join(''));
+  }
 
-    expect(first).toHaveLength(10);
-    expect(first.map(entry => entry.timestamp)).toEqual(
-      Array.from({ length: 10 }, (_, index) => 90 + index),
-    );
-    expect(second).toEqual(first);
-    expect(observedReads).toEqual(readsAfterFirst);
-    expect(observedReads.reduce((sum, bytes) => sum + bytes, 0)).toBeLessThan(Buffer.byteLength(contents));
+  const append = (service: AdminAuditHistoryDataService, timestamp: number, narrative: string) => (
+    service.appendGardenEntry({ actionType: 'settings_change', decision: 'allowed', narrative, timestamp })
+  );
+
+  const narratives = async (
+    service: AdminAuditHistoryDataService,
+    query: AdminAuditHistoryQuery = {},
+  ) => (await service.getAuditHistory({ timeRange: 'all', ...query })).entries.map(entry => entry.narrative);
+
+  it('reads for a page and for one of its lines the same however long the history has become', async () => {
+    const path = join(makeTempDir(), 'garden-audit-history.jsonl');
+    const bytesRead = async (lines: number): Promise<number[]> => {
+      writeHistory(path, lines);
+      const service = serviceOn(path);
+      let shown: AdminAuditHistoryData | undefined;
+      const page = await recordFileIo(async () => { shown = await service.getAuditHistory({ timeRange: 'all' }); });
+      expect(shown).toMatchObject({ pagination: { hasNext: true } });
+      const line = await recordFileIo(async () => { await service.getAuditHistoryDetail(shown!.entries.at(-1)!.id); });
+      return [page.bytesRead, line.bytesRead];
+    };
+
+    const small = await bytesRead(500);
+    expect(small[0]).toBeGreaterThan(0);
+    await expect(bytesRead(20_000)).resolves.toEqual(small);
   });
 
-  it('invalidates the memo after append and file replacement', () => {
+  it('goes back only to the start of the time range when little happened in it', async () => {
+    const path = join(makeTempDir(), 'garden-audit-history.jsonl');
+    writeHistory(path, 20_000);
+    const service = serviceOn(path);
+
+    const io = await recordFileIo(async () => {
+      const page = await service.getAuditHistory({ timeRange: '15m' });
+      expect(page.entries.map(entry => entry.narrative)).toEqual(
+        Array.from({ length: 16 }, (_, minutes) => `${String(minutes)} minutes ago`),
+      );
+      expect(page.pagination).toMatchObject({ hasPrevious: false, hasNext: false });
+    });
+
+    expect(io.bytesRead).toBeLessThan(statSync(path).size / 10);
+  });
+
+  it('shows every line once over all pages, also when many happened at the same moment', async () => {
+    const path = join(makeTempDir(), 'garden-audit-history.jsonl');
+    const service = serviceOn(path);
+    for (let index = 0; index < 47; index += 1) {
+      append(service, NOW - 1_000 + Math.floor(index / 9), `line ${String(index)}`);
+    }
+
+    const pages: string[][] = [];
+    let hasNext = true;
+    while (hasNext) {
+      const page = await service.getAuditHistory({ limit: 5, offset: pages.length * 5, timeRange: 'all' });
+      pages.push(page.entries.map(entry => entry.narrative));
+      hasNext = page.pagination.hasNext;
+    }
+
+    expect(pages.map(page => page.length)).toEqual([...Array<number>(9).fill(5), 2]);
+    expect(pages.flat()).toEqual(await narratives(service, { limit: 100 }));
+    expect(new Set(pages.flat()).size).toBe(47);
+  });
+
+  it('looks for rare lines no further back than a line can be opened', async () => {
+    const path = join(makeTempDir(), 'garden-audit-history.jsonl');
+    writeHistory(path, 2_500);
+    const service = serviceOn(path);
+
+    await expect(narratives(service, { query: '1999 minutes ago' })).resolves.toEqual(['1999 minutes ago']);
+    await expect(narratives(service, { query: '2000 minutes ago' })).resolves.toEqual([]);
+  });
+
+  it('sees a line another writer added, and fails on a line it cannot read', async () => {
+    const path = join(makeTempDir(), 'garden-audit-history.jsonl');
+    writeHistory(path, 2);
+    const service = serviceOn(path);
+    await expect(narratives(service)).resolves.toEqual(['0 minutes ago', '1 minutes ago']);
+
+    appendFileSync(path, `${gardenAuditLine({ timestamp: NOW, narrative: 'from elsewhere' })}\n`);
+    await expect(narratives(service)).resolves.toContain('from elsewhere');
+
+    appendFileSync(path, 'not json\n');
+    await expect(service.getAuditHistory({ timeRange: 'all' })).rejects.toThrow('Invalid Garden audit history');
+  });
+
+  it('keeps every line for the longest time range and forgets it later, a file at a time', async () => {
     const dir = makeTempDir();
     const path = join(dir, 'garden-audit-history.jsonl');
-    writeFileSync(path, `${gardenAuditLine(1)}\n`);
-    const store = new GardenAuditHistoryJsonlStore(path);
+    const kept = async (day: number): Promise<string[]> => await narratives(serviceOn(path, NOW + day * DAY), { limit: 500 });
 
-    expect(store.list().map(entry => entry.timestamp)).toEqual([1]);
-    store.append({
-      id: 'new-entry',
-      timestamp: 2,
-      source: 'garden',
-      actionType: 'settings_change',
-      decision: 'allowed',
-      narrative: 'New entry',
-    });
-    expect(store.list().map(entry => entry.timestamp)).toEqual([1, 2]);
-
-    const replacement = join(dir, 'replacement.jsonl');
-    writeFileSync(replacement, `${gardenAuditLine(3)}\n`);
-    renameSync(replacement, path);
-    expect(store.list().map(entry => entry.timestamp)).toEqual([3]);
+    for (let day = 0; day <= 95; day += 1) {
+      append(serviceOn(path, NOW + day * DAY), NOW + day * DAY, `day ${String(day)}`);
+      const lines = await kept(day);
+      // Newest first, without a gap, at least 30 days and never much more than twice that.
+      expect(lines).toEqual(Array.from({ length: lines.length }, (_, back) => `day ${String(day - back)}`));
+      expect(lines.length).toBeGreaterThanOrEqual(Math.min(day, 30) + 1);
+      expect(lines.length).toBeLessThanOrEqual(63);
+      expect(readdirSync(dir).length).toBeLessThanOrEqual(2);
+    }
   });
 
-  it('fails closed when the audit file mutates during a read', () => {
+  it('looks at the age of the file once a day and reads only its first line for that', async () => {
     const path = join(makeTempDir(), 'garden-audit-history.jsonl');
-    writeFileSync(path, `${gardenAuditLine(1)}\n`);
-    const initialSize = statSync(path).size;
-    const store = new GardenAuditHistoryJsonlStore(path, {
-      afterRead: vi.fn(() => appendFileSync(path, `${gardenAuditLine(2)}\n`)),
-    });
+    writeHistory(path, 20_000);
+    const service = serviceOn(path);
+    const cost = async (timestamp: number) => (await recordFileIo(() => append(service, timestamp, 'one more'))).bytesRead;
 
-    expect(() => store.list()).toThrow(/changed while it was being read/i);
-    expect(statSync(path).size).toBeGreaterThan(initialSize);
+    const firstOfTheDay = await cost(NOW);
+    expect(firstOfTheDay).toBeGreaterThan(0);
+    expect(firstOfTheDay).toBeLessThan(statSync(path).size / 10);
+    await expect(cost(NOW + 1)).resolves.toBe(0);
+    await expect(cost(NOW + DAY)).resolves.toBe(firstOfTheDay);
+  });
+
+  it('puts a file whose first line cannot be read aside instead of losing the new line', async () => {
+    const path = join(makeTempDir(), 'garden-audit-history.jsonl');
+    const before = [3, 2, 1].map(ago => gardenAuditLine({ timestamp: NOW - ago, narrative: `${String(ago)} before` }));
+    writeFileSync(path, `torn line\n${before.join('\n')}\n`);
+    const service = serviceOn(path);
+
+    append(service, NOW, 'after');
+
+    await expect(narratives(service, { limit: 2 })).resolves.toEqual(['after', '1 before']);
   });
 });
 
@@ -215,30 +302,19 @@ describe('AdminAuditHistoryDataService', () => {
       offset: 0,
     }));
     const chargeLedger = {
-      getData: vi.fn(async (): Promise<RunChargeLedgerData> => ({
-        activeRun: null,
-        recentRuns: [],
-        aggregates: {
-          amount: 2,
-          eventCount: 1,
-          byLane: [],
-          bySurface: [],
-          byLineage: [],
-        },
-        events: [
-          {
-            schemaVersion: 1,
-            recordType: 'charge_event',
-            eventId: 'charge-1',
-            recordedAtMs: 1_700_000_000_301,
-            event: makeChargeEvent(),
-            metadata: {
-              provider: 'openrouter',
-              model: 'test/model',
-            },
+      listEntries: vi.fn(async (_query?: RunChargeLedgerQuery): Promise<RunChargeLedgerEntry[]> => [
+        {
+          schemaVersion: 1,
+          recordType: 'charge_event',
+          eventId: 'charge-1',
+          recordedAtMs: 1_700_000_000_301,
+          event: makeChargeEvent(),
+          metadata: {
+            provider: 'openrouter',
+            model: 'test/model',
           },
-        ],
-      })),
+        },
+      ]),
     };
     const service = new AdminAuditHistoryDataService({
       gardenStore,
@@ -263,10 +339,10 @@ describe('AdminAuditHistoryDataService', () => {
       offset: 0,
     });
 
-    expect(data.pagination).toMatchObject({
+    expect(data.pagination).toEqual({
       limit: 2,
       offset: 0,
-      total: 3,
+      hasPrevious: false,
       hasNext: true,
     });
     expect(data.entries.map(entry => entry.source)).toEqual(['charge', 'gateway']);
@@ -277,6 +353,18 @@ describe('AdminAuditHistoryDataService', () => {
     expect(data.entries[1]).toMatchObject({
       actionType: 'gateway_policy',
       decision: 'denied',
+    });
+
+    const last = await service.getAuditHistory({ timeRange: 'all', limit: 2, offset: 2 });
+    expect(last.entries.map(entry => entry.source)).toEqual(['garden']);
+    expect(last.pagination).toMatchObject({ hasPrevious: true, hasNext: false });
+    expect(chargeLedger.listEntries).toHaveBeenLastCalledWith({ limit: 2_000 });
+
+    // The ledger answers a recent range from memory, but only when it is told the range.
+    await service.getAuditHistory({ timeRange: '24h' });
+    expect(chargeLedger.listEntries).toHaveBeenLastCalledWith({
+      limit: 2_000,
+      sinceMs: 1_700_000_000_500 - 24 * 60 * 60 * 1_000,
     });
   });
 
@@ -484,7 +572,6 @@ describe('AdminAuditHistoryDataService', () => {
 
     expect(list.sources.gateway).toEqual({
       available: false,
-      count: 0,
       message: 'Gateway audit history could not be read.',
     });
     expect(JSON.stringify(list)).not.toContain('partner-secret');

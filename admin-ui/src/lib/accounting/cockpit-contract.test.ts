@@ -40,7 +40,7 @@ describe('operator accounting cockpit contract', () => {
     ]) {
       expect(metrics).toContain(field);
     }
-    expect(cockpit).toMatch(/seriesByDimension\?\.model/);
+    expect(cockpit).toMatch(/usage\.seriesByModel/);
     expect(byModelChart).toMatch(/Usage by model/);
     expect(byModelChart).toMatch(/operator-visible detail/);
     expect(byModelChart).toMatch(/Time-series data table/);

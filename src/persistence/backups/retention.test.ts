@@ -24,14 +24,14 @@ function makeBackupRoot(dirNames: string[]): string {
 }
 
 /** Returns the kept directory basenames, sorted ascending for stable assertions. */
-function keptNames(root: string, options: TieredRetentionOptions): {
+async function keptNames(root: string, options: TieredRetentionOptions): Promise<{
   kept: string[];
   pruned: string[];
   dailyCount: number;
   weeklyCount: number;
   monthlyCount: number;
-} {
-  const result = applyTieredRetention(root, options);
+}> {
+  const result = await applyTieredRetention(root, options);
   return {
     kept: result.keptBackupDirs.map(p => basename(p)).sort((a, b) => a.localeCompare(b)),
     pruned: result.prunedBackupDirs.map(p => basename(p)).sort((a, b) => a.localeCompare(b)),
@@ -42,7 +42,7 @@ function keptNames(root: string, options: TieredRetentionOptions): {
 }
 
 describe('applyTieredRetention daily tier', () => {
-  it('keeps the newest backup per UTC calendar day, up to maxDailyBackups', () => {
+  it('keeps the newest backup per UTC calendar day, up to maxDailyBackups', async () => {
     // Two backups per day across five days; daily tier keeps the newest three days.
     const root = makeBackupRoot([
       '20260301T010000000Z', '20260301T020000000Z',
@@ -52,7 +52,7 @@ describe('applyTieredRetention daily tier', () => {
       '20260305T010000000Z', '20260305T020000000Z',
     ]);
 
-    const { kept, dailyCount } = keptNames(root, {
+    const { kept, dailyCount } = await keptNames(root, {
       maxRotatingBackups: 0,
       maxDailyBackups: 3,
       maxWeeklyBackups: 0,
@@ -68,7 +68,7 @@ describe('applyTieredRetention daily tier', () => {
     ]);
   });
 
-  it('does not consume a daily slot for a directory already protected by monthly/weekly', () => {
+  it('does not consume a daily slot for a directory already protected by monthly/weekly', async () => {
     // 2026-03-12 is the monthly winner; the daily tier must skip it and still
     // protect two fresh daily days below it rather than counting the shared dir.
     const root = makeBackupRoot([
@@ -78,7 +78,7 @@ describe('applyTieredRetention daily tier', () => {
       '20260312T010000000Z', // newest of newest month
     ]);
 
-    const { kept, pruned, dailyCount, monthlyCount } = keptNames(root, {
+    const { kept, pruned, dailyCount, monthlyCount } = await keptNames(root, {
       maxRotatingBackups: 0,
       maxDailyBackups: 2,
       maxWeeklyBackups: 0,
@@ -96,7 +96,7 @@ describe('applyTieredRetention daily tier', () => {
     expect(pruned).toEqual(['20260115T010000000Z']);
   });
 
-  it('disables the daily tier when maxDailyBackups is zero', () => {
+  it('disables the daily tier when maxDailyBackups is zero', async () => {
     const root = makeBackupRoot([
       '20260301T010000000Z',
       '20260302T010000000Z',
@@ -104,7 +104,7 @@ describe('applyTieredRetention daily tier', () => {
     ]);
 
     // All tiers zero: only the fail-closed newest-survives floor applies.
-    const { kept, dailyCount, weeklyCount, monthlyCount } = keptNames(root, {
+    const { kept, dailyCount, weeklyCount, monthlyCount } = await keptNames(root, {
       maxRotatingBackups: 0,
       maxDailyBackups: 0,
       maxWeeklyBackups: 0,
@@ -123,7 +123,7 @@ describe('applyTieredRetention daily tier', () => {
       '20260302T010000000Z',
       '20260303T010000000Z',
     ]);
-    const rotatingResult = keptNames(rotatingRoot, {
+    const rotatingResult = await keptNames(rotatingRoot, {
       maxRotatingBackups: 2,
       maxDailyBackups: 0,
       maxWeeklyBackups: 0,
@@ -136,7 +136,7 @@ describe('applyTieredRetention daily tier', () => {
     ]);
   });
 
-  it('always keeps the newest backup under every tier-count combination (fail-closed invariant)', () => {
+  it('always keeps the newest backup under every tier-count combination (fail-closed invariant)', async () => {
     const dirNames = [
       '20260101T010000000Z',
       '20260115T010000000Z',
@@ -153,7 +153,7 @@ describe('applyTieredRetention daily tier', () => {
         for (const maxWeeklyBackups of counts) {
           for (const maxMonthlyBackups of counts) {
             const root = makeBackupRoot(dirNames);
-            const { kept } = keptNames(root, {
+            const { kept } = await keptNames(root, {
               maxRotatingBackups,
               maxDailyBackups,
               maxWeeklyBackups,
@@ -166,7 +166,7 @@ describe('applyTieredRetention daily tier', () => {
     }
   });
 
-  it('composes daily, weekly, and monthly tiers additively', () => {
+  it('composes daily, weekly, and monthly tiers additively', async () => {
     // Spread across months, weeks, and days so each tier claims distinct dirs.
     const root = makeBackupRoot([
       '20251201T010000000Z', // Dec 2025 — monthly only
@@ -180,7 +180,7 @@ describe('applyTieredRetention daily tier', () => {
       '20260303T010000000Z', // Mar day (newest overall)
     ]);
 
-    const result = applyTieredRetention(root, {
+    const result = await applyTieredRetention(root, {
       maxRotatingBackups: 0,
       maxDailyBackups: 2,
       maxWeeklyBackups: 2,
@@ -195,7 +195,7 @@ describe('applyTieredRetention daily tier', () => {
     expect(result.keptBackupDirs.map(p => basename(p))).toContain('20260303T010000000Z');
   });
 
-  it('ignores non-timestamp directories: never prunes them, never lets them displace the newest backup', () => {
+  it('ignores non-timestamp directories: never prunes them, never lets them displace the newest backup', async () => {
     // A stray directory sorting lexicographically after every timestamp would,
     // without name filtering, be treated as "newest" — hijacking both the
     // fail-closed floor and the rotating tier, and exposing the genuine newest
@@ -207,7 +207,7 @@ describe('applyTieredRetention daily tier', () => {
       'zzz-operator-inspect',
     ]);
 
-    const result = applyTieredRetention(root, {
+    const result = await applyTieredRetention(root, {
       maxRotatingBackups: 1,
       maxDailyBackups: 0,
       maxWeeklyBackups: 0,

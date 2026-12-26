@@ -1,14 +1,27 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  truncateSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { EventBus } from '../../../shared/event-bus.js';
 import type { CompanionEventEnvelope } from '../../../shared/contracts/companion-relay.js';
 import { parseEmbodimentAction, type EmbodimentActionPayload } from '../../../shared/contracts/embodiment-action.js';
 import { companionEventKindsForScopes } from '../../../shared/contracts/companion-relay.js';
+import { contentOf } from '../../../shared/utils/contained-file.js';
 import { EmbodimentMemory } from './embodiment-memory.js';
 import {
   CompanionEventRelay,
+  openArtifactPreview,
   parseCompanionRelayPublishParams,
   type CompanionEventSubscriber,
 } from './relay.js';
@@ -56,7 +69,6 @@ describe('CompanionEventRelay', () => {
         ...(id === 'conf-shard' || id === 'conf-mismatch' ? { shardId: 'shard-1' } : {}),
       }),
       previewRoots: [tempDir],
-      maxPreviewBytes: 1_000,
     });
   });
 
@@ -74,6 +86,17 @@ describe('CompanionEventRelay', () => {
     });
     return received;
   }
+
+  const openedContent = async (artifactId: string): Promise<Buffer> => {
+    const opened = await openArtifactPreview(relay.getPreviewSource(artifactId)!);
+    try {
+      const pieces: Buffer[] = [];
+      for await (const piece of contentOf(opened)) pieces.push(piece);
+      return Buffer.concat(pieces);
+    } finally {
+      await opened.handle.close();
+    }
+  };
 
   it('fans out bus events only to subscribers scoped for the kind', async () => {
     const approvalsOnly = collect(['approval.requested', 'approval.resolved']);
@@ -539,9 +562,7 @@ describe('CompanionEventRelay', () => {
 
     expect(received).toHaveLength(1);
     expect(JSON.stringify(received[0])).not.toContain(filePath);
-    const source = relay.getPreviewSource('art-1');
-    expect(source?.previewable).toBe(true);
-    expect(source?.bytes).toEqual(Buffer.alloc(100));
+    expect(await openedContent('art-1')).toEqual(Buffer.alloc(100));
   });
 
   it('binds multi-companion previews to the authenticated companion Personal Workspace', async () => {
@@ -590,13 +611,69 @@ describe('CompanionEventRelay', () => {
 
     expect(relay.getPreviewSource('peer-attempt')).toBeNull();
     expect(relay.getPreviewSource('symlink-attempt')).toBeNull();
-    expect(relay.getPreviewSource('own-preview')?.bytes).toEqual(Buffer.alloc(10));
+    expect(await openedContent('own-preview')).toEqual(Buffer.alloc(10));
 
+    // A path that is replaced later cannot lead the preview into a peer workspace.
     unlinkSync(ownPath);
     symlinkSync(peerPath, ownPath);
-    // The registry owns an immutable snapshot; later path replacement cannot
-    // redirect the preview into a peer workspace.
-    expect(relay.getPreviewSource('own-preview')?.bytes).toEqual(Buffer.alloc(10));
+    await expect(openedContent('own-preview')).rejects.toThrow(/^artifact preview: ELOOP$/u);
+
+    // Nor can a link in the place of the whole folder, before or after a picture is announced.
+    rmSync(companionA, { recursive: true });
+    symlinkSync(companionB, companionA, 'dir');
+    writeFileSync(join(companionB, 'own.png'), Buffer.alloc(10));
+    await expect(openedContent('own-preview')).rejects.toThrow('it is not the one that was announced');
+    await eventBus.emit('companion.artifact.created', {
+      payload: payload('folder-attempt'),
+      preview: { artifactId: 'folder-attempt', localPath: join(companionA, 'peer.png'), mediaType: 'image/png', sizeBytes: 10 },
+      companionId: 'comp-a',
+      timestamp: Date.now(),
+    });
+    expect(relay.getPreviewSource('folder-attempt')).toBeNull();
+  });
+
+  describe('a picture that was announced', () => {
+    let filePath: string;
+
+    const announce = async (mediaType = 'image/png'): Promise<void> => {
+      await eventBus.emit('companion.artifact.created', {
+        payload: {
+          id: 'art-1', label: 'img.png', mediaType, provenance: 'image_generation', createdAt: new Date(3).toISOString(), previewable: true,
+        },
+        preview: { artifactId: 'art-1', localPath: filePath, mediaType, sizeBytes: readFileSync(filePath).byteLength },
+        timestamp: Date.now(),
+      });
+    };
+
+    beforeEach(() => {
+      filePath = join(tempDir, 'img.png');
+      writeFileSync(filePath, 'announced');
+    });
+
+    it('opens whatever its size, because the relay keeps only its description', async () => {
+      truncateSync(filePath, 9 * 1024 * 1024);
+      await announce();
+      expect((await openedContent('art-1')).byteLength).toBe(9 * 1024 * 1024);
+      unlinkSync(filePath);
+      await expect(openedContent('art-1')).rejects.toThrow(/^artifact preview: ENOENT$/u);
+    });
+
+    it('opens as long as it is that file, also after its volume was mounted again', async () => {
+      await announce();
+      // Sets the time of the last change to the inode, as giving it its owner once more does.
+      chmodSync(filePath, 0o600);
+      expect((await openedContent('art-1')).toString()).toBe('announced');
+
+      // Another file with the same name and the same size.
+      writeFileSync(join(tempDir, 'other.png'), 'different');
+      renameSync(join(tempDir, 'other.png'), filePath);
+      await expect(openedContent('art-1')).rejects.toThrow('artifact preview: it is not the one that was announced');
+    });
+
+    it.each(['image/svg+xml', 'text/html', 'application/pdf'])('is no picture for a browser as %s', async (mediaType) => {
+      await announce(mediaType);
+      expect(relay.getPreviewSource('art-1')).toBeNull();
+    });
   });
 
   it('rejects preview registrations outside every preview root (fail closed)', async () => {
@@ -618,29 +695,6 @@ describe('CompanionEventRelay', () => {
       timestamp: Date.now(),
     });
     expect(relay.getPreviewSource('art-2')).toBeNull();
-  });
-
-  it('marks oversized previews non-previewable', async () => {
-    const filePath = join(tempDir, 'big.png');
-    writeFileSync(filePath, Buffer.alloc(5_000));
-    await eventBus.emit('companion.artifact.created', {
-      payload: {
-        id: 'art-3',
-        label: 'big.png',
-        mediaType: 'image/png',
-        provenance: 'image_generation',
-        createdAt: new Date(5).toISOString(),
-        previewable: true,
-      },
-      preview: {
-        artifactId: 'art-3',
-        localPath: filePath,
-        mediaType: 'image/png',
-        sizeBytes: 5_000, // exceeds maxPreviewBytes: 1_000
-      },
-      timestamp: Date.now(),
-    });
-    expect(relay.getPreviewSource('art-3')?.previewable).toBe(false);
   });
 
   it('rejects a preview whose declared size does not match the opened file', async () => {

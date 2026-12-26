@@ -1,6 +1,5 @@
-import { existsSync, mkdirSync, statSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { fsyncDirectorySync, fsyncTreeSync } from '../../shared/utils/fs.js';
+import { existsSync, mkdirSync } from 'node:fs';
+import { join } from 'node:path';
 import type { SessionEntry, CompactionSummary, JournalEntry } from '../../core/session/types.js';
 import type { TurnRecord } from '../../shared/contracts/runtime.js';
 import { createComponentLogger } from '../../shared/logger.js';
@@ -10,6 +9,7 @@ import {
   buildGracefulShutdownMarkerJournalEntry,
   buildMessageJournalEntry,
   buildTurnTombstoneJournalEntry,
+  journalToSessionEntry,
 } from '../journals/journal-utils.js';
 import { toErrorMessage } from '../../shared/utils/errors.js';
 import {
@@ -34,9 +34,10 @@ import {
   supportsKeywordSearch,
   type TranscriptProjectionPort,
   type TranscriptSearchOptions,
+  type UserLineSpeakers,
 } from './transcript-projection-port.js';
 import { createFilesystemSessionArchivePort } from '../journals/journal/port.js';
-import { createFilesystemTurnRecordStorePort } from './turn-records.js';
+import { createTurnRecordStore } from './turn-record-store.js';
 import type {
   TurnRecordPage,
   TurnRecordPageCursor,
@@ -55,11 +56,11 @@ import {
   createLightweightCache,
   ensureChannelIndexEntry,
   primeChannelIndexFromDisk,
-  rehydrateLastJournalEntry,
+  refreshChannelIndex,
   resolveExistingSession,
   snapshotIndexEntry,
   upsertChannelIndex,
-  loadChannelIndex,
+  upsertChannelIndexEntries,
 } from './store/channel-index.js';
 import {
   buildLegacyImportMetadata,
@@ -68,6 +69,8 @@ import {
   runLegacyChatImport,
 } from './store/legacy-import.js';
 import { SessionJournalRuntime } from './store/journal-runtime.js';
+import { shouldPersistSessionChannel } from '../../core/session/session-channel-persistence.js';
+import { IcpDeliveryStates } from '../../core/session/icp-delivery-states.js';
 import { resolveSessionEntryTurnContext } from '../../core/session/turn-provenance.js';
 import { backfillLegacyTurnId, parseTurnId } from '../../core/turns/id.js';
 import {
@@ -80,7 +83,9 @@ import {
   resolvePrimarySessionId,
   type JournalSessionGroup,
 } from './store/session-index-keys.js';
+import { flushSessionJournalFiles, type FlushedFiles } from './store/session-journal-flush.js';
 import { withSessionJournalWriteLock } from './store/session-journal-write-lock.js';
+import type { NamedChannels } from './store/session-file-chains.js';
 import { rollSessionArchiveIfNeeded } from './store/session-rollover.js';
 import {
   applyLastMessageMetadata,
@@ -121,6 +126,7 @@ import type {
   LatestSessionSummary,
   SessionActivitySummary,
   SessionStoredPrivacy,
+  StoredConversation,
 } from './store/cursor-operations.js';
 import type {
   CorruptTurnRecordRecoveryEvidenceSkip,
@@ -177,15 +183,19 @@ export class SessionStore implements TranscriptSearchPort {
   private sessionsDir: string;
   private channels: Map<string, ChannelCache> = new Map();
   private readonly maxHotChannels: number;
-  private channelIndex: Map<string, ChannelIndexEntry> = new Map();
+  private readonly channelIndex: Map<string, ChannelIndexEntry> = new Map();
   private channelIndexPath: string;
-  private channelIndexFingerprint: string | null = null;
-  private journalTombstoneAuthority = new Map<string, {
+  private readonly namedChannels: NamedChannels = new Map();
+  /** What the checked lines of a session say, valid for exactly one state of its files. */
+  private journalAuthority = new Map<string, {
     archiveFingerprint: string;
-    tombstones: Set<string>;
+    tombstones?: Set<string>;
+    compactions?: readonly CompactionSummary[];
+    deliveries?: IcpDeliveryStates;
   }>();
   /** Declared bound on retained authority owners (settings.json sessionTombstoneAuthorityOwners). */
   private readonly turnTombstoneAuthorityOwnerLimit: number;
+  private readonly flushedFiles: FlushedFiles = new Map();
   /**
    * Active turn-tombstone ids as the persisted channel index carried them at
    * startup. Startup priming used to consume these before any later index
@@ -246,7 +256,7 @@ export class SessionStore implements TranscriptSearchPort {
       this.transcriptSearch = this.transcriptProjection;
     }
     this.automataRetentionWriteBarrier = options.automataRetentionWriteBarrier ?? null;
-    this.turnRecordStore = options.turnRecordStore ?? createFilesystemTurnRecordStorePort(
+    this.turnRecordStore = options.turnRecordStore ?? createTurnRecordStore(
       this.sessionsDir,
       {
         ...(this.automataRetentionWriteBarrier
@@ -270,6 +280,7 @@ export class SessionStore implements TranscriptSearchPort {
       loadExistingChannelCache: (channelId) => this.loadExistingChannelCache(channelId),
       ensureChannelFullyLoaded: (channelId) => this.ensureChannelFullyLoaded(channelId),
       resolveJournalAuthoritativeTurnTombstones: (params) => this.resolveJournalAuthoritativeTurnTombstones(params),
+      resolveJournalCompactionSummaries: (params) => this.resolveJournalCompactionSummaries(params),
       ensureChannelIndexEntry: (sessionId, channelId, filePaths) => this.ensureChannelIndexEntry(sessionId, channelId, filePaths),
       fullyLoadedCacheIsCurrent: (cache) => this.fullyLoadedCacheIsCurrent(cache),
       fingerprintArchive: (cache) => this.fingerprintArchive(cache),
@@ -289,7 +300,7 @@ export class SessionStore implements TranscriptSearchPort {
         this.journalRuntime.recoverJournalChainRewrite(rootPath);
       });
     }
-    loadChannelIndex(this.channelIndexPath, this.channelIndex);
+    this.refreshChannelIndexFromDisk();
     // Pin the floor from the persisted index before any rebuild can observe a
     // tampered journal, then widen it with whatever priming discovers on disk.
     // Both captures happen inside the constructor and add only.
@@ -297,7 +308,6 @@ export class SessionStore implements TranscriptSearchPort {
     this.primeChannelIndexFromDisk();
     this.captureStartupTurnTombstoneBaseline();
     this.backfillTranscriptProjectionFromDisk();
-    this.channelIndexFingerprint = this.fingerprintChannelIndex();
     this.cogSecOperations = new SessionCogSecOperations({
       journalRuntime: this.journalRuntime,
       bumpSessionTailEpoch: this.tailOperations.bumpSessionTailEpoch.bind(this.tailOperations),
@@ -322,13 +332,8 @@ export class SessionStore implements TranscriptSearchPort {
       resolveSessionId: this.resolveSessionId.bind(this),
       resolveExistingSession: this.resolveExistingSession.bind(this),
       getChannelIndexEntry: (sessionId) => this.channelIndex.get(sessionId),
-      ensureChannelIndexEntry: this.ensureChannelIndexEntry.bind(this),
       getLoadedCache: this.getLoadedCache.bind(this),
-      loadExistingChannelCache: this.loadExistingChannelCache.bind(this),
-      ensureChannelFullyLoaded: this.ensureChannelFullyLoaded.bind(this),
       resolveJournalAuthoritativeTurnTombstones: this.resolveJournalAuthoritativeTurnTombstones.bind(this),
-      syncTranscriptProjectionForChannel: this.syncTranscriptProjectionForChannel.bind(this),
-      upsertChannelIndex: this.upsertChannelIndex.bind(this),
       getEntriesInRange: this.cursorOperations.getEntriesInRange.bind(this.cursorOperations),
       refreshChannelIndexFromDisk: this.refreshChannelIndexFromDisk.bind(this),
       assertSessionWritable: (sessionId, channelId) => {
@@ -394,30 +399,18 @@ export class SessionStore implements TranscriptSearchPort {
   getJournalSessionGroup(sessionId: string): JournalSessionGroup {
     return this.cursorOperations.getJournalSessionGroup(sessionId);
   }
+  getStoredConversation(sessionId: string): StoredConversation {
+    return this.cursorOperations.getStoredConversation(sessionId);
+  }
+  /** Who wrote the user lines of these sessions; undefined when the search index cannot prove it. */
+  async readUserLineSpeakers(sessionIds: readonly string[]): Promise<UserLineSpeakers | undefined> {
+    return this.transcriptProjection?.readUserLineSpeakers?.(sessionIds);
+  }
   getRecentDiscordMessageIds(channelId: string, limit: number): Set<string> {
     return this.cursorOperations.getRecentDiscordMessageIds(channelId, limit);
   }
-  private fingerprintChannelIndex(): string | null {
-    try {
-      const stats = statSync(this.channelIndexPath);
-      return [stats.dev, stats.ino, stats.size, stats.mtimeMs, stats.ctimeMs].join(':');
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
-      throw error;
-    }
-  }
   private refreshChannelIndexFromDisk(): void {
-    const observed = this.fingerprintChannelIndex();
-    if (observed === this.channelIndexFingerprint) return;
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      const refreshed = new Map<string, ChannelIndexEntry>();
-      loadChannelIndex(this.channelIndexPath, refreshed);
-      const afterRead = this.fingerprintChannelIndex();
-      if (afterRead !== observed && attempt === 0) continue;
-      this.channelIndex = refreshed;
-      this.channelIndexFingerprint = afterRead;
-      return;
-    }
+    refreshChannelIndex(this.channelIndexPath, this.channelIndex);
   }
   private ensureChannelIndexEntry(
     sessionId: string,
@@ -453,14 +446,14 @@ export class SessionStore implements TranscriptSearchPort {
     if (!archiveFingerprint) {
       throw new Error(`Cannot establish turn-tombstone authority for missing L0 session ${params.sessionId}`);
     }
-    const remembered = this.journalTombstoneAuthority.get(params.sessionId);
-    if (remembered?.archiveFingerprint === archiveFingerprint) {
+    const remembered = this.journalAuthority.get(params.sessionId);
+    if (remembered?.tombstones && remembered.archiveFingerprint === archiveFingerprint) {
       this.syncCacheTurnTombstoneAuthority(params.cache, remembered.tombstones);
       return new Set(remembered.tombstones);
     }
     if (params.cache?.fullyLoaded && params.cache.archiveFingerprint === archiveFingerprint) {
       const tombstones = new Set(params.cache.turnTombstones);
-      this.rememberTurnTombstoneAuthority(params.sessionId, archiveFingerprint, tombstones);
+      this.rememberJournalAuthority(params.sessionId, archiveFingerprint, { tombstones });
       return new Set(tombstones);
     }
 
@@ -497,14 +490,57 @@ export class SessionStore implements TranscriptSearchPort {
       // cannot re-verify keeps the turn hidden until the chain reads cleanly
       // again.
       const tombstones = new Set([...conservativeBaseline, ...loaded.turnTombstones]);
-      this.rememberTurnTombstoneAuthority(params.sessionId, loadedFingerprint, tombstones);
+      this.rememberJournalAuthority(params.sessionId, loadedFingerprint, { tombstones });
       this.syncCacheTurnTombstoneAuthority(params.cache, tombstones);
       return new Set(tombstones);
     }
     const tombstones = new Set(scanned.tombstones);
-    this.rememberTurnTombstoneAuthority(params.sessionId, scanned.archiveFingerprint, tombstones);
+    this.rememberJournalAuthority(params.sessionId, scanned.archiveFingerprint, { tombstones });
     this.syncCacheTurnTombstoneAuthority(params.cache, tombstones);
     return new Set(tombstones);
+  }
+  private resolveJournalCompactionSummaries(params: {
+    sessionId: string;
+    channelId: string;
+    filePaths: readonly string[];
+    indexEntry: ChannelIndexEntry;
+  }): CompactionSummary[] {
+    const archives = params.filePaths.map(filePath => (
+      this.journalRuntime.openArchive(params.channelId, filePath)
+    ));
+    const remembered = this.journalAuthority.get(params.sessionId);
+    if (
+      remembered?.compactions
+      && remembered.archiveFingerprint === this.journalRuntime.fingerprintArchiveChain(archives)
+    ) {
+      return [...remembered.compactions];
+    }
+    const { archiveFingerprint, compactions } = this.journalRuntime.readCompactionSummariesFromChain(
+      archives,
+      params.indexEntry,
+    );
+    if (archiveFingerprint) this.rememberJournalAuthority(params.sessionId, archiveFingerprint, { compactions });
+    return [...compactions];
+  }
+  /**
+   * What the delivery observations say about the replies from the given line on.
+   * They are read once and stay known while nobody else changes the files.
+   */
+  getIcpDeliveryStates(channelId: string, replyId: number): IcpDeliveryStates {
+    this.refreshChannelIndexFromDisk();
+    const session = this.resolveExistingSession(channelId);
+    const archiveFingerprint = session && this.journalRuntime.fingerprintArchiveChain(
+      session.filePaths.map(filePath => this.journalRuntime.openArchive(session.channelId, filePath)),
+    );
+    if (!session || !archiveFingerprint) return new IcpDeliveryStates();
+    const remembered = this.journalAuthority.get(session.sessionId);
+    const deliveries = (remembered?.archiveFingerprint === archiveFingerprint ? remembered.deliveries : undefined)
+      ?? new IcpDeliveryStates();
+    if (!deliveries.covers(replyId)) {
+      deliveries.readBackTo(replyId, (startId, endId) => this.getEntriesInRange(channelId, startId, endId));
+      this.rememberJournalAuthority(session.sessionId, archiveFingerprint, { deliveries });
+    }
+    return deliveries;
   }
   private syncCacheTurnTombstoneAuthority(
     cache: ChannelCache | undefined,
@@ -520,7 +556,6 @@ export class SessionStore implements TranscriptSearchPort {
   }
   private upsertChannelIndex(channelId: string, entry: ChannelIndexEntry): void {
     upsertChannelIndex(channelId, entry, this.channelIndexPath, this.channelIndex);
-    this.channelIndexFingerprint = this.fingerprintChannelIndex();
   }
   private resolveSessionId(lookupKey: string): string | null {
     return resolvePrimarySessionId(lookupKey, this.channelIndex);
@@ -554,7 +589,7 @@ export class SessionStore implements TranscriptSearchPort {
   }
 
   private getLoadedCache(lookupKey: string): ChannelCache | undefined {
-    loadChannelIndex(this.channelIndexPath, this.channelIndex);
+    this.refreshChannelIndexFromDisk();
     const sessionId = this.resolveSessionId(lookupKey) ?? lookupKey;
     const cache = this.channels.get(sessionId);
     const indexEntry = this.channelIndex.get(sessionId);
@@ -566,14 +601,29 @@ export class SessionStore implements TranscriptSearchPort {
   private resolveExistingSession(lookupKey: string) {
     return resolveExistingSession(this.sessionsDir, lookupKey, this.channelIndex);
   }
-  private rehydrateLastJournalEntry(channelId: string, indexEntry: ChannelIndexEntry): JournalEntry | null {
-    return rehydrateLastJournalEntry(channelId, indexEntry);
+  /**
+   * For a conversation that is not in memory. When its file is not where the
+   * list says, somebody has renamed it or taken it away. Without a look into
+   * the folder the next message would start a new file, and what was said
+   * before would be out of sight.
+   */
+  private findExistingSession(lookupKey: string) {
+    const listed = this.resolveExistingSession(lookupKey);
+    if (listed || !this.resolveSessionId(lookupKey)) return listed;
+    // These keep their entry without a file, and would be looked for every time.
+    if (!shouldPersistSessionChannel(lookupKey)) return null;
+    this.primeChannelIndexFromDisk();
+    return this.resolveExistingSession(lookupKey);
   }
-  private primeChannelIndexFromDisk(): void {
-    primeChannelIndexFromDisk({
+  private primeChannelIndexFromDisk(): ReadonlyMap<string, ChannelIndexEntry> {
+    // The list before the folder: of a conversation that begins in between, the
+    // file is seen without its entry, and not an entry without its file.
+    this.refreshChannelIndexFromDisk();
+    return primeChannelIndexFromDisk({
       sessionsDir: this.sessionsDir,
       channelIndexPath: this.channelIndexPath,
       channelIndex: this.channelIndex,
+      namedChannels: this.namedChannels,
       warnAboutQuarantinedEntries: (channelId, filePath, quarantinedCount, loadedCount) => {
         this.journalRuntime.warnAboutQuarantinedEntries(
           channelId,
@@ -660,11 +710,12 @@ export class SessionStore implements TranscriptSearchPort {
         ),
       },
       limits: RECOVERY_AUTHORITY_LIMITS,
-      isCurrent: (sessionId, archiveFingerprint) => (
-        this.journalTombstoneAuthority.get(sessionId)?.archiveFingerprint === archiveFingerprint
-      ),
+      isCurrent: (sessionId, archiveFingerprint) => {
+        const remembered = this.journalAuthority.get(sessionId);
+        return remembered?.tombstones !== undefined && remembered.archiveFingerprint === archiveFingerprint;
+      },
       remember: (sessionId, archiveFingerprint, tombstones) => {
-        this.rememberTurnTombstoneAuthority(sessionId, archiveFingerprint, tombstones);
+        this.rememberJournalAuthority(sessionId, archiveFingerprint, { tombstones });
       },
       ...(options.onOwnerSettled ? { onOwnerSettled: options.onOwnerSettled } : {}),
       ...(options.signal ? { signal: options.signal } : {}),
@@ -690,18 +741,48 @@ export class SessionStore implements TranscriptSearchPort {
    * Retain a declared number of authority owners. Eviction is safe because an
    * absent owner is recomputed from the journal, never assumed tombstone-free.
    */
-  private rememberTurnTombstoneAuthority(
+  private rememberJournalAuthority(
     sessionId: string,
     archiveFingerprint: string,
-    tombstones: Set<string>,
+    learned: {
+      tombstones?: Set<string>;
+      compactions?: readonly CompactionSummary[];
+      deliveries?: IcpDeliveryStates;
+    },
   ): void {
-    this.journalTombstoneAuthority.delete(sessionId);
-    this.journalTombstoneAuthority.set(sessionId, { archiveFingerprint, tombstones });
-    while (this.journalTombstoneAuthority.size > this.turnTombstoneAuthorityOwnerLimit) {
-      const oldest = this.journalTombstoneAuthority.keys().next().value as string | undefined;
+    const remembered = this.journalAuthority.get(sessionId);
+    this.journalAuthority.delete(sessionId);
+    this.journalAuthority.set(sessionId, {
+      ...(remembered?.archiveFingerprint === archiveFingerprint ? remembered : { archiveFingerprint }),
+      ...learned,
+    });
+    while (this.journalAuthority.size > this.turnTombstoneAuthorityOwnerLimit) {
+      const oldest = this.journalAuthority.keys().next().value as string | undefined;
       if (oldest === undefined) break;
-      this.journalTombstoneAuthority.delete(oldest);
+      this.journalAuthority.delete(oldest);
     }
+  }
+  /**
+   * An own line changes nothing about the lines before it. Every caller holds
+   * the journal write lock and has reconciled its cache with the files, so
+   * `before` is the state this line was appended to and no line of another
+   * process can lie between the two states. That also holds for the first line
+   * of a new file, with the state from before that file was made.
+   */
+  private carryJournalAuthority(
+    sessionId: string,
+    before: string | null,
+    after: string,
+    line: JournalEntry,
+  ): void {
+    const remembered = this.journalAuthority.get(sessionId);
+    if (remembered?.archiveFingerprint !== before) return;
+    const message = journalToSessionEntry(line);
+    if (message) remembered.deliveries?.add(message);
+    this.rememberJournalAuthority(sessionId, after, {
+      ...(line.type === 'tombstone' ? {} : { tombstones: remembered.tombstones, deliveries: remembered.deliveries }),
+      ...(line.type === 'compaction' ? {} : { compactions: remembered.compactions }),
+    });
   }
   private backfillTranscriptProjectionFromDisk(): void {
     this.journalRuntime.backfillTranscriptProjectionFromDisk({
@@ -713,7 +794,7 @@ export class SessionStore implements TranscriptSearchPort {
   private loadExistingChannelCache(channelId: string): ChannelCache | null {
     const existing = this.getLoadedCache(channelId);
     if (existing) return existing;
-    const resolved = this.resolveExistingSession(channelId);
+    const resolved = this.findExistingSession(channelId);
     if (!resolved) return null;
     const indexEntry = this.ensureChannelIndexEntry(resolved.sessionId, resolved.channelId, resolved.filePaths);
     const cache = createLightweightCache(resolved.channelId, resolved.filePaths, indexEntry);
@@ -730,7 +811,7 @@ export class SessionStore implements TranscriptSearchPort {
    * while the archive file does not exist yet (empty new channel).
    */
   private fullyLoadedCacheIsCurrent(cache: ChannelCache): boolean {
-    loadChannelIndex(this.channelIndexPath, this.channelIndex);
+    this.refreshChannelIndexFromDisk();
     const sessionId = this.resolveCacheSessionKey(cache);
     return fullyLoadedSessionChainIsCurrent({
       cache,
@@ -756,7 +837,11 @@ export class SessionStore implements TranscriptSearchPort {
       resolved.filePaths.map(filePath => this.journalRuntime.openArchive(resolved.channelId, filePath)),
     );
     this.setChannelCache(resolved.sessionId, loaded);
-    this.upsertChannelIndex(resolved.sessionId, snapshotIndexEntry(loaded));
+    upsertChannelIndexEntries(
+      new Map([[resolved.sessionId, snapshotIndexEntry(loaded)]]),
+      this.channelIndexPath,
+      this.channelIndex,
+    );
     return loaded;
   }
   private indexSessionEntry(entry: SessionEntry): void {
@@ -770,7 +855,7 @@ export class SessionStore implements TranscriptSearchPort {
     const resolvedSessionId = this.resolveSessionId(channelId) ?? channelId;
     const existing = this.channels.get(resolvedSessionId);
     if (existing) return existing;
-    const resolved = this.resolveExistingSession(channelId);
+    const resolved = this.findExistingSession(channelId);
     if (resolved) {
       const indexEntry = this.ensureChannelIndexEntry(resolved.sessionId, resolved.channelId, resolved.filePaths);
       const cache = createLightweightCache(resolved.channelId, resolved.filePaths, indexEntry);
@@ -807,7 +892,18 @@ export class SessionStore implements TranscriptSearchPort {
     this.upsertChannelIndex(channelId, snapshotIndexEntry(cache));
     return cache;
   }
-  private writeJournalEntry(cache: ChannelCache, journal: JournalEntry): void {
+  private writeJournalEntry(cache: ChannelCache, journal: JournalEntry, previousFingerprint?: string | null): void {
+    if (!this.appendJournalEntry(cache, journal, previousFingerprint)) return;
+    this.writeIndexAfterAppend({ channelId: cache.channelId }, () => {
+      this.upsertChannelIndex(this.resolveCacheSessionKey(cache), snapshotIndexEntry(cache));
+    });
+  }
+  /** Leaves the list to the caller. False when the state of the files after the line is not known. */
+  private appendJournalEntry(
+    cache: ChannelCache,
+    journal: JournalEntry,
+    previousFingerprint = cache.archiveFingerprint,
+  ): boolean {
     cache.recentEntriesByLimit.clear();
     const archives = cache.archivePaths.map(filePath => (
       this.journalRuntime.openArchive(cache.channelId, filePath)
@@ -830,20 +926,24 @@ export class SessionStore implements TranscriptSearchPort {
         channelId: cache.channelId,
         error: toErrorMessage(error),
       });
-      return;
+      return false;
     }
     if (archiveFingerprint === null) {
       cache.archiveFingerprint = null;
       throw new Error(`Session archive is missing after journal append for ${cache.channelId}`);
     }
     cache.archiveFingerprint = archiveFingerprint;
+    this.carryJournalAuthority(sessionId, previousFingerprint, archiveFingerprint, journal);
+    return true;
+  }
+  private writeIndexAfterAppend(context: Record<string, unknown>, write: () => void): void {
     try {
-      this.upsertChannelIndex(sessionId, snapshotIndexEntry(cache));
+      write();
     } catch (error) {
       if (!this.channelIndexFailureLogged) {
         this.channelIndexFailureLogged = true;
         log.warn('Session channel index write failed after journal append; continuing without interruption', {
-          channelId: cache.channelId,
+          ...context,
           error: toErrorMessage(error),
         });
       }
@@ -863,7 +963,7 @@ export class SessionStore implements TranscriptSearchPort {
   }
   private reconcileWriteCache(cache: ChannelCache): ChannelCache {
     const sessionId = this.resolveCacheSessionKey(cache);
-    loadChannelIndex(this.channelIndexPath, this.channelIndex);
+    this.refreshChannelIndexFromDisk();
     const reconciled = reconcileSessionWriteChain({
       cache,
       indexEntry: this.channelIndex.get(sessionId),
@@ -931,14 +1031,13 @@ export class SessionStore implements TranscriptSearchPort {
   ): Promise<SessionEntry[] | null> {
     return this.tailOperations.fetchSessionTailWindow(channelId, options);
   }
-  /** Establish a disk durability boundary before an external ingestion receipt. */
+  /**
+   * Establish a disk durability boundary before an external ingestion receipt.
+   * The list of conversations is left out: a start makes it again from the files.
+   */
   flushSessionJournal(channelId: string): void {
     const flushed = this.withLockedExistingChannelWrite(channelId, cache => {
-      this.upsertChannelIndex(this.resolveCacheSessionKey(cache), snapshotIndexEntry(cache));
-      for (const filePath of [...cache.archivePaths, this.channelIndexPath]) {
-        fsyncTreeSync(filePath);
-        fsyncDirectorySync(dirname(filePath));
-      }
+      flushSessionJournalFiles(cache.archivePaths, this.flushedFiles);
       return true;
     });
     if (!flushed) throw new Error('Cannot flush a missing session journal');
@@ -999,6 +1098,7 @@ export class SessionStore implements TranscriptSearchPort {
         authorName: entry.authorName,
       },
       (writeCache) => {
+        const previousFingerprint = writeCache.archiveFingerprint;
         const cache = rollSessionArchiveIfNeeded({
           cache: writeCache,
           nextRole: entry.role,
@@ -1037,7 +1137,7 @@ export class SessionStore implements TranscriptSearchPort {
         cache.storedChannelPrivacy = foldStoredChannelPrivacy(cache.storedChannelPrivacy, [entry.channelVisibility]);
         const journal = buildMessageJournalEntry(id, entry);
         try {
-          this.writeJournalEntry(cache, journal);
+          this.writeJournalEntry(cache, journal, previousFingerprint);
         } catch (error) {
           cache.nextId = previousNextId;
           cache.messageCount = previousMessageCount;
@@ -1102,19 +1202,8 @@ export class SessionStore implements TranscriptSearchPort {
       operation,
     );
   }
-  findTurnRecord(channelId: string, turnId: string): TurnRecord | null {
+  async findTurnRecord(channelId: string, turnId: string): Promise<TurnRecord | null> {
     return this.turnRecordOperations.findTurnRecord(channelId, turnId);
-  }
-  findSourceTurnRecord(
-    sourceChannelId: string,
-    logicalSessionId: string,
-    turnId: string,
-  ): TurnRecord | null {
-    return this.turnRecordOperations.findSourceTurnRecord(
-      sourceChannelId,
-      logicalSessionId,
-      turnId,
-    );
   }
   async findUniqueSourceTurnRecord(
     sourceChannelId: string,
@@ -1153,14 +1242,20 @@ export class SessionStore implements TranscriptSearchPort {
       purpose,
     );
   }
-  getRecentTurnRecords(channelId: string, limit: number): TurnRecord[] {
+  async getRecentTurnRecords(channelId: string, limit: number): Promise<TurnRecord[]> {
     return this.turnRecordOperations.getRecentTurnRecords(channelId, limit);
   }
-  getRecentTurnRecordUsage(channelId: string, limit: number): TurnRecordUsageRecord[] {
+  async findRecentTurnRecord(channelId: string, limit: number, turnId: string): Promise<TurnRecord | null> {
+    return this.turnRecordOperations.findRecentTurnRecord(channelId, limit, turnId);
+  }
+  async getRecentTurnRecordUsage(channelId: string, limit: number): Promise<TurnRecordUsageRecord[]> {
     return this.turnRecordOperations.getRecentTurnRecordUsage(channelId, limit);
   }
-  getRecentSourceTurnRecords(sourceChannelId: string, limit: number): TurnRecord[] {
+  async getRecentSourceTurnRecords(sourceChannelId: string, limit: number): Promise<TurnRecord[]> {
     return this.turnRecordOperations.getRecentSourceTurnRecords(sourceChannelId, limit);
+  }
+  async findLatestSessionOfSource(sourceChannelId: string): Promise<string | undefined> {
+    return this.turnRecordOperations.findLatestSessionOfSource(sourceChannelId);
   }
   async readSourceTurnRecordPage(
     sourceChannelId: string,
@@ -1403,6 +1498,7 @@ export class SessionStore implements TranscriptSearchPort {
         authorName: options.actor,
       },
       (cache) => {
+        const sessionId = this.resolveCacheSessionKey(cache);
         const id = cache.nextId;
         const previousNextId = cache.nextId;
         cache.nextId = id + 1;
@@ -1423,13 +1519,15 @@ export class SessionStore implements TranscriptSearchPort {
         }
         markRewritten();
 
-        const full = cache.fullyLoaded ? cache : this.ensureChannelFullyLoaded(channelId);
+        // The cache has dropped the lines of the turn; only the files bring them back.
+        if (action === 'restore') cache.fullyLoaded = false;
+        const full = cache.fullyLoaded ? cache : this.ensureChannelFullyLoaded(sessionId);
         if (full) {
           full.entries = this.applyTurnTombstonesToEntries(full.entries, full.turnTombstones);
           full.messageCount = full.entries.length;
           full.activeTurnTombstoneCount = full.turnTombstones.size;
           syncLastMessageMetadataFromEntries(full);
-          this.upsertChannelIndex(channelId, snapshotIndexEntry(full));
+          this.upsertChannelIndex(sessionId, snapshotIndexEntry(full));
           // Turn redaction removes entries from the projected set, so a failed
           // sync may leave redacted content searchable — fail closed (bead
           // 6oott). A restore failure only over-hides, which is safe as
@@ -1460,11 +1558,11 @@ export class SessionStore implements TranscriptSearchPort {
     options: { skipChannels?: ReadonlySet<string> } = {},
   ): string[] {
     const marked: string[] = [];
+    const markedEntries = new Map<string, ChannelIndexEntry>();
     const skipChannels = options.skipChannels;
-    for (const [channelId, cache] of this.channels.entries()) {
-      if (skipChannels?.has(channelId)) {
-        continue;
-      }
+    for (const channelId of this.getUncleanShutdownChannels()) {
+      const cache = skipChannels?.has(channelId) ? null : this.loadExistingChannelCache(channelId);
+      if (!cache) continue;
 
       withSessionJournalWriteLock(cache.archivePaths[0]!, () => {
         const currentCache = this.reconcileWriteCache(cache);
@@ -1474,10 +1572,16 @@ export class SessionStore implements TranscriptSearchPort {
 
         const id = currentCache.nextId;
         currentCache.nextId = id + 1;
-        const journal = buildGracefulShutdownMarkerJournalEntry(id, currentCache.channelId, timestamp);
+        // The file with the latest line is the live one of a conversation. An
+        // older one that was open must not become it by being marked.
+        const isLive = resolvePrimarySessionId(currentCache.channelId, this.channelIndex) === channelId;
+        const markedAt = isLive ? timestamp : currentCache.lastTimestamp;
+        const journal = buildGracefulShutdownMarkerJournalEntry(id, currentCache.channelId, markedAt);
 
         try {
-          this.writeJournalEntry(currentCache, journal);
+          if (this.appendJournalEntry(currentCache, journal)) {
+            markedEntries.set(channelId, snapshotIndexEntry(currentCache));
+          }
           marked.push(channelId);
           // Shutdown markers consume an entry id: keep the tail's contiguity
           // invariant with an explicit placeholder.
@@ -1491,23 +1595,16 @@ export class SessionStore implements TranscriptSearchPort {
         }
       });
     }
+    // Once for all of them. Should the process end before that, the next start
+    // sees that these files have changed and reads them.
+    this.writeIndexAfterAppend({ channels: markedEntries.size }, () => {
+      upsertChannelIndexEntries(markedEntries, this.channelIndexPath, this.channelIndex);
+    });
 
     return marked;
   }
   getUncleanShutdownChannels(): string[] {
-    return getUncleanShutdownChannels({
-      sessionsDir: this.sessionsDir,
-      channelIndex: this.channelIndex,
-      primeChannelIndexFromDisk: () => this.primeChannelIndexFromDisk(),
-      ensureChannelIndexEntry: (channelId, filePaths) => {
-        const indexEntry = this.channelIndex.get(channelId);
-        const logicalChannelId = indexEntry ? indexedChannelId(channelId, indexEntry) : channelId;
-        return this.ensureChannelIndexEntry(channelId, logicalChannelId, filePaths);
-      },
-      rehydrateLastJournalEntry: (channelId, indexEntry) => (
-        this.rehydrateLastJournalEntry(indexedChannelId(channelId, indexEntry), indexEntry)
-      ),
-    });
+    return getUncleanShutdownChannels(this.primeChannelIndexFromDisk());
   }
   getCrashRecoveryExtractionCandidates(): CrashRecoveryExtractionCandidate[] {
     return getCrashRecoveryExtractionCandidates({

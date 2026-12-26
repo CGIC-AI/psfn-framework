@@ -116,6 +116,28 @@ describe('createVisibilityAwarePoller', () => {
     expect(refresh).toHaveBeenCalledTimes(2);
   });
 
+  it('skips the ticks of a refresh that outlasts the interval, but not a change signal', async () => {
+    const refresh = vi.fn(() => new Promise<void>(resolve => { setTimeout(resolve, 16_000); }));
+    const poller = createVisibilityAwarePoller({
+      documentRef: new FakeVisibilityDocument(false),
+      intervalMs: 15_000,
+      refresh,
+    });
+
+    poller.start();
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(refresh).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(refresh).toHaveBeenCalledTimes(2);
+
+    poller.requestRefresh();
+    await vi.advanceTimersByTimeAsync(15_999);
+    expect(refresh).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(refresh).toHaveBeenCalledTimes(3);
+    poller.stop();
+  });
+
   it('uses polling only as a socket fallback and remains teardown safe', async () => {
     const documentRef = new FakeVisibilityDocument(false);
     const refresh = vi.fn();

@@ -2,6 +2,11 @@
 // settings.json decisionBackend and do nothing — no model call at all — unless
 // the site is enabled, because even a local model on every turn costs latency.
 //
+// The backend the owner chose for the site answers, or nobody does. Where that
+// is Jev, a search never waits for a language model instead: it goes on with
+// its own ranking. That also holds for a search the companion makes for herself
+// while `privateMemorySearch` keeps those from Jev.
+//
 // - `memory.query_intent`: when no retrieval mode is set by the caller or the
 //   deterministic temporal detector, ask whether the turn is time-scoped and,
 //   above the owner threshold, score in `temporal` mode.
@@ -10,7 +15,9 @@
 //
 // Each step is bounded by the site's latency budget; a timeout, failure or
 // malformed answer leaves today's ranking exactly as it was. Every call
-// reports a content-free DecisionSiteTrace for the retrieval trace (d5e0p.25).
+// reports a content-free DecisionSiteTrace for the retrieval trace (d5e0p.25),
+// but for one: a refresh asks for the intent while the memories still load, and
+// when it then has nothing to rank the answer is dropped without a trace.
 
 import type { CorrelationMetadata } from '../../../shared/contracts/runtime.js';
 import { createComponentLogger } from '../../../shared/logger.js';
@@ -25,7 +32,7 @@ import { buildLLMWorkSpec } from '../../../primitives/llm/work-spec.js';
 import type { RetrievalAccessScope, RetrievalModeInput } from '../types.js';
 import type { ScoredMemory } from './types.js';
 
-export type RetrievalDecisionPort = Pick<DecisionRuntime, 'decide' | 'siteSettings'>;
+export type RetrievalDecisionPort = Pick<DecisionRuntime, 'decide' | 'siteSettings' | 'effectiveMode'>;
 
 interface RetrievalDecisionContext {
   decisions: RetrievalDecisionPort;
@@ -43,7 +50,7 @@ type BudgetedDecision =
   | { kind: 'decided'; outcome: DecisionOutcome; latencyMs: number }
   | { kind: 'timeout' | 'error'; latencyMs: number };
 
-/** Race a decision against the site latency budget; the budget always wins. */
+/** Race a decision against the site latency budget; an answer that is not there when it ends has lost. */
 async function decideWithinBudget(
   decisions: RetrievalDecisionPort,
   request: Omit<DecisionRequest, 'signal'>,
@@ -54,13 +61,23 @@ async function decideWithinBudget(
   const elapsed = (): number => Math.round(performance.now() - startedAt);
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let lastLook: ReturnType<typeof setImmediate> | undefined;
   const budget = new Promise<typeof LATENCY_BUDGET_EXCEEDED>((resolve) => {
     timer = setTimeout(() => {
-      controller.abort();
-      resolve(LATENCY_BUDGET_EXCEEDED);
+      // After a busy stretch the timers run before the network: an answer may
+      // be waiting. The immediates come after both.
+      lastLook = setImmediate(() => {
+        controller.abort();
+        resolve(LATENCY_BUDGET_EXCEEDED);
+      });
     }, latencyBudgetMs);
   });
-  const decision = decisions.decide({ ...request, signal: controller.signal });
+  // Only the question gives way in a request that is too long, never a memory:
+  // a reflection asks with its whole task and the messages since.
+  const decision = decisions.decide(
+    { ...request, signal: controller.signal },
+    { localFallback: false, shortenable: 'turn' },
+  );
   // A decision that settles after the budget lost the race; its result or
   // error is no longer this caller's, and the timeout is reported below.
   decision.catch(() => undefined);
@@ -78,6 +95,7 @@ async function decideWithinBudget(
     return { kind: 'error', latencyMs: elapsed() };
   } finally {
     clearTimeout(timer);
+    clearImmediate(lastLook);
   }
 }
 
@@ -100,6 +118,25 @@ function traceFor(result: BudgetedDecision, answered: boolean, changed: boolean)
   return { outcome: 'applied', backend: outcome.backend, latencyMs: result.latencyMs, changed };
 }
 
+/**
+ * Companion self-reflection/creation retrieval is companion-private: Jev sees
+ * it only where the owner's `privateMemorySearch` says so.
+ */
+function isCompanionPrivate(context: RetrievalDecisionContext): boolean {
+  return context.accessScope !== 'channel_participant';
+}
+
+/** The owner chose Jev for the step, and Jev may not see this search. */
+function isKeptFromChosenBackend(
+  context: RetrievalDecisionContext,
+  siteId: 'memory.query_intent' | 'memory.rerank',
+): boolean {
+  const { decisions } = context;
+  return isCompanionPrivate(context)
+    && decisions.effectiveMode(siteId) === 'jev'
+    && decisions.effectiveMode(siteId, 'companion_private') !== 'jev';
+}
+
 function correlationFor(context: RetrievalDecisionContext, stage: string): Partial<CorrelationMetadata> {
   return {
     ...(context.companionId ? { companionId: context.companionId } : {}),
@@ -108,9 +145,7 @@ function correlationFor(context: RetrievalDecisionContext, stage: string): Parti
     originType: 'memory',
     originStage: stage,
     channelId: context.channelId,
-    // Companion self-reflection/creation retrieval is companion-private and
-    // therefore never leaves the local backend.
-    ...(context.accessScope === 'channel_participant' ? {} : { telemetryVisibility: 'companion_private' as const }),
+    ...(isCompanionPrivate(context) ? { telemetryVisibility: 'companion_private' as const } : {}),
   };
 }
 
@@ -126,7 +161,8 @@ export async function resolveQueryIntentRetrievalMode(
   const site = context.decisions.siteSettings('memory.query_intent');
   if (site?.enabled !== true) return { mode: context.current, trace: { outcome: 'off' } };
   const { threshold, latencyBudgetMs } = site;
-  if (context.current !== undefined || threshold === undefined || latencyBudgetMs === undefined) {
+  if (context.current !== undefined || threshold === undefined || latencyBudgetMs === undefined
+    || isKeptFromChosenBackend(context, 'memory.query_intent')) {
     return { mode: context.current, trace: { outcome: 'skipped' } };
   }
   const result = await decideWithinBudget(context.decisions, {
@@ -148,6 +184,16 @@ export async function resolveQueryIntentRetrievalMode(
   };
 }
 
+/** Undefined while the site is off, so that a search without this step has nothing to wait for. */
+export function askQueryIntent(
+  context: RetrievalDecisionContext | null,
+  current: RetrievalModeInput | undefined,
+): ReturnType<typeof resolveQueryIntentRetrievalMode> | undefined {
+  return context?.decisions.siteSettings('memory.query_intent')?.enabled === true
+    ? resolveQueryIntentRetrievalMode({ ...context, current })
+    : undefined;
+}
+
 /**
  * Blend a relevance probability into a candidate score. p = 0.5 leaves the
  * score unchanged; the blend weight bounds how far one answer can move it.
@@ -163,6 +209,12 @@ export async function applyDecisionRelevanceRerank(
   if (site?.enabled !== true) return { ranked: null, trace: { outcome: 'off' } };
   const { topN, latencyBudgetMs, blendWeight } = site;
   if (topN === undefined || latencyBudgetMs === undefined || blendWeight === undefined) {
+    return { ranked: null, trace: { outcome: 'skipped' } };
+  }
+  // The owner sized this step for the remote backend, which may not see this
+  // search. The local model cannot answer that many questions within the same
+  // budget: it would only delay the turn and then be cancelled.
+  if (isKeptFromChosenBackend(context, 'memory.rerank')) {
     return { ranked: null, trace: { outcome: 'skipped' } };
   }
   const top = context.candidates.slice(0, topN);

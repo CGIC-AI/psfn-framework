@@ -7,8 +7,10 @@ import {
   type ForeignSessionReadReason,
 } from './foreign-session-read-audit.js';
 import type { MemoryScopeQuery } from '../../../faculties/memory/types.js';
+import type { OwnConversation } from '../../../shared/contracts/own-conversation.js';
 import type { SessionEntry } from '../types.js';
 import type { ConversationScope, ConversationScopeSpeaker } from '../conversation-scope.js';
+import type { OwnConversationTurn } from '../own-conversation.js';
 import type {
   AutoCompactionBetweenTurnsParams,
   AutoCompactionRecentEntriesCaptureParams,
@@ -74,6 +76,8 @@ type ResolveConversationScopeInput = Omit<
   'channelId'
 >;
 
+type ResolveOwnConversationInput = Pick<OwnConversationTurn, 'scope' | 'bond'>;
+
 type CapturedAutoCompactionParams = Omit<AutoCompactionBetweenTurnsParams, 'channelId'>;
 
 type CapturedAutoCompactionRecentEntriesParams = Omit<
@@ -109,7 +113,11 @@ export interface CapturedSessionReadOperations {
   getPrivateRelationshipActivity: (
     continuityUserId: string,
   ) => PrivateRelationshipActivitySummary | null;
+  getLatestMessageAt: (sessionIds: readonly string[]) => number;
+  getRoutedSessionId: () => string;
   resolveConversationScope: (input: ResolveConversationScopeInput) => ConversationScope;
+  resolveOwnConversation: (input: ResolveOwnConversationInput) => Promise<OwnConversation | undefined>;
+  recheckOwnConversation: (own: OwnConversation) => OwnConversation | undefined;
   reconcileSessionChannelFromDisk: (
   ) => ReturnType<SessionManagerTypeSurface['reconcileSessionChannelFromDisk']>;
 }
@@ -345,9 +353,32 @@ export class CapturedSessionReads {
     return this.operations.getPrivateRelationshipActivity(continuityUserId);
   }
 
+  /** When somebody last said something in one of these sessions; 0 when nobody did. */
+  getLatestMessageAt(sessionIds: readonly string[]): number {
+    this.assertScope('CapturedSessionReads.getLatestMessageAt');
+    return this.operations.getLatestMessageAt(sessionIds);
+  }
+
+  /** The session the channel of the turn has of its own: itself, or what a reset made of it. */
+  getRoutedSessionId(): string {
+    this.assertScope('CapturedSessionReads.getRoutedSessionId');
+    return this.operations.getRoutedSessionId();
+  }
+
   resolveConversationScope(input: ResolveConversationScopeInput): ConversationScope {
     this.assertScope('CapturedSessionReads.resolveConversationScope');
     return this.operations.resolveConversationScope(input);
+  }
+
+  /** The person's private channels that are one conversation with this turn (own-conversation.ts). */
+  resolveOwnConversation(input: ResolveOwnConversationInput): Promise<OwnConversation | undefined> {
+    this.assertScope('CapturedSessionReads.resolveOwnConversation');
+    return this.operations.resolveOwnConversation(input);
+  }
+
+  recheckOwnConversation(own: OwnConversation): OwnConversation | undefined {
+    this.assertScope('CapturedSessionReads.recheckOwnConversation');
+    return this.operations.recheckOwnConversation(own);
   }
 
   reconcileSessionChannelFromDisk(

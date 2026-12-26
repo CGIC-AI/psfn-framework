@@ -10,7 +10,6 @@ import type {
   LLMContext,
   LLMPromptCacheObservability,
   LLMProviderObservability,
-  LLMProviderWireMessage,
 } from '../../shared/contracts/runtime.js';
 import type { SubstrateConfig } from '../../system/config/runtime-config-contracts.js';
 import type { ResolvedCorrelationMetadata } from './correlation.js';
@@ -326,11 +325,9 @@ export class LLMRequestCapability {
   buildProviderObservability(
     candidate: RoutingCandidate,
     model: Model<any>,
-    context: PiContext,
     correlation: ResolvedCorrelationMetadata | undefined,
     promptCachingOverride?: LLMPromptCacheObservability,
   ): LLMProviderObservability {
-    const systemRole = resolveSystemRoleCapabilityMetadata(model);
     return {
       routeKind: this.resolveRouteKind(candidate),
       requestedProvider: candidate.provider,
@@ -339,14 +336,13 @@ export class LLMRequestCapability {
       backendModel: model.id,
       backendApi: model.api,
       ...(model.baseUrl ? { backendBaseUrl: model.baseUrl } : {}),
-      systemRole,
+      systemRole: resolveSystemRoleCapabilityMetadata(model),
       promptCaching: promptCachingOverride ?? buildPromptCacheObservability({
         promptCacheStrategy: candidate.promptCacheStrategy,
         promptCacheRetention: candidate.promptCacheRetention,
         promptCacheScope: candidate.promptCacheScope,
         correlation,
       }),
-      providerWireMessages: this.toProviderWireMessages(context, systemRole),
     };
   }
 
@@ -397,33 +393,5 @@ export class LLMRequestCapability {
   /** A routed endpoint's API. OpenRouter gets chat completions: pi has no other OpenAI API for it. */
   private resolveOpenAICompatibleApi(candidate: RoutingCandidate): OpenAICompatibleApi {
     return candidate.provider === 'openrouter' ? 'openai-completions' : candidate.apiKind ?? 'openai-completions';
-  }
-
-  private toProviderWireMessages(
-    context: PiContext,
-    systemTransport: ReturnType<typeof resolveSystemRoleCapabilityMetadata>,
-  ): LLMProviderWireMessage[] {
-    const messages: LLMProviderWireMessage[] = [];
-    if (context.systemPrompt) {
-      messages.push({
-        role: systemTransport.transport === 'openai_developer'
-          ? 'developer'
-          : systemTransport.transport === 'google_system_instruction'
-            ? 'system_instruction'
-            : 'system',
-        source: 'system_prompt',
-        content: context.systemPrompt,
-      });
-    }
-    for (const message of context.messages) {
-      messages.push({
-        role: message.role === 'assistant' ? 'assistant' : 'user',
-        source: 'message',
-        content: typeof message.content === 'string'
-          ? message.content
-          : JSON.stringify(message.content),
-      });
-    }
-    return messages;
   }
 }

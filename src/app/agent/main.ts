@@ -12,7 +12,7 @@ import { resolveExternalMemoryIntakeDir, resolveNorthStarPath } from '../../pers
 import { resolveMemoryRetrievalPolicy } from '../../system/config/memory-retrieval-policy.js';
 // ── Agent Container Entry Point ──
 // Runs inside an isolated container. Connects to gateway via the configured RPC endpoint.
-// Run: npx tsx src/app/agent/main.ts
+// Run: npm run agent (entry.ts loads this file and starts it)
 
 import { ensureActiveTimezone } from '../../shared/time/active-timezone.js';
 import { assertRuntimeCredentials } from '../../system/config/runtime-credentials.js';
@@ -137,6 +137,7 @@ import { ModuleLoader } from '../../system/modules/loader.js';
 import { DEFAULT_GATEWAY_TOOL_METADATA_COVERAGE } from '../../core/agent/tool-wiring-validator.js';
 import { registerGatewayMessageHandlers } from './gateway-message-handlers.js';
 import { registerIcpTargetChannelInitiationCommand } from './icp-target-channel-command.js';
+import { connectAsAgent } from './gateway-connect.js';
 import { resolveGatewayConnectFailureExitCode } from './gateway-connect-failure.js';
 import { createGatewayDisconnectRecovery } from './gateway-disconnect-recovery.js';
 import { createNoopSatelliteRoutingPort } from '../../core/agent/satellite-adapter-port.js';
@@ -145,8 +146,8 @@ import {
   createSignalShutdownHandler,
   installSignalHandlers,
   registerProcessErrorHandlers,
-  FATAL_ERROR_MESSAGE,
 } from '../startup/support/signal-shutdown.js';
+import { FATAL_ERROR_MESSAGE, refuseDirectStart } from '../startup/support/early-stop.js';
 import { buildAgentControlPlane } from './control-plane.js';
 import type { AgentControlPlaneShutdownTargets } from './control-plane.js';
 import { createLLMProviderPort } from '../../core/agent/contracts.js';
@@ -201,6 +202,8 @@ import { createProductionAutomataBusReindexService } from '../../faculties/autom
 import { FoldPackageDoingMirrorSource } from '../../core/doing-mirror/sources.js';
 import { wireLetterMemoryExtraction } from '../../core/letters/memory-extraction.js';
 import { wireAgentCognitionIntake } from './startup/cognition-intake-wiring.js';
+import { OBSERVATION_SHUTDOWN_GRACE_MS } from '../../core/cogsec/observation-queue.js';
+import { createAgentPictureScreening } from './startup/cogsec-observation-wiring.js';
 import { wireAgentApiBackend } from './startup/api-backend-wiring.js';
 import { wireProactiveOutreachLanes } from './startup/proactive-lanes-wiring.js';
 
@@ -253,9 +256,8 @@ async function main(): Promise<void> {
   const primaryUserId = config.voiceTargetUserId?.trim() || process.env.PRIMARY_USER_ID;
 
   log.info(`Connecting to gateway at ${formatGatewayRpcEndpoint(gatewayRpcEndpoint)}...`);
-  let gateway: GatewayClient;
-  try {
-    gateway = await GatewayClient.connectEndpoint(gatewayRpcEndpoint, embeddingDims, {
+  const gateway = await connectAsAgent({
+    connect: async () => await GatewayClient.connectEndpoint(gatewayRpcEndpoint, embeddingDims, {
       companionId: resolveCoreCompanionIdFromConfig(config),
       ...(config.fleetAuthVerifier
         ? {
@@ -293,20 +295,21 @@ async function main(): Promise<void> {
           });
         });
       },
-    });
-  } catch (error) {
+    }),
     // The connect retry budget (exponential backoff in the transport client) was
     // exhausted before the gateway became ready. Exit through the supervised
     // restart path so a fresh process re-attempts the connection, rather than
     // dying with a generic fatal exit(1).
-    const exitCode = resolveGatewayConnectFailureExitCode(lifecycleRuntimeContract.restart);
-    log.error('Gateway connection could not be established; exiting for supervised restart', {
-      error: error instanceof Error ? error.message : String(error),
-      exitCode,
-      restartStrategy: lifecycleRuntimeContract.restart.strategy,
-    });
-    process.exit(exitCode);
-  }
+    onUnreachable: (error) => {
+      const exitCode = resolveGatewayConnectFailureExitCode(lifecycleRuntimeContract.restart);
+      log.error('Gateway connection could not be established; exiting for supervised restart', {
+        error: error instanceof Error ? error.message : String(error),
+        exitCode,
+        restartStrategy: lifecycleRuntimeContract.restart.strategy,
+      });
+      process.exit(exitCode);
+    },
+  });
   let stopFn: () => Promise<void> = async () => {};
   let withdrawReadiness = (): void => undefined;
   const gatewayDisconnectRecovery = createGatewayDisconnectRecovery({
@@ -319,9 +322,6 @@ async function main(): Promise<void> {
   });
   const unregisterGatewayDisconnect = gateway.onDisconnect(gatewayDisconnectRecovery);
 
-  // Self-report companion identity before any other traffic. Multi-companion
-  // gateways reject unidentified agents fail-closed; a failure here is fatal.
-  await gateway.identifyAsAgent();
   const operatorAlerting = await loadGatewayOperatorAlerting(gateway);
   if (operatorAlerting.status === 'unconfigured') {
     log.error('OPERATOR ALERTING IS UNCONFIGURED', {
@@ -786,6 +786,7 @@ async function main(): Promise<void> {
     humanEscalationStore: persistenceRuntime.humanEscalationStore,
     fleetSystemHumanEscalationStore: persistenceRuntime.fleetSystemHumanEscalationStore,
     cogSecReceiptStore: persistenceRuntime.cogSecReceiptStore,
+    observations: coreRuntime.cogSecObservations,
     sessionManager,
     agentLoop,
     log,
@@ -1140,8 +1141,8 @@ async function main(): Promise<void> {
       agent: agentLoop,
       turnRecordAccess: {
         listChannelKeys: () => sessionStore.listChannels().map(channel => channel.sessionId),
-        readRecentTurnRecords: (channelKey, limit) => (
-          sessionStore.getRecentTurnRecordUsage(channelKey, limit)
+        readRecentTurnRecords: async (channelKey, limit) => (
+          await sessionStore.getRecentTurnRecordUsage(channelKey, limit)
         ),
       },
       getMemoryWriter: () => memoryWriter,
@@ -1472,7 +1473,7 @@ async function main(): Promise<void> {
     worldNotes: coreRuntime.worldNotes,
     // A snapshot from the world camera is an inbound image: it reaches the
     // model only through the same vision intake screening as any attachment.
-    screenImage: { screenImageIntake: (input) => gateway.screenImageIntake(input) },
+    screenImage: createAgentPictureScreening(gateway, coreRuntime.cogSecObservations),
     resolvePlaceDeviceStatus: placeId => resolvePlaceDeviceStatus(
       satelliteRegistryConfig,
       satelliteDeviceHealth,
@@ -1567,7 +1568,6 @@ async function main(): Promise<void> {
     intakeScreening,
     icpRuntimeEnablement,
     runtimeStatusMeta,
-    log,
   });
 
   // ── Admin transport (optional) ──
@@ -1589,6 +1589,7 @@ async function main(): Promise<void> {
     gateway,
     eventBus,
     chargeLedger,
+    reflectionStore,
     automataRunRegistry: persistenceRuntime.automataRunRegistry,
     automataBusReadPort,
     automataLessonReadPort: automataBusReadPort,
@@ -1723,6 +1724,7 @@ async function main(): Promise<void> {
       await persistenceRuntime.automataRunRegistry.close();
       await persistenceRuntime.introspectionLandmarkStore.close();
       await persistenceRuntime.partnerAffectShadowStore.close();
+      await coreRuntime.cogSecObservations?.close(OBSERVATION_SHUTDOWN_GRACE_MS);
       await persistenceRuntime.cogSecReceiptStore.close();
       await persistenceRuntime.custodySnapshotStore.close();
       await persistenceRuntime.egressDeliveryRecordStore.close();
@@ -2074,8 +2076,12 @@ async function main(): Promise<void> {
   });
 }
 
-runWithPostgresPoolOwner(postgresPoolOwner, main).catch(async (err) => {
-  log.error(FATAL_ERROR_MESSAGE, { error: err });
-  await postgresPoolOwner.close().catch(() => undefined);
-  process.exit(1);
-});
+export function start(): void {
+  runWithPostgresPoolOwner(postgresPoolOwner, main).catch(async (err) => {
+    log.error(FATAL_ERROR_MESSAGE, { error: err });
+    await postgresPoolOwner.close().catch(() => undefined);
+    process.exit(1);
+  });
+}
+
+refuseDirectStart();

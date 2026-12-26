@@ -19,7 +19,6 @@ function renderApprovals(approvals: ApprovalPanelState) {
       error={null}
       locationNotice={null}
       onApprovalDecision={onApprovalDecision}
-      onArtifactPreview={vi.fn()}
       updateReady={false}
       voiceNotice={null}
     />,
@@ -36,8 +35,7 @@ describe('approval cards', () => {
         error={null}
         locationNotice="Location permission is on. Waiting for a more accurate fix."
         onApprovalDecision={vi.fn()}
-        onArtifactPreview={vi.fn()}
-        updateReady={false}
+          updateReady={false}
         voiceNotice={null}
       />,
     );
@@ -136,5 +134,56 @@ describe('approval cards', () => {
     expect(screen.getByText('Approved')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Deny' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull();
+  });
+});
+
+describe('the card of a picture she made', () => {
+  const ITEM = {
+    id: 'art-1', label: 'sunset.png', mediaType: 'image/png', provenance: 'image_generation', createdAt: '2026-07-17T00:00:00.000Z',
+  };
+  const show = (picture: string | null) => render(
+    <ToastLayer
+      approvals={{ capability: 'unsupported', requests: [], blockedReason: 'unsupported' }}
+      artifacts={{ capability: 'available', items: [{ ...ITEM, picture }], blockedReason: null }}
+      error={null}
+      locationNotice={null}
+      onApprovalDecision={vi.fn()}
+      updateReady={false}
+      voiceNotice={null}
+    />,
+  );
+
+  it('opens it at its address, and only when somebody wants to see it', () => {
+    show('/v1/companions/her/pictures/art-1');
+    expect(screen.queryByRole('img')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'View' }));
+    const picture = screen.getByRole('img', { name: 'Preview of sunset.png' });
+    expect(picture.getAttribute('src')).toBe('/v1/companions/her/pictures/art-1');
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Loading…' }).disabled).toBe(true);
+
+    fireEvent.load(picture);
+    expect(screen.queryByRole('button')).toBeNull();
+    expect(screen.getByRole('img')).toBe(picture);
+  });
+
+  it('says that it could not be opened, and asks for it again', () => {
+    show('/v1/companions/her/pictures/art-1');
+    fireEvent.click(screen.getByRole('button', { name: 'View' }));
+    const first = screen.getByRole('img');
+    fireEvent.error(first);
+    expect(screen.queryByRole('img')).toBeNull();
+    expect(screen.getByText('This picture could not be opened. It may no longer be available here.')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    // Another element, so the browser asks once more.
+    expect(screen.getByRole('img')).not.toBe(first);
+    expect(screen.queryByText(/could not be opened/u)).toBeNull();
+  });
+
+  it('offers nothing for what cannot be shown', () => {
+    show(null);
+    expect(screen.getByText('Preview unavailable')).toBeTruthy();
+    expect(screen.queryByRole('button')).toBeNull();
   });
 });

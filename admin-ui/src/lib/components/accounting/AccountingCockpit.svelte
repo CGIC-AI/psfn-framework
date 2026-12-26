@@ -26,6 +26,7 @@
     getModelUsage,
     type AdminModelUsageData,
   } from '$lib/api/endpoints/model-usage';
+  import { createVisibilityAwarePoller } from '$lib/polling/visibility-aware-poller';
   import type {
     ModelUsageGroupDimension,
     ModelUsageGroupSort,
@@ -36,10 +37,6 @@
   let draftState = $state<AccountingQueryState>(createDefaultAccountingState());
   let appliedState = $state<AccountingQueryState>(createDefaultAccountingState());
   let usage = $state<AdminModelUsageData | null>(null);
-  let channelBreakdown = $state<AdminModelUsageData['byModel']>([]);
-  let channelBreakdownLoading = $state(false);
-  let channelBreakdownError = $state('');
-  let channelBreakdownStateKey = '';
   let chargeCosts = $state<AdminChargeCostData | null>(null);
   let loading = $state(true);
   let refreshing = $state(false);
@@ -50,7 +47,6 @@
   let exporting = $state(false);
   let lastSuccessfulAt = $state<number | null>(null);
   let latestRequestId = 0;
-  let latestChannelRequestId = 0;
 
   const dirty = $derived(
     accountingStateToSearchParams(draftState).toString()
@@ -66,43 +62,6 @@
     const url = new URL(window.location.href);
     url.search = accountingPageSearch(source);
     window.history.replaceState(window.history.state, '', url);
-  }
-
-  async function loadChannelBreakdown(
-    nextState: AccountingQueryState,
-    mode: 'initial' | 'apply' | 'poll',
-  ): Promise<void> {
-    const requestedState = cloneState(nextState);
-    const stateKey = accountingStateToSearchParams(requestedState).toString();
-    const requestId = ++latestChannelRequestId;
-    if (stateKey !== channelBreakdownStateKey) {
-      channelBreakdown = [];
-      channelBreakdownStateKey = stateKey;
-    }
-    channelBreakdownLoading = true;
-    if (mode !== 'poll') channelBreakdownError = '';
-
-    try {
-      const modelQuery = buildModelUsageQuery(requestedState);
-      const channelUsage = await getModelUsage({
-        ...modelQuery,
-        groupBy: ['channelId'],
-        sortBy: 'effectiveCostUsd',
-        sortDirection: 'desc',
-        topN: 9,
-        limit: 1,
-      });
-      if (requestId !== latestChannelRequestId) return;
-      channelBreakdown = channelUsage.groupedBy.channelId ?? [];
-      channelBreakdownError = '';
-    } catch (error) {
-      if (requestId !== latestChannelRequestId) return;
-      channelBreakdownError = error instanceof Error
-        ? error.message
-        : 'Channel attribution is unavailable.';
-    } finally {
-      if (requestId === latestChannelRequestId) channelBreakdownLoading = false;
-    }
   }
 
   async function load(nextState: AccountingQueryState, mode: 'initial' | 'apply' | 'poll'): Promise<void> {
@@ -147,16 +106,6 @@
       errorMessage = '';
       if (mode !== 'poll') draftState = cloneState(requestedState);
       updateUrl(requestedState);
-      const groupedChannels = nextUsage.groupedBy.channelId;
-      if (groupedChannels !== undefined) {
-        latestChannelRequestId += 1;
-        channelBreakdown = groupedChannels;
-        channelBreakdownStateKey = accountingStateToSearchParams(requestedState).toString();
-        channelBreakdownLoading = false;
-        channelBreakdownError = '';
-      } else {
-        void loadChannelBreakdown(requestedState, mode);
-      }
     } catch (error) {
       if (requestId !== latestRequestId) return;
       errorMessage = error instanceof Error ? error.message : 'Failed to load persisted accounting data.';
@@ -212,15 +161,17 @@
     }
   }
 
+  const poller = createVisibilityAwarePoller({
+    refresh: () => refreshing ? undefined : load(appliedState, loading ? 'initial' : 'poll'),
+    intervalMs: REFRESH_INTERVAL_MS,
+  });
+
   onMount(() => {
     const initialState = accountingStateFromSearchParams(new URLSearchParams(window.location.search));
     draftState = initialState;
     appliedState = cloneState(initialState);
-    void load(initialState, 'initial');
-    const timer = window.setInterval(() => {
-      if (!loading && !refreshing) void load(appliedState, 'poll');
-    }, REFRESH_INTERVAL_MS);
-    return () => window.clearInterval(timer);
+    poller.start();
+    return () => poller.stop();
   });
 </script>
 
@@ -296,7 +247,7 @@
 
     <UsageByModelChart
       buckets={usage.timeSeries}
-      modelSeries={usage.seriesByDimension?.model ?? []}
+      modelSeries={usage.seriesByModel}
       timezone={usage.resolvedRange.timezone}
     />
     <div class="grid gap-4 xl:grid-cols-2">
@@ -314,10 +265,8 @@
       byModel={usage.byModel}
       byPurpose={usage.byPurpose}
       byTool={usage.byTool}
-      byChannel={channelBreakdown}
+      byChannel={usage.byChannel}
       detailByCallKind={usage.byCallKind}
-      channelLoading={channelBreakdownLoading}
-      channelError={channelBreakdownError}
       onDrilldown={drilldown}
     />
     <UsageBreakdownTable

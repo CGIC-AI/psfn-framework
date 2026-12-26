@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { connect, createServer, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fromAny } from '@total-typescript/shoehorn';
+import { fromAny, fromPartial } from '@total-typescript/shoehorn';
 import WebSocket from 'ws';
 import {
   createGatewayRequestCapabilitySigner,
@@ -30,7 +30,6 @@ import { CompanionEventRelay } from '../../../channels/backplane/companion-relay
 import { parseSatelliteRegistryConfig, SATELLITE_CLAIM_HEADERS } from '../../../channels/backplane/satellite-registry.js';
 import { SessionManager } from '../../../core/session/manager.js';
 import { createTurnId } from '../../../core/turns/id.js';
-import { SessionStore } from '../../../persistence/sessions/store.js';
 import type { MessageHandlerOptions } from '../../../shared/contracts/channel-prompt-port.js';
 import type { CompanionView } from '../../../shared/contracts/companion-sight.js';
 import type { SubstrateMessage, TurnRecord } from '../../../shared/contracts/runtime.js';
@@ -39,8 +38,12 @@ import { EventBus } from '../../../shared/event-bus.js';
 import { createCompanionId, type CompanionId } from '../../../shared/routing/companion-id.js';
 import { markBrokenOff } from '../../../shared/utils/broken-off.js';
 import type { FleetAuthAction, FleetAuthConfig, FleetAuthRole } from '../../../system/config/fleet-auth-config.js';
+import type { SubstrateConfig } from '../../../system/config/runtime-config-contracts.js';
+import type { EditableSettings } from '../../../system/settings.js';
+import { openSessionStore } from '../../../test-support/in-memory-turn-record-rows.js';
 import { testShadowIntakeScreening } from '../../../test-support/intake-screening.js';
 import { startOptionalGatewayApiServer } from '../api-surface.js';
+import { createGatewayCompanionConfigResolver } from '../companion-config-resolver.js';
 import { createGatewayFleetIcpPosture } from '../fleet-portal-composition.js';
 
 /**
@@ -232,12 +235,13 @@ export class SurfaceAgent {
     verifier: ReturnType<typeof createRequestCapabilityVerifier>;
     satelliteRegistry: ReturnType<typeof parseSatelliteRegistryConfig>;
     contactIds: ReadonlySet<string>;
+    appIdentities: Map<string, string>;
     shardDirectory?: ShardDirectoryPort;
     onStreamDelta: (requestId: string, text: string) => void;
     /** What the end of a model's answer waits for at the gateway. */
     mayFinish: (requestId: string) => Promise<void>;
   }) {
-    this.sessions = new SessionManager(new SessionStore(options.dataDir), fromAny({
+    this.sessions = new SessionManager(openSessionStore(options.dataDir), fromAny({
       primaryModel: 'test-model',
       primaryProvider: 'test',
       sessionHistoryBudgetPct: 6,
@@ -265,6 +269,12 @@ export class SurfaceAgent {
           ? { id, displayName: 'Synthetic person', trustLevel: 'regular', relationshipType: 'friend' }
           : undefined,
         getByChannelIdentity: async () => undefined,
+        listMutationAuditEntries: async () => [],
+        linkChannelIdentity: async (contactId: string, _channel: string, principalId: string) => {
+          const owner = options.appIdentities.get(principalId) ?? contactId;
+          options.appIdentities.set(principalId, owner);
+          return owner === contactId ? 'linked' : 'identity_conflict';
+        },
       }),
       requestCapabilityVerifier: options.verifier,
       satelliteRegistry: options.satelliteRegistry,
@@ -470,8 +480,16 @@ export interface CompanionUiSurfaceOptions {
   readonly disabledActionsByRole?: DisabledActionsByRole;
   readonly shardDirectory?: (companionId: CompanionId) => ShardDirectoryPort;
   readonly confirmations?: readonly unknown[];
+  /** The settings.overlay.json of a companion; text is written as it is. */
+  readonly overlays?: Readonly<Record<string, EditableSettings | string>>;
+  /** The companion of the `api` channel. A Hub's is the first one. */
+  readonly apiCompanion?: CompanionId;
+  /** Satellites other than the Hub's display. */
+  readonly satellites?: readonly unknown[];
   /** Refuses the companions that may not use a speech provider. */
   readonly mayUseProviders?: (companionId: string | undefined) => boolean;
+  /** Calls of the gateway that only this test needs. */
+  readonly gateway?: Record<string, unknown>;
 }
 
 export async function startCompanionUiSurface(options: CompanionUiSurfaceOptions = {}) {
@@ -504,8 +522,8 @@ export async function startCompanionUiSurface(options: CompanionUiSurfaceOptions
     },
   });
   const satelliteRegistry = parseSatelliteRegistryConfig({
-    schemaVersion: 1, enabled: options.hub === true,
-    satellites: !options.hub ? [] : [{
+    schemaVersion: 1, enabled: options.hub === true || options.satellites !== undefined,
+    satellites: options.satellites ?? (!options.hub ? [] : [{
       satelliteId: 'office', displayName: 'Office', mobility: 'static', placeId: PLACE_ID,
       endpoints: [{
         endpointId: 'display', displayName: 'Display', claimTypes: ['hub-device'], promptChannelType: 'satellite_hub',
@@ -520,17 +538,20 @@ export async function startCompanionUiSurface(options: CompanionUiSurfaceOptions
         telemetryScopes: ['status'],
         hubDeviceEnrollment: { deviceId: 'display', enrollmentVersion: 1, enrollmentStatus: 'active' },
       }],
-    }],
+    }]),
   });
 
   const streams = new Map<string, (text: string) => void>();
   const heldAnswers = new Map<string, () => Promise<void>>();
   const contactIds = new Set([PERSON_ONE.contactId, PERSON_TWO.contactId]);
+  /** The contact that the app identity of a signed-in person is linked to, by their principal. */
+  const appIdentities = new Map<string, string>();
   const agents = new Map([COMPANION_ONE, COMPANION_TWO].map(companionId => [companionId, new SurfaceAgent(companionId, {
     dataDir: mkdtempSync(join(dataDir, 'agent-')),
     verifier,
     satelliteRegistry,
     contactIds,
+    appIdentities,
     onStreamDelta: (requestId, text) => streams.get(requestId)?.(text),
     mayFinish: async requestId => { await heldAnswers.get(requestId)?.(); },
     ...(options.shardDirectory ? { shardDirectory: options.shardDirectory(companionId) } : {}),
@@ -569,6 +590,15 @@ export async function startCompanionUiSurface(options: CompanionUiSurfaceOptions
     personalWorkspacePath: join(dataDir, `workspace-${index}`),
     postgresSchema: `companion_${index}`,
   }));
+  for (const { companionId, companionDataDir } of companions) {
+    const overlay = options.overlays?.[companionId];
+    if (overlay === undefined) continue;
+    mkdirSync(companionDataDir);
+    writeFileSync(
+      join(companionDataDir, 'settings.overlay.json'),
+      typeof overlay === 'string' ? overlay : JSON.stringify(overlay),
+    );
+  }
   const broker = {
     resolveAuthorizationContext: (input: unknown) => authority.resolveAuthorizationContext(input),
     displayStateBinding: (context: FleetAuthorizationContext) => createHash('sha256')
@@ -584,26 +614,30 @@ export async function startCompanionUiSurface(options: CompanionUiSurfaceOptions
     } : {}),
     ...options.env,
   };
+  const config = fromPartial<SubstrateConfig>({
+    characterName: 'Synthetic Companion',
+    sttProvider: 'disabled',
+    ttsProvider: 'disabled',
+    fleetAuth: {
+      canonicalOrigin: SURFACE_ORIGIN,
+      callbackPath: '/fleet/callback',
+      provider: { kind: 'discord' },
+      rolePolicy: { disabledActionsByRole },
+    },
+    companionFleet: {
+      persistenceRoot: dataDir, workspacesRoot: dataDir, sharedWorkspacePath: dataDir, companions,
+    },
+    ...options.config,
+  });
+  const apiCompanion = options.apiCompanion ?? (options.hub ? COMPANION_ONE : undefined);
   const server = await startOptionalGatewayApiServer(fromAny({
     apiPort: port,
     apiHost: '127.0.0.1',
     adminPort: 19_199,
     env,
-    config: {
-      characterName: 'Synthetic Companion',
-      sttProvider: 'disabled',
-      ttsProvider: 'disabled',
-      fleetAuth: {
-        canonicalOrigin: SURFACE_ORIGIN,
-        callbackPath: '/fleet/callback',
-        provider: { kind: 'discord' },
-        rolePolicy: { disabledActionsByRole },
-      },
-      companionFleet: {
-        persistenceRoot: dataDir, workspacesRoot: dataDir, sharedWorkspacePath: dataDir, companions,
-      },
-      ...options.config,
-    },
+    config,
+    // The speech settings have the same names in both, except for the voice of ElevenLabs.
+    configForCompanion: createGatewayCompanionConfigResolver({ config, sharedSettings: fromAny(config), companions }),
     eligibilityGate: {
       requireAllowed: (_operation: unknown, _requirements: unknown, companionId?: string) => {
         if (options.mayUseProviders?.(companionId) === false) throw new Error('not eligible');
@@ -614,8 +648,8 @@ export async function startCompanionUiSurface(options: CompanionUiSurfaceOptions
     intakeScreeningForCompanion: () => testShadowIntakeScreening(),
     satelliteRegistryProvider: () => satelliteRegistry,
     // Devices speak to one companion, whoever else the fleet has.
-    ...(options.hub ? {
-      channelsConfig: { ...loadRuntimeChannelsConfig(dataDir, {}), api: { companionId: COMPANION_ONE } },
+    ...(apiCompanion ? {
+      channelsConfig: { ...loadRuntimeChannelsConfig(dataDir, {}), api: { companionId: apiCompanion } },
     } : {}),
     companionRelay: { relay },
     gateway: {
@@ -637,6 +671,7 @@ export async function startCompanionUiSurface(options: CompanionUiSurfaceOptions
       listCompanionUiConfirmations: () => options.confirmations ?? [],
       ownerOfConfirmation: () => COMPANION_ONE,
       recordSharedSatelliteObservationAudit: async () => undefined,
+      ...options.gateway,
     },
     fleetAuthBroker: broker,
     fleetAuthEscalation: {},
@@ -725,6 +760,7 @@ export async function startCompanionUiSurface(options: CompanionUiSurfaceOptions
     port,
     authority,
     contactIds,
+    appIdentities,
     eventBus,
     relay,
     dial,

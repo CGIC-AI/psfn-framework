@@ -61,7 +61,7 @@ describe('registerToolUsageEvaluatorTask', () => {
     // Fixed time a minute ago: safely inside the 'month' window and strictly
     // before the evaluator's now (untilMs = now + 1), avoiding read-time drift.
     const recordTime = Date.now() - 60_000;
-    const readRecentTurnRecords = vi.fn((): TurnRecord[] => [
+    const readRecentTurnRecords = vi.fn(async (): Promise<TurnRecord[]> => [
       turnRecordWithTools(recordTime, [{ toolName: 'projects' }, { toolName: 'projects' }]),
     ]);
     const agent = {

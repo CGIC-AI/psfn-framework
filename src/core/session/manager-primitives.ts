@@ -278,7 +278,7 @@ export function applyTemporalSessionHistoryWindow(
   return backfilled.sort((a, b) => a.timestamp - b.timestamp || a.id - b.id);
 }
 
-function isConversationalDialogueEntry(entry: SessionEntry): boolean {
+export function isConversationalDialogueEntry(entry: SessionEntry): boolean {
   return (entry.role === 'user' || entry.role === 'assistant')
     && !isNonConversationalSessionEntry(entry);
 }
@@ -473,11 +473,17 @@ function selectEntriesWithinHistorySpan(
   return entries.slice(-Math.min(entries.length, SESSION_HISTORY_MIN_MESSAGES));
 }
 
+function exceedsTokenBudget(entries: SessionEntry[], tokenBudget: number): boolean {
+  return trimRecentEntriesToTokenBudget(entries, tokenBudget).length < entries.length;
+}
+
 export function collectRecentEntriesWithinHistorySpan(params: {
   store: RecentEntryStoreLike;
   channelId: string;
   estimatedCount: number;
   maxHistorySpanMs: number;
+  /** Ends the search as soon as it found more conversation than this budget will let through. */
+  tokenBudget?: number;
   nowMs?: number;
 }): SpanBoundRecentEntries {
   const normalizedSpanMs = Math.max(1, Math.floor(params.maxHistorySpanMs));
@@ -495,6 +501,8 @@ export function collectRecentEntriesWithinHistorySpan(params: {
       recent.length < limit
       || recent.length === previousFetchedCount
       || (typeof oldestVisibleTimestamp === 'number' && oldestVisibleTimestamp <= cutoffTimestamp)
+      || (params.tokenBudget !== undefined
+        && exceedsTokenBudget(inRange.filter(isConversationalDialogueEntry), params.tokenBudget))
     ) {
       const storeWindowMaxEntryId = recent.reduce<number | undefined>(
         (maxId, entry) => (maxId === undefined || entry.id > maxId ? entry.id : maxId),

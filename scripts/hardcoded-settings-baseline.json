@@ -2083,7 +2083,7 @@
     {
       "file": "src/boundary/gateway/session-integrity-worker-source.ts",
       "name": "SESSION_INTEGRITY_VERIFY_CACHE_MAX_ENTRIES",
-      "value": "4_096"
+      "value": "65_536"
     },
     {
       "file": "src/boundary/gateway/shard-workload-registrar.ts",
@@ -2968,6 +2968,13 @@
       "file": "src/channels/api/server/session.ts",
       "name": "MAX_INLINE_CHAT_IMAGES",
       "value": "4"
+    },
+    {
+      "file": "src/channels/api/signed-in-contact.ts",
+      "name": "SignedInContacts.findDoubt.takenOff.limit",
+      "value": "200",
+      "form": "object-member",
+      "note": "Upper bound of one audit read for one contact; it protects the query and is no policy an owner tunes."
     },
     {
       "file": "src/channels/api/voice-websocket-runtime.ts",
@@ -5925,13 +5932,6 @@
       "note": "Existing mutable policy candidate createReflectionTemplateRuntime.resolveReflectionSubstratePromptContext.context.recentProcessLogEntries.limit; explicitly baselined as named migration debt by psfn-framework-7qeo1.18 and not approved as immutable code ownership."
     },
     {
-      "file": "src/core/scheduler/reflection-template-runtime.ts",
-      "name": "createReflectionTemplateRuntime.resolveReflectionSubstratePromptContext.context.recentReflectionJournalEntries.limit",
-      "value": "2",
-      "form": "object-member",
-      "note": "Existing mutable policy candidate createReflectionTemplateRuntime.resolveReflectionSubstratePromptContext.context.recentReflectionJournalEntries.limit; explicitly baselined as named migration debt by psfn-framework-7qeo1.18 and not approved as immutable code ownership."
-    },
-    {
       "file": "src/core/scheduler/reflection-template-runtime/experiential-deliberation.ts",
       "name": "runExperientialTemplateDeliberation.$call:math-clamp:Math.max.arg0#1",
       "value": "256",
@@ -6294,13 +6294,6 @@
       "name": "CHANNEL_BOND_MEMBER_ENTRY_LIMIT",
       "value": "40",
       "note": "Code-owned safety cap limiting per-member cross-channel context amplification; deliberately not an operator policy threshold."
-    },
-    {
-      "file": "src/core/session/channel-bond.ts",
-      "name": "resolveBondedSessionTimeline.$call:math-clamp:Math.max.arg0#1",
-      "value": "1_000",
-      "form": "math-clamp",
-      "note": "Reviewed after the full AST child-traversal fix for psfn-framework-aicg6.32; existing call-site policy is acknowledged migration debt, not silently accepted as immutable code ownership."
     },
     {
       "file": "src/core/session/compaction-audit.ts",
@@ -9409,11 +9402,6 @@
     },
     {
       "file": "src/operator/garden/services/audit-history-service.ts",
-      "name": "MAX_GARDEN_AUDIT_READ_BYTES",
-      "value": "16 * 1_024 * 1_024"
-    },
-    {
-      "file": "src/operator/garden/services/audit-history-service.ts",
       "name": "MAX_HISTORY_LIMIT",
       "value": "500"
     },
@@ -9862,17 +9850,17 @@
     },
     {
       "file": "src/persistence/journals/journal/file-io.ts",
-      "name": "scanJournalFileMetadata.maxId@L388",
+      "name": "scanJournalFileMetadata.maxId@L371",
       "value": "0",
       "form": "object-member",
-      "note": "Algorithm state initializer scanJournalFileMetadata.maxId@L388; the literal seeds a counter/sentinel and is not a mutable tuning or policy threshold."
+      "note": "Algorithm state initializer scanJournalFileMetadata.maxId@L371; the literal seeds a counter/sentinel and is not a mutable tuning or policy threshold."
     },
     {
       "file": "src/persistence/journals/journal/file-io.ts",
-      "name": "scanJournalFileMetadata.maxId@L405",
+      "name": "scanJournalFileMetadata.maxId@L388",
       "value": "0",
       "form": "number",
-      "note": "Algorithm state initializer scanJournalFileMetadata.maxId@L404; the literal seeds a counter/sentinel and is not a mutable tuning or policy threshold. Re-keyed after bioqw moved the surrounding lines."
+      "note": "Algorithm state initializer scanJournalFileMetadata.maxId@L388; the literal seeds a counter/sentinel and is not a mutable tuning or policy threshold. Re-keyed after bioqw moved the surrounding lines."
     },
     {
       "file": "src/persistence/journals/journal/file-io.ts",
@@ -10246,13 +10234,6 @@
     },
     {
       "file": "src/persistence/sessions/store/journal-chain-runtime.ts",
-      "name": "loadJournalArchiveChainAttempt.$call:truncation:slice.arg1#1",
-      "value": "117",
-      "form": "truncation",
-      "note": "Reviewed existing call-site policy surfaced by psfn-framework-aicg6.32; explicitly baselined as acknowledged migration debt, not silently accepted as immutable code ownership."
-    },
-    {
-      "file": "src/persistence/sessions/store/journal-chain-runtime.ts",
       "name": "loadJournalArchiveChainAttempt.maxId",
       "value": "0",
       "form": "number",
@@ -10264,20 +10245,6 @@
       "value": "1",
       "form": "object-member",
       "note": "Existing mutable policy candidate previousArchiveHmac.tail.messageLimit; explicitly baselined as named migration debt by psfn-framework-7qeo1.18 and not approved as immutable code ownership."
-    },
-    {
-      "file": "src/persistence/sessions/store/journal-chain-runtime.ts",
-      "name": "readRecentEntriesFromJournalArchiveChainAttempt.context.archivePort.readJournalTailEntries.arg1.messageLimit",
-      "value": "1",
-      "form": "object-member",
-      "note": "Existing mutable policy candidate readRecentEntriesFromJournalArchiveChainAttempt.context.archivePort.readJournalTailEntries.arg1.messageLimit; explicitly baselined as named migration debt by psfn-framework-7qeo1.18 and not approved as immutable code ownership."
-    },
-    {
-      "file": "src/persistence/sessions/store/journal-runtime.ts",
-      "name": "SessionJournalRuntime.readCompactionSummariesFromChain.previousHmac.messageLimit",
-      "value": "1",
-      "form": "object-member",
-      "note": "Existing mutable policy candidate SessionJournalRuntime.readCompactionSummariesFromChain.previousHmac.messageLimit; explicitly baselined as named migration debt by psfn-framework-7qeo1.18 and not approved as immutable code ownership."
     },
     {
       "file": "src/persistence/sessions/store/journal-runtime.ts",
@@ -10337,54 +10304,14 @@
       "note": "Existing mutable policy candidate SessionStore.RECOVERY_AUTHORITY_LIMITS moved during psfn-framework-aicg6.27 slice 2; explicitly baselined as named migration debt and not approved as immutable code ownership."
     },
     {
-      "file": "src/persistence/sessions/turn-record-recovery.ts",
-      "name": "streamTurnRecordRecoverySnapshot.$call:timer:setTimeout.arg1#1",
-      "value": "250",
-      "form": "timer",
-      "note": "Reviewed existing call-site policy surfaced by psfn-framework-aicg6.32; explicitly baselined as acknowledged migration debt, not silently accepted as immutable code ownership."
-    },
-    {
       "file": "src/persistence/sessions/turn-records.ts",
       "name": "ROTATION_LOCK_TIMEOUT_MS",
       "value": "5_000"
     },
     {
       "file": "src/persistence/sessions/turn-records.ts",
-      "name": "TAIL_READ_ROTATION_RETRIES",
-      "value": "3"
-    },
-    {
-      "file": "src/persistence/sessions/turn-records.ts",
-      "name": "TURN_RECORD_CURSOR_ROW_LIMITS.maxBytes",
-      "value": "2 * 1024 * 1024",
-      "form": "object-member",
-      "note": "Existing mutable policy candidate TURN_RECORD_CURSOR_ROW_LIMITS.maxBytes; explicitly baselined as named migration debt by psfn-framework-7qeo1.18 and not approved as immutable code ownership."
-    },
-    {
-      "file": "src/persistence/sessions/turn-records.ts",
       "name": "TURN_RECORD_SEGMENT_MAX_BYTES",
       "value": "64 * 1024 * 1024"
-    },
-    {
-      "file": "src/persistence/sessions/turn-records.ts",
-      "name": "identityLookupCache.maxEntries",
-      "value": "256",
-      "form": "object-member",
-      "note": "Existing mutable policy candidate identityLookupCache.maxEntries; explicitly baselined as named migration debt by psfn-framework-7qeo1.18 and not approved as immutable code ownership."
-    },
-    {
-      "file": "src/persistence/sessions/turn-records.ts",
-      "name": "identityLookupCache.maxRecordBytes",
-      "value": "256 * 1024",
-      "form": "object-member",
-      "note": "Existing mutable policy candidate identityLookupCache.maxRecordBytes; explicitly baselined as named migration debt by psfn-framework-7qeo1.18 and not approved as immutable code ownership."
-    },
-    {
-      "file": "src/persistence/sessions/turn-records.ts",
-      "name": "identityLookupCache.maxRetainedBytes",
-      "value": "16 * 1024 * 1024",
-      "form": "object-member",
-      "note": "Existing mutable policy candidate identityLookupCache.maxRetainedBytes; explicitly baselined as named migration debt by psfn-framework-7qeo1.18 and not approved as immutable code ownership."
     },
     {
       "file": "src/persistence/sessions/turn-records.ts",

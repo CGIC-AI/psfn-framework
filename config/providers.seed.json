@@ -12,6 +12,8 @@
         "kind": "env",
         "envName": "OPENROUTER_API_KEY"
       },
+      "capacity": 4,
+      "reservedForegroundSlots": 1,
       "metadata": {
         "webTools": {
           "enabled": false,

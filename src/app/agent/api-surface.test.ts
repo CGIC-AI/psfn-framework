@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { fromPartial } from '@total-typescript/shoehorn';
 import { EventBus } from '../../shared/event-bus.js';
 import { Scheduler } from '../../core/scheduler/scheduler.js';
+import { buildApiHealthResponse } from '../../channels/api/server-health.js';
 import { buildApiHealthChecks } from './api-surface.js';
 import type { SubstrateConfig } from '../../system/config/runtime-config-contracts.js';
 import type { MemoryStorePort } from '../../faculties/memory/memory-store-port.js';
@@ -27,7 +28,7 @@ describe('buildApiHealthChecks', () => {
           modelRoster: {},
         }),
         memoryStore: fromPartial<MemoryStorePort>({
-          getStats: async () => ({ total: 0, avgSalience: 0 }),
+          ping: async () => undefined,
         }),
         gateway: fromPartial<GatewayClient>({
           dims: 384,
@@ -121,7 +122,7 @@ describe('buildApiHealthChecks', () => {
           modelRoster: {},
         }),
         memoryStore: fromPartial<MemoryStorePort>({
-          getStats: async () => ({ total: 4, avgSalience: 0.5 }),
+          ping: async () => undefined,
         }),
         gateway: fromPartial<GatewayClient>({ dims: 384 }),
         scheduler,
@@ -144,7 +145,6 @@ describe('buildApiHealthChecks', () => {
     await expect(checks.memory?.()).resolves.toMatchObject({
       status: 'healthy',
       meta: {
-        total: 4,
         postgresReadiness: {
           phase: 'ready',
           status: 'degraded',
@@ -157,6 +157,31 @@ describe('buildApiHealthChecks', () => {
     });
   });
 
+  it('reports a database that stopped answering after a good start', async () => {
+    const healthChecks = buildApiHealthChecks(
+      {
+        config: fromPartial<SubstrateConfig>({ modelRoster: {} }),
+        memoryStore: fromPartial<MemoryStorePort>({
+          ping: async () => { throw new Error('the database is gone'); },
+        }),
+        gateway: fromPartial<GatewayClient>({ dims: 384 }),
+        scheduler: new Scheduler(new EventBus(), { tickIntervalMs: 100, heartbeatIntervalMs: 500 }),
+        runtimeStatusMeta,
+        postgresReadiness: () => ({ phase: 'ready', pending: [], readyStores: ['memory'], degraded: [] }),
+      },
+      { enabled: false, timeoutMs: 10_000, cacheTtlMs: 10_000 },
+    );
+
+    const { body } = await buildApiHealthResponse({
+      healthChecks,
+      lastSchedulerHealthcheckAtMs: null,
+      schedulerHealthcheckStaleAfterMs: 60_000,
+    });
+
+    expect(body.subsystems.memory).toMatchObject({ status: 'degraded', detail: 'the database is gone' });
+    expect(body.continuity.checks.database.status).toBe('degraded');
+  });
+
   function buildDiscordCheck(activeMode: string) {
     const checks = buildApiHealthChecks(
       {
@@ -166,7 +191,7 @@ describe('buildApiHealthChecks', () => {
           modelRoster: {},
         }),
         memoryStore: fromPartial<MemoryStorePort>({
-          getStats: async () => ({ total: 0, avgSalience: 0 }),
+          ping: async () => undefined,
         }),
         gateway: fromPartial<GatewayClient>({ dims: 384 }),
         scheduler: new Scheduler(new EventBus(), {
@@ -221,7 +246,7 @@ describe('buildApiHealthChecks', () => {
           },
         }),
         memoryStore: fromPartial<MemoryStorePort>({
-          getStats: async () => ({ total: 0, avgSalience: 0 }),
+          ping: async () => undefined,
         }),
         gateway,
         scheduler: new Scheduler(new EventBus(), { tickIntervalMs: 100, heartbeatIntervalMs: 500 }),

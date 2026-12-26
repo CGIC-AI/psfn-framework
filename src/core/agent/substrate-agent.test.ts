@@ -463,9 +463,7 @@ function makeMockSessionManager(): SessionManager {
     recordAssistantMessage: vi.fn().mockReturnValue(102),
     recordSystemMessage: vi.fn().mockReturnValue(103),
     recordTurn: vi.fn(),
-    hasRecordedTurn: vi.fn().mockReturnValue(false),
-    findRecordedTurn: vi.fn().mockReturnValue(null),
-    findSourceRecordedTurn: vi.fn().mockReturnValue(null),
+    findRecordedTurn: vi.fn().mockResolvedValue(null),
     findUniqueSourceRecordedTurn: vi.fn().mockResolvedValue(null),
     appendSystemNote: vi.fn(),
     appendContextSystemNote: vi.fn(),
@@ -3781,6 +3779,40 @@ describe('SubstrateAgent.handleMessage', () => {
     } finally {
       (fromAny(globalThis)).fetch = originalFetch;
     }
+  });
+
+  it('recovers an empty vision reply on the companion\'s chat choice, and sees again on the next picture', async () => {
+    const llmProvider = makeMockLLMProvider() as LLMProviderPort & {
+      webFetchBinary: ReturnType<typeof vi.fn>;
+    };
+    llmProvider.webFetchBinary = vi.fn(async () => ({ dataBase64: 'AQID', mimeType: 'image/png', sizeBytes: 3 }));
+    const agent = new SubstrateAgent(
+      new EventBus(), llmProvider, makeMockSessionManager(), 'test', makeConfig({
+        modelRoster: {
+          chat: { model: 'chat-model', provider: 'openrouter', maxTokens: 8192, contextWindow: 128_000 },
+          background: { model: 'background-model', provider: 'openrouter', maxTokens: 4096 },
+          vision: { model: 'vision-model', provider: 'openrouter', maxTokens: 2048, contextWindow: 128_000 },
+        },
+        modelPurposeSelection: { chat: 'background' },
+      }),
+    );
+    const picture = () => makeMessage({
+      channelType: 'discord',
+      attachments: [{ url: 'https://images.example.test/image.png', contentType: 'image/png', name: 'image.png' }],
+    });
+    const lanes: unknown[] = [];
+    const answer = promptSpy.getMockImplementation()!;
+    const onLane = (reply: typeof answer) => promptSpy.mockImplementationOnce(async function (this: Agent, ...args) {
+      lanes.push(getRequestContext()?.modelLane);
+      await reply.apply(this, args);
+    });
+
+    onLane(async function (this: Agent) { /* no answer at all */ });
+    onLane(answer);
+    expect((await agent.handleMessage(picture())).metadata.model).toBe('background-model');
+    onLane(answer);
+    expect((await agent.handleMessage(picture())).metadata.model).toBe('vision-model');
+    expect(lanes).toEqual(['vision', 'chat', 'vision']);
   });
 
   it('records fallback diagnostics when vision recovery remains empty without injecting canned guidance', async () => {

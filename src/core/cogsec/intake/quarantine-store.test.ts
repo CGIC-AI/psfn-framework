@@ -23,6 +23,7 @@ import {
   transitionIntakeEnvelope,
   type IntakeEnvelope,
 } from '../../../shared/contracts/intake-envelope.js';
+import { recordFileIo } from '../../../test-support/recorded-file-io.js';
 import {
   captureOpenArtifactRegistration,
   createIntakeQuarantineReadStore,
@@ -835,6 +836,153 @@ describe('intake quarantine store (htm9.11)', () => {
       raw.entries[0].accessAttempts = [{ path: '/p', via: '', atMs: NOW }];
       writeFileSync(filePath, JSON.stringify(raw), 'utf8');
       expect(() => store.list()).toThrow(/non-empty via/);
+    });
+  });
+
+  describe('file checks between two changes', () => {
+    const heldFile = '/data/files/held.pdf';
+
+    function holdFile(
+      target: IntakeQuarantineStore,
+      path = heldFile,
+      rawText = 'held content',
+    ): IntakeEnvelope {
+      const envelope = makeQuarantinedEnvelope({ atMs: clock });
+      target.hold({ envelope, mode: 'enforce', rawText, artifactPaths: [path] });
+      return envelope;
+    }
+
+    function askFor(target: IntakeQuarantineStore, path = heldFile) {
+      return target.checkArtifactAccesses({
+        requests: [{ requestedPath: path, lookupPaths: [path] }],
+        via: 'gateway:fs.read',
+      });
+    }
+
+    it('reads the held entries only once', async () => {
+      const bytesOfOneCommand = async (entries: number): Promise<number> => {
+        const target = createIntakeQuarantineStore(join(dir, `held-${String(entries)}.json`), {
+          itemTtlHours: TTL_HOURS,
+          maxHeldItems: 500,
+          now: () => clock,
+        });
+        for (let index = 0; index < entries; index += 1) {
+          holdFile(target, `/data/files/${String(index)}.pdf`, 'held content '.repeat(300));
+        }
+        const command = (): void => {
+          askFor(target, '/data/files/notes.txt');
+          target.listActiveArtifactPaths();
+          target.listActiveArtifactIdentities();
+        };
+        command();
+        return (await recordFileIo(command)).bytesRead;
+      };
+
+      const withFewEntries = await bytesOfOneCommand(10);
+      expect(withFewEntries).toBeLessThan(100);
+      expect(await bytesOfOneCommand(90)).toBe(withFewEntries);
+    });
+
+    it('sees at once what another process holds, releases or discards', () => {
+      const other = makeStore();
+      expect(askFor(store).entries).toEqual([undefined]);
+
+      const released = holdFile(other);
+      expect(askFor(store).entries[0]?.id).toBe(released.id);
+      expect(store.listActiveArtifactPaths()).toEqual([heldFile]);
+
+      other.applyDecision({
+        id: released.id, action: 'release_raw', actor: 'operator:garden', reason: 'reviewed safe',
+      });
+      const afterRelease = askFor(store);
+      expect(afterRelease.entries[0]?.envelope.state).toBe('human_released');
+      expect(afterRelease.revisionToken).toBe(other.readRevisionToken());
+      expect(store.listActiveArtifactPaths()).toEqual([]);
+
+      clock += 1;
+      const discarded = holdFile(other);
+      expect(askFor(store).entries[0]?.id).toBe(discarded.id);
+      other.applyDecision({
+        id: discarded.id, action: 'discard', actor: 'operator:garden', reason: 'hostile',
+      });
+      expect(askFor(store).entries[0]).toMatchObject({
+        id: discarded.id,
+        envelope: { state: 'discarded' },
+      });
+      expect(store.getById(discarded.id)?.accessAttempts).toHaveLength(2);
+    });
+
+    it('waits for a hold that another process is publishing', async () => {
+      const held = holdFile(store);
+      const published = readFileSync(filePath, 'utf8');
+      rmSync(filePath);
+      expect(askFor(store).entries).toEqual([undefined]);
+
+      // The other process has moved the revision, but its entry is not in the file yet.
+      const lockPath = `${filePath}.write-lock`;
+      mkdirSync(lockPath);
+      writeFileSync(join(lockPath, '.owner-token'), 'external-test-owner', 'utf8');
+      writeFileSync(`${filePath}.gate-revision`, '2\n', 'utf8');
+      writeFileSync(`${filePath}.tmp`, published, 'utf8');
+      const publisher = spawn(process.execPath, [
+        '-e',
+        'setTimeout(() => { const fs = require("node:fs");'
+        + ' fs.renameSync(`${process.argv[1]}.tmp`, process.argv[1]);'
+        + ' fs.rmSync(process.argv[2], { recursive: true }); }, 150)',
+        filePath,
+        lockPath,
+      ], { stdio: 'ignore' });
+      const publisherClosed = new Promise<number | null>((resolve, reject) => {
+        publisher.once('error', reject);
+        publisher.once('close', resolve);
+      });
+
+      expect(store.listActiveArtifactPaths()).toEqual([heldFile]);
+      expect(askFor(store).entries[0]?.id).toBe(held.id);
+      expect(await publisherClosed).toBe(0);
+    });
+
+    it('does not wait for another process while nothing has changed', () => {
+      holdFile(store);
+      askFor(store, '/data/files/notes.txt');
+      mkdirSync(`${filePath}.write-lock`);
+
+      expect(askFor(store, '/data/files/notes.txt').entries).toEqual([undefined]);
+      expect(store.listActiveArtifactPaths()).toEqual([heldFile]);
+    });
+
+    it('writes an expiry down when its time comes and keeps the file withheld', () => {
+      const onExpired = vi.fn();
+      const target = makeStore({ onExpired });
+      const envelope = holdFile(target);
+      askFor(target, '/data/files/notes.txt');
+
+      clock += TTL_MS - 1;
+      askFor(target, '/data/files/notes.txt');
+      expect(onExpired).not.toHaveBeenCalled();
+
+      clock += 1;
+      askFor(target, '/data/files/notes.txt');
+      askFor(target, '/data/files/notes.txt');
+      expect(onExpired).toHaveBeenCalledTimes(1);
+      const persisted = JSON.parse(readFileSync(filePath, 'utf8')) as {
+        entries: Array<{ status: string }>;
+      };
+      expect(persisted.entries.map(entry => entry.status)).toEqual(['expired']);
+      expect(askFor(target).entries[0]).toMatchObject({
+        id: envelope.id,
+        envelope: { state: 'expired' },
+      });
+    });
+
+    it('fails closed as soon as the file is damaged', () => {
+      holdFile(store);
+      askFor(store, '/data/files/notes.txt');
+      writeFileSync(filePath, '{"version":1', 'utf8');
+
+      expect(() => askFor(store, '/data/files/notes.txt')).toThrow(SyntaxError);
+      expect(() => store.listActiveArtifactPaths()).toThrow(SyntaxError);
+      expect(() => askFor(store, '/data/files/notes.txt')).toThrow(SyntaxError);
     });
   });
 });

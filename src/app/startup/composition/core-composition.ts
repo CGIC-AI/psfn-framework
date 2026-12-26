@@ -409,6 +409,7 @@ export interface SubstrateAgentCompositionOptions {
   classifySessionAtCreation?: SubstrateAgentOptions['classifySessionAtCreation'];
   custodySnapshotStore?: SubstrateAgentOptions['custodySnapshotStore'];
   egressDeliveryRecordStore?: SubstrateAgentOptions['egressDeliveryRecordStore'];
+  cogSecObservations?: SubstrateAgentOptions['cogSecObservations'];
 }
 
 export function composeSubstrateAgent(options: SubstrateAgentCompositionOptions): SubstrateAgent {
@@ -461,6 +462,7 @@ export function composeSubstrateAgent(options: SubstrateAgentCompositionOptions)
       ...(options.egressDeliveryRecordStore
         ? { egressDeliveryRecordStore: options.egressDeliveryRecordStore }
         : {}),
+      ...(options.cogSecObservations ? { cogSecObservations: options.cogSecObservations } : {}),
     },
   );
 }

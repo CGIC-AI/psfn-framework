@@ -108,19 +108,6 @@ describe('hub websocket framing', () => {
       },
     },
     {
-      type: 'artifact.preview.result',
-      requestId: 'req-1',
-      artifactId: 'art-1',
-      mediaType: 'image/png',
-      data: 'aGVsbG8=',
-    },
-    {
-      type: 'artifact.preview.error',
-      requestId: 'req-1',
-      artifactId: 'art-1',
-      message: 'Access denied',
-    },
-    {
       type: 'tool.activity',
       data: {
         id: 'tool-1',
@@ -275,8 +262,6 @@ describe('hub websocket framing', () => {
     ['approval.requested malformed v2 attribution', '{"type":"approval.requested","data":{"id":"1","title":"t","requestedAt":"2026-06-17T00:00:01.000Z","redactedContext":"y","status":"pending","attribution":{"parentLabel":"p"}}}'],
     ['approval.resolved bad status', '{"type":"approval.resolved","data":{"id":"1","status":"maybe","resolvedAt":"x"}}'],
     ['artifact.created non-boolean previewable', '{"type":"artifact.created","data":{"id":"1","label":"l","mediaType":"m","provenance":"p","createdAt":"c","previewable":"yes"}}'],
-    ['artifact.preview.result missing data', '{"type":"artifact.preview.result","requestId":"r","artifactId":"a","mediaType":"m"}'],
-    ['artifact.preview.error missing message', '{"type":"artifact.preview.error","requestId":"r","artifactId":"a"}'],
     ['tool.activity bad phase', '{"type":"tool.activity","data":{"id":"1","tool":"t","phase":"paused","timestamp":"ts"}}'],
     ['tool.activity missing data', '{"type":"tool.activity"}'],
     ['emotion.snapshot bad trigger', '{"type":"emotion.snapshot","data":{"trigger":"idle","vad":{"valence":0,"arousal":0,"dominance":0},"mood":{"valence":0,"arousal":0,"dominance":0},"discrete":[],"confidence":0,"timestamp":"2026-06-17T00:00:03.000Z"}}'],

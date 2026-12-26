@@ -15,6 +15,7 @@ import {
   startPostgresTestHarness,
   type PostgresTestHarness,
 } from '../../../test-support/postgres-test-harness.js';
+import { sessionEntryReader } from '../../../test-support/session-entry-reader.js';
 import { EventBus, type EventMap } from '../../../shared/event-bus.js';
 import { EPISODE_SEARCH_DOCUMENT_SCHEMA, EpisodeSemanticIndexer } from '../episodic/episode-index.js';
 import { PostgresEpisodicStore } from '../episodic/postgres-store.js';
@@ -367,7 +368,7 @@ describe('episodic recall with quarantined roots and relationships (ik47b.4)', (
 
   it('drilldown withholds a quarantined root and every quarantined relationship', async () => {
     const { subjectStore, controlStore } = stores();
-    const sessionReader = { getRecent: () => [] };
+    const sessionReader = sessionEntryReader([]);
     const drill = (store: PostgresEpisodicStore, episodeId: string) => retrieveEpisodeDrilldown(
       store,
       sessionReader,

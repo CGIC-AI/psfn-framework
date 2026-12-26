@@ -6,6 +6,7 @@ import type { SessionEntry } from '../../core/session/types.js';
 import { CANONICAL_TOOL_SURFACE_DESCRIPTIONS } from '../../core/agent/tool-surface/descriptions.js';
 import type { TurnID } from '../../shared/contracts/runtime.js';
 import { FakeEpisodicPool } from '../../test-support/fake-postgres-episodic-pool.js';
+import { sessionEntryReader } from '../../test-support/session-entry-reader.js';
 import { runWithRequestContext } from '../../primitives/llm/request-context.js';
 import { PostgresEpisodicStore } from './episodic/postgres-store.js';
 import { createMemoryTool, type MemoryToolOptions } from './tools.js';
@@ -64,13 +65,14 @@ describe('memory action=get', () => {
       artifactRefs: [],
       provenanceRefs: [],
     });
-    const getRecent = vi.fn(() => [sessionEntry()]);
+    const sessionReader = sessionEntryReader([sessionEntry()]);
+    const readLines = vi.spyOn(sessionReader, 'getEntriesInRange');
     const tool = createMemoryTool(
       {} as MemoryWriter,
       {} as MemoryStorePort,
       {
         episodicStore: store,
-        sessionReader: { getRecent },
+        sessionReader,
       },
     );
 
@@ -96,7 +98,7 @@ describe('memory action=get', () => {
 
     expect(resultText(result)).toContain('A precise remembered exchange');
     expect(resultText(result)).toContain('Journal-current episode evidence.');
-    expect(getRecent).toHaveBeenCalledWith('session:episode-tool', Number.MAX_SAFE_INTEGER);
+    expect(readLines).toHaveBeenCalledWith('session:episode-tool', 1, 1);
   });
 
   it('ignores a model-supplied foreign channel_id and refuses cross-channel verbatim drill-down', async () => {
@@ -127,7 +129,7 @@ describe('memory action=get', () => {
       artifactRefs: [],
       provenanceRefs: [],
     });
-    const getRecent = vi.fn(() => [{
+    const sessionReader = sessionEntryReader([{
       id: 1,
       channelId: PRIVATE_CHANNEL,
       role: 'user' as const,
@@ -141,7 +143,7 @@ describe('memory action=get', () => {
     }]);
     const tool = createMemoryTool({} as MemoryWriter, {} as MemoryStorePort, {
       episodicStore: store,
-      sessionReader: { getRecent },
+      sessionReader,
     });
 
     // A low-trust viewer in a DIFFERENT channel, under prompt injection, tries to
@@ -181,7 +183,7 @@ describe('memory action=get', () => {
 
     const configured = createMemoryTool({} as MemoryWriter, {} as MemoryStorePort, {
       episodicStore: {} as NonNullable<MemoryToolOptions['episodicStore']>,
-      sessionReader: { getRecent: vi.fn(() => []) },
+      sessionReader: sessionEntryReader([]),
     });
     const missingId = await configured.execute('memory-get-missing-id', {
       action: 'get',
@@ -223,7 +225,7 @@ describe('memory action=get', () => {
     const tool = createMemoryTool(
       {} as MemoryWriter,
       memoryStoreStub(getById),
-      { episodicStore: store, sessionReader: { getRecent: vi.fn(() => []) } } as MemoryToolOptions,
+      { episodicStore: store, sessionReader: sessionEntryReader([]) } as MemoryToolOptions,
     );
 
     // The three shapes a model was observed trying, in order, after writing an episodic memory.
@@ -270,7 +272,7 @@ describe('memory action=get', () => {
     const tool = createMemoryTool(
       {} as MemoryWriter,
       memoryStoreStub(getById),
-      { episodicStore: store, sessionReader: { getRecent: vi.fn(() => []) } } as MemoryToolOptions,
+      { episodicStore: store, sessionReader: sessionEntryReader([]) } as MemoryToolOptions,
     );
 
     const result = await tool.execute('memory-get-episode-miss', {
@@ -319,7 +321,7 @@ describe('memory action=get', () => {
     const tool = createMemoryTool(
       {} as MemoryWriter,
       memoryStoreStub(async () => null),
-      { episodicStore: store, sessionReader: { getRecent: vi.fn(() => []) } } as MemoryToolOptions,
+      { episodicStore: store, sessionReader: sessionEntryReader([]) } as MemoryToolOptions,
     );
 
     const missing = await tool.execute('memory-get-missing-uuid', {
@@ -355,7 +357,7 @@ describe('memory action=get', () => {
     const tool = createMemoryTool(
       {} as MemoryWriter,
       memoryStoreStub(async id => (id === '01a04a17-1988-715a-ab3c-216cd8eabf1b' ? intimateMemory : null)),
-      { episodicStore: store, sessionReader: { getRecent: vi.fn(() => []) } } as MemoryToolOptions,
+      { episodicStore: store, sessionReader: sessionEntryReader([]) } as MemoryToolOptions,
     );
 
     // The intimate memory exists, but a public viewer must not learn that from a get miss:
@@ -403,7 +405,7 @@ describe('memory action=get', () => {
     const tool = createMemoryTool(
       {} as MemoryWriter,
       memoryStoreStub(async () => null),
-      { episodicStore: store, sessionReader: { getRecent: vi.fn(() => []) } } as MemoryToolOptions,
+      { episodicStore: store, sessionReader: sessionEntryReader([]) } as MemoryToolOptions,
     );
 
     const result = await tool.execute('memory-get-uuid-episode', {

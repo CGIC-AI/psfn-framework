@@ -68,6 +68,7 @@ describe('what a look at the newest lines costs', () => {
   it.each<[string, (store: SessionStore, newest: number) => SessionEntry[], number]>([
     ['the newest messages', store => store.getRecent(CHANNEL, 24), 24],
     ['a page before the newest line', (store, newest) => store.getEntriesBefore(CHANNEL, newest, 24), 24],
+    ['the first page of a search', store => store.getEntriesBefore(CHANNEL, Number.MAX_SAFE_INTEGER, 24), 24],
     ['a range that ends at the newest line', (store, newest) => store.getEntriesInRange(CHANNEL, newest - 23, newest), 24],
     ['the newest questions', store => store.findLatestEntries(CHANNEL, isQuestion, 24), 24],
     ['a message that is stored', (store, newest) => (

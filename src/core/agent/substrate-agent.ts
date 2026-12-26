@@ -30,7 +30,7 @@ import type { AppCache } from '../../shared/cache/types.js';
 import { RUNTIME_LAYOUT_MODE, resolveRuntimeLayoutMode } from '../../persistence/layout.js';
 import type { SessionManager } from '../session/manager.js';
 import { formatAttributedSystemContent } from '../session/entry-attribution.js';
-import type { AgentResponse, Attachment, CorrelationMetadata, MessagePromptOverride, ResponseStyle, SubstrateMessage } from '../../shared/contracts/runtime.js';
+import type { AgentResponse, Attachment, CorrelationMetadata, MessagePromptOverride, ResponseStyle, SubstrateMessage, TurnModelLane } from '../../shared/contracts/runtime.js';
 import { resolveHealthEventOwner } from '../../shared/contracts/health-event.js';
 import type { PlacesRegistryConfig } from '../../shared/contracts/places-registry.js';
 import type { CapabilityTier, CoreSubstrateConfig } from '../../system/config/runtime-config-contracts.js';
@@ -84,7 +84,7 @@ import { createEventBridge, withPrivateThinking, type EventBridge } from './even
 import { createComponentLogger } from '../../shared/logger.js';
 import { ReasoningEffortRuntime } from './reasoning-effort/runtime.js';
 import { isOwnTimeReasoningLane, resolveReasoningEffortLane } from './reasoning-effort/lanes.js';
-import { resolveRoutingCandidates } from '../../primitives/llm/routing.js';
+import { resolveCompanionStreamRoute } from './stream-model-selection.js';
 import type {
   ReflectionNudgePort,
   SkillsRuntimePromptPort,
@@ -685,7 +685,7 @@ export class SubstrateAgent {
     this.reasoningEffortRuntime = new ReasoningEffortRuntime({
       getSettings: () => this.config.reasoningEffort,
       catalogue: this.runtime,
-      resolvePurposeCandidate: (purpose) => resolveRoutingCandidates(this.config, purpose)[0],
+      resolvePurposeCandidate: (purpose) => resolveCompanionStreamRoute(this.config, purpose).candidates[0],
       logger: log,
       onChange: (change) => {
         void this.eventBus.emit('agent.reasoning_effort.changed', change);
@@ -1044,9 +1044,9 @@ export class SubstrateAgent {
     });
   }
 
-  /** Ensure the model is resolved before calling agent.prompt() */
-  private ensureModel(message?: SubstrateMessage): void {
-    this.refreshModelFromConfig('turn-start', message);
+  /** Ensure the model is resolved before calling agent.prompt(), and name the lane it answers for */
+  private ensureModel(message?: SubstrateMessage): TurnModelLane | undefined {
+    return this.refreshModelFromConfig('turn-start', message);
   }
 
   /**
@@ -1247,7 +1247,7 @@ export class SubstrateAgent {
     reason: 'startup' | 'turn-start' | 'settings-update',
     message?: SubstrateMessage,
     resolutionFailurePolicy: 'retain-current' | 'propagate' = 'retain-current',
-  ): void {
+  ): TurnModelLane | undefined {
     const nextState = refreshModelFromConfigForRuntime({
       reason,
       config: this.config,
@@ -1264,6 +1264,7 @@ export class SubstrateAgent {
     });
     this.modelResolved = nextState.modelResolved;
     this.modelSignature = nextState.modelSignature;
+    return nextState.lane;
   }
 
   registerTool(tool: AgentTool<any>, category: ToolCategory = 'core'): void {
@@ -1969,6 +1970,7 @@ export class SubstrateAgent {
         buildTurnBudgetCharacteristics: (turnMessage, taskKind) => buildTurnBudgetCharacteristicsForRuntime(
           turnMessage,
           taskKind,
+          this.config.modelPurposeSelection,
         ),
         resolveAuthorContext: (turnMessage) => this.promptContextBuilder.resolveAuthorContext(turnMessage),
         viewerCeiling: () => this.viewerCeiling,

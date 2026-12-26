@@ -1,7 +1,8 @@
+import { fromPartial } from '@total-typescript/shoehorn';
 import { describe, expect, it } from 'vitest';
 import type { ChannelPromptRegistryPort } from '../../../channels/backplane/registry-port.js';
 import type { SubstrateMessage } from '../../../shared/contracts/runtime.js';
-import { resolveTaskKind } from './channel-routing-runtime.js';
+import { buildTurnBudgetCharacteristics, resolveTaskKind } from './channel-routing-runtime.js';
 import { createIcpAutonomyCandidateSchedulerMessage } from '../../icp/candidate-scheduler-origin.js';
 import type { IcpInitiationCandidate } from '../../icp/initiation-candidate.js';
 import type { IcpInitiationPermit } from '../../../shared/contracts/icp-autonomy.js';
@@ -139,5 +140,25 @@ describe('channel routing ICP continuation evidence', () => {
     message.authorId = 'scheduler';
 
     expect(() => resolveTaskKind(message, registry)).toThrow(/canonical non-recursive scheduler turn/i);
+  });
+});
+
+describe('the model a turn plans its context for', () => {
+  const planned = (message: Partial<SubstrateMessage>) => buildTurnBudgetCharacteristics(
+    fromPartial({ channelId: 'api:person', channelType: 'api', content: 'What is this?', ...message }),
+    undefined,
+    { chat: 'own-chat', vision: 'own-eyes' },
+  ).modelSelection;
+  const attachments = [{ url: 'https://images.example.test/photo.png', contentType: 'image/png', name: 'photo.png' }];
+
+  it('is the one the companion chose for the lane', () => {
+    expect(planned({})).toEqual({ purpose: 'chat', slotKey: 'own-chat' });
+    expect(planned({ attachments })).toEqual({ purpose: 'vision', slotKey: 'own-eyes' });
+    expect(planned({ channelId: 'internal:reflection:daily' })).toEqual({ purpose: 'memory' });
+  });
+
+  it('is the one the message names, before any choice', () => {
+    const modelOverride = { provider: 'openrouter', model: 'named', purpose: 'chat' as const };
+    expect(planned({ attachments, routing: { modelOverride } })).toEqual(modelOverride);
   });
 });

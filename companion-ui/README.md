@@ -154,7 +154,8 @@ list of the files that the app needs without a network, each with the hash of it
 content, and names the cache after that list. A release that changes none of them
 leaves the worker as it is. After any other release a device takes over what it
 already has and loads only the files that have changed; the new worker takes over
-once it has them all.
+once it has them all. The libraries are built into files of their own, because
+every script of the app gets a new name when one line of the app changes.
 Updates activate without navigating an open client. The current page keeps its
 draft, local appearance choices, and live session state, and
 shows an update-ready notice so the Partner can reload at a safe point.

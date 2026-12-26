@@ -247,10 +247,25 @@ async function servedResponses({ directory }: BuiltCompanionUi): Promise<Map<str
   return served.set(APP_URL, testResponse(await readFile(resolve(directory, 'index.html')), {}, { url: APP_URL }));
 }
 
+/** The scripts of a build, each with the sources it was made from. */
+async function scriptsOf({ directory }: BuiltCompanionUi): Promise<Map<string, string[]>> {
+  const assets = resolve(directory, 'assets');
+  const sourceMaps = (await readdir(assets)).filter((name) => name.endsWith('.js.map'));
+  return new Map(await Promise.all(sourceMaps.map(async (name) => {
+    const { sources } = JSON.parse(await readFile(resolve(assets, name), 'utf8')) as { sources: string[] };
+    return [name.slice(0, -'.map'.length), sources] as const;
+  })));
+}
+
 let built: BuiltCompanionUi;
+/** The same app with one line changed. */
+let changed: BuiltCompanionUi;
 
 beforeAll(async () => {
-  built = await buildCompanionUi();
+  [built, changed] = await Promise.all([
+    buildCompanionUi(),
+    buildCompanionUi({ define: { __PSFN_COMPANION_UI_SW_UPDATE_INTERVAL_MS__: '60001' } }),
+  ]);
 }, 60_000);
 
 afterAll(async () => {
@@ -338,7 +353,6 @@ describe('companion-ui production service worker', () => {
     await writeFile(resolve(publicDir, 'icon.svg'), '<svg xmlns="http://www.w3.org/2000/svg"/>');
     const [same, ...others] = await Promise.all([
       buildCompanionUi(),
-      buildCompanionUi({ define: { __PSFN_COMPANION_UI_SW_UPDATE_INTERVAL_MS__: '60001' } }),
       buildCompanionUi({ publicDir }),
       buildCompanionUi({
         plugins: [{ name: 'another-page', transformIndexHtml: (html) => html.replace('<title>', '<title>New ') }],
@@ -346,9 +360,40 @@ describe('companion-ui production service worker', () => {
     ]);
 
     expect(same.serviceWorker).toBe(built.serviceWorker);
-    const cacheNames = [built, ...others].map(cacheNameOf);
+    const cacheNames = [built, changed, ...others].map(cacheNameOf);
     expect(new Set(cacheNames).size).toBe(cacheNames.length);
   }, 60_000);
+
+  it('keeps the libraries in files that a change of the app leaves alone', async () => {
+    const before = await scriptsOf(built);
+    const renamed = [...await scriptsOf(changed)].filter(([name]) => !before.has(name));
+    expect(renamed.length).toBeGreaterThan(0);
+    expect(renamed.flatMap(([, sources]) => sources).filter((source) => source.includes('/node_modules/'))).toEqual([]);
+  });
+
+  it('opens the chat without the library that draws her', async () => {
+    const scripts = await scriptsOf(built);
+    const holding = (library: string): string[] => [...scripts]
+      .filter(([, sources]) => sources.some((source) => source.includes(`/node_modules/${library}/`)))
+      .map(([name]) => name);
+    const importsOf = async (name = ''): Promise<Array<string | undefined>> => {
+      const code = await readFile(resolve(built.directory, 'assets', name), 'utf8');
+      return [...code.matchAll(/(?:from|import)\s*"\.\/([^"]+)"/gu)].map((match) => match[1]);
+    };
+    const firstScript = built.indexHtml.match(/<script[^>]* src="\/companion-ui\/assets\/([^"]+)"/u)?.[1];
+    const [libraries, ...others] = holding('react-dom');
+
+    expect(others).toEqual([]);
+    expect(await importsOf(firstScript)).toEqual([libraries]);
+    expect(await importsOf(libraries)).toEqual([]);
+    expect(holding('three')).toHaveLength(1);
+    expect([firstScript, libraries]).not.toContain(holding('three')[0]);
+  });
+
+  it('asks for no script ahead of time', () => {
+    // WebKit gives a script that was missing for a preload no second chance until the app is closed.
+    expect(built.indexHtml).not.toContain('modulepreload');
+  });
 
   it('takes over from an earlier release what has not changed, and asks only for the rest', async () => {
     const served = await servedResponses(built);

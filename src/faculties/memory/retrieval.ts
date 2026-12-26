@@ -1319,9 +1319,9 @@ export class MemoryRetriever implements MemoryProvider {
         withheldSummary = mergeMemoryWithheldSummaries(withheldSummary, result.summary);
         return result.memories;
       };
+      embeddingMemories = admit(embeddingMemories);
+      ftsMemories = admit(ftsMemories);
       if (!turnSnapshot) {
-        embeddingMemories = admit(embeddingMemories);
-        ftsMemories = admit(ftsMemories);
         const recentLexicalStartedAt = performance.now();
         telemetry.searchCalls += 1;
         lexicalAugmentMemories = await collectRecentLexicalMemoryCandidates({
@@ -1336,12 +1336,6 @@ export class MemoryRetriever implements MemoryProvider {
         });
         addRetrievalStageTiming(telemetry, 'lexical_search', recentLexicalStartedAt);
       }
-
-      // The ranking may show these texts to a model, and the reads took a while:
-      // look again, so that nothing withdrawn meanwhile is among them.
-      quarantineFilter = snapshotSessionQuarantineFilter(this.sessionQuarantineFilter);
-      embeddingMemories = admit(embeddingMemories);
-      ftsMemories = admit(ftsMemories);
       lexicalAugmentMemories = admit(lexicalAugmentMemories);
 
       telemetry.embeddingCandidateCount = embeddingMemories.length;
@@ -1552,8 +1546,13 @@ export class MemoryRetriever implements MemoryProvider {
         : { mode: effectiveRetrievalMode, trace: { outcome: 'off' as const } };
       const scoringRetrievalMode = queryIntent.mode;
       telemetry.queryIntentDecision = queryIntent.trace;
+      // The ranking may show these texts to a model, and the reads and the answer above took a while:
+      // look again, so that nothing withdrawn meanwhile is among them.
+      quarantineFilter = snapshotSessionQuarantineFilter(this.sessionQuarantineFilter);
+      const rankable = admit(policyAllowed);
+      applyWithheldSummaryTelemetry(telemetry, withheldSummary);
       const contextWords = splitRetrievalContext(contextText);
-      const allScored = policyAllowed
+      const allScored = rankable
         .map(memory => ({
           memory,
           ...computeRetrievalScore(memory, contextWords, {

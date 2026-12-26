@@ -516,22 +516,14 @@ export class PostgresModelUsageQueries {
     if (rows.length > MAX_DIMENSION_TIME_SERIES_ROWS) {
       throw new Error(`Model usage series by model exceeds the ${MAX_DIMENSION_TIME_SERIES_ROWS}-row safety limit`);
     }
-    const endByStart = new Map(createModelUsageBucketBoundaries(range).map(boundary => (
-      [boundary.startMs, boundary.endMs] as const
+    const boundaries = new Map(createModelUsageBucketBoundaries(range).map(boundary => (
+      [boundary.startMs, boundary] as const
     )));
-    return rows.map((row) => {
-      const startMs = nonNegativeInteger(row.bucket_start_ms);
-      const endMs = endByStart.get(startMs);
-      if (endMs === undefined) {
-        throw new Error('Model usage series returned an out-of-range model bucket');
-      }
-      return {
-        key: row.series_key?.trim() || MODEL_USAGE_UNKNOWN_DIMENSION,
-        startMs,
-        endMs,
-        ...mapTotals(row),
-      };
-    });
+    return rows.map(row => ({
+      key: row.series_key?.trim() || MODEL_USAGE_UNKNOWN_DIMENSION,
+      ...bucketOf(boundaries, row),
+      ...mapTotals(row),
+    }));
   }
 
   private async queryGroups(where: SqlWhere, query: ModelUsageQuery): Promise<ModelUsageGroup[]> {
@@ -668,16 +660,25 @@ function bucketStartSql(
   };
 }
 
+/**
+ * The bucket of the range a row belongs to. The database cuts local days by its own time zone rules, which can differ
+ * from those of this process. A bucket only the database knows is refused: its calls would count in the totals and
+ * show in no bar.
+ */
+function bucketOf<T>(buckets: ReadonlyMap<number, T>, row: TimeBucketRow): T {
+  const bucket = buckets.get(nonNegativeInteger(row.bucket_start_ms));
+  if (bucket === undefined) throw new Error('Model usage series returned an out-of-range model bucket');
+  return bucket;
+}
+
 /** Every bucket of the range, also those without a call. */
 function fillTimeBuckets(
   range: ModelUsageResolvedRange,
   rows: readonly TimeBucketRow[],
 ): ModelUsageTimeBucket[] {
-  const byStart = new Map(rows.map(row => [nonNegativeInteger(row.bucket_start_ms), mapTotals(row)]));
-  return createModelUsageBucketBoundaries(range).map(boundary => ({
-    startMs: boundary.startMs,
-    endMs: boundary.endMs,
-    ...emptyModelUsageTotals(),
-    ...(byStart.get(boundary.startMs) ?? {}),
-  }));
+  const buckets = new Map(createModelUsageBucketBoundaries(range).map(boundary => (
+    [boundary.startMs, { ...boundary, ...emptyModelUsageTotals() }] as const
+  )));
+  for (const row of rows) Object.assign(bucketOf(buckets, row), mapTotals(row));
+  return [...buckets.values()];
 }

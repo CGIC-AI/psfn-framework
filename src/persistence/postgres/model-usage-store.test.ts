@@ -237,6 +237,23 @@ describe('PostgresModelUsageStore previous-period totals', () => {
     }, ['seriesByModel'])).rejects.toThrow('series by model exceeds the 5000-row safety limit');
   });
 
+  it.each(['timeSeries', 'totalsAndTimeSeries', 'seriesByModel'] as const)(
+    'refuses %s when the database counts calls in a bucket the range does not have',
+    async (part) => {
+      postgresMocks.queryRows.mockResolvedValueOnce([
+        { series_key: 'provider:model', bucket_start_ms: 3_600_000 },
+      ]);
+      const store = new PostgresModelUsageStore({} as Pool, { companionId: 'companion-a' });
+
+      await expect(store.getUsageData({
+        range: 'custom',
+        sinceMs: 200,
+        untilMs: 300,
+        bucket: 'hour',
+      }, [part])).rejects.toThrow('Model usage series returned an out-of-range model bucket');
+    },
+  );
+
   it('preserves the enclosing session but records embedding as the model-operation origin', async () => {
     const store = new PostgresModelUsageStore({} as Pool, { companionId: 'companion-a' });
 

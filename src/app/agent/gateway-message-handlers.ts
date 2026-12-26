@@ -657,15 +657,17 @@ export function registerGatewayMessageHandlers(
    * The decision is recorded on the audit trail and the typed event bus; a
    * `reply` here is only a request that the downstream arbiter (jp36.5) may
    * route through the full response path — nothing is sent from here.
+   * `earlierVerdicts` are recorded first; the appraisal does not wait for them.
    */
   const appraiseParticipationCandidate = async (
     candidate: ParticipationCandidate,
+    earlierVerdicts?: Promise<unknown>,
   ): Promise<ParticipationAppraisalResult | undefined> => {
     if (!participationAppraiser) {
       return undefined;
     }
     try {
-      const result = await participationAppraiser.appraise(candidate);
+      const [result] = await Promise.all([participationAppraiser.appraise(candidate), earlierVerdicts]);
       const { appraisal } = result;
       recordParticipationOutcome('participation.appraisal.completed', {
         channelId: candidate.channelId,
@@ -721,7 +723,7 @@ export function registerGatewayMessageHandlers(
   };
 
   /** The newest appraisal of each room that nobody waits for. */
-  const unawaitedAppraisals = new Map<string, Promise<void>>();
+  const unawaitedAppraisals = new Map<string, Promise<unknown>>();
 
   /**
    * Appraise a candidate whose verdict is only written down. Observing the line
@@ -729,8 +731,7 @@ export function registerGatewayMessageHandlers(
    */
   const appraiseBesideObservation = (candidate: ParticipationCandidate): void => {
     const { channelId, sourceMessageId } = candidate;
-    const appraisal = (unawaitedAppraisals.get(channelId) ?? Promise.resolve())
-      .then(async () => { await appraiseParticipationCandidate(candidate); })
+    const appraisal = appraiseParticipationCandidate(candidate, unawaitedAppraisals.get(channelId))
       .catch((error: unknown) => {
         log.warn('Participation verdict was not recorded', {
           channelId,

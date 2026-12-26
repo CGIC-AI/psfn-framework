@@ -2638,12 +2638,13 @@ describe('registerGatewayMessageHandlers — participation appraiser wiring (jp3
     expect(appraiser.appraise).toHaveBeenCalledWith(candidate);
   });
 
-  it('returns from observing a line while its appraisal still runs, and records the verdicts in the order of the lines', async () => {
+  it('observes and appraises a line while the appraisal of the one before still runs, and records the verdicts in the order of the lines', async () => {
     const answers = new Map(['line-1', 'line-2'].map(id => [id, createDeferred<ParticipationAppraisalResult>()]));
     const ignored: ParticipationAppraisalResult = {
       appraisal: { action: 'ignore', reasonCode: 'room_context', confidence: 0.7 },
       failClosed: false,
     };
+    const appraise = vi.fn(async (candidate: ParticipationCandidate) => await answers.get(candidate.sourceMessageId)!.promise);
     const harness = createHarness({
       passiveNameCandidateBuilder: {
         build: vi.fn(async (message: SubstrateMessage) => ({
@@ -2651,9 +2652,7 @@ describe('registerGatewayMessageHandlers — participation appraiser wiring (jp3
           candidate: makeParticipationCandidate({ sourceMessageId: message.id }),
         })),
       },
-      participationAppraiser: {
-        appraise: vi.fn(async (candidate: ParticipationCandidate) => await answers.get(candidate.sourceMessageId)!.promise),
-      },
+      participationAppraiser: { appraise },
     });
     const verdicts = () => harness.safeguardAuditTrail.append.mock.calls
       .filter(([event]) => event === 'participation.appraisal.completed')
@@ -2661,6 +2660,7 @@ describe('registerGatewayMessageHandlers — participation appraiser wiring (jp3
 
     await harness.onDiscordMessage({ ...observeMessage(), id: 'line-1' });
     await harness.onDiscordMessage({ ...observeMessage(), id: 'line-2' });
+    expect(appraise).toHaveBeenCalledTimes(2);
     expect(verdicts()).toEqual([]);
 
     answers.get('line-2')!.resolve(ignored);

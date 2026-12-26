@@ -67,6 +67,7 @@ class FakePostgresPool {
       normalized === 'begin'
       || normalized === 'commit'
       || normalized === 'rollback'
+      || normalized.startsWith('set local lock_timeout')
       || normalized.startsWith('create table')
       || normalized.startsWith('create index')
       || normalized.startsWith('alter table')

@@ -3,7 +3,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  assertEncryptedBackupPackage,
   decryptEncryptedBackupPackage,
+  ENCRYPTED_BACKUP_PAYLOAD_NAME,
   encryptBackupDirectory,
   type BackupEncryptionRuntimeConfig,
 } from './encryption.js';
@@ -65,6 +67,34 @@ describe('decryptEncryptedBackupPackage cleanup', () => {
     });
 
     expect(readFileSync(join(outputDir, 'database', 'sample.dump'), 'utf-8')).toBe('dump-bytes');
+  });
+
+  it.each([
+    { damage: 'was cut', damaged: (payload: Buffer) => payload.subarray(0, -1) },
+    {
+      damage: 'has one altered byte',
+      damaged: (payload: Buffer) => {
+        const altered = Buffer.from(payload);
+        altered[0] ^= 1;
+        return altered;
+      },
+    },
+  ])('refuses a payload that $damage before it unpacks anything', async ({ damaged }) => {
+    const root = makeRoot();
+    const encryptedBackupDir = await makeEncryptedPackage(root);
+    const payloadPath = join(encryptedBackupDir, ENCRYPTED_BACKUP_PAYLOAD_NAME);
+    await expect(assertEncryptedBackupPackage(encryptedBackupDir)).resolves.toBeDefined();
+    writeFileSync(payloadPath, damaged(readFileSync(payloadPath)));
+    const outputDir = join(root, 'never-created');
+
+    await expect(assertEncryptedBackupPackage(encryptedBackupDir))
+      .rejects.toThrow(`Encrypted backup payload hash mismatch: ${payloadPath}`);
+    await expect(decryptEncryptedBackupPackage({
+      encryptedBackupDir,
+      outputDir,
+      encryption: TEST_ENCRYPTION,
+    })).rejects.toThrow(`Encrypted backup payload hash mismatch: ${payloadPath}`);
+    expect(existsSync(outputDir)).toBe(false);
   });
 
   it('preserves a pre-existing output directory when decryption fails', async () => {

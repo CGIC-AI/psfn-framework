@@ -2,7 +2,6 @@ import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   copyFileSync,
-  cpSync,
   existsSync,
   lstatSync,
   mkdtempSync,
@@ -12,6 +11,7 @@ import {
   rmSync,
   statSync,
 } from 'node:fs';
+import { copyFile, cp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { promisify } from 'node:util';
@@ -187,13 +187,13 @@ function assertWorkspaceBackupRootsDoNotOverlap(
 /**
  * Mirrors a completed backup directory to a secondary location.
  * The destination is `<mirrorRoot>/<backupDirName>`.
- * Uses recursive cpSync with overwrite so incremental mirrors are safe.
+ * Copies recursively with overwrite so incremental mirrors are safe.
  */
-function mirrorBackupToDir(backupDir: string, mirrorRootDir: string): void {
+async function mirrorBackupToDir(backupDir: string, mirrorRootDir: string): Promise<void> {
   const dirName = basename(backupDir);
   const mirrorTarget = join(mirrorRootDir, dirName);
   mkdirSync(mirrorTarget, { recursive: true });
-  cpSync(backupDir, mirrorTarget, { recursive: true, force: true });
+  await cp(backupDir, mirrorTarget, { recursive: true, force: true });
 }
 
 function describeExecError(error: unknown): string {
@@ -274,11 +274,11 @@ async function dumpPostgresDatabase(
   return dumpPath;
 }
 
-function stagePreCapturedPostgresDump(
+async function stagePreCapturedPostgresDump(
   sourcePath: string,
   postgres: BackupPostgresOptions,
   databaseDir: string,
-): string {
+): Promise<string> {
   const source = resolve(sourcePath);
   if (!existsSync(source) || !statSync(source).isFile() || statSync(source).size === 0) {
     throw new Error(`Pre-captured Postgres dump is missing or empty: ${source}`);
@@ -291,7 +291,7 @@ function stagePreCapturedPostgresDump(
   if (resolve(destination) === source) {
     throw new Error('Pre-captured Postgres dump must be outside its recovery artifact destination');
   }
-  copyFileSync(source, destination);
+  await copyFile(source, destination);
   return destination;
 }
 
@@ -356,7 +356,7 @@ export async function runBackupCycle(
     mkdirSync(databaseDir, { recursive: true });
 
     const postgresDumpPath = options.preCapturedPostgresDumpPath
-      ? stagePreCapturedPostgresDump(
+      ? await stagePreCapturedPostgresDump(
         options.preCapturedPostgresDumpPath,
         options.postgres,
         databaseDir,
@@ -505,7 +505,7 @@ export async function runBackupCycle(
         encryption: options.encryption,
         now,
       });
-      assertEncryptedBackupPackage(finalBackupDir);
+      await assertEncryptedBackupPackage(finalBackupDir);
     }
 
     // Apply tiered GFS retention (or fall back to flat count if tiering not configured).
@@ -533,7 +533,7 @@ export async function runBackupCycle(
     if (effectiveMirrorDir && existsSync(finalBackupDir)) {
       try {
         mkdirSync(effectiveMirrorDir, { recursive: true });
-        mirrorBackupToDir(finalBackupDir, effectiveMirrorDir);
+        await mirrorBackupToDir(finalBackupDir, effectiveMirrorDir);
         // Also sync pruned dirs: remove from mirror if they no longer exist locally.
         for (const pruned of tieredRetention.prunedBackupDirs) {
           const mirrorPruned = join(effectiveMirrorDir, basename(pruned));

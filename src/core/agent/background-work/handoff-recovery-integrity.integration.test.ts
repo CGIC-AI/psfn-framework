@@ -28,6 +28,7 @@ import {
   getRecentDiagnosticLogRecords,
 } from '../../../shared/logger.js';
 import type { TurnRecord } from '../../../shared/contracts/runtime.js';
+import { emptyHandoffQueue } from '../../../test-support/background-work-handoff-queue.js';
 import type { JournalEntry } from '../../session/types.js';
 import type { SubstrateConfig } from '../../../system/config/runtime-config-contracts.js';
 import { SessionManager } from '../../session/manager.js';
@@ -267,7 +268,7 @@ describe('background-work handoff integrity recovery', () => {
     expect(primed.primed).toBe(2);
     const enqueue = vi.fn(async () => undefined);
     const manager = new SessionManager(fixture.store, makeConfig(fixture.root));
-    await new BackgroundWorkHandoffRecoveryRuntime(manager).recover(enqueue);
+    await new BackgroundWorkHandoffRecoveryRuntime(manager).recover(emptyHandoffQueue(enqueue));
 
     expect(enqueue.mock.calls.flatMap(call => call[0].jobs).map(job => job.sourceTurnId))
       .toEqual([fixture.retained.turnId]);
@@ -397,7 +398,7 @@ describe('background-work handoff integrity recovery', () => {
     const enqueue = vi.fn(async () => undefined);
     clearDiagnosticLogRingBufferForTests();
 
-    await expect(new BackgroundWorkHandoffRecoveryRuntime(manager).recover(enqueue))
+    await expect(new BackgroundWorkHandoffRecoveryRuntime(manager).recover(emptyHandoffQueue(enqueue)))
       .resolves.toBeUndefined();
     expect(enqueue.mock.calls.flatMap(call => call[0].jobs).map(job => job.sourceChannelId))
       .toEqual([healthyChannelId]);
@@ -442,8 +443,8 @@ describe('background-work handoff integrity recovery', () => {
     const restartedEnqueue = vi.fn(async () => undefined);
     clearDiagnosticLogRingBufferForTests();
 
-    await expect(restartedRuntime.recover(restartedEnqueue)).resolves.toBeUndefined();
-    await expect(restartedRuntime.recover(restartedEnqueue)).resolves.toBeUndefined();
+    await expect(restartedRuntime.recover(emptyHandoffQueue(restartedEnqueue))).resolves.toBeUndefined();
+    await expect(restartedRuntime.recover(emptyHandoffQueue(restartedEnqueue))).resolves.toBeUndefined();
     expect(restartedEnqueue.mock.calls.flatMap(call => call[0].jobs)
       .map(job => job.sourceChannelId)).toEqual([healthyChannelId]);
     expect(ebadmsgWarnings(corruptChannelId)).toEqual([]);
@@ -473,7 +474,7 @@ describe('background-work handoff integrity recovery', () => {
 
     await expect(new BackgroundWorkHandoffRecoveryRuntime(
       new SessionManager(changedStore, makeConfig(root)),
-    ).recover(async () => undefined)).resolves.toBeUndefined();
+    ).recover(emptyHandoffQueue())).resolves.toBeUndefined();
 
     expect(ebadmsgWarnings(corruptChannelId)).toHaveLength(1);
     expect(readFileSync(journalPath, 'utf8')).toBe(laterRawOwner);
@@ -554,7 +555,7 @@ describe('background-work handoff integrity recovery', () => {
     clearDiagnosticLogRingBufferForTests();
 
     await expect(new BackgroundWorkHandoffRecoveryRuntime(manager)
-      .recover(async () => undefined)).resolves.toBeUndefined();
+      .recover(emptyHandoffQueue())).resolves.toBeUndefined();
 
     expect(readFileSync(selectedPath, 'utf8')).toBe(selectedBefore);
     expect(readFileSync(siblingPath, 'utf8')).toBe(siblingBefore);
@@ -632,8 +633,8 @@ describe('background-work handoff integrity recovery', () => {
     }, generationAEntry._hmac ?? null);
     const runtime = new BackgroundWorkHandoffRecoveryRuntime(manager);
 
-    await expect(runtime.recover(async () => undefined)).resolves.toBeUndefined();
-    await expect(runtime.recover(async () => undefined)).resolves.toBeUndefined();
+    await expect(runtime.recover(emptyHandoffQueue())).resolves.toBeUndefined();
+    await expect(runtime.recover(emptyHandoffQueue())).resolves.toBeUndefined();
 
     expect(retirementChecks).toHaveBeenCalledTimes(3);
     expect(quarantine).toHaveBeenCalledTimes(2);
@@ -684,7 +685,7 @@ describe('background-work handoff integrity recovery', () => {
     appendFileSync(turnRecordPath, '{not-a-turn-record}\n');
     const enqueue = vi.fn(async () => undefined);
 
-    await expect(new BackgroundWorkHandoffRecoveryRuntime(manager).recover(enqueue))
+    await expect(new BackgroundWorkHandoffRecoveryRuntime(manager).recover(emptyHandoffQueue(enqueue)))
       .resolves.toBeUndefined();
     expect(enqueue.mock.calls.flatMap(call => call[0].jobs).map(job => job.sourceChannelId).sort())
       .toEqual([corruptChannelId, healthyChannelId].sort());
@@ -707,7 +708,7 @@ describe('background-work handoff integrity recovery', () => {
     );
     const restartedEnqueue = vi.fn(async () => undefined);
     await expect(new BackgroundWorkHandoffRecoveryRuntime(restartedManager)
-      .recover(restartedEnqueue)).resolves.toBeUndefined();
+      .recover(emptyHandoffQueue(restartedEnqueue))).resolves.toBeUndefined();
 
     expect(restartedEnqueue.mock.calls.flatMap(call => call[0].jobs)
       .map(job => job.sourceChannelId).sort())
@@ -769,7 +770,7 @@ describe('background-work handoff integrity recovery', () => {
     const preRepairEnqueue = vi.fn(async () => undefined);
     clearDiagnosticLogRingBufferForTests();
 
-    await expect(runtime.recover(preRepairEnqueue)).resolves.toBeUndefined();
+    await expect(runtime.recover(emptyHandoffQueue(preRepairEnqueue))).resolves.toBeUndefined();
     expect(preRepairEnqueue).toHaveBeenCalledOnce();
     expect(preRepairEnqueue.mock.calls[0]?.[0].jobs[0]?.sourceChannelId).toBe(healthyChannelId);
     expect(ebadmsgWarnings(channelId)).toHaveLength(1);
@@ -796,8 +797,8 @@ describe('background-work handoff integrity recovery', () => {
     const enqueue = vi.fn(async () => undefined);
     clearDiagnosticLogRingBufferForTests();
 
-    await expect(restartedRuntime.recover(enqueue)).resolves.toBeUndefined();
-    await expect(restartedRuntime.recover(enqueue)).resolves.toBeUndefined();
+    await expect(restartedRuntime.recover(emptyHandoffQueue(enqueue))).resolves.toBeUndefined();
+    await expect(restartedRuntime.recover(emptyHandoffQueue(enqueue))).resolves.toBeUndefined();
 
     expect(enqueue).toHaveBeenCalledTimes(2);
     expect(enqueue.mock.calls.flatMap(call => call[0].jobs).map(job => job.sourceChannelId).sort())

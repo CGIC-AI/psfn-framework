@@ -51,6 +51,7 @@ type PhysicalPostgresPoolFactory = (
 
 const postgresPoolOwnerContext = new AsyncLocalStorage<PostgresPoolOwner>();
 const activePostgresPoolOwners = new Set<PostgresPoolOwner>();
+const physicalPoolByLease = new WeakMap<Pool, Pool>();
 
 /**
  * A runtime authority needs enough room for one long-held client (for example
@@ -223,7 +224,7 @@ export class PostgresPoolOwner {
       }
       await this.closeEntry(entry);
     };
-    return new Proxy(entry.pool, {
+    const lease = new Proxy(entry.pool, {
       get: (target, property) => {
         if (property === 'end') {
           return (callback?: (error?: Error) => void): Promise<void> => {
@@ -240,6 +241,8 @@ export class PostgresPoolOwner {
         return typeof value === 'function' ? value.bind(target) : value;
       },
     });
+    physicalPoolByLease.set(lease, entry.pool);
+    return lease;
   }
 
   private async closeEntry(entry: OwnedPostgresPoolEntry): Promise<void> {
@@ -269,6 +272,11 @@ export function acquireOwnedPostgresPool(
 ): Pool | null {
   const owner = postgresPoolOwnerContext.getStore();
   return owner?.acquire(connectionString, options, createPhysicalPool) ?? null;
+}
+
+/** The pool whose connections this one hands out: itself unless it is a lease. */
+export function physicalPostgresPool(pool: Pool): Pool {
+  return physicalPoolByLease.get(pool) ?? pool;
 }
 
 export function getPostgresPoolTelemetry(): PostgresPoolOwnerTelemetry[] {

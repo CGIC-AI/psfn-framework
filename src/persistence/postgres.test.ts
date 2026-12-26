@@ -1,9 +1,11 @@
 import { EventEmitter } from 'node:events';
 import type { Pool, PoolClient, QueryResult } from 'pg';
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   assertValidPostgresSchemaName,
   createPostgresPool,
+  ensurePostgresSchema,
+  ensurePostgresSchemaWithAdvisoryLock,
   executeQuery,
   installBindParameterNulStripping,
   POSTGRES_EXTENSION_SCHEMA_NAME,
@@ -465,5 +467,111 @@ describe('createPostgresPool client.query NUL stripping at the shared boundary (
     } finally {
       await pool.end();
     }
+  });
+});
+
+describe('schema changes on tables that another transaction keeps', () => {
+  const CHANGE = 'ALTER TABLE journal ADD COLUMN IF NOT EXISTS mood TEXT';
+  const lockRefused = () => Object.assign(
+    new Error('canceling statement due to lock timeout'),
+    { code: '55P03' },
+  );
+
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  function poolRefusingTheChange(refuse: (attempt: number) => Error | null): {
+    pool: Pool;
+    sent: string[];
+    clientsOut: () => number;
+  } {
+    const sent: string[] = [];
+    let attempts = 0;
+    let clientsOut = 0;
+    const client = {
+      // eslint-disable-next-line @typescript-eslint/require-await
+      query: async (text: string) => {
+        sent.push(text);
+        if (text !== CHANGE) return { rows: [] };
+        attempts += 1;
+        const error = refuse(attempts);
+        if (error) throw error;
+        return { rows: [] };
+      },
+      release: () => { clientsOut -= 1; },
+    };
+    const pool = {
+      // eslint-disable-next-line @typescript-eslint/require-await
+      connect: async () => {
+        clientsOut += 1;
+        return client;
+      },
+    } as unknown as Pool;
+    return { pool, sent, clientsOut: () => clientsOut };
+  }
+
+  const timesSent = (sent: readonly string[], text: string): number => (
+    sent.filter(statement => statement === text).length
+  );
+
+  it('steps back while the table is kept and starts over, holding no connection in between', async () => {
+    const { pool, sent, clientsOut } = poolRefusingTheChange(
+      attempt => (attempt === 1 ? lockRefused() : null),
+    );
+    const changed = ensurePostgresSchema(pool, [CHANGE]);
+    const outcome = changed.then(() => 'changed', (error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sent.at(-1)).toBe('ROLLBACK');
+    expect(clientsOut()).toBe(0);
+
+    await vi.runAllTimersAsync();
+    await expect(outcome).resolves.toBe('changed');
+    expect(timesSent(sent, CHANGE)).toBe(2);
+    expect(sent.at(-1)).toBe('COMMIT');
+    expect(clientsOut()).toBe(0);
+  });
+
+  it.each([23_000, 40_000])('goes on soon after a table that was kept for %i ms is free', async (keptMs) => {
+    const freeAt = Date.now() + keptMs;
+    const { pool } = poolRefusingTheChange(() => (Date.now() < freeAt ? lockRefused() : null));
+    const changedAt = ensurePostgresSchema(pool, [CHANGE]).then(() => Date.now());
+    await vi.runAllTimersAsync();
+    expect(await changedAt - freeAt).toBeLessThanOrEqual(4_000);
+  });
+
+  it('waits for another start of the same chain without a limit, for tables only with one', async () => {
+    const { pool, sent } = poolRefusingTheChange(() => null);
+    await ensurePostgresSchemaWithAdvisoryLock(pool, [CHANGE], [1, 2]);
+    expect(sent).toEqual([
+      'BEGIN',
+      expect.stringContaining('pg_advisory_xact_lock'),
+      expect.stringContaining('SET LOCAL lock_timeout'),
+      CHANGE,
+      'COMMIT',
+    ]);
+  });
+
+  it('gives up loudly when the table is never let go', async () => {
+    const { pool, sent, clientsOut } = poolRefusingTheChange(lockRefused);
+    const outcome = ensurePostgresSchema(pool, [CHANGE])
+      .then(() => 'changed', (error: unknown) => error);
+    await vi.runAllTimersAsync();
+    const error = await outcome;
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toMatch(/another transaction keeps/);
+    expect((error as Error).cause).toMatchObject({ code: '55P03' });
+    expect(timesSent(sent, 'ROLLBACK')).toBe(timesSent(sent, CHANGE));
+    expect(timesSent(sent, 'COMMIT')).toBe(0);
+    expect(clientsOut()).toBe(0);
+  });
+
+  it('does not repeat a change that failed for any other reason', async () => {
+    const failure = Object.assign(new Error('column "mood" cannot be cast'), { code: '42804' });
+    const { pool, sent } = poolRefusingTheChange(() => failure);
+    const outcome = ensurePostgresSchema(pool, [CHANGE])
+      .then(() => 'changed', (error: unknown) => error);
+    await vi.runAllTimersAsync();
+    await expect(outcome).resolves.toBe(failure);
+    expect(timesSent(sent, CHANGE)).toBe(1);
   });
 });

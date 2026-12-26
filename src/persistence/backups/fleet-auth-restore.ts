@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { createReadStream, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
+import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
 import type { Pool, PoolClient } from 'pg';
 import {
   assertNoUnknownKeys,
@@ -23,6 +24,7 @@ import {
 } from '../postgres/fleet-auth/schema.js';
 import { FLEET_AUTH_IMPORT_RESTORED_COMPANION_FUNCTION_NAME } from '../postgres/fleet-auth/companion-restore-sql.js';
 import { parseContactAuthorityLifecycleResult } from '../../shared/contracts/contact-authority-lifecycle.js';
+import { parseSnapshotDocument } from './snapshot-document.js';
 
 const RESTORE_LOCK_CLASS = 0x5053464e;
 const RESTORE_LOCK_ID = 0x52535452;
@@ -63,6 +65,7 @@ export interface VerifiedFleetAuthBackupManifest {
   artifacts: ReadonlyArray<{
     kind: 'companion' | 'shared' | 'fleet_auth' | 'fleet_auth_config';
     path: string;
+    sha256: string;
     runtimeRoles?: readonly string[];
   }>;
 }
@@ -100,6 +103,30 @@ const SNAPSHOT_COLLECTION_KEYS = [
   'contactAuthorityReceipts',
   'hubDeviceHumanAttachments',
 ] as const;
+
+/** The audit log's columns in the snapshot, with the types that read them back. */
+const AUDIT_EVENT_COLUMN_TYPES = {
+  event_id: 'UUID',
+  actor_context: 'JSONB',
+  action: 'TEXT',
+  resource: 'TEXT',
+  decision: 'TEXT',
+  reason_code: 'TEXT',
+  companion_id: 'UUID',
+  principal_id: 'UUID',
+  authority_generation: 'BIGINT',
+  global_auth_epoch: 'BIGINT',
+  correlation_id: 'TEXT',
+  occurred_at: 'TIMESTAMPTZ',
+  decision_id: 'UUID',
+  ceremony_id: 'UUID',
+  reason_digest: 'TEXT',
+  decision_context: 'JSONB',
+};
+const AUDIT_EVENT_COLUMNS = Object.keys(AUDIT_EVENT_COLUMN_TYPES);
+const AUDIT_EVENTS_PER_STATEMENT = 1_000;
+/** Rows checked before other work of the process gets a turn. */
+const ROWS_PER_TURN = 1_000;
 
 const ROW_KEYS = {
   authorityState: [
@@ -142,12 +169,7 @@ const ROW_KEYS = {
     'source_principal_id', 'canonical_principal_id', 'decision_id',
     'authority_generation', 'reason_digest', 'restore_state', 'created_at',
   ],
-  authorizationAuditEvents: [
-    'event_id', 'actor_context', 'action', 'resource', 'decision', 'reason_code',
-    'companion_id', 'principal_id', 'authority_generation', 'global_auth_epoch',
-    'correlation_id', 'occurred_at', 'decision_id', 'ceremony_id', 'reason_digest',
-    'decision_context',
-  ],
+  authorizationAuditEvents: AUDIT_EVENT_COLUMNS,
   contactAuthorityIntents: [
     'companion_id', 'intent_id', 'schema_version', 'intent_digest', 'action',
     'contact_id', 'canonical_contact_id', 'provider_subject_id', 'state',
@@ -187,31 +209,49 @@ function assertExactKeys(
   }
 }
 
-function parseCollection(
+async function parseCollection(
   value: unknown,
   field: keyof FleetAuthDurableSnapshot,
   rowKeys: readonly string[],
-): SnapshotRow[] {
+): Promise<SnapshotRow[]> {
   if (!Array.isArray(value)) {
     throw new Error(`Invalid fleet auth snapshot: durable.${field} must be an array`);
   }
-  return value.map((row, index) => {
+  const rows: SnapshotRow[] = [];
+  for (const row of value as unknown[]) {
+    const index = rows.length;
     if (!isRecord(row)) {
       throw new Error(`Invalid fleet auth snapshot: durable.${field}[${index}] must be an object`);
     }
     assertExactKeys(row, rowKeys, `durable.${field}[${index}]`);
-    return row;
-  });
+    if (rows.push(row) % ROWS_PER_TURN === 0) await yieldToEventLoop();
+  }
+  return rows;
 }
 
-function parseSnapshot(path: string, manifest: VerifiedFleetAuthBackupManifest): FleetAuthSnapshot {
+async function readSnapshot(
+  backupDir: string,
+  manifest: VerifiedFleetAuthBackupManifest,
+): Promise<FleetAuthSnapshot> {
+  const artifact = manifest.artifacts.find(candidate => candidate.kind === 'fleet_auth');
+  if (!artifact) throw new Error('Verified fleet auth backup has no fleet_auth artifact');
+  const hash = createHash('sha256');
+  async function* content(path: string): AsyncGenerator<string> {
+    for await (const piece of createReadStream(path, 'utf8') as AsyncIterable<string>) {
+      hash.update(piece);
+      yield piece;
+    }
+  }
   let value: unknown;
-  let content: string;
   try {
-    content = readFileSync(path, 'utf8');
-    value = JSON.parse(content);
+    value = await parseSnapshotDocument(content(resolve(backupDir, artifact.path)));
   } catch (error) {
     throw new Error(`Fleet auth snapshot is unavailable: ${String(error)}`);
+  }
+  const contentDigest = hash.digest('hex');
+  // The dumps were restored between the check of the manifest and this read.
+  if (contentDigest !== artifact.sha256) {
+    throw new Error(`Fleet auth backup artifact digest mismatch: ${artifact.path}`);
   }
   if (!isRecord(value)) throw new Error('Invalid fleet auth snapshot: root must be an object');
   assertExactKeys(
@@ -233,60 +273,60 @@ function parseSnapshot(path: string, manifest: VerifiedFleetAuthBackupManifest):
   const durable = value.durable;
   assertExactKeys(durable, SNAPSHOT_COLLECTION_KEYS, 'durable');
   const parsed: FleetAuthDurableSnapshot = {
-    authorityState: parseCollection(durable.authorityState, 'authorityState', ROW_KEYS.authorityState),
-    humanPrincipals: parseCollection(durable.humanPrincipals, 'humanPrincipals', ROW_KEYS.humanPrincipals),
-    providerSubjects: parseCollection(durable.providerSubjects, 'providerSubjects', ROW_KEYS.providerSubjects),
-    providerSubjectHistory: parseCollection(
+    authorityState: await parseCollection(durable.authorityState, 'authorityState', ROW_KEYS.authorityState),
+    humanPrincipals: await parseCollection(durable.humanPrincipals, 'humanPrincipals', ROW_KEYS.humanPrincipals),
+    providerSubjects: await parseCollection(durable.providerSubjects, 'providerSubjects', ROW_KEYS.providerSubjects),
+    providerSubjectHistory: await parseCollection(
       durable.providerSubjectHistory,
       'providerSubjectHistory',
       ROW_KEYS.providerSubjectHistory,
     ),
-    providerSubjectTombstones: parseCollection(
+    providerSubjectTombstones: await parseCollection(
       durable.providerSubjectTombstones,
       'providerSubjectTombstones',
       ROW_KEYS.providerSubjectTombstones,
     ),
-    companionAuthorityState: parseCollection(
+    companionAuthorityState: await parseCollection(
       durable.companionAuthorityState,
       'companionAuthorityState',
       ROW_KEYS.companionAuthorityState,
     ),
-    principalContactBindings: parseCollection(
+    principalContactBindings: await parseCollection(
       durable.principalContactBindings,
       'principalContactBindings',
       ROW_KEYS.principalContactBindings,
     ),
-    principalRoleGrants: parseCollection(
+    principalRoleGrants: await parseCollection(
       durable.principalRoleGrants,
       'principalRoleGrants',
       ROW_KEYS.principalRoleGrants,
     ),
-    principalMergeAliases: parseCollection(
+    principalMergeAliases: await parseCollection(
       durable.principalMergeAliases,
       'principalMergeAliases',
       ROW_KEYS.principalMergeAliases,
     ),
-    authorizationAuditEvents: parseCollection(
+    authorizationAuditEvents: await parseCollection(
       durable.authorizationAuditEvents,
       'authorizationAuditEvents',
       ROW_KEYS.authorizationAuditEvents,
     ),
-    contactAuthorityIntents: parseCollection(
+    contactAuthorityIntents: await parseCollection(
       durable.contactAuthorityIntents,
       'contactAuthorityIntents',
       ROW_KEYS.contactAuthorityIntents,
     ),
-    contactAuthorityResources: parseCollection(
+    contactAuthorityResources: await parseCollection(
       durable.contactAuthorityResources,
       'contactAuthorityResources',
       ROW_KEYS.contactAuthorityResources,
     ),
-    contactAuthorityReceipts: parseCollection(
+    contactAuthorityReceipts: await parseCollection(
       durable.contactAuthorityReceipts,
       'contactAuthorityReceipts',
       ROW_KEYS.contactAuthorityReceipts,
     ),
-    hubDeviceHumanAttachments: parseCollection(
+    hubDeviceHumanAttachments: await parseCollection(
       durable.hubDeviceHumanAttachments,
       'hubDeviceHumanAttachments',
       ROW_KEYS.hubDeviceHumanAttachments,
@@ -307,7 +347,7 @@ function parseSnapshot(path: string, manifest: VerifiedFleetAuthBackupManifest):
     capturedAt: value.capturedAt,
     postgresSnapshot: value.postgresSnapshot,
     authorityLineageId: value.authorityLineageId,
-    contentDigest: createHash('sha256').update(content).digest('hex'),
+    contentDigest,
     durable: parsed,
   };
 }
@@ -320,12 +360,16 @@ function requiredString(row: SnapshotRow, key: string, field: string): string {
   return value;
 }
 
-function jsonObject(row: SnapshotRow, key: string, field: string): string {
+function requiredObject(row: SnapshotRow, key: string, field: string): Record<string, unknown> {
   const value = row[key];
   if (!isRecord(value)) {
     throw new Error(`Invalid fleet auth snapshot: ${field}.${key} must be an object`);
   }
-  return JSON.stringify(value);
+  return value;
+}
+
+function jsonObject(row: SnapshotRow, key: string, field: string): string {
+  return JSON.stringify(requiredObject(row, key, field));
 }
 
 function providerSubjectResource(row: SnapshotRow, field: string): string {
@@ -567,6 +611,44 @@ async function insertOrAssertCompatibleConflict(options: {
     throw new Error(`Fleet auth restore found a conflicting durable ${options.description}`);
   }
   return 0;
+}
+
+/**
+ * One statement for the whole set: the audit log is by far the longest list of
+ * a snapshot. An event the target already holds must be the very same one.
+ */
+async function importAuditEvents(
+  client: PoolClient,
+  events: readonly SnapshotRow[],
+): Promise<number> {
+  if (events.length === 0) return 0;
+  const columns = AUDIT_EVENT_COLUMNS.join(', ');
+  const columnsOf = (table: string): string => (
+    AUDIT_EVENT_COLUMNS.map(column => `${table}.${column}`).join(', ')
+  );
+  const snapshotEvents = `jsonb_to_recordset($1::jsonb) AS event(${
+    Object.entries(AUDIT_EVENT_COLUMN_TYPES).map(([column, type]) => `${column} ${type}`).join(', ')
+  })`;
+  const values = [JSON.stringify(events)];
+  const inserted = await client.query(`
+    INSERT INTO ${FLEET_AUTH_SCHEMA_NAME}.authorization_audit_events (${columns})
+    SELECT ${columns} FROM ${snapshotEvents}
+    ON CONFLICT DO NOTHING
+  `, values);
+  const importedRows = inserted.rowCount ?? 0;
+  if (importedRows === events.length) return importedRows;
+  const compatible = await client.query<{ compatible: boolean }>(`
+    SELECT NOT EXISTS (
+      SELECT 1 FROM ${snapshotEvents}
+      LEFT JOIN ${FLEET_AUTH_SCHEMA_NAME}.authorization_audit_events AS held
+        ON held.event_id = event.event_id
+      WHERE (${columnsOf('held')}) IS DISTINCT FROM (${columnsOf('event')})
+    ) AS compatible
+  `, values);
+  if (compatible.rows.at(0)?.compatible !== true) {
+    throw new Error('Fleet auth restore found a conflicting durable authorization audit event');
+  }
+  return importedRows;
 }
 
 async function importDurableRows(
@@ -1030,22 +1112,20 @@ async function importDurableRows(
     }));
   }
 
+  let auditEvents: SnapshotRow[] = [];
+  const importCollectedAuditEvents = async (): Promise<void> => {
+    await record(importAuditEvents(client, auditEvents));
+    auditEvents = [];
+  };
   for (const [index, row] of durable.authorizationAuditEvents.entries()) {
-    const actorContext = jsonObject(
-      row,
-      'actor_context',
-      `durable.authorizationAuditEvents[${index}]`,
-    );
-    const decisionContext = jsonObject(
-      row,
-      'decision_context',
-      `durable.authorizationAuditEvents[${index}]`,
-    );
+    const field = `durable.authorizationAuditEvents[${index}]`;
+    const actorContext = requiredObject(row, 'actor_context', field);
+    const decisionContext = requiredObject(row, 'decision_context', field);
     const isHubMutatedReplay = row.action === 'hub_device_assertion.verify'
       || row.reason_code === 'mutated_replay';
     if (isHubMutatedReplay) {
       const malformedFields = [
-        actorContext === '{"kind":"hub_device_assertion"}' ? null : 'actor_context',
+        JSON.stringify(actorContext) === '{"kind":"hub_device_assertion"}' ? null : 'actor_context',
         row.action === 'hub_device_assertion.verify' ? null : 'action',
         row.resource === 'hub-device-assertion-replay' ? null : 'resource',
         row.decision === 'deny' ? null : 'decision',
@@ -1069,6 +1149,8 @@ async function importDurableRows(
           + 'has a non-canonical Hub mutated-replay correlation',
         );
       }
+      // Events enter in the order of the log, whichever way they take.
+      await importCollectedAuditEvents();
       const imported = await client.query<{ imported: boolean }>(`
         SELECT ${FLEET_AUTH_IMPORT_HUB_REPLAY_AUDIT_FUNCTION_NAME}(
           $1, $2, $3, $4, $5::jsonb
@@ -1078,54 +1160,15 @@ async function importDurableRows(
         row.authority_generation,
         row.global_auth_epoch,
         row.occurred_at,
-        decisionContext,
+        JSON.stringify(decisionContext),
       ]);
       if (imported.rows.at(0)?.imported === true) importedRows += 1;
       continue;
     }
-    const values = [
-      row.event_id,
-      actorContext,
-      row.action, row.resource, row.decision, row.reason_code, row.companion_id,
-      row.principal_id, row.authority_generation, row.global_auth_epoch,
-      row.correlation_id, row.occurred_at, row.decision_id, row.ceremony_id,
-      row.reason_digest,
-      decisionContext,
-    ];
-    await record(insertOrAssertCompatibleConflict({
-      client,
-      insertSql: `
-        INSERT INTO ${FLEET_AUTH_SCHEMA_NAME}.authorization_audit_events
-          (event_id, actor_context, action, resource, decision, reason_code,
-           companion_id, principal_id, authority_generation, global_auth_epoch,
-           correlation_id, occurred_at, decision_id, ceremony_id, reason_digest,
-           decision_context)
-        VALUES ($1, $2::jsonb, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
-                $13, $14, $15, $16::jsonb)
-        ON CONFLICT DO NOTHING
-      `,
-      insertValues: values,
-      compatibilitySql: `
-        SELECT EXISTS (
-          SELECT 1 FROM ${FLEET_AUTH_SCHEMA_NAME}.authorization_audit_events
-          WHERE event_id = $1::uuid AND actor_context = $2::jsonb
-            AND action = $3 AND resource = $4 AND decision = $5
-            AND reason_code IS NOT DISTINCT FROM $6::text
-            AND companion_id IS NOT DISTINCT FROM $7::uuid
-            AND principal_id IS NOT DISTINCT FROM $8::uuid
-            AND authority_generation = $9::bigint AND global_auth_epoch = $10::bigint
-            AND correlation_id IS NOT DISTINCT FROM $11::text
-            AND occurred_at = $12::timestamptz
-            AND decision_id IS NOT DISTINCT FROM $13::uuid
-            AND ceremony_id IS NOT DISTINCT FROM $14::uuid
-            AND reason_digest IS NOT DISTINCT FROM $15::text
-            AND decision_context = $16::jsonb
-        ) AS compatible
-      `,
-      compatibilityValues: values,
-      description: 'authorization audit event',
-    }));
+    auditEvents.push(row);
+    if (auditEvents.length === AUDIT_EVENTS_PER_STATEMENT) await importCollectedAuditEvents();
   }
+  await importCollectedAuditEvents();
   for (const row of durable.contactAuthorityReceipts) {
     const result = parseContactAuthorityLifecycleResult(row.result);
     if (result.intentId !== row.intent_id
@@ -1186,12 +1229,7 @@ async function executeVerifiedFleetAuthSnapshot(
   if (!isCanonicalIsoTimestamp(restoredAt)) {
     throw new Error('Fleet auth restoredAt must be an ISO timestamp');
   }
-  const artifact = options.manifest.artifacts.find(candidate => candidate.kind === 'fleet_auth');
-  if (!artifact) throw new Error('Verified fleet auth backup has no fleet_auth artifact');
-  const snapshot = parseSnapshot(
-    resolve(dirname(resolve(options.manifestPath)), artifact.path),
-    options.manifest,
-  );
+  const snapshot = await readSnapshot(dirname(resolve(options.manifestPath)), options.manifest);
   const manifestDigest = createHash('sha256')
     .update(readFileSync(resolve(options.manifestPath)))
     .digest('hex');

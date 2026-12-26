@@ -1,7 +1,9 @@
+import { createHash } from 'node:crypto';
 import {
   closeSync,
   chmodSync,
   constants,
+  createReadStream,
   existsSync,
   fchmodSync,
   fsyncSync,
@@ -14,6 +16,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
+import { open, rename, rm } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
 export type DurableWriteStage = 'after_file_sync' | 'after_publish' | 'after_directory_sync';
@@ -27,6 +30,22 @@ export interface DurableWriteOptions {
    */
   mode?: number;
   faultInjection?: (stage: DurableWriteStage, path: string) => void;
+}
+
+export interface FileDigest {
+  sha256: string;
+  sizeBytes: number;
+}
+
+/** Reads the file piece by piece: a large one neither fills the memory nor holds up the process. */
+export async function hashFile(path: string): Promise<FileDigest> {
+  const hash = createHash('sha256');
+  let sizeBytes = 0;
+  for await (const piece of createReadStream(path) as AsyncIterable<Buffer>) {
+    hash.update(piece);
+    sizeBytes += piece.length;
+  }
+  return { sha256: hash.digest('hex'), sizeBytes };
 }
 
 export function fsyncDirectorySync(path: string): void {
@@ -67,6 +86,10 @@ export function ensureDirectoryDurableSync(path: string): void {
   }
 }
 
+function temporaryPathBeside(path: string): string {
+  return `${path}.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2)}.tmp`;
+}
+
 export function writeFileDurableAtomicSync(
   path: string,
   content: string | Buffer,
@@ -74,7 +97,7 @@ export function writeFileDurableAtomicSync(
 ): void {
   const parent = dirname(path);
   ensureDirectoryDurableSync(parent);
-  const temporary = `${path}.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2)}.tmp`;
+  const temporary = temporaryPathBeside(path);
   let descriptor: number | null = null;
   try {
     const mode = options.mode ?? 0o600;
@@ -109,6 +132,52 @@ export function writeFileDurableAtomicSync(
   }
 }
 
+/**
+ * {@link writeFileDurableAtomicSync} for a file too long to be built in memory
+ * and written in one go. Answers with the digest of what it was given, so that
+ * a later read of the file proves what the disk has kept.
+ */
+export async function writeFileDurableAtomic(
+  path: string,
+  pieces: AsyncIterable<string>,
+): Promise<FileDigest> {
+  const parent = dirname(path);
+  ensureDirectoryDurableSync(parent);
+  const temporary = temporaryPathBeside(path);
+  const hash = createHash('sha256');
+  let sizeBytes = 0;
+  try {
+    const file = await open(
+      temporary,
+      constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY,
+      0o600,
+    );
+    try {
+      await file.chmod(0o600);
+      for await (const piece of pieces) {
+        const bytes = Buffer.from(piece);
+        hash.update(bytes);
+        sizeBytes += bytes.length;
+        await file.writeFile(bytes);
+      }
+      await file.sync();
+    } finally {
+      await file.close();
+    }
+    await rename(temporary, path);
+    const directory = await open(parent, constants.O_RDONLY | constants.O_DIRECTORY);
+    try {
+      await directory.sync();
+    } finally {
+      await directory.close();
+    }
+  } catch (error) {
+    await rm(temporary, { force: true }).catch(() => undefined);
+    throw error;
+  }
+  return { sha256: hash.digest('hex'), sizeBytes };
+}
+
 export function unlinkDurableSync(path: string): void {
   unlinkSync(path);
   fsyncDirectorySync(dirname(path));
@@ -125,7 +194,7 @@ export function writeJsonAtomic(path: string, value: unknown, options: WriteJson
 
   const space = options.space ?? 2;
   const trailingNewline = options.trailingNewline ?? true;
-  const tmpPath = `${path}.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2)}.tmp`;
+  const tmpPath = temporaryPathBeside(path);
   const body = JSON.stringify(value, null, space);
   const payload = trailingNewline ? `${body}\n` : body;
 

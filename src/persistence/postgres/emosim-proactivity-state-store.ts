@@ -7,11 +7,10 @@ import type {
 import { isRecord } from '../../shared/utils/types.js';
 import {
   createPostgresPool,
-  ensurePostgresSchema,
   ensurePostgresSchemaExists,
   queryOne,
 } from '../postgres.js';
-import { POSTGRES_INTENTION_MIGRATIONS } from './migrations.js';
+import { ensureIntentionSchema } from './intention-schema.js';
 
 interface ProactivityStateRow extends QueryResultRow {
   first_crossing_ms: string | number | null;
@@ -43,7 +42,7 @@ implements EmoSimProactivityStateStorePort {
     });
     try {
       if (options.schema) await ensurePostgresSchemaExists(pool, options.schema);
-      await ensurePostgresSchema(pool, POSTGRES_INTENTION_MIGRATIONS);
+      await ensureIntentionSchema(pool);
       return new PostgresEmoSimProactivityStateStore(
         pool,
         options.legacySidecarId?.trim() || undefined,

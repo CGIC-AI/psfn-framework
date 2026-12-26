@@ -10,7 +10,11 @@ import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { FleetAuthAuthorityFloorStore } from '../postgres/fleet-auth/authority-floor.js';
 import type { FleetAuthFamilyDatabaseRoles } from '../postgres/fleet-auth/schema.js';
-import type { FleetAuthBackupArtifact } from './fleet-auth-coordinator.js';
+import {
+  verifyFleetAuthBackupManifest,
+  type FleetAuthBackupArtifact,
+} from './fleet-auth-coordinator.js';
+import { restoreVerifiedFleetAuthSnapshot } from './fleet-auth-restore.js';
 import { restoreFleetAuthConsistentFamily } from './fleet-restore.js';
 
 vi.mock('./fleet-auth-schema-access.js', () => ({
@@ -102,7 +106,8 @@ function writeFamily(
     artifacts,
   }), 'utf8');
   if (options.tamper) {
-    writeFileSync(join(root, 'postgres/companion_one.dump'), 'tampered\n', 'utf8');
+    // As long as what it replaces: the size alone must not give the answer.
+    writeFileSync(join(root, 'postgres/companion_one.dump'), 'tampered!\n', 'utf8');
   }
   return manifestPath;
 }
@@ -174,6 +179,23 @@ describe('restoreFleetAuthConsistentFamily fail-closed orchestration', () => {
     await expect(restoreFleetAuthConsistentFamily(restoreOptions(manifestPath, stub.binary)))
       .rejects.toThrow(/digest mismatch/);
     expect(() => readFileSync(stub.logPath, 'utf8')).toThrow();
+  });
+
+  it.each([
+    ['says something else', '{}\n', 'Fleet auth backup artifact digest mismatch: fleet-auth.snapshot.json'],
+    ['was cut', '{"durable":{', 'Fleet auth snapshot is unavailable: SyntaxError'],
+  ])('rejects a snapshot that %s after its manifest was verified', async (_change, content, message) => {
+    const root = makeRoot();
+    const options = restoreOptions(writeFamily(root), writeRestoreStub(root).binary);
+    const manifest = await verifyFleetAuthBackupManifest(options.manifestPath);
+    writeFileSync(join(root, 'fleet-auth.snapshot.json'), content, 'utf8');
+
+    await expect(restoreVerifiedFleetAuthSnapshot({
+      ...options,
+      manifest,
+      databaseUrl: options.backupRestoreDatabaseUrl,
+      schemaOwnerDatabaseUrl: options.fleetAuthSchemaOwnerDatabaseUrl,
+    })).rejects.toThrow(message);
   });
 
   it('rejects an incomplete family before invoking pg_restore', async () => {

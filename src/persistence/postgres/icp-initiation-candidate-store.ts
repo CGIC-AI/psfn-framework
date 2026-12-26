@@ -24,12 +24,11 @@ import {
 import { ICP_AUTONOMY_REASON_CODES } from '../../shared/contracts/icp-autonomy.js';
 import {
   createPostgresPool,
-  ensurePostgresSchema,
   ensurePostgresSchemaExists,
   queryOne,
   queryRows,
 } from '../postgres.js';
-import { POSTGRES_INTENTION_MIGRATIONS } from './migrations.js';
+import { ensureIntentionSchema } from './intention-schema.js';
 import {
   requirePositiveSafeInteger as requirePositiveInteger,
   requireSafeInteger as safeInteger,
@@ -134,7 +133,7 @@ export class PostgresIcpInitiationCandidateStore implements IcpInitiationCandida
     });
     try {
       await ensurePostgresSchemaExists(pool, options.schema);
-      await ensurePostgresSchema(pool, POSTGRES_INTENTION_MIGRATIONS);
+      await ensureIntentionSchema(pool);
       return new PostgresIcpInitiationCandidateStore(pool);
     } catch (error) {
       await pool.end().catch(() => undefined);

@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import {
   chmodSync,
   existsSync,
@@ -35,6 +35,7 @@ import {
 import {
   registerScheduledFleetAuthBackupTask,
   runFleetAuthConsistentBackupCycle,
+  runFleetBackupCycle,
   SCHEDULED_BACKUP_TASK_ID,
   type FleetAuthConsistentBackupCycleOptions,
 } from './service.js';
@@ -49,6 +50,34 @@ import {
   type FleetAuthConsistentBackupCycleResult,
 } from './fleet-auth-cycle.js';
 import { restoreFleetCompanionSlice } from './fleet-restore.js';
+
+/** Synchronous calls that took a file of more than a megabyte in one piece. */
+const takenInOnePiece = vi.hoisted((): string[] => []);
+vi.mock('node:fs', async (importOriginal) => {
+  const fs = await importOriginal<typeof import('node:fs')>();
+  const path = await import('node:path');
+  const largestFileSize = (target: string): number => {
+    const stats = fs.statSync(target, { throwIfNoEntry: false });
+    return stats?.isDirectory()
+      ? Math.max(0, ...fs.readdirSync(target).map(name => largestFileSize(path.join(target, name))))
+      : stats?.size ?? 0;
+  };
+  const watched = <Call extends (...args: never[]) => unknown>(name: string, call: Call): Call => (
+    (...args: Parameters<Call>) => {
+      const target: unknown = args[0];
+      if (typeof target === 'string' && largestFileSize(target) > 1_000_000) {
+        takenInOnePiece.push(`${name} ${path.basename(target)}`);
+      }
+      return call(...args);
+    }
+  ) as Call;
+  return {
+    ...fs,
+    copyFileSync: watched('copyFileSync', fs.copyFileSync),
+    cpSync: watched('cpSync', fs.cpSync),
+    readFileSync: watched('readFileSync', fs.readFileSync),
+  };
+});
 
 const ROLES: FleetAuthFamilyDatabaseRoles = {
   runtime: 'auth_runtime',
@@ -88,7 +117,7 @@ function hashArtifact(path: string): Pick<FleetAuthBackupArtifact, 'sha256' | 's
 function writeFakeFamily(
   backupDir: string,
   tamperAfterManifest = false,
-  emptyCompanionDump = false,
+  companionDump: string | Buffer = 'companion-bytes\n',
 ): FleetAuthConsistentBackupResult {
   const files = [
     { kind: 'companion' as const, path: 'postgres/companion_one.dump', schema: 'companion_one' },
@@ -101,7 +130,7 @@ function writeFakeFamily(
     mkdirSync(dirname(absolutePath), { recursive: true });
     writeFileSync(
       absolutePath,
-      emptyCompanionDump && file.kind === 'companion' ? '' : `${file.kind}-bytes\n`,
+      file.kind === 'companion' ? companionDump : `${file.kind}-bytes\n`,
       'utf8',
     );
   }
@@ -383,6 +412,21 @@ describe('runFleetAuthConsistentBackupCycle', () => {
       .toBe('{}\n');
   });
 
+  it('takes no large file in one piece, because the gateway answers nobody meanwhile', async () => {
+    const root = makeRoot();
+    const mirrorDir = join(root, 'mirror');
+    const config = makeConfig(join(root, 'backups'), { mirrorDir });
+    await runFleetAuthConsistentBackupCycle(makeCycleOptions(root, config, async (options) => {
+      // Random bytes stay as large in the encrypted package and its mirror.
+      const family = writeFakeFamily(options.backupDir, false, randomBytes(3_000_000));
+      takenInOnePiece.length = 0;
+      return family;
+    }));
+
+    expect(takenInOnePiece).toEqual([]);
+    expect(existsSync(join(mirrorDir, BACKUP_TIMESTAMP, ENCRYPTED_BACKUP_PAYLOAD_NAME))).toBe(true);
+  });
+
   it('rejects a tampered family before publishing a backup', async () => {
     const root = makeRoot();
     const backupRootDir = join(root, 'backups');
@@ -399,6 +443,26 @@ describe('runFleetAuthConsistentBackupCycle', () => {
     expect(existsSync(join(backupRootDir, '20260715T150000000Z'))).toBe(false);
   });
 
+  it('rejects a recovery dump that is not the one in the manifest', async () => {
+    const root = makeRoot();
+    const backupRootDir = join(root, 'backups');
+    const config = makeConfig(backupRootDir);
+    await expect(runFleetAuthConsistentBackupCycleImplementation(
+      makeCycleOptions(root, config, async options => writeFakeFamily(options.backupDir)),
+      {
+        formatTimestamp: () => BACKUP_TIMESTAMP,
+        mirrorBackup: async () => undefined,
+        runFleetBackup: async (options) => {
+          const recovery = await runFleetBackupCycle(options);
+          writeFileSync(recovery.results[0].postgresDumpPath, 'tampered\n', 'utf8');
+          return recovery;
+        },
+      },
+    )).rejects.toThrow('not bound to the exported snapshot family');
+
+    expect(existsSync(join(backupRootDir, BACKUP_TIMESTAMP))).toBe(false);
+  });
+
   it('rejects an empty dump even when restore verification is disabled', async () => {
     const root = makeRoot();
     const backupRootDir = join(root, 'backups');
@@ -407,7 +471,7 @@ describe('runFleetAuthConsistentBackupCycle', () => {
     await expect(runFleetAuthConsistentBackupCycle(makeCycleOptions(
       root,
       config,
-      async options => writeFakeFamily(options.backupDir, false, true),
+      async options => writeFakeFamily(options.backupDir, false, ''),
     ))).rejects.toThrow(/sizeBytes is invalid/);
 
     expect(existsSync(join(backupRootDir, BACKUP_TIMESTAMP))).toBe(false);
@@ -843,7 +907,7 @@ describe('fleet auth backup partial-failure attribution', () => {
       makeCycleOptions(root, config, async options => writeFakeFamily(options.backupDir)),
       {
         formatTimestamp: () => BACKUP_TIMESTAMP,
-        mirrorBackup: () => undefined,
+        mirrorBackup: async () => undefined,
         runFleetBackup: async () => ({
           mode: 'per-companion',
           backupRootDir: config.rootDir,

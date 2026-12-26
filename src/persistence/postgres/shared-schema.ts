@@ -3,6 +3,7 @@ import {
   assertValidPostgresSchemaName,
   createPostgresPool,
   withPostgresClient,
+  withPostgresSchemaChange,
 } from '../postgres.js';
 import {
   POSTGRES_SHARED_BASE_MIGRATION_VERSIONS,
@@ -73,11 +74,8 @@ async function provisionSharedSchema(
 ): Promise<void> {
   assertPostgresRuntimeDdlAllowed('ensure shared schema');
   const schema = assertValidPostgresSchemaName(SHARED_SCHEMA_NAME);
-  await withPostgresClient(pool, async (client) => {
-    await client.query(
-      'SELECT pg_advisory_xact_lock($1, $2)',
-      [SHARED_SCHEMA_ADVISORY_LOCK_CLASS, SHARED_SCHEMA_ADVISORY_LOCK_ID],
-    );
+  const lockKey = [SHARED_SCHEMA_ADVISORY_LOCK_CLASS, SHARED_SCHEMA_ADVISORY_LOCK_ID] as const;
+  await withPostgresSchemaChange(pool, lockKey, async (client) => {
     // The identifier is already restricted to a safe character set; the quotes
     // are belt-and-suspenders so reserved words would still be legal.
     await client.query(`CREATE SCHEMA IF NOT EXISTS "${schema}"`);

@@ -19,6 +19,7 @@ import {
   LifecycleRestartSafeguard,
 } from '../../system/capabilities/safeguards.js';
 import type { SubstrateConfig } from '../../system/config/runtime-config-contracts.js';
+import { emptyHandoffQueue } from '../../test-support/background-work-handoff-queue.js';
 import { lifecycleKubernetesSettingsFixture } from '../../test-support/lifecycle-kubernetes-settings.js';
 import {
   buildAgentControlPlane,
@@ -201,7 +202,7 @@ describe('agent control-plane recovery shutdown', () => {
       type: 'every',
       intervalMs: 60_000,
       state: 'idle',
-      handler: () => recoveryRuntime.recover(async () => undefined),
+      handler: () => recoveryRuntime.recover(emptyHandoffQueue()),
     });
 
     let tickPromise: Promise<void> | undefined;

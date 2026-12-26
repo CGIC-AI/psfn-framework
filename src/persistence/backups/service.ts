@@ -9,7 +9,7 @@ import {
   rmSync,
   statSync,
 } from 'node:fs';
-import { copyFile, cp, mkdir, readdir } from 'node:fs/promises';
+import { copyFile, cp, link, mkdir, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { promisify } from 'node:util';
@@ -52,6 +52,7 @@ import {
 import type { BackupRuntimeConfig } from './config.js';
 import { DEFAULT_BACKUP_DAILY_COUNT } from './config.js';
 import { applyTieredRetention } from './retention.js';
+import { isStrictSubpath } from '../layout.js';
 import { assertValidPostgresSchemaName } from '../postgres.js';
 import { copyFileWithDigest, removeTree, writeJsonAtomic } from '../../shared/utils/fs.js';
 import {
@@ -165,6 +166,18 @@ async function copyOptionalBackupFile(
   return destinationPath;
 }
 
+/** Where the captured tree holds a file of the companion's folder, if the walk has taken it. */
+function findCapturedFile(
+  tree: CompanionTreeCaptureResult | undefined,
+  companionDataDir: string | undefined,
+  sourcePath: string | undefined,
+): string | undefined {
+  if (!tree || !companionDataDir || !sourcePath) return undefined;
+  if (!isStrictSubpath(sourcePath, companionDataDir)) return undefined;
+  const capturedPath = join(tree.treeDir, relative(companionDataDir, sourcePath));
+  return existsSync(capturedPath) ? capturedPath : undefined;
+}
+
 function isSameOrSubpath(path: string, root: string): boolean {
   const relativePath = relative(resolve(root), resolve(path));
   return relativePath.length === 0 || (!relativePath.startsWith('..') && !isAbsolute(relativePath));
@@ -267,13 +280,19 @@ async function dumpPostgresDatabase(
   return dumpPath;
 }
 
+/**
+ * Restores read the dump under its name in the family and under the one in the
+ * recovery artifact. A link gives the second name, so that the package holds
+ * the bytes once.
+ */
 async function stagePreCapturedPostgresDump(
   sourcePath: string,
   postgres: BackupPostgresOptions,
   databaseDir: string,
 ): Promise<string> {
   const source = resolve(sourcePath);
-  if (!existsSync(source) || !statSync(source).isFile() || statSync(source).size === 0) {
+  const stats = lstatSync(source, { throwIfNoEntry: false });
+  if (!stats?.isFile() || stats.size === 0) {
     throw new Error(`Pre-captured Postgres dump is missing or empty: ${source}`);
   }
   mkdirSync(databaseDir, { recursive: true });
@@ -284,7 +303,14 @@ async function stagePreCapturedPostgresDump(
   if (resolve(destination) === source) {
     throw new Error('Pre-captured Postgres dump must be outside its recovery artifact destination');
   }
-  await copyFile(source, destination);
+  try {
+    await link(source, destination);
+  } catch (error) {
+    // Linux links no file of another user, which is what a pg_dump that runs in
+    // a container leaves behind, and some file systems have no links at all.
+    if ((error as NodeJS.ErrnoException).code !== 'EPERM') throw error;
+    await copyFile(source, destination);
+  }
   return destination;
 }
 
@@ -362,12 +388,6 @@ export async function runBackupCycle(
       options.additionalSessionSnapshotFiles,
     );
 
-    // Back up the L0 memories journal (notes/memories.jsonl) if available.
-    const memoriesJournalBackupPath = await copyOptionalBackupFile(
-      options.memoriesJournalPath,
-      join(backupDir, 'notes'),
-    );
-
     const companionDir = join(backupDir, 'companion');
     await copyOptionalBackupFile(options.characterCardPath, companionDir);
     await copyOptionalBackupFile(options.characterCardHistoryPath, companionDir);
@@ -391,6 +411,15 @@ export async function runBackupCycle(
         now,
       });
     }
+
+    // The L0 memories journal belongs to the companion's folder. It needs a
+    // copy of its own only where the walk could not take it, as behind a link.
+    const memoriesJournalPath = options.memoriesJournalPath?.trim();
+    const memoriesJournalBackupPath = findCapturedFile(
+      companionTree,
+      companionDataDir,
+      memoriesJournalPath,
+    ) ?? await copyOptionalBackupFile(memoriesJournalPath, join(backupDir, 'notes'));
 
     let workspaceTree: WorkspaceTreeCaptureResult | undefined;
     if (workspacePath) {
@@ -736,7 +765,7 @@ function fleetLayoutDoc(mode: 'per-companion' | 'group'): Record<string, string>
     mode: 'per-companion',
     companionArtifact: `${FLEET_COMPANIONS_DIR_NAME}/<companionId>/<timestamp>/`,
     companionDatabase: 'database/<db>.<schema>.dump — pg_dump --schema=<postgresSchema> (pure companion slice, restorable into any cluster)',
-    companionTree: 'companion-tree/ + manifest, sessions/, notes/, companion/ (character card) — this companion\'s files only',
+    companionTree: 'companion-tree/ + manifest (with the memory journal), sessions/, companion/ (character card) — this companion\'s files only',
     companionWorkspace: 'workspace-tree/ + manifest — exactly this companion\'s Personal Workspace',
     clusterArtifact: `${FLEET_CLUSTER_DIR_NAME}/<timestamp>/`,
     clusterDatabase: 'database/<db>.<sharedSchema>.dump — pg_dump --schema=<sharedSchema> (shared world data)',

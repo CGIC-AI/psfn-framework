@@ -627,7 +627,9 @@ performs create/write/remove probes and fails closed with
   gateway owns a consistent fleet-auth backup cycle whose cadence survives pod
   restarts through the `fleet-auth-backup-watermark.json` file in the backup
   root; an unreadable watermark schedules a catch-up cycle rather than
-  suppressing backups.
+  suppressing backups. Its package stores every schema dump once: the name in
+  `postgres/` and the one in the recovery artifact's `database/` directory are
+  linked in the archive, so unpack the archive as a whole.
 
 ### What a cycle captures and verifies
 
@@ -636,9 +638,9 @@ configuration (a database-less backup is refused), then captures, under a
 timestamp-named directory (`YYYYMMDDTHHMMSSFFFZ`): a schema-scoped
 `pg_dump --format=custom` archive (schema names are strictly validated before
 interpolation; credentials are redacted from errors), a copy of the session
-`.jsonl` snapshots, the L0 memories journal (`notes/memories.jsonl`), the
-character card and history, the companion tree (excluding the sessions dir,
-backup roots, `backups`, and `state/repair-backups`), the workspace tree
+`.jsonl` snapshots, the character card and history, the companion tree with the
+L0 memories journal in it (excluding the sessions dir, backup roots, `backups`,
+and `state/repair-backups`), the workspace tree
 (excluding backup/mirror roots and protected paths — overlapping roots are
 rejected up front), the system-config snapshot, an optional Kubernetes Helm
 recovery snapshot, and a backup-contents manifest. With `verifyRestore`, the
@@ -664,8 +666,8 @@ the cycle fails.
 flowchart TD
   TICK["scheduled-backup task fires on the runtime scheduler"]
   DUMP["schema-scoped pg_dump custom archive, credentials redacted"]
-  DATA["session .jsonl snapshots, L0 memories journal, character card and history"]
-  TREES["companion tree, workspace tree, system-config snapshot, optional Helm recovery snapshot, contents manifest"]
+  DATA["session .jsonl snapshots, character card and history"]
+  TREES["companion tree with the L0 memories journal, workspace tree, system-config snapshot, optional Helm recovery snapshot, contents manifest"]
   VER{"verifyRestore?"}
   CHECK["pg_restore --list, scratch-db restore with per-table counts, tree manifest checks, L0 JSONL parse"]
   ENC{"encryption required?"}

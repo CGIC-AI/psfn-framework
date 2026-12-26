@@ -3,12 +3,16 @@ import {
   chmodSync,
   existsSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
+  statSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Scheduler } from '../../core/scheduler/scheduler.js';
 import { EventBus } from '../../shared/event-bus.js';
@@ -85,6 +89,17 @@ vi.mock('node:fs', async (importOriginal) => {
       ? watched(name, value as (...args: unknown[]) => unknown)
       : value as unknown,
   ]));
+});
+
+/** Set where the system does not let the backup give a dump its second name. */
+const links = vi.hoisted(() => ({ refused: false }));
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const fs = await importOriginal<typeof import('node:fs/promises')>();
+  const link = async (...args: Parameters<typeof fs.link>): Promise<void> => {
+    if (links.refused) throw Object.assign(new Error('EPERM: link'), { code: 'EPERM' });
+    await fs.link(...args);
+  };
+  return { ...fs, link };
 });
 
 const ROLES: FleetAuthFamilyDatabaseRoles = {
@@ -350,6 +365,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  links.refused = false;
   for (const root of roots.splice(0)) {
     rmSync(root, { recursive: true, force: true });
   }
@@ -416,7 +432,7 @@ describe('runFleetAuthConsistentBackupCycle', () => {
       .toBe('companion-data\n');
     expect(readFileSync(join(companionArtifact, 'sessions/channel.jsonl'), 'utf8'))
       .toBe('{"session":true}\n');
-    expect(readFileSync(join(companionArtifact, 'notes/memories.jsonl'), 'utf8'))
+    expect(readFileSync(join(companionArtifact, 'companion-tree/notes/memories.jsonl'), 'utf8'))
       .toBe('{"memory":true}\n');
     expect(readFileSync(join(companionArtifact, 'companion/character.json'), 'utf8'))
       .toBe('{"name":"Companion"}\n');
@@ -435,6 +451,72 @@ describe('runFleetAuthConsistentBackupCycle', () => {
       .toContain(COMPANION_ID);
     expect(readFileSync(join(clusterArtifact, 'system-config/fleet-auth.json'), 'utf8'))
       .toBe('{}\n');
+  });
+
+  describe('what the package stores', () => {
+    const companionArtifact = `recovery/companions/${COMPANION_ID}/${BACKUP_TIMESTAMP}`;
+
+    /** Answers with the paths that hold a content, one list for every time the package stores it. */
+    async function unpackNewBackup(
+      arrange: (companionDataDir: string) => void = () => {},
+    ): Promise<(content: string) => string[][]> {
+      const root = makeRoot();
+      const cycleOptions = makeCycleOptions(
+        root,
+        makeConfig(join(root, 'backups')),
+        async options => writeFakeFamily(options.backupDir),
+      );
+      arrange(cycleOptions.fleetBackupOptions.companions[0].companionDataDir);
+      const { backupDir } = await runFleetAuthConsistentBackupCycle(cycleOptions);
+      const restoredDir = await decryptEncryptedBackupPackage({
+        encryptedBackupDir: backupDir,
+        outputDir: join(root, 'restored'),
+        encryption: ENCRYPTION,
+      });
+      return (content) => {
+        const pathsOfFile = new Map<number, string[]>();
+        for (const entry of readdirSync(restoredDir, { recursive: true, withFileTypes: true })) {
+          const path = join(entry.parentPath, entry.name);
+          if (!entry.isFile() || readFileSync(path, 'utf8') !== content) continue;
+          const { ino } = statSync(path);
+          pathsOfFile.set(ino, [...(pathsOfFile.get(ino) ?? []), relative(restoredDir, path)].sort());
+        }
+        return [...pathsOfFile.values()].sort();
+      };
+    }
+
+    it('is every dump once under both its names, and the memory journal once', async () => {
+      const storedAs = await unpackNewBackup();
+      expect(storedAs('companion-bytes\n')).toEqual([[
+        'postgres/companion_one.dump',
+        `${companionArtifact}/database/app.companion_one.dump`,
+      ]]);
+      expect(storedAs('shared-bytes\n')).toEqual([[
+        'postgres/shared.dump',
+        `recovery/cluster/${BACKUP_TIMESTAMP}/database/app.shared.dump`,
+      ]]);
+      expect(storedAs('{"memory":true}\n')).toEqual([[
+        `${companionArtifact}/companion-tree/notes/memories.jsonl`,
+      ]]);
+    });
+
+    it('is a copy of the dump where the system refuses a second name', async () => {
+      links.refused = true;
+      const storedAs = await unpackNewBackup();
+      expect(storedAs('companion-bytes\n')).toEqual([
+        ['postgres/companion_one.dump'],
+        [`${companionArtifact}/database/app.companion_one.dump`],
+      ]);
+    });
+
+    it('is a copy of a journal that the companion folder only links to', async () => {
+      const storedAs = await unpackNewBackup((companionDataDir) => {
+        const elsewhere = `${companionDataDir}-notes`;
+        renameSync(join(companionDataDir, 'notes'), elsewhere);
+        symlinkSync(elsewhere, join(companionDataDir, 'notes'));
+      });
+      expect(storedAs('{"memory":true}\n')).toEqual([[`${companionArtifact}/notes/memories.jsonl`]]);
+    });
   });
 
   it('takes no large file in one piece, because the gateway answers nobody meanwhile', async () => {

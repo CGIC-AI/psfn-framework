@@ -1,7 +1,7 @@
 // `llm.decide` (epic 4lf3r): the agent's route to the optional remote Jev
 // decision backend. The gateway owns the OpenRouter key and re-checks the
 // owner policy per call; a refusal is a POLICY_DENIED error before any
-// network I/O, and the agent answers locally. The audit summary is
+// network I/O, and the agent goes on without Jev. The audit summary is
 // content-free (site id and question count only, never the state). The usage
 // attribution goes to the usage row only, never to Jev.
 

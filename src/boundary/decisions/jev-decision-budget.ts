@@ -8,7 +8,7 @@
 // attribution) plus the worst-case price of every call this gateway has in
 // flight plus this call's worst case must stay within the owner-file
 // `decisionBackend.jev.dailyBudgetUsd`. Anything else refuses, and the caller
-// answers locally:
+// goes on without Jev:
 //
 //   * no usage query wired, or the query fails  -> accounting unavailable;
 //   * an unknown-cost Jev row today             -> spend cannot be bounded;
@@ -134,7 +134,7 @@ export function createJevDecisionBudgetGate(options: {
   ): void {
     if (reportedDayByCompanion.get(key) === dayKey) return;
     reportedDayByCompanion.set(key, dayKey);
-    log.warn('Jev daily decision budget reached; remote decisions answer locally until the UTC day rolls over', {
+    log.warn('Jev daily decision budget reached; Jev answers no decision until the UTC day rolls over', {
       spentUsd,
       limitUsd,
     });
@@ -172,7 +172,7 @@ export function createJevDecisionBudgetGate(options: {
           attribution: JEV_DECISION_USAGE_ATTRIBUTION,
         });
       } catch (error) {
-        log.warn('Jev decision budget accounting failed; the caller answers locally', {
+        log.warn('Jev decision budget accounting failed; the caller goes on without Jev', {
           error: toErrorMessage(error),
         });
         return { ok: false, reasonCode: 'jev_budget_accounting_unavailable' };

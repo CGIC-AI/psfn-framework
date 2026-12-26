@@ -1,11 +1,12 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   createDefaultDecisionBackendSettings,
   type DecisionBackendMode,
+  type DecisionBackendSettings,
   type DecisionSiteSettings,
 } from '../../../system/config/decision-backend-config.js';
-import { createDecisionRuntime } from '../../../primitives/llm/decision/decide.js';
-import type { DecisionOutcome, DecisionRequest } from '../../../primitives/llm/decision/types.js';
+import { createDecisionRuntime, type RemoteDecisionBackend } from '../../../primitives/llm/decision/decide.js';
+import type { DecisionOutcome, DecisionRequest, DecisionSiteTrace } from '../../../primitives/llm/decision/types.js';
 import type { PurrMemory } from '../types.js';
 import {
   applyDecisionRelevanceRerank,
@@ -245,5 +246,97 @@ describe('resolveQueryIntentRetrievalMode', () => {
       .resolves.toEqual({ mode: undefined, trace: { outcome: 'off' } });
     expect(decisions.decide).not.toHaveBeenCalled();
     expect(off.decide).not.toHaveBeenCalled();
+  });
+});
+
+describe('a search asks the backend its owner chose, or nobody', () => {
+  const SITES = {
+    'memory.rerank': RERANK,
+    'memory.query_intent': { enabled: true, threshold: 0.7, latencyBudgetMs: 50 },
+  } as const;
+  type Context = Omit<Parameters<typeof applyDecisionRelevanceRerank>[0], 'candidates'>;
+  const STEPS = [
+    ['memory.rerank', async (context: Context) => {
+      const { ranked, trace } = await applyDecisionRelevanceRerank({ ...context, candidates: CANDIDATES });
+      return { result: ranked?.map(item => item.memory.id), trace };
+    }, ['c', 'b', 'a', 'd']],
+    ['memory.query_intent', async (context: Context) => {
+      const { mode, trace } = await resolveQueryIntentRetrievalMode({ ...context, current: undefined });
+      return { result: mode, trace };
+    }, 'temporal'],
+  ] as const;
+  const PRIVATE_SCOPES = ['companion_self_reflection', 'companion_self_creation'] as const;
+
+  const answer = async ({ questions }: { questions: DecisionRequest['questions'] }): Promise<DecisionOutcome> => (
+    'time_scoped' in questions ? nouls({ time_scoped: 0.9 }) : nouls({ m0: 0.1, m1: 0.5, m2: 0.95 })
+  );
+
+  function runtime(input: {
+    mode: DecisionBackendMode;
+    remote?: RemoteDecisionBackend['decide'];
+    maxRequestChars?: number;
+  }) {
+    const defaults = createDefaultDecisionBackendSettings();
+    const local = vi.fn(async (request: DecisionRequest) => ({ ...await answer(request), backend: 'local' as const }));
+    const remote = vi.fn(input.remote ?? answer);
+    const settings: DecisionBackendSettings = {
+      ...defaults,
+      mode: input.mode,
+      sites: SITES,
+      jev: { ...defaults.jev, maxRequestChars: input.maxRequestChars ?? defaults.jev.maxRequestChars },
+    };
+    return {
+      local,
+      remote,
+      decisions: createDecisionRuntime({ local: { decide: local }, jev: { decide: remote }, resolveSettings: () => settings }),
+    };
+  }
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  describe.each(STEPS)('%s', (_site, step, answered) => {
+    it.each<[string, RemoteDecisionBackend['decide'], number | undefined, DecisionSiteTrace]>([
+      ['failed', async () => ({ ok: false, reason: 'error', backend: 'jev', latencyMs: 3 }), undefined,
+        { outcome: 'error', backend: 'jev', failureReason: 'error' }],
+      ['refused', async () => { throw new Error('Remote decision refused: jev_daily_budget_exceeded'); }, undefined,
+        { outcome: 'error', backend: 'jev', failureReason: 'error' }],
+      ['late', (_request, signal) => new Promise((_resolve, reject) => {
+        signal.addEventListener('abort', () => reject(new Error('aborted')));
+      }), undefined, { outcome: 'timeout' }],
+      ['oversized', answer, 100, { outcome: 'error', backend: 'jev', failureReason: 'invalid_output' }],
+    ])('keeps the own order of the search after a %s remote answer and asks no language model', async (
+      _case, remote, maxRequestChars, trace,
+    ) => {
+      vi.useFakeTimers();
+      const { decisions, local } = runtime({ mode: 'jev', remote, ...(maxRequestChars ? { maxRequestChars } : {}) });
+      const search = step({ ...CONTEXT, decisions });
+      await vi.runAllTimersAsync();
+      await expect(search).resolves.toEqual({ result: undefined, trace: { ...trace, latencyMs: expect.any(Number) } });
+      expect(local).not.toHaveBeenCalled();
+    });
+
+    it('asks nobody in a private search, which Jev may not see', async () => {
+      const { decisions, local, remote } = runtime({ mode: 'jev' });
+      for (const accessScope of PRIVATE_SCOPES) {
+        await expect(step({ ...CONTEXT, accessScope, decisions }))
+          .resolves.toEqual({ result: undefined, trace: { outcome: 'skipped' } });
+      }
+      expect(local).not.toHaveBeenCalled();
+      expect(remote).not.toHaveBeenCalled();
+    });
+
+    it.each(['local', 'shadow'] as const)('lets the local model answer in %s mode', async (mode) => {
+      const { decisions, local, remote } = runtime({ mode });
+      const applied = { result: answered, trace: { outcome: 'applied', backend: 'local' } };
+      for (const accessScope of PRIVATE_SCOPES) {
+        await expect(step({ ...CONTEXT, accessScope, decisions })).resolves.toMatchObject(applied);
+      }
+      expect(remote).not.toHaveBeenCalled();
+      await expect(step({ ...CONTEXT, decisions })).resolves.toMatchObject(applied);
+      expect(remote).toHaveBeenCalledTimes(mode === 'shadow' ? 1 : 0);
+      expect(local).toHaveBeenCalledTimes(3);
+    });
   });
 });

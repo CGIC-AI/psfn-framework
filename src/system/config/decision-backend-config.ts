@@ -1,11 +1,13 @@
 // settings.json `decisionBackend` (epic psfn-framework-4lf3r).
 //
-// Selects which backend answers typed decisions: the local background model
-// (the default, and the only backend a fully local install ever needs), the
-// optional remote Jev model through the OpenRouter Decisions API, or shadow
-// mode (both run, the local answer is acted on, and a content-free comparison
-// record is written). Per-site entries override the global mode and carry the
-// knobs of opt-in sites. An absent block means every site stays local.
+// Selects which backend answers typed decisions: `local`, the background model
+// the companion is configured with (the default, and the only backend a fully
+// local install ever needs; it is as local as that model is, and many installs
+// use a hosted one), the optional remote Jev model through the OpenRouter
+// Decisions API, or shadow mode (both run, the local answer is acted on, and a
+// content-free comparison record is written). Per-site entries override the
+// global mode and carry the knobs of opt-in sites. An absent block means every
+// site stays local.
 
 import {
   assertNoUnknownKeys,
@@ -65,13 +67,14 @@ export interface DecisionSiteSettings {
   blendWeight?: number;
 }
 
+/** A call that Jev refuses or fails is answered locally; a memory search goes on without an answer. */
 interface JevDecisionSettings {
   /** Pinned Jev release id, e.g. `typesafe/jev-1.13`. Aliases are rejected. */
   model: string;
   /**
    * Dated snapshot the response `model` must name, e.g.
    * `typesafe/jev-1.13-20260917`. Null accepts any snapshot of `model`.
-   * A mismatch is treated as drift and answered locally.
+   * A mismatch is treated as drift: the call has failed.
    */
   expectedSnapshot: string | null;
   /** Hard timeout for one Decisions API request. */
@@ -83,16 +86,16 @@ interface JevDecisionSettings {
    * before dispatch at its worst case (request bytes as input tokens plus
    * `maxOutputTokens`), so an aborted or timed-out call is never unknown cost.
    * Null means unpriced: with an enabled model budget the gateway then refuses
-   * Jev calls (the site answers locally) rather than risk unknown spend.
+   * Jev calls rather than risk unknown spend.
    */
   pricing: JevDecisionPricing | null;
   /**
    * Per-companion ceiling on remote decision spend for one UTC day, in USD.
    * Before dispatch the gateway adds the call's worst-case price to the
    * companion's Jev spend already ledgered today; a call that would cross the
-   * ceiling is refused (the site answers locally) and a health event reports
-   * it once per companion per day. Requires `pricing`, so every call has a
-   * known worst case. Null means no Jev-specific ceiling.
+   * ceiling is refused and a health event reports it once per companion per
+   * day. Requires `pricing`, so every call has a known worst case. Null means
+   * no Jev-specific ceiling.
    */
   dailyBudgetUsd: number | null;
 }

@@ -27,7 +27,7 @@ import type { DecisionUsageAttribution } from '../../primitives/llm/decision/typ
 
 const log = createComponentLogger('jev-decision-service');
 
-/** Thrown when policy forbids a remote decision; the caller answers locally. */
+/** Thrown when policy forbids a remote decision; the caller goes on without Jev. */
 export class JevDecisionRefusedError extends Error {
   constructor(readonly reasonCode: string) {
     super(`Remote decision refused: ${reasonCode}`);
@@ -126,7 +126,7 @@ export function createJevDecisionService(
       throw new JevDecisionRefusedError('missing_companion_attribution');
     }
     // An unpriced call could only be ledgered as unknown cost, which an
-    // enforced budget treats as blocking; refuse it so the site answers locally.
+    // enforced budget treats as blocking; refuse it so the site goes on without Jev.
     if (!settings.jev.pricing && options.config.modelRegistry?.budgetPolicy?.enabled === true) {
       throw new JevDecisionRefusedError('jev_pricing_unavailable');
     }
@@ -242,7 +242,7 @@ export function createJevDecisionService(
       pausedUntilMs = now() + DEFAULT_CONNECTIVITY_COOLDOWN_MS;
     }
     if (!result.outcome.ok) {
-      log.warn('Jev decision failed; the caller answers locally', {
+      log.warn('Jev decision failed; the caller goes on without it', {
         siteId: input.siteId,
         reason: result.outcome.reason,
         ...(status !== undefined ? { httpStatus: status } : {}),

@@ -5,14 +5,16 @@
 // settings.json `decisionBackend`:
 //
 // - `local` (default, and whenever the block is absent): only the local path
-//   runs. No remote backend is touched.
+//   runs. No remote backend is touched. Local is a language model too, the
+//   companion's background model, and in many installs a hosted one.
 // - `jev`: the remote backend answers; on any failure, timeout, oversize state
-//   or unavailable backend the local path answers (`backend: local-fallback`).
+//   or unavailable backend the local path answers (`backend: local-fallback`),
+//   unless the caller goes on without an answer (`localFallback: false`).
 // - `shadow`: both run; the caller receives the local outcome as soon as it is
 //   ready, and a content-free comparison record is written once both settle.
 //
 // Privacy is enforced here, not at call sites: a `companion_private` site, or a
-// call whose correlation is companion-private, always answers locally.
+// call whose correlation is companion-private, never reaches the remote backend.
 //
 // A site that already had a model call before this primitive existed passes
 // that exact call as its `localStrategy`, so its local path is byte-identical
@@ -40,6 +42,12 @@ interface DecideOptions {
    * local backend, so a migrated site's local behaviour is unchanged.
    */
   localStrategy?: () => Promise<DecisionOutcome>;
+  /**
+   * `false` for a caller that has its own way to go on without an answer. Where
+   * the owner chose `jev`, Jev answers or nobody does: no language model is
+   * asked in its place.
+   */
+  localFallback?: boolean;
 }
 
 /**
@@ -68,7 +76,7 @@ export interface DecisionRuntime {
 
 export interface DecisionRuntimeOptions {
   local: LocalDecisionBackend;
-  /** Remote backend; absent when not wired (then jev/shadow degrade to local). */
+  /** Remote backend; absent when not wired (then it fails like one that cannot be reached). */
   jev?: RemoteDecisionBackend;
   /**
    * Read per call, so the runtime follows whatever its config holds. The
@@ -94,12 +102,13 @@ export function createDecisionRuntime(options: DecisionRuntimeOptions): Decision
     return await options.local.decide(request);
   }
 
-  async function runRemote(request: DecisionRequest): Promise<DecisionOutcome> {
+  async function runRemote(request: DecisionRequest, decideOptions?: DecideOptions): Promise<DecisionOutcome> {
     const startedAt = now();
     const settings = options.resolveSettings();
     const jev = options.jev;
+    const whatFollows = decideOptions?.localFallback === false ? 'going on without an answer' : 'answering locally';
     if (!jev || !settings) {
-      log.warn('Remote decision backend is not configured; answering locally', {
+      log.warn(`Remote decision backend is not configured; ${whatFollows}`, {
         siteId: request.siteId,
         reason: !jev ? 'backend_not_wired' : 'settings_unavailable',
       });
@@ -111,7 +120,7 @@ export function createDecisionRuntime(options: DecisionRuntimeOptions): Decision
       questions: request.questions,
     };
     if (JSON.stringify(content).length > settings.jev.maxRequestChars) {
-      log.warn('Remote decision state exceeds the request limit; answering locally', {
+      log.warn(`Remote decision state exceeds the request limit; ${whatFollows}`, {
         siteId: request.siteId,
         maxRequestChars: settings.jev.maxRequestChars,
       });
@@ -128,8 +137,8 @@ export function createDecisionRuntime(options: DecisionRuntimeOptions): Decision
       };
       const outcome = await jev.decide({ ...content, usage }, controller.signal);
       if (!outcome.ok) {
-        // A declined remote answer is a fallback like a thrown one: say so.
-        log.warn('Remote decision backend returned no answer; answering locally', {
+        // A declined remote answer is a failure like a thrown one: say so.
+        log.warn(`Remote decision backend returned no answer; ${whatFollows}`, {
           siteId: request.siteId,
           reason: outcome.reason,
           latencyMs: outcome.latencyMs,
@@ -137,7 +146,7 @@ export function createDecisionRuntime(options: DecisionRuntimeOptions): Decision
       }
       return outcome;
     } catch (error) {
-      log.warn('Remote decision backend failed; answering locally', {
+      log.warn(`Remote decision backend failed; ${whatFollows}`, {
         siteId: request.siteId,
         aborted: controller.signal.aborted,
         errorName: error instanceof Error ? error.name : typeof error,
@@ -177,11 +186,18 @@ export function createDecisionRuntime(options: DecisionRuntimeOptions): Decision
     siteSettings: (siteId) => options.resolveSettings()?.sites[siteId],
     async decide(request, decideOptions) {
       const mode = effectiveMode(request.siteId, request);
-      if (mode === 'local') return await runLocal(request, decideOptions);
+      const mayFallBack = decideOptions?.localFallback !== false;
+      if (mode === 'local') {
+        // Jev was chosen and may not see this call: that is no answer either.
+        if (!mayFallBack && resolveDecisionSiteMode(options.resolveSettings(), request.siteId) === 'jev') {
+          return { ok: false, reason: 'error', backend: 'jev', latencyMs: 0 };
+        }
+        return await runLocal(request, decideOptions);
+      }
 
       if (mode === 'jev') {
-        const remote = await runRemote(request);
-        if (remote.ok) return remote;
+        const remote = await runRemote(request, decideOptions);
+        if (remote.ok || !mayFallBack) return remote;
         const local = await runLocal(request, decideOptions);
         return { ...local, backend: 'local-fallback' };
       }

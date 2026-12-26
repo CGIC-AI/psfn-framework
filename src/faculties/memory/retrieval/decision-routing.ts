@@ -2,6 +2,11 @@
 // settings.json decisionBackend and do nothing — no model call at all — unless
 // the site is enabled, because even a local model on every turn costs latency.
 //
+// The backend the owner chose for the site answers, or nobody does. Where that
+// is Jev, a search never waits for a language model instead: it goes on with
+// its own ranking. That also holds for a search the companion makes for herself,
+// which Jev may not see.
+//
 // - `memory.query_intent`: when no retrieval mode is set by the caller or the
 //   deterministic temporal detector, ask whether the turn is time-scoped and,
 //   above the owner threshold, score in `temporal` mode.
@@ -65,7 +70,7 @@ async function decideWithinBudget(
       });
     }, latencyBudgetMs);
   });
-  const decision = decisions.decide({ ...request, signal: controller.signal });
+  const decision = decisions.decide({ ...request, signal: controller.signal }, { localFallback: false });
   // A decision that settles after the budget lost the race; its result or
   // error is no longer this caller's, and the timeout is reported below.
   decision.catch(() => undefined);
@@ -108,10 +113,18 @@ function traceFor(result: BudgetedDecision, answered: boolean, changed: boolean)
 
 /**
  * Companion self-reflection/creation retrieval is companion-private and
- * therefore never leaves the local backend.
+ * therefore never goes to Jev.
  */
 function isCompanionPrivate(context: RetrievalDecisionContext): boolean {
   return context.accessScope !== 'channel_participant';
+}
+
+/** The owner chose Jev for the step, and Jev may not see this search. */
+function isKeptFromChosenBackend(
+  context: RetrievalDecisionContext,
+  siteId: 'memory.query_intent' | 'memory.rerank',
+): boolean {
+  return isCompanionPrivate(context) && context.decisions.effectiveMode(siteId) === 'jev';
 }
 
 function correlationFor(context: RetrievalDecisionContext, stage: string): Partial<CorrelationMetadata> {
@@ -138,7 +151,8 @@ export async function resolveQueryIntentRetrievalMode(
   const site = context.decisions.siteSettings('memory.query_intent');
   if (site?.enabled !== true) return { mode: context.current, trace: { outcome: 'off' } };
   const { threshold, latencyBudgetMs } = site;
-  if (context.current !== undefined || threshold === undefined || latencyBudgetMs === undefined) {
+  if (context.current !== undefined || threshold === undefined || latencyBudgetMs === undefined
+    || isKeptFromChosenBackend(context, 'memory.query_intent')) {
     return { mode: context.current, trace: { outcome: 'skipped' } };
   }
   const result = await decideWithinBudget(context.decisions, {
@@ -190,7 +204,7 @@ export async function applyDecisionRelevanceRerank(
   // The owner sized this step for the remote backend, which a private request
   // may not use. The local model cannot answer that many questions within the
   // same budget: it would only delay the turn and then be cancelled.
-  if (isCompanionPrivate(context) && context.decisions.effectiveMode('memory.rerank') === 'jev') {
+  if (isKeptFromChosenBackend(context, 'memory.rerank')) {
     return { ranked: null, trace: { outcome: 'skipped' } };
   }
   const top = context.candidates.slice(0, topN);

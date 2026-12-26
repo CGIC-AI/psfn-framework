@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   createDefaultDecisionBackendSettings,
   type DecisionBackendSettings,
@@ -185,6 +185,77 @@ describe('createDecisionRuntime', () => {
     const outcome = await runtime.decide(makeRequest({ state: { message: 'x'.repeat(2_000) } }));
     expect(jev.decide).not.toHaveBeenCalled();
     expect(outcome).toMatchObject({ backend: 'local-fallback' });
+  });
+
+  describe('for a caller that goes on without an answer', () => {
+    const ALONE = { localFallback: false } as const;
+    const LONG_STATE = { message: 'x'.repeat(2_000) };
+    const privately = (overrides: Partial<DecisionRequest> = {}): DecisionRequest => makeRequest({
+      workSpec: buildLLMWorkSpec({
+        purpose: 'decision', durable: false, correlation: { telemetryVisibility: 'companion_private' },
+      }),
+      ...overrides,
+    });
+    const untilAborted: RemoteDecisionBackend['decide'] = (_request, signal) => new Promise((_resolve, reject) => {
+      signal.addEventListener('abort', () => reject(new Error('aborted')));
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it.each<[string, string, DecisionRequest['state'], RemoteDecisionBackend['decide']]>([
+      ['failed', 'error', {}, async () => ({ ok: false, reason: 'error', backend: 'jev', latencyMs: 7 })],
+      ['refused', 'error', {}, async () => { throw new Error('Remote decision refused: site_mode_local'); }],
+      ['late', 'aborted', {}, untilAborted],
+      ['oversized', 'invalid_output', LONG_STATE, async () => JEV_OUTCOME],
+    ])('ends with a %s remote answer, which any other caller still gets answered locally', async (_case, reason, state, answer) => {
+      vi.useFakeTimers();
+      const { runtime, local } = rig(settingsWith('jev', {}, { maxRequestChars: 1_000 }), answer);
+      const alone = runtime.decide(makeRequest({ state }), ALONE);
+      await vi.runAllTimersAsync();
+      await expect(alone).resolves.toMatchObject({ ok: false, reason, backend: 'jev' });
+      expect(local.decide).not.toHaveBeenCalled();
+
+      const other = runtime.decide(makeRequest({ state }));
+      await vi.runAllTimersAsync();
+      await expect(other).resolves.toEqual({ ...LOCAL_OUTCOME, backend: 'local-fallback' });
+      expect(local.decide).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not start the strategy of the site either', async () => {
+      const { runtime } = rig(settingsWith('jev'), async () => { throw new Error('network down'); });
+      const localStrategy = vi.fn(async () => LOCAL_OUTCOME);
+      await expect(runtime.decide(makeRequest(), { ...ALONE, localStrategy })).resolves.toMatchObject({ ok: false });
+      expect(localStrategy).not.toHaveBeenCalled();
+    });
+
+    it('asks nobody when the chosen remote backend may not see the call', async () => {
+      const { runtime, local, jev } = rig(settingsWith('jev'));
+      await expect(runtime.decide(privately(), ALONE)).resolves.toMatchObject({ ok: false, backend: 'jev' });
+      await expect(runtime.decide(makeRequest({ siteId: 'intention.post_turn_pregate' }), ALONE))
+        .resolves.toMatchObject({ ok: false, backend: 'jev' });
+      expect(local.decide).not.toHaveBeenCalled();
+      expect(jev.decide).not.toHaveBeenCalled();
+    });
+
+    it.each(['local', 'shadow'] as const)('is answered locally in %s mode, private or not', async (mode) => {
+      const { runtime, local } = rig(settingsWith(mode));
+      await expect(runtime.decide(makeRequest(), ALONE)).resolves.toEqual(LOCAL_OUTCOME);
+      await expect(runtime.decide(privately(), ALONE)).resolves.toEqual(LOCAL_OUTCOME);
+      expect(local.decide).toHaveBeenCalledTimes(2);
+    });
+
+    it('does not announce a local answer', async () => {
+      const written = vi.spyOn(logger, 'write');
+      const { runtime } = rig(settingsWith('jev'), async () => { throw new Error('network down'); });
+      await runtime.decide(makeRequest({ siteId: 'memory.rerank' }), ALONE);
+      const records = written.mock.calls.map(([info]) => info as Record<string, unknown>);
+      written.mockRestore();
+      expect(records).toEqual([
+        expect.objectContaining({ level: 'warn', message: 'Remote decision backend failed; going on without an answer', siteId: 'memory.rerank' }),
+      ]);
+    });
   });
 
   it('falls back to local when no remote backend is wired', async () => {

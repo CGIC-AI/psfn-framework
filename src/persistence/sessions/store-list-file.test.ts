@@ -135,6 +135,24 @@ describe('several processes with the same list', () => {
     expect(Object.keys(readList())).toEqual([room(1)]);
   });
 
+  it('goes on with the other file of a conversation when the newer one is taken away', () => {
+    const { dir, store, listPath, journalNames } = openFolder(1);
+    const [older] = journalNames();
+    // A process without a list starts a second file.
+    writeFileSync(join(dir, older!.replace(/_\d+\.jsonl$/, '_999999.jsonl')), `${JSON.stringify({
+      type: 'message', id: 1, channelId: room(0), role: 'user', content: 'in the newer file', timestamp: 9_000,
+    })}\n`);
+    expect(store.listChannels()).toHaveLength(2);
+    expect(store.getRecent(room(0), 5).map(entry => entry.content)).toEqual(['in the newer file']);
+
+    rmSync(join(dir, journalNames().find(name => name !== older)!));
+
+    expect(store.getRecent(room(0), 5)).toEqual([]);
+    expect(store.getRecent(room(0), 5).map(entry => entry.content)).toEqual(['first']);
+    expect(store.getSessionActivity(room(0))?.lastMessagePreview).toBe('first');
+    expect(readFileSync(listPath, 'utf8')).toContain(older);
+  });
+
   it('asks the saved conversation when an older list was put back', () => {
     const { store, other, listPath } = openFolder();
     const older = readFileSync(listPath, 'utf8');

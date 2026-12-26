@@ -274,7 +274,10 @@ export function upsertChannelIndexEntries(
     const { archivePathsOf } = listJournalFolder(sessionsDir);
     for (const [channelId, entry] of entries) {
       const filePaths = entry.filenames.map(filename => join(sessionsDir, filename));
-      if (entry.archiveFingerprint !== fingerprintArchivePaths(filePaths, archivePathsOf)) continue;
+      const fingerprint = fingerprintArchivePaths(filePaths, archivePathsOf);
+      if ((entry.archiveFingerprint ?? null) !== fingerprint) continue;
+      // That its files have gone is no reason to bring a conversation back into the list.
+      if (!fingerprint && !latest.has(channelId)) continue;
       changed = putEntry(latest, channelId, entry) || changed;
     }
     return changed;

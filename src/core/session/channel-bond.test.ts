@@ -294,6 +294,34 @@ describe('resolveBondedSessionTimeline', () => {
     }))).toEqual(['said in a room']);
   });
 
+  describe('with one marked identity, which joins no channels', () => {
+    const oneIdentity = bondOf(['discord', 'morgan-test-user']);
+    const said = (...lines: Array<Partial<SessionEntry>>) => Object.fromEntries(lines.map((line, index) => {
+      const channelId = `discord:20${index}`;
+      return [channelId, [makeEntry({ id: 7, channelId, content: `${line.channelVisibility}`, ...line })]];
+    }));
+
+    it.each([
+      [['invite_only', 'private'], ['invite_only']],
+      [['invite_only', 'public'], ['public']],
+      [['invite_only', 'garbage-label'], []],
+    ])('lets the least private of its rooms decide for all: %j', (labels, shown) => {
+      const rooms = said(...labels.map(channelVisibility => ({ channelVisibility })));
+      expect(contentsOf(resolveTimeline({ bond: oneIdentity, rooms }))).toEqual(shown);
+    });
+
+    it('goes by the last line of a room to tell whether it is in use', () => {
+      const line = { channelId: 'discord:200', channelVisibility: 'invite_only' };
+      const rooms = {
+        'discord:200': [
+          makeEntry({ ...line, id: 6, content: 'eight days ago', timestamp: NOW - 8 * DAY_MS }),
+          makeEntry({ ...line, id: 7, content: 'just now' }),
+        ],
+      };
+      expect(contentsOf(resolveTimeline({ bond: oneIdentity, rooms }))).toEqual(['eight days ago', 'just now']);
+    });
+  });
+
   it('never renders higher-privacy content into a lower-privacy current channel', () => {
     expect(resolveTimeline({
       channelMeta: { privacyLevel: 'public' },

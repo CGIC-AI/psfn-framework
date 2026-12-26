@@ -397,14 +397,20 @@ each time that subagent runs. A shard has a chat of its own and gets none.
   left out. That summary stands directly in front of the first of its lines that is
   shown, as untrusted derived context. A bonded channel that is not an own one,
   such as an invite-only room only this person wrote in, is found among the
-  Partner's recent activity (§4) and contributes at most 40 lines. Neither shows
-  lines older than 7 days. Search and episodes have no such limit.
+  Partner's recent activity (§4) if its last line is at most 7 days old, and
+  contributes at most 40 lines. Both reach back as far as the history of the current
+  channel does: 36 hours by default, or the newest five lines if fewer are that
+  young. Of an own channel nothing older than 7 days is shown even then. Search and
+  episodes have no such limit.
 - **Privacy.** Every line is judged on its own, by its persisted label against the
   current channel. A line of higher privacy never renders in a channel of lower
   privacy, and a line without a readable label never crosses. One room or one
   unlabelled channel therefore affects its own lines only. Lines of a channel that
   is not an own one also need the consent of the trust and memory policy, and with
-  two bonded identities none of its private lines cross.
+  two bonded identities none of its private lines cross. While nothing is joined
+  (rule 2), marking a single identity does not bring its rooms together either: the
+  least private of them decides for all, and one without a readable label shuts all
+  of them out.
 - **Foreign entry identity.** Merged foreign entries get namespaced negative ids
   (`-Math.abs(id) - 1`, so the "foreign ids are always negative" contract holds
   even for a source id of 0) so id-keyed machinery — current-turn exclusion, leak

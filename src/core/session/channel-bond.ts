@@ -36,7 +36,8 @@ import type { CompactionSummary, SessionEntry } from './types.js';
  *   by the trust policy.
  *
  * Every line is judged by its own stored privacy label against the current
- * channel. A line without a readable label never crosses.
+ * channel. A line without a readable label never crosses. The rooms of a person
+ * whose channels are not joined are judged together (resolveRoomDisclosure).
  */
 
 /** Lines older than this stay out of the timeline. Search and episodes know no such limit. */
@@ -73,12 +74,13 @@ export interface TurnChannelBond {
   reads: BondedChannelReads;
 }
 
-/** The newest lines of one channel, already marked as coming from there. */
+/** The newest lines of one channel. */
 interface ForeignLines {
   channelId: string;
   entries: SessionEntry[];
 }
 
+/** Lines already marked as coming from there. */
 export interface OwnChannelLines extends ForeignLines {
   /** Stands for everything before these lines, however far back it was written. */
   summary?: CompactionSummary;
@@ -252,14 +254,12 @@ export function placeEarlierSummaries(
   });
 }
 
-/** Lines of bonded channels that are not own ones, found among the person's recent activity. */
-function readBondedRoomLines(params: {
-  bond: TurnChannelBondInput;
+/** Bonded channels that are not own ones, found among the person's recent activity, with their stored lines. */
+function readBondedRooms(params: {
   bondedUserIds: ReadonlyMap<string, ReadonlySet<string>>;
   continuityUserId: string;
   sourceChannelId: string;
   ownChannelIds: ReadonlySet<string>;
-  currentDisclosure: ChannelDisclosureContext;
   crossChannelContinuity: CrossChannelContinuityPort;
   reads: BondedChannelReads;
   maxHistorySpanMs: number;
@@ -297,25 +297,61 @@ function readBondedRoomLines(params: {
     ) {
       return [];
     }
-
-    return [{
-      channelId,
-      entries: lines.slice(-CHANNEL_BOND_MEMBER_ENTRY_LIMIT).flatMap((entry) => {
-        const visibility = parseChannelVisibility(entry.channelVisibility);
-        if (visibility === undefined) return [];
-        // Between two bonded identities private lines cross from own channels
-        // alone: the newest lines here do not prove who wrote the older ones.
-        if (visibility === 'private' && params.bond.bondedIdentities.length > 1) return [];
-        const policy = evaluateMemoryPolicy({
-          trustLevel: params.bond.trustLevel,
-          channelPrivacy: params.currentDisclosure.channelPrivacy,
-          broadcast: params.currentDisclosure.broadcast,
-          memorySensitivity: getVisibilityDisclosureCeiling({ channelPrivacy: visibility, broadcast: false }),
-        });
-        return policy.decision === 'allow' ? toForeignEntry(entry, channelId) ?? [] : [];
-      }),
-    }];
+    return [{ channelId, entries: lines.slice(-CHANNEL_BOND_MEMBER_ENTRY_LIMIT) }];
   });
+}
+
+/**
+ * The privacy that the lines of rooms are held against: that of the current
+ * channel once the owner has joined channels of the person. A single marked
+ * identity joins nothing, so ticking it alone must not bring rooms together
+ * either. The least private of them decides for all, and one whose privacy
+ * cannot be read shuts all of them out.
+ */
+function resolveRoomDisclosure(
+  bond: TurnChannelBondInput,
+  currentDisclosure: ChannelDisclosureContext,
+  rooms: readonly ForeignLines[],
+): ChannelDisclosureContext | null {
+  if (joinsOwnChannels(bond)) return currentDisclosure;
+  const members = [currentDisclosure];
+  for (const { entries } of rooms) {
+    const channelPrivacy = entries
+      .map(entry => parseChannelVisibility(entry.channelVisibility))
+      .findLast(visibility => visibility !== undefined);
+    if (channelPrivacy === undefined) return null;
+    members.push({ channelPrivacy, broadcast: false });
+  }
+  return members.find(member => members.every(other => visibilitiesShareContinuity(member, other))) ?? null;
+}
+
+/** The lines of rooms that the trust policy lets out, marked as coming from there. */
+function selectRoomLines(
+  bond: TurnChannelBondInput,
+  currentDisclosure: ChannelDisclosureContext,
+  rooms: readonly ForeignLines[],
+): ForeignLines[] {
+  const disclosure = resolveRoomDisclosure(bond, currentDisclosure, rooms);
+  if (!disclosure) return [];
+  return rooms.map(({ channelId, entries }) => ({
+    channelId,
+    entries: entries.flatMap((entry) => {
+      const visibility = parseChannelVisibility(entry.channelVisibility);
+      if (visibility === undefined) return [];
+      // Between two bonded identities private lines cross from own channels
+      // alone: the newest lines here do not prove who wrote the older ones.
+      if (visibility === 'private' && bond.bondedIdentities.length > 1) return [];
+      const source: ChannelDisclosureContext = { channelPrivacy: visibility, broadcast: false };
+      if (!visibilitiesShareContinuity(source, disclosure)) return [];
+      const policy = evaluateMemoryPolicy({
+        trustLevel: bond.trustLevel,
+        channelPrivacy: disclosure.channelPrivacy,
+        broadcast: disclosure.broadcast,
+        memorySensitivity: getVisibilityDisclosureCeiling(source),
+      });
+      return policy.decision === 'allow' ? toForeignEntry(entry, channelId) ?? [] : [];
+    }),
+  }));
 }
 
 /**
@@ -352,21 +388,25 @@ export function resolveBondedSessionTimeline(params: {
     const visibility = parseChannelVisibility(entry.channelVisibility);
     // Higher-privacy content never renders in a lower-privacy channel.
     return visibility !== undefined
-      && entry.timestamp >= nowMs - DEFAULT_CHANNEL_BOND_ACTIVE_WINDOW_MS
       && visibilitiesShareContinuity({ channelPrivacy: visibility, broadcast: false }, currentDisclosure);
   };
 
-  const roomLines = readBondedRoomLines({
+  // An own channel comes from the contact's record, whatever its age. A room is
+  // found by its last line, and shows its newest lines as the current channel does.
+  const ownLines = params.ownChannelLines.map(({ channelId, entries }) => ({
+    channelId,
+    entries: entries.filter(entry => entry.timestamp >= nowMs - DEFAULT_CHANNEL_BOND_ACTIVE_WINDOW_MS),
+  }));
+  const rooms = readBondedRooms({
     ...params,
-    bond,
     reads,
     bondedUserIds,
     continuityUserId,
-    currentDisclosure,
     ownChannelIds: new Set(params.ownChannelLines.map(({ channelId }) => channelId)),
     nowMs,
   });
-  const shown = new Map([...params.ownChannelLines, ...roomLines].flatMap(({ channelId, entries }) => {
+  const roomLines = selectRoomLines(bond, currentDisclosure, rooms);
+  const shown = new Map([...ownLines, ...roomLines].flatMap(({ channelId, entries }) => {
     const shownEntries = entries.filter(mayShow);
     return shownEntries.length > 0 ? [[channelId, shownEntries] as const] : [];
   }));

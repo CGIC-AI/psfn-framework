@@ -139,6 +139,58 @@ describe('the full view', () => {
   });
 });
 
+describe('Live AR', () => {
+  it('fills the window only while the camera is open and does not request native full screen', () => {
+    const browser = browserWithFullScreen();
+    const fullScreen = open();
+    const close = vi.fn();
+    const restore = fullScreen.forCamera(view, close);
+    expect(shown()).toBe('on');
+    expect(browser.asked).not.toHaveBeenCalled();
+    expect('liveRoom' in view.dataset).toBe(true);
+    restore();
+    expect(shown()).toBeUndefined();
+    expect('liveRoom' in view.dataset).toBe(false);
+    expect(close).not.toHaveBeenCalled();
+  });
+
+  it('leaves an existing full view intact and uses Escape on the camera first', () => {
+    const fullScreen = open({ platform: 'ios' });
+    const close = vi.fn();
+    fullScreen.toggle(view);
+    const restore = fullScreen.forCamera(view, close);
+    key(picture(), 'Escape');
+    expect(close).toHaveBeenCalledOnce();
+    restore();
+    expect(shown()).toBe('on');
+    key(picture(), 'Escape');
+    expect(shown()).toBeUndefined();
+    expect(close).toHaveBeenCalledOnce();
+  });
+
+  it('keeps quiet through speech and photos, then consumes only the tap that wakes the controls', () => {
+    const fullScreen = open({ platform: 'ios' });
+    const walk = vi.fn();
+    const close = vi.fn();
+    picture().addEventListener('pointerdown', walk);
+    control().className = 'room-shutter';
+    fullScreen.forCamera(view, close);
+    expect(fullScreen.getSnapshot().hint).toBe(false);
+    vi.advanceTimersByTime(4_000);
+    fullScreen.wake();
+    send(control(), 'pointerdown');
+    send(control(), 'focusin');
+    expect(shown()).toBe('quiet');
+    send(picture(), 'pointerdown');
+    expect(shown()).toBe('on');
+    expect(walk).not.toHaveBeenCalled();
+    send(picture(), 'pointerdown');
+    expect(walk).toHaveBeenCalledOnce();
+    fullScreen.leave();
+    expect(close).toHaveBeenCalledOnce();
+  });
+});
+
 describe('the controls over her', () => {
   const WAKING: [string, (fullScreen: ReturnType<typeof open>) => void][] = [
     ['a touch', () => { send(picture(), 'pointerdown'); }],

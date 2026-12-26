@@ -732,6 +732,8 @@ test.describe('on a phone', () => {
         await button('Live AR').tap();
         const canvas = page.getByRole('img', { name: /Canopy in Live AR/u });
         await expect(canvas).toBeVisible();
+        const room = page.locator('[data-live-room]');
+        await expect(room).toHaveAttribute('data-full-screen', 'on');
         const video = page.locator('video.room-camera');
         expect(await wholePixels(video)).toEqual(await wholePixels(canvas));
         const track = await video.evaluateHandle(node => ((node as HTMLVideoElement).srcObject as MediaStream).getVideoTracks()[0]!);
@@ -752,6 +754,18 @@ test.describe('on a phone', () => {
         });
         await expect.poll(across).toBeCloseTo(0.5, 1);
         const size = (await canvas.boundingBox())!;
+        const shutter = button('Take photo');
+        const gallery = page.getByLabel('View photos', { exact: true });
+        const settings = page.getByLabel('AR settings', { exact: true });
+        await expect(button('Center')).toBeHidden();
+        await expect(page.getByRole('button', { name: 'Leave full screen' })).toBeHidden();
+        await expect.poll(() => opacityOf(button('Exit AR')), { timeout: 9_000 }).toBe(0);
+        expect(await notFaded(page)).toEqual([]);
+        expect(await opacityOf(shutter)).toBe(1);
+        await canvas.tap({ position: { x: size.width * 0.8, y: size.height * 0.72 } });
+        await expect.poll(() => opacityOf(button('Exit AR'))).toBe(1);
+        await expect(settings).toBeInViewport({ ratio: 1 });
+        expect(await across()).toBeCloseTo(0.5, 1);
         if (name === 'app') {
           await canvas.tap({ position: { x: size.width / 2, y: size.height * 0.28 } });
           await expect(page.locator('[data-reaction="headpat"]')).toBeVisible();
@@ -771,9 +785,11 @@ test.describe('on a phone', () => {
             } },
           });
         });
-        const shutter = button('Take photo');
         await expect(shutter).toBeInViewport({ ratio: 1 });
         await shutter.tap();
+        await expect(gallery).toHaveText('1');
+        await expect(button('Save or share')).toBeHidden();
+        await gallery.tap();
         const first = button('Photo 1');
         await expect(first).toHaveAttribute('aria-pressed', 'true');
         const photo = await first.locator('img').evaluate(async node => {
@@ -806,9 +822,12 @@ test.describe('on a phone', () => {
           await expect(button(turn)).toBeInViewport({ ratio: 1 });
           await button(turn).tap();
         }
+        await settings.tap();
         await button('Center').tap();
         await expect.poll(across).toBeCloseTo(0.5, 1);
         await shutter.tap();
+        await expect(gallery).toHaveText('2');
+        await gallery.tap();
         await expect(button('Photo 2')).toHaveAttribute('aria-pressed', 'true');
         await first.tap();
         await button('Save or share').tap();
@@ -821,8 +840,11 @@ test.describe('on a phone', () => {
         await expect(page.locator('.room-thumbnails img')).toHaveCount(1);
         for (let i = 2; i <= 5; i++) {
           await shutter.tap();
-          await expect(button(`Photo ${i}`)).toBeInViewport({ ratio: 1 });
+          await expect(gallery).toHaveText(String(i));
+          await expect(button('Save or share')).toBeHidden();
         }
+        await gallery.tap();
+        await expect(button('Photo 5')).toBeInViewport({ ratio: 1 });
         await expect(button('Save or share')).toBeInViewport({ ratio: 1 });
         await expect(button('Remove photo')).toBeInViewport({ ratio: 1 });
         expect(await track.evaluate(value => value.readyState)).toBe('live');
@@ -833,6 +855,8 @@ test.describe('on a phone', () => {
         expect(bodyShown.at(-1)).toBe(true);
         expect(opened).toHaveLength(1);
         await button('Exit AR').tap();
+        await expect(room).toHaveCount(0);
+        await expect(page.locator('[data-full-screen]')).toHaveCount(0);
         await expect(video).toHaveCount(0);
         await expect(shutter).toHaveCount(0);
         await expect(page.locator('.room-thumbnails')).toHaveCount(0);

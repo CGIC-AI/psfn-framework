@@ -144,7 +144,7 @@
             </svg>
           </button>
           <button type="button" class="garden-action garden-action--danger fades" aria-label="Stop {label}" title="Stop {label}"
-            disabled={!view.canStop} onclick={() => { session.stop(); }}>
+            data-in-use={view.canStop || undefined} disabled={!view.canStop} onclick={() => { session.stop(); }}>
             <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="1.5" /></svg>
           </button>
           <div class="presence-write fades" data-in-use={text.trim() !== '' || undefined}>
@@ -218,8 +218,9 @@
     gap: 0.5rem;
     pointer-events: none;
   }
-  .presence-room:has(:global(.presence-turn)) .presence-words { margin-bottom: 4.5rem; }
-  .presence-room:global([data-full-screen]):has(:global(.presence-turn)) .presence-bar { margin-bottom: 3.5rem; }
+  .presence-room:global([data-live-room]:not([data-covered])) .presence-bar { margin-bottom: 3.5rem; }
+  .presence-room:global([data-live-room]) .presence-write { flex-basis: 9rem; min-width: 0; }
+  .presence-room:global([data-live-room]) :is(.garden-action--danger, button[type="submit"]):disabled { display: none; }
 
   .presence-words p {
     max-width: min(44rem, 100%);

@@ -104,7 +104,7 @@
   gap: 0.6rem;
 }
 
-.companion-stage button {
+.companion-stage button:where(:not(.room-ui *)) {
   min-height: 44px;
   border-color: var(--stage-line);
   border-radius: 999px;
@@ -113,72 +113,17 @@
   backdrop-filter: blur(16px);
 }
 
-.stage-live,
-.stage-turn {
-  position: absolute;
-  z-index: 8;
-  display: flex;
-  justify-content: center;
-  gap: 0.35rem;
-  font-size: 0.88rem;
-}
-
-.stage-live {
-  top: calc(var(--corner-top) + 3.4rem);
-  left: max(0.7rem, env(safe-area-inset-left));
-  max-width: calc(100% - 1.4rem);
-  flex-wrap: wrap;
-  justify-content: flex-start;
-  pointer-events: none;
-}
-
-.stage-live button,
-.stage-turn button {
-  padding: 0.5rem 0.8rem;
-  touch-action: manipulation;
-  pointer-events: auto;
-}
-
-.stage-live p {
-  flex-basis: 100%;
-  width: fit-content;
-  max-width: fit-content;
-  margin: 0;
-  padding: 0.4rem 0.75rem;
-  border-radius: 1rem;
-  background: var(--stage-glass);
-  backdrop-filter: blur(16px);
-  font-size: 0.8rem;
-}
-
-.stage-live p[data-hint] { animation: room-hint 5s forwards; }
-@keyframes room-hint {
-  0%, 85% { opacity: 1; }
-  100% { opacity: 0; }
-}
-
-.stage-turn {
-  left: 50%;
-  transform: translateX(-50%);
-  bottom: max(0.75rem, env(safe-area-inset-bottom));
-  white-space: nowrap;
-}
-
-.stage-turn button {
-  display: flex;
-  align-items: center;
-  gap: 0.4rem;
-}
-
-.stage-turn svg { width: 1.2rem; height: 1.2rem; }
-.avatar-view:has(.stage-turn) .presence-panel { bottom: 3.3rem; }
-.avatar-view:has(.stage-turn) .avatar-gesture-hint { display: none; }
+[data-live-room]:not([data-covered]) .presence-panel { bottom: 3.3rem; }
+[data-live-room] .avatar-gesture-hint,
+[data-live-room] .presence-panel:not(:has(.presence-subtitles))::before { display: none; }
+[data-live-room] .presence-controls button { width: 44px; height: 44px; }
+[data-live-room] .presence-controls button svg { width: 1.25rem; height: 1.25rem; }
+[data-live-room] .presence-panel .presence-controls { pointer-events: none; }
+[data-live-room] .presence-controls > * { pointer-events: auto; }
 
 @media (orientation: landscape) and (max-height: 520px) {
-  .stage-turn { left: max(1rem, env(safe-area-inset-left)); transform: none; }
-  .stage-live { max-width: 55%; top: calc(var(--corner-top) + 6.7rem); }
-  [data-full-screen] .stage-live { top: var(--corner-top); }
-  .avatar-view:has(.stage-turn) .presence-panel { bottom: 0; }
+  [data-live-room]:not([data-covered]) .presence-panel { bottom: 0; }
+  .app-shell .room-dock { align-self: flex-start; }
 }
 
 .stage-controls {

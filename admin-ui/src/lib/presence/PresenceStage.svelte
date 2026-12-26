@@ -5,6 +5,7 @@
   import { AR_ICON, type QuickLookState } from '$companion/embodiment/quick-look.js';
   import '$companion/embodiment/room-photos.css';
   import type { LiveRoomState } from '$companion/embodiment/live-room.js';
+  import { fullScreen } from '$companion/full-screen.js';
   import { TOUCH_REACTIONS } from '$companion/touch-reactions.js';
   import type { PassthroughState } from '$companion/embodiment/passthrough.js';
   import type { EmbodimentStage } from '$companion/embodiment/index.js';
@@ -54,6 +55,12 @@
   let followed: FollowedPicks = {};
   const { shot, backdrop, light, look } = $derived(scene);
   const ready = $derived(status.phase === 'ready');
+  const inRoom = $derived(live?.phase === 'active');
+
+  $effect(() => {
+    const host = frame?.closest<HTMLElement>('.presence-room');
+    if (inRoom && stage && host) return fullScreen.forCamera(host, stage.closeLiveRoom);
+  });
 
   $effect(() => {
     void attempt;
@@ -185,60 +192,87 @@
     </div>
   {:else if live && live.phase !== 'ready'}
     {@const photos = live.photos}
-    <div class="presence-place presence-live" role="group" aria-label="Live AR">
-      <button type="button" class="presence-xr" onclick={() => { stage?.toggleLiveRoom(); }}>{live.phase === 'active' ? 'Exit AR' : 'Cancel'}</button>
-      {#if live.phase === 'active'}
-        <button type="button" class="presence-xr" onclick={() => { stage?.centerLiveRoom(); }}>Center</button>
-        {#if live.tracking}
-          <button type="button" class="presence-xr" aria-pressed={live.tracking === 'on'} disabled={live.tracking === 'waiting'}
-            onclick={() => { stage?.toggleRoomTracking(); }}>
-            {live.tracking === 'waiting' ? 'Waiting…' : live.tracking === 'on' ? 'Stop tracking' : 'Follow phone'}
-          </button>
-        {/if}
-      {/if}
-      {#if photos?.selected}
-        <div class="room-photos" role="group" aria-label="Live AR photos">
-          {#key photos.shots.length}
-            <div class="room-thumbnails" aria-live="polite">
-              {#each photos.shots as shot, i (shot.href)}
-                <button type="button" aria-label="Photo {photos.shots.length - i}" aria-pressed={photos.selected === shot}
-                  disabled={photos.busy} onclick={() => { photos.select(shot); }}>
-                  <img src={shot.href} alt="" />
+    <div class="room-ui" role="group" aria-label="Live AR">
+      <div class="room-bar">
+        <button type="button" class="room-exit fades" aria-label={inRoom ? 'Exit AR' : 'Cancel'}
+          title={inRoom ? 'Exit AR' : 'Cancel'} onclick={() => { stage?.toggleLiveRoom(); }}>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6" /></svg>
+        </button>
+        {#if inRoom}
+          <details class="room-menu room-settings fades" name="room-menu">
+            <summary aria-label="AR settings" title="AR settings">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+                <path d="M3 7h4m6 0h8M3 17h8m6 0h4" /><circle cx="10" cy="7" r="3" /><circle cx="14" cy="17" r="3" />
+              </svg>
+            </summary>
+            <div class="room-options">
+              <button type="button" onclick={() => { stage?.centerLiveRoom(); }}>Center</button>
+              {#if live.tracking}
+                <button type="button" aria-pressed={live.tracking === 'on'} disabled={live.tracking === 'waiting'}
+                  onclick={() => { stage?.toggleRoomTracking(); }}>
+                  {live.tracking === 'waiting' ? 'Waiting…' : live.tracking === 'on' ? 'Stop tracking' : 'Follow phone'}
                 </button>
-              {/each}
+              {/if}
             </div>
-          {/key}
-          {#if photos.share}
-            <button type="button" onclick={photos.share} disabled={photos.busy}>Save or share</button>
-          {:else}
-            <a href={photos.selected.href} download={photos.selected.file.name}>Download</a>
-          {/if}
-          <button type="button" aria-label="Remove photo" disabled={photos.busy} onclick={photos.remove}>
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6" /></svg>
-          </button>
-        </div>
-      {/if}
-      {#if photos?.problem || live.problem || !photos?.selected}
-        <p class="presence-xr" class:hint={live.phase === 'active' && !live.problem && !photos?.problem} role="status">
-          {photos?.problem ?? live.problem ?? (live.phase === 'active' ? 'Tap the floor to walk. Touch her to interact.' : 'Opening camera…')}
-        </p>
-      {/if}
-    </div>
-    {#if live.phase === 'active'}
-      <div class="presence-turn" role="group" aria-label="Turn avatar">
-        <button type="button" class="presence-xr" aria-label="Turn left" onclick={() => { stage?.turnInRoom(-1); }}>↶ Left</button>
-        <button type="button" class="presence-xr" onclick={() => { stage?.turnInRoom(0); }}>Face me</button>
-        <button type="button" class="presence-xr" aria-label="Turn right" onclick={() => { stage?.turnInRoom(1); }}>Right ↷</button>
-        {#if photos}
-          <button type="button" class="room-shutter" aria-label="Take photo" title="Take photo" disabled={photos.busy} onclick={photos.take}>
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true">
-              <path d="M3 6h4l2-3h6l2 3h4a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1Z" />
-              <circle cx="12" cy="13" r="4" />
-            </svg>
-          </button>
+          </details>
         {/if}
       </div>
-    {/if}
+      {#if photos?.problem || live.problem || !photos?.selected}
+        <p data-hint={inRoom && !live.problem && !photos?.problem || undefined} role="status">
+          {photos?.problem ?? live.problem ?? (inRoom ? 'Tap the floor to walk. Tap to show controls.' : 'Opening camera…')}
+        </p>
+      {/if}
+      {#if inRoom}
+        <div class="room-dock">
+          {#if photos?.selected}
+            <details class="room-menu room-gallery" name="room-menu">
+              <summary aria-label="View photos" title="View photos">
+                <img src={photos.selected.href} alt="" /><span>{photos.shots.length}</span>
+              </summary>
+              <div class="room-photos" role="group" aria-label="Live AR photos">
+                {#key photos.shots.length}
+                  <div class="room-thumbnails" aria-live="polite">
+                    {#each photos.shots as shot, i (shot.href)}
+                      <button type="button" aria-label="Photo {photos.shots.length - i}" aria-pressed={photos.selected === shot}
+                        disabled={photos.busy} onclick={() => { photos.select(shot); }}>
+                        <img src={shot.href} alt="" />
+                      </button>
+                    {/each}
+                  </div>
+                {/key}
+                {#if photos.share}
+                  <button type="button" onclick={photos.share} disabled={photos.busy}>Save or share</button>
+                {:else}
+                  <a href={photos.selected.href} download={photos.selected.file.name}>Download</a>
+                {/if}
+                <button type="button" aria-label="Remove photo" disabled={photos.busy} onclick={photos.remove} title="Remove photo">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+                    <path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7" />
+                  </svg>
+                </button>
+              </div>
+            </details>
+          {/if}
+          <div class="room-turns fades" role="group" aria-label="Turn avatar">
+            <button type="button" aria-label="Turn left" onclick={() => { stage?.turnInRoom(-1); }}>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 1 2.6 6.4M3 4v8h8" /></svg>
+            </button>
+            <button type="button" onclick={() => { stage?.turnInRoom(0); }}>Face me</button>
+            <button type="button" aria-label="Turn right" onclick={() => { stage?.turnInRoom(1); }}>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 0-2.6 6.4M21 4v8h-8" /></svg>
+            </button>
+          </div>
+          {#if photos}
+            <button type="button" class="room-shutter" aria-label="Take photo" title="Take photo" disabled={photos.busy} onclick={photos.take}>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true">
+                <path d="M3 6h4l2-3h6l2 3h4a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1Z" />
+                <circle cx="12" cy="13" r="4" />
+              </svg>
+            </button>
+          {/if}
+        </div>
+      {/if}
+    </div>
   {:else}
     <div class="presence-shots fades" role="group" aria-label="How much of {label} to show">
       {#each STAGE_SHOTS as choice (choice)}
@@ -314,24 +348,6 @@
     object-fit: cover;
     pointer-events: none;
   }
-
-  .presence-turn {
-    position: absolute;
-    bottom: max(0.75rem, env(safe-area-inset-bottom));
-    left: 50%;
-    transform: translateX(-50%);
-    display: flex;
-    white-space: nowrap;
-    gap: 0.35rem;
-  }
-  .presence-live, .presence-turn { font-size: 0.875rem; pointer-events: none; }
-  .presence-live > button, .presence-turn > .presence-xr { padding-inline: 0.7rem; touch-action: manipulation; pointer-events: auto; }
-  .presence-live .hint { animation: room-hint 5s forwards; }
-  @keyframes room-hint {
-    0%, 85% { opacity: 1; }
-    100% { opacity: 0; }
-  }
-  .presence-live p { min-height: 0; font-size: 0.8rem; }
 
   .presence-canvas :global(canvas) {
     position: absolute;

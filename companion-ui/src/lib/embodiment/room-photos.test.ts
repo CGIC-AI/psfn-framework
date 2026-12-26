@@ -104,6 +104,7 @@ describe('local Live AR photos', () => {
     Object.defineProperty(video, 'readyState', { value: 0 });
     photos.controls.take();
     photos.afterDraw();
+    await Promise.resolve();
     expect(encode).toHaveBeenCalledTimes(2);
     expect(photos.controls.selected).toBe(shot);
     expect(photos.controls.busy).toBe(false);
@@ -111,6 +112,16 @@ describe('local Live AR photos', () => {
     await shoot();
     expect(photos.controls.problem).toBeUndefined();
     expect(photos.controls.shots).toHaveLength(2);
+  });
+
+  it('releases the drawing surface and unlocks the shutter after a synchronous encoding error', async () => {
+    const { encode, photos, shoot } = setup();
+    encode.mockImplementationOnce(() => { throw new Error('Encoding unavailable'); });
+    photos.controls.take();
+    photos.afterDraw();
+    await vi.waitFor(() => { expect(photos.controls.busy).toBe(false); });
+    expect(encode.mock.instances[0]).toMatchObject({ width: 0, height: 0 });
+    expect(await shoot()).toBeDefined();
   });
 
   it('never publishes a late photo after closing the room', async () => {

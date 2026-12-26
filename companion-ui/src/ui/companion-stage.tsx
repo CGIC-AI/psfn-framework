@@ -9,6 +9,7 @@ import { leftOf, type ArrivedMovement } from '../lib/embodiment/movements.js';
 import { BACKDROP_NAMES, type StageFraming, type StageScene } from '../lib/embodiment/scene.js';
 import type { TouchStimulusKind } from '../lib/touch-interactions.js';
 import { TOUCH_REACTIONS } from '../lib/touch-reactions.js';
+import { fullScreen } from '../lib/full-screen.js';
 import { StageControls } from './stage-controls.js';
 import type { OwnAvatar } from './use-companion-avatar.js';
 import '../styles/companion-stage.css';
@@ -116,6 +117,12 @@ export function CompanionStage({
       canvas.remove();
     };
   }, [avatar, quality, attempt]);
+
+  const inRoom = live?.phase === 'active';
+  useEffect(() => {
+    const host = frameRef.current?.closest<HTMLElement>('.app-shell');
+    if (inRoom && stage && host) return fullScreen.forCamera(host, stage.closeLiveRoom);
+  }, [inRoom, stage]);
 
   useEffect(() => {
     frameRef.current?.querySelector('canvas')?.setAttribute('aria-label',

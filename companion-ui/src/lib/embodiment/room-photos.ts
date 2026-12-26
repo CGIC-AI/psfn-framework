@@ -1,6 +1,6 @@
 /** The browser can discard WebGL pixels on presentation. Copy both layers in
  * the same animation frame as the avatar render, then encode asynchronously. */
-function photograph(video: HTMLVideoElement, avatar: HTMLCanvasElement): Promise<File> {
+async function photograph(video: HTMLVideoElement, avatar: HTMLCanvasElement): Promise<File> {
   const { videoWidth, videoHeight } = video;
   const { clientWidth: width, clientHeight: height } = avatar;
   if (video.readyState < 2 || !videoWidth || !videoHeight || !width || !height || !avatar.width || !avatar.height) {
@@ -15,19 +15,19 @@ function photograph(video: HTMLVideoElement, avatar: HTMLCanvasElement): Promise
   const scale = Math.min(Math.max(avatar.width / width, 1 / cover), 2560 / Math.max(width, height));
   photo.width = Math.round(width * scale);
   photo.height = Math.round(height * scale);
-  const context = photo.getContext('2d', { alpha: false });
-  if (!context) throw new Error('No drawing surface');
-  context.drawImage(video, (videoWidth - w) / 2, (videoHeight - h) / 2, w, h, 0, 0, photo.width, photo.height);
-  context.drawImage(avatar, 0, 0, photo.width, photo.height);
-  const name = `Live-AR-${new Date().toISOString().replace(/[:.]/gu, '-')}.jpg`;
-  return new Promise((resolve, reject) => {
-    photo.toBlob(blob => {
-      // Release the backing store promptly on phones with limited canvas memory.
-      photo.width = photo.height = 0;
-      if (blob?.size) resolve(new File([blob], name, { type: blob.type }));
-      else reject(new Error('Photo encoding failed'));
-    }, 'image/jpeg', 0.94);
-  });
+  try {
+    const context = photo.getContext('2d', { alpha: false });
+    if (!context) throw new Error('No drawing surface');
+    context.drawImage(video, (videoWidth - w) / 2, (videoHeight - h) / 2, w, h, 0, 0, photo.width, photo.height);
+    context.drawImage(avatar, 0, 0, photo.width, photo.height);
+    const name = `Live-AR-${new Date().toISOString().replace(/[:.]/gu, '-')}.jpg`;
+    const blob = await new Promise<Blob | null>(resolve => { photo.toBlob(resolve, 'image/jpeg', 0.94); });
+    if (!blob?.size) throw new Error('Photo encoding failed');
+    return new File([blob], name, { type: blob.type });
+  } finally {
+    // Release the backing store promptly on phones with limited canvas memory.
+    photo.width = photo.height = 0;
+  }
 }
 
 interface Shot {

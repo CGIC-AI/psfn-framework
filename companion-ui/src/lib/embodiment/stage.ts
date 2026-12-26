@@ -67,6 +67,7 @@ export interface EmbodimentStage {
   /** Enter from the button press or return to the regular camera. */
   togglePassthrough: () => void;
   toggleLiveRoom: () => void;
+  closeLiveRoom: () => void;
   centerLiveRoom: () => void;
   turnInRoom: (direction: -1 | 0 | 1) => void;
   toggleRoomTracking: () => void;
@@ -417,6 +418,7 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
       if (live.busy) live.close();
       else if (performer && !lost && !paused && !ended.aborted && !headsetBusy) void live.open(performer.figure);
     },
+    closeLiveRoom() { live.close(); },
     centerLiveRoom() { live.view?.center(); },
     turnInRoom(direction) { live.view?.turn(direction); },
     toggleRoomTracking() { void live.toggleTracking(); },

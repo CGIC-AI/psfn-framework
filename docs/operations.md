@@ -629,7 +629,8 @@ performs create/write/remove probes and fails closed with
   root; an unreadable watermark schedules a catch-up cycle rather than
   suppressing backups. Its package stores every schema dump once: the name in
   `postgres/` and the one in the recovery artifact's `database/` directory are
-  linked in the archive, so unpack the archive as a whole.
+  linked in the archive, so unpack the archive as a whole, onto a file system
+  with hard links (`tar` refuses the second name on FAT or exFAT).
 
 ### What a cycle captures and verifies
 

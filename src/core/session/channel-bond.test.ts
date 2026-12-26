@@ -410,9 +410,15 @@ describe('readOwnChannelLines', () => {
     id: coveredUpTo + 1, channelId: OTHER, summary: `up to ${coveredUpTo}`, coveredUpTo, createdAt: NOW,
   });
 
-  function readLines(options: { lineCount: number; tokenBudget: number; summaries?: CompactionSummary[] }) {
-    const lines = Array.from({ length: options.lineCount }, (_, index) => makeEntry({
-      id: index + 1, channelId: OTHER, timestamp: NOW - (options.lineCount - index) * 1_000,
+  function readLines(options: {
+    lineCount: number; tokenBudget: number; summaries?: CompactionSummary[];
+    /** Long results of what she looked up after the last line. */
+    toolResults?: number;
+  }) {
+    const { lineCount, toolResults = 0 } = options;
+    const lines = Array.from({ length: lineCount + toolResults }, (_, index) => makeEntry({
+      id: index + 1, channelId: OTHER, timestamp: NOW - (lineCount + toolResults - index) * 1_000,
+      ...(index < lineCount ? {} : { role: 'tool' as const, content: 'found it '.repeat(400) }),
     }));
     const { getRecent } = readsOf({ [OTHER]: lines });
     const [read] = readOwnChannelLines({
@@ -444,6 +450,13 @@ describe('readOwnChannelLines', () => {
     expect(askedFor.length).toBeGreaterThan(1);
     expect(askedFor.at(-1)).toBeLessThan(500);
     expect(read?.entries.at(-1)?.content).toBe('message 5000');
+  });
+
+  it('counts only lines that are shown against the budget', () => {
+    const { read } = readLines({ lineCount: 40, toolResults: 30, tokenBudget: 7_000 });
+    expect(read?.entries.map(entry => entry.content)).toEqual(
+      Array.from({ length: 40 }, (_, index) => `message ${index + 1}`),
+    );
   });
 
   it('leaves out what the latest summary covers, and hands the summary in', () => {

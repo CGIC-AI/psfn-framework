@@ -28,6 +28,8 @@ export interface StageModel {
 }
 
 export interface StageOptions {
+  /** A compact avatar alone on an additive display. */
+  readonly hud?: boolean;
   /** How much this device shall do; it cannot be changed later. */
   readonly quality?: QualityChoice;
   /** She was touched. Return true to keep the stroke; otherwise it turns the view. */
@@ -104,7 +106,7 @@ const pause = (ms = 0): Promise<void> => new Promise((resolve) => { setTimeout(r
 export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageOptions = {}): EmbodimentStage {
   let renderer: WebGLRenderer;
   try {
-    renderer = new WebGLRenderer({ canvas, alpha: true, antialias: true, powerPreference: 'high-performance' });
+    renderer = new WebGLRenderer({ canvas, alpha: true, antialias: true, powerPreference: options.hud ? 'low-power' : 'high-performance' });
   } catch {
     throw new AvatarModelError('3D rendering is unavailable on this device. You can still use sprites or chat.');
   }
@@ -174,9 +176,10 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
   }
 
   function tick(now: number): void {
+    frame = requestAnimationFrame(tick);
+    if (options.hud && last && now - last < 1000 / 30 - 1) return;
     const elapsed = last === 0 ? 0 : (now - last) / 1000;
     last = now;
-    frame = requestAnimationFrame(tick);
     step(elapsed);
   }
 
@@ -215,7 +218,8 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
     if (!changing.includes(true) && !expressing()) return;
     stale = false;
     studio.ground(companion?.feet() ?? [], current.figure.floor);
-    picture.draw(view.camera, view.distance, governor.step.glow);
+    if (options.hud) picture.drawPassthrough(view.camera);
+    else picture.draw(view.camera, view.distance, governor.step.glow);
   }
 
   function sharpen({ step: { pixels, shadow } }: PictureGovernor): void {

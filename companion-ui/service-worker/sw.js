@@ -7,7 +7,7 @@ const LEGACY_CACHE_NAMES = new Set(['psfn-satellite-mobile-chat-app-v1']);
 const CACHE_FIRST_PATHS = new Set(
   [...APP_SHELL.keys()].filter((path) => path !== APP_SCOPE && path !== `${APP_SCOPE}index.html`),
 );
-const SHELL_PATHS = new Set([APP_SCOPE, `${APP_SCOPE}index.html`]);
+const SHELL_PATHS = new Set([APP_SCOPE, `${APP_SCOPE}index.html`, `${APP_SCOPE}hud`]);
 
 function isCacheableStaticResponse(request, response) {
   const cacheControl = response.headers.get('cache-control')?.toLowerCase() ?? '';

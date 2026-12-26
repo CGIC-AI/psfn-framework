@@ -838,6 +838,8 @@ export class GatewayFleetSsoRouter {
         response.end();
         return;
       }
+      const companionSignIn = rawPath === FLEET_SIGN_INS.companionHud.homePath
+        ? FLEET_SIGN_INS.companionHud : FLEET_SIGN_INS.companionUi;
       const companionUiRequest = rawPath === COMPANION_UI_PREFIX
         || rawPath.startsWith(`${COMPANION_UI_PREFIX}/`);
       if (this.testingHarnessDoor?.matchesBearer(request)) {
@@ -971,7 +973,7 @@ export class GatewayFleetSsoRouter {
           return;
         }
         if (request.method === 'GET' && companionUiRequest) {
-          this.loginLanding.send(response, FLEET_SIGN_INS.companionUi);
+          this.loginLanding.send(response, companionSignIn);
           return;
         }
         if (rawPath.startsWith(FLEET_PORTAL_API_PATH)) {
@@ -1006,7 +1008,7 @@ export class GatewayFleetSsoRouter {
               action: 'companion.read',
               response,
             });
-            this.loginLanding.send(response, FLEET_SIGN_INS.companionUi);
+            this.loginLanding.send(response, companionSignIn);
             return;
           }
           throw error;

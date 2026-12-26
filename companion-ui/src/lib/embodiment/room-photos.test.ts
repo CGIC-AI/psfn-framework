@@ -23,7 +23,7 @@ function setup() {
   const photos = new RoomPhotos(video, avatar, session.signal, changed);
   const finish = async (result: Blob | null = new Blob(['picture'], { type: 'image/jpeg' })) => {
     encode.mock.lastCall![0](result);
-    await Promise.resolve();
+    await new Promise(resolve => setTimeout(resolve, 0));
   };
   const shoot = async () => {
     photos.controls.take();
@@ -54,13 +54,17 @@ describe('local Live AR photos', () => {
     await finish();
     expect(photos.controls.busy).toBe(false);
     expect(photos.controls.selected?.file).toMatchObject({ name: expect.stringMatching(/\.jpg$/u), type: 'image/jpeg', size: 7 });
-    expect(share).not.toHaveBeenCalled();
+    expect(share).toHaveBeenCalledExactlyOnceWith({ files: [photos.controls.selected!.file] });
   });
 
-  it('shares only the selected shot on a separate tap and keeps it after cancellation', async () => {
+  it('offers each new shot at once and keeps cancelled photos available for retry', async () => {
     const { photos, shoot, share, urls, session } = setup();
+    share.mockRejectedValueOnce(new DOMException('Canceled', 'AbortError'));
     const first = await shoot();
+    expect(photos.controls.problem).toBeUndefined();
     const second = await shoot();
+    expect(share.mock.calls).toEqual([[{ files: [first.file] }], [{ files: [second.file] }]]);
+    share.mockClear();
     expect(photos.controls.selected).toBe(second);
     photos.controls.select(first);
     share.mockRejectedValueOnce(new DOMException('Canceled', 'AbortError'));
@@ -81,11 +85,15 @@ describe('local Live AR photos', () => {
 
   it('keeps downloads available if the browser cannot share files or the system sheet fails', async () => {
     const { canShare, photos, share, shoot } = setup();
+    const download = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
     canShare.mockReturnValueOnce(false);
     const first = await shoot();
     expect(photos.controls.share).toBeUndefined();
     expect(photos.controls.selected?.href).toBe(first.href);
+    expect(download.mock.instances[0]).toMatchObject({ href: first.href, download: first.file.name });
+    share.mockRejectedValueOnce(new DOMException('Activation expired', 'NotAllowedError'));
     const second = await shoot();
+    expect(photos.controls.problem).toMatch(/try again/i);
     share.mockRejectedValueOnce(new DOMException('Denied', 'NotAllowedError'));
     await photos.controls.share!();
     expect(photos.controls.share).toBeUndefined();
@@ -137,8 +145,20 @@ describe('local Live AR photos', () => {
     expect(urls.createObjectURL).not.toHaveBeenCalled();
   });
 
+  it('rolls over completed handoffs without losing cancelled shots or blocking the next photo', async () => {
+    const { photos, shoot, share, urls } = setup();
+    share.mockRejectedValueOnce(new DOMException('Canceled', 'AbortError'));
+    const cancelled = await shoot();
+    const sent = await shoot();
+    for (let i = 0; i < 7; i++) await shoot();
+    expect(photos.controls.shots).toHaveLength(8);
+    expect(photos.controls.shots).toContain(cancelled);
+    expect(urls.revokeObjectURL).toHaveBeenCalledExactlyOnceWith(sent.href);
+  });
+
   it('bounds memory without silently removing unsaved photos', async () => {
-    const { photos, shoot, urls, encode } = setup();
+    const { photos, shoot, urls, encode, share } = setup();
+    share.mockRejectedValue(new DOMException('Canceled', 'AbortError'));
     for (let i = 0; i < 8; i++) await shoot();
     photos.controls.take();
     photos.afterDraw();

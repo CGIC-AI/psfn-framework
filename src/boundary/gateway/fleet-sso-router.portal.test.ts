@@ -288,6 +288,10 @@ describe('unified-origin fleet portal routing', () => {
     expect(appLogin.status).toBe(200);
     expect(appLogin.body).toContain('href="/v1/fleet-auth/login?return_to=%2Fcompanion-ui%2F"');
 
+    const hudLogin = await request(harness.port, '/fleet/login/companion-hud');
+    expect(hudLogin.status).toBe(200);
+    expect(hudLogin.body).toContain('href="/v1/fleet-auth/login?return_to=%2Fcompanion-ui%2Fhud"');
+
     const authenticatedLogin = await request(harness.port, '/fleet/login', {
       session: SESSION_TOKEN,
     });

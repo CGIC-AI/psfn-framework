@@ -1,10 +1,11 @@
 const COMPANION_UI_PREFIX = '/companion-ui/';
+export const HUD_PATH = '/companion-ui/hud';
 
 export interface CompanionUiRuntimeConfig {
   readonly origin: string;
   readonly sessionStatusPath: '/v1/fleet-auth/session/status';
   /** The fleet sign-in landing offers every configured door: key, and SSO when enabled. */
-  readonly loginPath: '/fleet/login/companion-ui';
+  readonly loginPath: '/fleet/login/companion-ui' | '/fleet/login/companion-hud';
 }
 
 export function readCompanionUiRuntimeConfig(
@@ -20,7 +21,7 @@ export function readCompanionUiRuntimeConfig(
   return Object.freeze({
     origin: location.origin,
     sessionStatusPath: '/v1/fleet-auth/session/status',
-    loginPath: '/fleet/login/companion-ui',
+    loginPath: location.pathname === HUD_PATH ? '/fleet/login/companion-hud' : '/fleet/login/companion-ui',
   });
 }
 

@@ -171,6 +171,81 @@ async function selectCompanion(page: Page, label: string) {
   await expect(page.getByLabel('Message your companion', { exact: true })).toBeEnabled();
 }
 
+test('glasses HUD keeps the conversation and touch on the selected companion using only the band keys', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 600, height: 600 });
+  const avatar = keptAvatar();
+  await page.route('**/v1/companions/*/avatar/**', route => avatar.answer(route));
+  const { frames, opened, bodyShown, screens } = await attachCluster(page, {}, async p => {
+    await p.goto(`${origin}/companion-ui/hud`);
+  });
+  const press = (key: string) => page.keyboard.press(key);
+  const choose = async (name: string) => {
+    await press('Enter');
+    const button = page.getByRole('button', { name, exact: true });
+    for (let i = 0; i < 10 && !await button.isVisible(); i++) await press('ArrowRight');
+    await expect(button).toBeInViewport({ ratio: 1 });
+    await press('Enter');
+  };
+  await expect(page.getByText('Here', { exact: true })).toBeVisible();
+  await expect(page.getByText('Canopy', { exact: true })).toBeVisible();
+  await expect(page.getByRole('group', { name: 'HUD controls' })).toBeHidden();
+  await expect.poll(() => avatar.asked.length).toBe(1);
+  expect(avatar.asked[0]).toMatch(/manifest.json$/u);
+  await expect(page.locator('canvas')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Thread', exact: true })).toHaveCount(0);
+  await page.screenshot({ path: testInfo.outputPath('glasses-hud.png') });
+  await choose('Message');
+  const input = page.getByRole('textbox', { name: 'Message Canopy' });
+  await expect(input).toBeFocused();
+  await input.fill('Walk with me');
+  await press('ArrowLeft');
+  await press('Enter');
+  const reply = page.getByText('Reply from Canopy: Walk with me');
+  await expect(reply).toBeVisible();
+  expect(frames.filter(frame => frame.resource === 'conversation.interact')).toMatchObject([{ companionId: CANOPY }]);
+  await press('Enter');
+  await expect(page.getByRole('button', { name: 'Message', exact: true })).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath('glasses-message.png') });
+  await press('Escape');
+  await choose('Headpat');
+  await expect(page.locator('.hud-heart')).toBeVisible();
+  await expect.poll(() => frames.filter(frame => frame.resource === 'conversation.touch')).toMatchObject([
+    { companionId: CANOPY, body: { kind: 'headpat' } },
+  ]);
+  await expect(reply).toBeHidden({ timeout: 7000 });
+  await choose('Last reply');
+  await expect(reply).toBeVisible();
+  await press('Enter');
+  await expect(reply).toBeHidden();
+  await choose('3D avatar');
+  await expect.poll(() => bodyShown.at(-1), { timeout: 15000 }).toBe(true);
+  await expect(page.getByRole('img', { name: 'Canopy in 3D' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Room and light' })).toBeHidden();
+  expect(screens.at(-1)).toMatchObject({ backdrop: 'studio', shot: 'bust' });
+  expect(opened).toHaveLength(1);
+  await choose('Mini avatar');
+  await expect.poll(() => bodyShown.at(-1)).toBe(false);
+  await choose('Message');
+  await input.fill('Private draft');
+  await press('Escape');
+  await choose('Switch companion');
+  await press('ArrowRight');
+  await expect(page.getByRole('button', { name: 'Meadow' })).toBeVisible();
+  await press('Enter');
+  await expect(page.getByText('Meadow', { exact: true })).toBeVisible();
+  await expect(page.getByText('Here', { exact: true })).toBeVisible();
+  await choose('Message');
+  await expect(page.getByRole('textbox', { name: 'Message Meadow' })).toHaveValue('');
+  await press('Escape');
+  await choose('Sign out');
+  await press('ArrowLeft');
+  await press('Enter');
+  await expect(page.getByRole('button', { name: 'Sign in' })).toBeVisible();
+  await expect(page.getByText('Meadow')).toHaveCount(0);
+  await press('Enter');
+  await expect(page).toHaveURL(`${origin}/fleet/login/companion-hud`);
+});
+
 test('routes chat and restores drafts by companion while approvals remain visible in avatar mode', async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 390, height: 844 });
   const { sockets, frames } = await attachCluster(page);
@@ -815,7 +890,7 @@ test.describe('on a phone', () => {
         expect(photo.corner[0]).toBeLessThan(8);
         expect(photo.corner[1]).toBeGreaterThan(120);
         expect(photo.corner[2]).toBeGreaterThan(120);
-        await button('Save or share').tap();
+        // The shutter offered the file on its own. Cancelling left it available.
         await expect(page.locator('body')).toHaveAttribute('data-shared', /^Live-AR-.*\.jpg$/u);
         await expect(first).toHaveAttribute('aria-pressed', 'true');
         for (const turn of ['Turn left', 'Turn right', 'Face me']) {

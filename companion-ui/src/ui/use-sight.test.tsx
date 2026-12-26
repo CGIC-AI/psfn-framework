@@ -28,6 +28,35 @@ afterEach(() => {
 const refused = () => new DOMException('no', 'NotAllowedError');
 
 describe('what the person lets her see', () => {
+  it('offers only the outward camera on glasses and cancels a pending permission request', async () => {
+    const camera = stream();
+    let grant!: (stream: MediaStream) => void;
+    getUserMedia.mockReturnValue(new Promise<MediaStream>(resolve => { grant = resolve; }));
+    const { result } = renderHook(() => useSight(true, vi.fn(), true));
+    expect(result.current.choices).toEqual(['camera']);
+    expect(result.current.canFlip).toBe(false);
+    act(() => { result.current.toggle('camera'); });
+    expect(result.current.requesting).toBe(true);
+    expect(getUserMedia).toHaveBeenCalledExactlyOnceWith({ video: true });
+    act(() => { result.current.stop(); });
+    await act(async () => { grant(camera.media); });
+    expect(camera.track.stop).toHaveBeenCalledOnce();
+    expect(result.current.requesting).toBe(false);
+    expect(result.current.feeds).toEqual({});
+  });
+
+  it.each(['NotFoundError', 'NotAllowedError', 'NotReadableError', 'OverconstrainedError'])(
+    'keeps messages available when glasses capture fails with %s', async name => {
+      getUserMedia.mockRejectedValue(new DOMException('unavailable', name));
+      const { result } = renderHook(() => useSight(true, vi.fn(), true));
+      await act(async () => { result.current.toggle('camera'); });
+      expect(result.current.problem).toMatch(/Message/u);
+      expect(result.current.requesting).toBe(false);
+      expect(result.current.feeds).toEqual({});
+      expect(getUserMedia).toHaveBeenCalledOnce();
+    },
+  );
+
   it('goes on at a press, stays in sight, and ends at a press', async () => {
     const camera = stream();
     getUserMedia.mockResolvedValue(camera.media);

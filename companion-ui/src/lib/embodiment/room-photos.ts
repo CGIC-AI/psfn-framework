@@ -46,10 +46,11 @@ export interface RoomPhotoControls {
   readonly share?: () => Promise<void>;
 }
 
-/** A small, session-only roll. A new shot never silently replaces an unsaved one. */
+/** A session-only strip. Cancelled and failed handoffs stay available for another try. */
 export class RoomPhotos {
   private shots: Shot[] = [];
   private selected?: Shot;
+  private readonly handedOff = new WeakSet<Shot>();
   private busy = false;
   private pending = false;
   private problem?: string;
@@ -78,7 +79,7 @@ export class RoomPhotos {
 
   private readonly take = (): void => {
     if (this.signal.aborted || this.busy) return;
-    if (this.shots.length >= 8) {
+    if (this.shots.length >= 8 && !this.shots.some(shot => this.handedOff.has(shot))) {
       this.problem = 'Save and remove a photo to make room for another.';
     } else {
       this.problem = undefined;
@@ -99,9 +100,22 @@ export class RoomPhotos {
       const file = await photograph(this.video, this.canvas);
       if (this.signal.aborted) return;
       const shot = { file, href: URL.createObjectURL(file) };
+      if (this.shots.length >= 8) {
+        const oldest = this.shots.filter(saved => this.handedOff.has(saved)).at(-1)!;
+        this.shots = this.shots.filter(saved => saved !== oldest);
+        URL.revokeObjectURL(oldest.href);
+      }
       this.shots = [shot, ...this.shots];
       this.selected = shot;
       this.downloadOnly = !supportsSharing(file);
+      // Use the shutter's transient activation while we still have it.
+      if (!this.downloadOnly) await this.offer(shot, true);
+      else {
+        const link = document.createElement('a');
+        link.download = file.name;
+        link.href = shot.href;
+        link.click();
+      }
     } catch {
       this.problem = 'Could not take a photo. Try again.';
     } finally {
@@ -126,24 +140,34 @@ export class RoomPhotos {
     this.changed();
   };
 
-  /** A fresh tap opens the system sheet. Cancel keeps the photo available. */
+  /** A new tap can recover if encoding took longer than the browser allows. */
   private readonly share = async (): Promise<void> => {
     if (!this.selected || this.busy || this.downloadOnly) return;
     this.busy = true;
     this.problem = undefined;
     this.changed();
     try {
-      await navigator.share({ files: [this.selected.file] });
-    } catch (error) {
-      if (!(error instanceof DOMException && error.name === 'AbortError')) {
-        this.downloadOnly = true;
-        this.problem = 'Sharing unavailable. Download the photo instead.';
-      }
+      await this.offer(this.selected, false);
     } finally {
       this.busy = false;
       if (!this.signal.aborted) this.changed();
     }
   };
+
+  private async offer(shot: Shot, automatic: boolean): Promise<void> {
+    try {
+      await navigator.share({ files: [shot.file] });
+      this.handedOff.add(shot);
+    } catch (error) {
+      if (error instanceof DOMException && error.name === 'AbortError') return;
+      if (automatic) {
+        this.problem = 'Tap the thumbnail, then Save or share to try again.';
+      } else {
+        this.downloadOnly = true;
+        this.problem = 'Sharing unavailable. Download the photo instead.';
+      }
+    }
+  }
 }
 
 function supportsSharing(file: File): boolean {

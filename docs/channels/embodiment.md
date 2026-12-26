@@ -361,10 +361,12 @@ without changing her spot. With reduced motion she moves directly to each spot.
 
 The **camera button** stays visible at bottom right. Tap it to take a photo while she moves.
 It captures the current view of her in the room, without the controls or chat.
-Tap the bottom-left thumbnail to open the strip. Pick a photo and tap
-**Save or share** (on iPhone, choose **Save
-Image**) or **Download**. The strip holds up to eight shots on this device.
-Use **Remove photo** to free a spot. Save pictures you want to keep before
+On iPhone the shutter opens the system sheet. Choose **Save Image** to put
+the photo in Photos. Browsers without file sharing start a download.
+If you cancel or the sheet fails to open, tap the bottom-left thumbnail,
+pick the photo and tap **Save or share** or **Download**. The strip holds up to
+eight shots. New shots can replace the oldest one handed off to the system.
+Use **Remove photo** to free a spot if needed. Save pictures you want to keep before
 leaving Live AR or switching apps. The strip clears when the camera closes.
 Photos never go to chat automatically.
 

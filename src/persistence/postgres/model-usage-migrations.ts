@@ -8,10 +8,10 @@ export const POSTGRES_MODEL_USAGE_MIGRATION_ADVISORY_LOCK = [
 /**
  * The ledger's data repairs read the whole table, and every start runs them.
  * The same transaction ends with a CHECK that every row has the current
- * version, and a writer of that version leaves nothing to repair: while the
- * CHECK stands, the condition ends each repair before it reads a row. It
- * compares the definition, not the name, so a CHECK that somebody dropped,
- * loosened or left unvalidated brings the repairs back.
+ * version: while it stands, no row of an older one is left, and the condition
+ * ends a repair before it reads a row. It compares the definition, not the
+ * name, so a CHECK that somebody dropped, loosened or left unvalidated brings
+ * the repairs back.
  */
 function whileUnproven(versionColumn: string, version: number): string {
   return `NOT EXISTS (
@@ -24,7 +24,6 @@ function whileUnproven(versionColumn: string, version: number): string {
     )`;
 }
 
-const ATTRIBUTION_UNPROVEN = whileUnproven('attribution_schema_version', 1);
 const ACCOUNTING_UNPROVEN = whileUnproven('accounting_schema_version', 2);
 
 /** Every event names these. What its writer does not know is 'unknown', never empty. */
@@ -39,6 +38,24 @@ const ATTRIBUTION_COLUMNS = [
 function eachAttributionColumn(sql: (column: string) => string, separator: string): string {
   return ATTRIBUTION_COLUMNS.map(sql).join(separator);
 }
+
+/**
+ * This repair also looks for empty values, of which the version says nothing.
+ * A column that somebody put back lacks NOT NULL or its default, and that
+ * brings the repair back too. The catalog does not show a blank written by hand
+ * into an intact table: that one is repaired once the CHECK has been dropped.
+ */
+const ATTRIBUTION_UNPROVEN = `(
+    ${whileUnproven('attribution_schema_version', 1)}
+    OR EXISTS (
+      SELECT 1
+      FROM pg_attribute
+      LEFT JOIN pg_attrdef ON adrelid = attrelid AND adnum = attnum
+      WHERE attrelid = 'model_usage_events'::regclass
+        AND attname IN (${eachAttributionColumn(column => `'${column}'`, ', ')})
+        AND (NOT attnotnull OR pg_get_expr(adbin, adrelid) IS DISTINCT FROM '''unknown''::text')
+    )
+  )`;
 
 export const POSTGRES_MODEL_USAGE_MIGRATIONS = [
   `

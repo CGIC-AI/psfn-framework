@@ -416,6 +416,14 @@ describe('model usage migration certification', () => {
       ALTER TABLE model_usage_events ALTER COLUMN attribution_schema_version DROP NOT NULL;
       UPDATE model_usage_events SET attribution_schema_version = NULL, session_id = ' ' WHERE id = 'event-2';
     `],
+    ['an attribution column may be empty', `
+      ALTER TABLE model_usage_events ALTER COLUMN session_id DROP NOT NULL;
+      UPDATE model_usage_events SET session_id = NULL WHERE id = 'event-2';
+    `],
+    ['an attribution column was put back with another default', `
+      ALTER TABLE model_usage_events ALTER COLUMN session_id SET DEFAULT '';
+      UPDATE model_usage_events SET session_id = DEFAULT WHERE id = 'event-2';
+    `],
   ])('repairs old rows again while %s', async (_state, changeByHand) => {
     await withMigratedLedger(3, async (pool) => {
       await pool.query(changeByHand);

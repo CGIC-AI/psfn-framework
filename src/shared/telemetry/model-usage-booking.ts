@@ -11,8 +11,12 @@ const log = createComponentLogger('ModelUsageBooking');
  */
 export function bookModelUsage(recorder: ModelUsageRecorder, event: ModelUsageEventInput): void {
   void (async () => { await recorder.recordUsageEvent(event); })().catch((error: unknown) => {
+    const { companionId, service, process, originStage } = event.attribution;
     log.error('Model usage event is lost: it could not be written to the ledger', {
-      ...event.attribution,
+      // A private call must not be traceable to its turn or room, neither in its row nor here.
+      ...(event.telemetryVisibility === 'companion_private'
+        ? { companionId, service, process, originStage }
+        : event.attribution),
       provider: event.provider,
       model: event.model,
       status: event.status,

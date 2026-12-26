@@ -46,4 +46,38 @@ describe('bookModelUsage', () => {
       costUsd: 0.02,
     });
   });
+
+  it('leaves the turn, room and session of a lost private call out of the log', async () => {
+    const place = {
+      companionId: 'companion-1',
+      service: 'memory',
+      process: 'embedding',
+      originStage: 'embedding',
+    };
+
+    bookModelUsage({ recordUsageEvent: async () => { throw new Error('the ledger is away'); } }, {
+      ...EVENT,
+      telemetryVisibility: 'companion_private',
+      attribution: {
+        ...place,
+        sessionId: 'session-1',
+        channelId: 'channel-1',
+        turnId: 'turn-1',
+        requestId: 'request-1',
+        toolName: 'tool-1',
+        toolCallId: 'tool-call-1',
+      },
+    });
+
+    await vi.waitFor(() => expect(log.error).toHaveBeenCalledOnce());
+    expect(log.error.mock.calls[0]?.[1]).toEqual({
+      ...place,
+      provider: 'provider-a',
+      model: 'model-a',
+      status: 'success',
+      totalTokens: 120,
+      costUsd: 0.02,
+      error: expect.any(Error),
+    });
+  });
 });

@@ -807,12 +807,15 @@ here; the Garden Cognitive Security approval queue is the **only** surface that
 resolves them (release raw / release sanitized / discard), always through a
 human decision on the envelope state machine. Storage is one JSON file under
 companion-data/state with atomic tmp+rename writes, fail-closed validation on
-load, a reload from disk on every operation, and a cross-process write lock —
-gateway, agent, and Garden each hold their own instance over the same file.
+load, a reload from disk for every listing and every change, and a cross-process
+write lock — gateway, agent, and Garden each hold their own instance over the
+same file. A check of a file access reads the store only when the file or its
+gate revision has changed or an item's time is up. Between that it remembers
+which files are withheld, never their content.
 
 - Terminal discard/expire decisions **scrub the raw text** (and the safe
   representation) from the entry; the envelope journal and content hash remain
-  for audit (`quarantine-store.ts#L1-L21`, `L1180-L1197`). Lazy TTL expiry
+  for audit (`quarantine-store.ts#L1-L25`, `L1284-L1295`). Lazy TTL expiry
   transitions held items to `expired`.
 - `release_sanitized` is available only when an L3 safe representation exists —
   explicit, never a silent fallback to raw.

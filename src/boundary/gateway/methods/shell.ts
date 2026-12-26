@@ -85,7 +85,7 @@ export function resetShellCircuitBreakersForTests(): void {
   shellCircuitBreaker.reset();
 }
 
-/** Cap on quarantine-guard lookups per shell.exec call (each loads the store file). */
+/** Cap on the paths of a shell.exec call that the quarantine guard looks up. */
 const MAX_GUARD_PATH_CANDIDATES = 128;
 const MAX_SHELL_QUARANTINE_SCANNED_ENTRIES = MAX_LIST_MAX_SCANNED_ENTRIES * 10;
 const SHELL_TRACE_PREVIEW_LIMIT = SHELL_EXEC_SETTINGS_RANGES.outputChars.min * 2;
@@ -195,9 +195,9 @@ function collectShellPathCandidates(
 
 /**
  * hrmrq.54 shell seam: consult the quarantined-artifact guard for every path
- * the request names BEFORE anything executes. A withheld verdict returns the
- * fixed quarantine notice as a failed exec result (the attempt is recorded on
- * the Garden queue entry by the guard) — the sandbox never launches.
+ * the request names, all at once, BEFORE anything executes. A withheld verdict
+ * returns the fixed quarantine notice as a failed exec result (the guard records
+ * the attempts on the Garden queue entries) — the sandbox never launches.
  */
 function checkShellQuarantinedArtifacts(
   params: ShellExecParams,
@@ -205,28 +205,28 @@ function checkShellQuarantinedArtifacts(
 ): ShellExecResult | null {
   const guard = runtime.quarantinedArtifactGuard;
   if (!guard) return null;
-  for (const candidate of collectShellPathCandidates(params, runtime.workspacePath)) {
-    const verdict = guard.check(candidate, { via: 'gateway:shell.exec' });
-    if (!verdict.withheld) continue;
-    log.warn('shell.exec withheld: request names a quarantined artifact', {
-      envelopeId: verdict.envelopeId,
-      command: params.command,
-    });
-    return {
-      command: params.command,
-      args: Array.isArray(params.args) ? params.args : [],
-      cwd: typeof params.cwd === 'string' && params.cwd.trim()
-        ? params.cwd.trim()
-        : runtime.workspacePath,
-      exitCode: 1,
-      stdout: '',
-      stderr: verdict.noticeText,
-      timedOut: false,
-      truncated: false,
-      durationMs: 0,
-    };
-  }
-  return null;
+  const verdict = guard.checkMany(
+    collectShellPathCandidates(params, runtime.workspacePath),
+    { via: 'gateway:shell.exec' },
+  ).verdicts.find(candidate => candidate.withheld);
+  if (!verdict) return null;
+  log.warn('shell.exec withheld: request names a quarantined artifact', {
+    envelopeId: verdict.envelopeId,
+    command: params.command,
+  });
+  return {
+    command: params.command,
+    args: Array.isArray(params.args) ? params.args : [],
+    cwd: typeof params.cwd === 'string' && params.cwd.trim()
+      ? params.cwd.trim()
+      : runtime.workspacePath,
+    exitCode: 1,
+    stdout: '',
+    stderr: verdict.noticeText,
+    timedOut: false,
+    truncated: false,
+    durationMs: 0,
+  };
 }
 
 /**

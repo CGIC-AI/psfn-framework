@@ -342,6 +342,36 @@ describe('registerShellMethods', () => {
         .toBe(true);
     });
 
+    it('asks once for all words of a command and records every held file it names', async () => {
+      const fixture = quarantineFixture('enforce');
+      const secondPath = join(fixture.workspace, 'files', 'second.md');
+      writeFileSync(secondPath, MARKER);
+      const second = quarantinedEnvelope();
+      fixture.store.hold({
+        envelope: second, mode: 'enforce', rawText: MARKER, artifactPaths: [secondPath],
+      });
+      const ask = vi.spyOn(fixture.store, 'checkArtifactAccesses');
+      const harness = createHarness(
+        {
+          workspacePath: fixture.workspace,
+          shellExec: { enabled: true, allowlist: ['cat'], allowedCwd: [fixture.workspace] },
+        },
+        { quarantinedArtifactGuard: fixture.guard, workspacePath: fixture.workspace },
+      );
+
+      const result = await harness.invoke({
+        command: 'cat',
+        args: ['notes.txt', 'files/second.md', 'files/doc.md'],
+      });
+
+      expect(result.stderr).toBe(INTAKE_FIREWALL_NOTICE_TEMPLATES.withheldContent);
+      expect(shellRunnerMock.execute).not.toHaveBeenCalled();
+      expect(ask).toHaveBeenCalledTimes(1);
+      for (const id of [second.id, fixture.envelopeId]) {
+        expect(fixture.store.getById(id)?.accessAttempts).toHaveLength(1);
+      }
+    });
+
     it('withholds a relative artifact path named inside a bash -lc string, resolved against the requested cwd', async () => {
       const fixture = quarantineFixture('enforce');
       shellRunnerMock.execute.mockResolvedValue({
@@ -441,8 +471,13 @@ describe('registerShellMethods', () => {
       const fixture = quarantineFixture('enforce');
       let revision = 'before-launch';
       const audit = vi.fn((paths: readonly string[], _context: { via: string }) => ({
-        verdicts: paths.map(() => ({ withheld: true as const, envelopeId: fixture.envelopeId,
-          noticeText: INTAKE_FIREWALL_NOTICE_TEMPLATES.withheldContent })),
+        verdicts: paths.map(path => path === fixture.artifactPath
+          ? {
+            withheld: true as const,
+            envelopeId: fixture.envelopeId,
+            noticeText: INTAKE_FIREWALL_NOTICE_TEMPLATES.withheldContent,
+          }
+          : { withheld: false as const }),
         revisionToken: revision,
       }));
       const guard: QuarantinedArtifactAccessGuard = {
@@ -478,7 +513,11 @@ describe('registerShellMethods', () => {
         [fixture.artifactPath],
         { via: 'gateway:shell.exec:revision-race' },
       );
-      expect(audit.mock.calls).toHaveLength(2);
+      expect(audit.mock.calls.map(([, { via }]) => via)).toEqual([
+        'gateway:shell.exec',
+        'gateway:shell.exec:masked-backstop',
+        'gateway:shell.exec:revision-race',
+      ]);
     });
 
     it('shadow mode records the attempt but executes with no physical deny set (observe-only)', async () => {

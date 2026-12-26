@@ -2784,6 +2784,7 @@ describe('SessionStore', () => {
       beforeId: 7,
       messageLimit: 3,
       includeBoundaryEntry: true,
+      previousFileHmac: null,
     });
     expect(fullReadSpy).not.toHaveBeenCalled();
   });

@@ -203,13 +203,16 @@ export function createIcpTargetChannelContinuation(input: {
       peerContactId: request.peerContactId,
     });
     const sourceMessageId = correlation.messageId;
+    // The gateway opens the episode once per delivery, also after a restart.
     const priorObservation = await input.agent.findIcpDeliveryObservation(
       authorization.channelId,
       sourceMessageId,
+      authorization.episode.openedAtMs,
     );
     const recorded = await input.agent.findRecordedIcpInitiation(
       authorization.channelId,
       sourceMessageId,
+      authorization.episode.openedAtMs,
     );
     let response = recorded ? validateRecovery(recorded, correlation) : undefined;
 

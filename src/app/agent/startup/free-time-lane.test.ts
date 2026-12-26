@@ -128,9 +128,9 @@ describe('registerFreeTimeLane production composition', () => {
         channelId === partnerEntry.channelId ? [partnerEntry] : recent(channelId, limit)
       ),
       getRecentSessionEntries: recent,
-      findAssistantEntryForSourceMessage: (channelId, sourceMessageId) => (
+      findAssistantEntryForSourceMessage: (channelId, sourceMessageId, sinceMs) => (
         [...(entries.get(channelId) ?? [])].reverse().find(entry => (
-          entry.role === 'assistant' && entry.metadata === sourceMessageId
+          entry.role === 'assistant' && entry.metadata === sourceMessageId && entry.timestamp >= sinceMs
         )) ?? null
       ),
       appendSystemNote: (channelId, note) => append(channelId, 'system', note),

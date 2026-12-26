@@ -7,6 +7,7 @@ import { buildSessionMetadataWithTurn } from '../../core/session/turn-provenance
 import type { SessionEntry } from '../../core/session/types.js';
 import type { TurnID } from '../../shared/contracts/runtime.js';
 import { FakeEpisodicPool } from '../../test-support/fake-postgres-episodic-pool.js';
+import { sessionEntryReader } from '../../test-support/session-entry-reader.js';
 import type { MemoryStorePort } from './memory-store-port.js';
 import { PostgresEpisodicStore } from './episodic/postgres-store.js';
 import { createMemoryTool } from './tools.js';
@@ -248,7 +249,7 @@ describe('memory action=episode_search', () => {
       {} as MemoryStorePort,
       {
         episodicStore: store,
-        sessionReader: { getRecent: () => entries },
+        sessionReader: sessionEntryReader(entries),
         sessionQuarantineFilter: { isSessionRetiredOrQuarantined: () => false },
         retrievalAccessScope: () => 'companion_self_reflection',
       },
@@ -284,7 +285,7 @@ describe('memory action=episode_search', () => {
       {} as MemoryStorePort,
       {
         episodicStore: store,
-        sessionReader: { getRecent: () => entries },
+        sessionReader: sessionEntryReader(entries),
         sessionQuarantineFilter: {
           isSessionRetiredOrQuarantined: sessionId => sessionId === sourceSession,
         },

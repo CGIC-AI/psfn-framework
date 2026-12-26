@@ -2229,19 +2229,21 @@ export class SubstrateAgent {
   findRecordedIcpInitiation(
     channelId: string,
     sourceMessageId: string,
+    sinceMs?: number,
   ): {
     content: string;
     correlation: import('../../shared/contracts/icp-autonomy.js').IcpConversationCorrelation;
     recoveryResponse: AgentResponse;
   } | null {
-    return this.sessionManager.findRecordedIcpInitiation(channelId, sourceMessageId);
+    return this.sessionManager.findRecordedIcpInitiation(channelId, sourceMessageId, sinceMs);
   }
 
   findIcpDeliveryObservation(
     channelId: string,
     sourceMessageId: string,
+    sinceMs?: number,
   ): import('../session/icp-delivery-recovery.js').IcpDeliveryObservation | null {
-    return this.sessionManager.findIcpDeliveryObservation(channelId, sourceMessageId);
+    return this.sessionManager.findIcpDeliveryObservation(channelId, sourceMessageId, sinceMs);
   }
 
   /** Durable recipient envelope used to bind restart replay to original L0 truth. */

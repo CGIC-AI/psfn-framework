@@ -116,12 +116,15 @@ export function isIndexEntryComplete(entry: ChannelIndexEntry): boolean {
  * Scans backward across the archive chain until a previewable message is found;
  * returns null when the session holds no conversational message.
  */
-function readLastPreviewableMessageEntry(filePath: string): JournalEntry | null {
-  const { matches } = readJournalMatchingEntriesBackward(filePath, {
-    limit: 1,
-    matches: (entry) => entry.type === 'message' && isPreviewableSessionEntryRole(entry.role),
-  });
-  return matches[0]?.entry ?? null;
+function readLastPreviewableMessageEntry(filePaths: readonly string[]): JournalEntry | null {
+  for (const filePath of [...filePaths].reverse()) {
+    const { matches } = readJournalMatchingEntriesBackward(filePath, {
+      limit: 1,
+      matches: (entry) => entry.type === 'message' && isPreviewableSessionEntryRole(entry.role),
+    });
+    if (matches[0]) return matches[0].entry;
+  }
+  return null;
 }
 
 function describeLastMessage(
@@ -152,7 +155,7 @@ function buildIndexEntry(
   }
 
   const marker = metadata.lastEntry ? journalToMarkerEntry(metadata.lastEntry) : null;
-  const lastMessageEntry = metadata.messageCount > 0 ? readLastPreviewableMessageEntry(filePath) : null;
+  const lastMessageEntry = metadata.messageCount > 0 ? readLastPreviewableMessageEntry([filePath]) : null;
 
   return {
     channelId,

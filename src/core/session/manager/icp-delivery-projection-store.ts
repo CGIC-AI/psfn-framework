@@ -1,12 +1,11 @@
 import type { SessionStore } from '../../../persistence/sessions/store.js';
 import { isRecord } from '../../../shared/utils/types.js';
-import { parseIcpDeliveryObservation } from '../icp-delivery-recovery.js';
+import {
+  DELIVERY_PROJECTION_PAGE_SIZE,
+  type IcpDeliveryStates,
+  type IcpDeliveryStatus,
+} from '../icp-delivery-states.js';
 import type { SessionEntry } from '../types.js';
-
-type IcpDeliveryStatus = 'prepared' | 'delivered' | 'failed' | 'suppressed';
-const DELIVERY_PROJECTION_PAGE_SIZE = 256;
-/** Observations follow their reply closely, so reads near the tail need only the newest ones. */
-const NEWEST_OBSERVATION_COUNT = 32;
 
 function parseJsonObject(value: string, label: string): Record<string, unknown> {
   let parsed: unknown;
@@ -36,83 +35,20 @@ function pendingIcpSourceMessageId(entry: SessionEntry): string | null {
   return metadata.turn.sourceMessageId.trim();
 }
 
-type IcpDeliveryStatusResolver = (sourceMessageId: string) => IcpDeliveryStatus | null;
-
-function isDeliveryObservation(entry: SessionEntry): boolean {
-  return entry.role === 'system'
-    && entry.content.startsWith('{"schemaVersion":1,"kind":"icp_delivery"');
-}
-
-function observedSourceMessageId(entry: SessionEntry): string {
-  const value = parseJsonObject(entry.content, 'ICP delivery observation');
-  if (typeof value.sourceMessageId !== 'string' || !value.sourceMessageId.trim()) {
-    throw new Error('ICP delivery observation is malformed');
-  }
-  return value.sourceMessageId.trim();
-}
+type IcpDeliveryStatusResolver = (sourceMessageId: string, replyId: number) => IcpDeliveryStatus | null;
 
 /**
- * Delivery status for the pending rows of ONE projected read.
- *
- * The journal is scanned at most twice, for the newest observations and then
- * for all of them, however many pending rows the read covers: a scan per row
- * blocks the event loop for seconds once a companion DM holds hundreds of
- * observations. The resolver must not outlive its read, because a later
- * observation can change the status.
- *
- * Only the newest observation of a message decides, so only that one is
- * validated in full. If it is malformed, or a newer observation does not say
- * which message it is about, the read fails instead of releasing output that
- * may not have been delivered.
+ * Delivery status for the pending rows of ONE projected read. It must not
+ * outlive its read, because another process can write a later observation.
  */
 function createDeliveryStatusResolver(
   store: SessionStore,
   channelId: string,
 ): IcpDeliveryStatusResolver {
-  let newestObservations = new Map<string, SessionEntry>();
-  let newestUnreadable: { id: number; error: unknown } | undefined;
-  let scanned: 'none' | 'newest' | 'all' = 'none';
-  const observedIds = new Map<number, string>();
-  // Runs before the store checks a row's signature. An unreadable row must be
-  // noted here: a row that fails that check is replaced and no longer looks
-  // like an observation, which would let an older `delivered` one decide.
-  const isReadableObservation = (entry: SessionEntry): boolean => {
-    if (!isDeliveryObservation(entry)) return false;
-    if (observedIds.has(entry.id)) return true;
-    try {
-      observedIds.set(entry.id, observedSourceMessageId(entry));
-      return true;
-    } catch (error) {
-      if (!newestUnreadable || entry.id > newestUnreadable.id) newestUnreadable = { id: entry.id, error };
-      return false;
-    }
-  };
-  const scan = (limit: number): void => {
-    const observations = store.findLatestEntries(channelId, isReadableObservation, limit);
-    scanned = observations.length < limit ? 'all' : 'newest';
-    newestObservations = new Map();
-    for (const entry of observations) {
-      const observedId = observedIds.get(entry.id)!;
-      const newest = newestObservations.get(observedId);
-      if (!newest || entry.id > newest.id) newestObservations.set(observedId, entry);
-    }
-  };
-  const statuses = new Map<string, IcpDeliveryStatus | null>();
-  return (sourceMessageId) => {
-    const known = statuses.get(sourceMessageId);
-    if (known !== undefined) return known;
-    if (scanned === 'none') scan(NEWEST_OBSERVATION_COUNT);
-    if (scanned === 'newest' && !newestObservations.has(sourceMessageId)) scan(Number.MAX_SAFE_INTEGER);
-    const observation = newestObservations.get(sourceMessageId);
-    if (newestUnreadable && newestUnreadable.id > (observation?.id ?? 0)) throw newestUnreadable.error;
-    const status = observation
-      ? parseIcpDeliveryObservation(observation.content, {
-          channelId: observation.channelId,
-          sourceMessageId,
-        }).status
-      : null;
-    statuses.set(sourceMessageId, status);
-    return status;
+  let states: IcpDeliveryStates | undefined;
+  return (sourceMessageId, replyId) => {
+    if (!states?.covers(replyId)) states = store.getIcpDeliveryStates(channelId, replyId);
+    return states.statusOf(sourceMessageId, replyId);
   };
 }
 
@@ -123,7 +59,7 @@ function filterUndeliveredIcpAssistantEntries(
   return entries.filter((entry) => {
     const sourceMessageId = pendingIcpSourceMessageId(entry);
     if (sourceMessageId === null) return true;
-    const status = resolveStatus(sourceMessageId);
+    const status = resolveStatus(sourceMessageId, entry.id);
     return status === 'delivered';
   });
 }
@@ -153,7 +89,7 @@ function deliveryContiguousCompactionPrefix(
       const sourceMessageId = pendingIcpSourceMessageId(entry);
       if (sourceMessageId !== null
         && (!proposedIds.has(entry.id)
-          || resolveStatus(sourceMessageId) !== 'delivered')) {
+          || resolveStatus(sourceMessageId, entry.id) !== 'delivered')) {
         return proposedEntries.filter(candidate => candidate.id < entry.id);
       }
     }

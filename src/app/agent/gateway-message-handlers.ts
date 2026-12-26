@@ -280,10 +280,12 @@ export interface GatewayMessageAgentLoop {
   findRecordedIcpInitiation(
     channelId: string,
     sourceMessageId: string,
+    sinceMs: number,
   ): Promise<RecordedIcpInitiationTurn | null> | RecordedIcpInitiationTurn | null;
   findIcpDeliveryObservation(
     channelId: string,
     sourceMessageId: string,
+    sinceMs: number,
   ): Promise<IcpDeliveryObservation | null>
     | IcpDeliveryObservation
     | null;
@@ -1910,6 +1912,8 @@ export function registerGatewayMessageHandlers(
       let recordedSource: RecordedCompanionSourceMessage | null;
       try {
         normalizeTransportTimestamp(message);
+        // Looked for in the whole conversation: a repeated delivery carries a new
+        // time, so the time of this one does not say how old the first one is.
         recordedSource = await agentLoop.findRecordedCompanionSourceMessage(
           message.channelId,
           message.id,
@@ -1953,10 +1957,15 @@ export function registerGatewayMessageHandlers(
       }
       if (recordedSource) {
         if (message.routing?.icpCorrelation) {
-          const recordedReply = await agentLoop.findRecordedIcpInitiation(message.channelId, message.id);
+          const recordedReply = await agentLoop.findRecordedIcpInitiation(
+            message.channelId,
+            message.id,
+            recordedSource.timestampMs,
+          );
           const deliveryObservation = await agentLoop.findIcpDeliveryObservation(
             message.channelId,
             message.id,
+            recordedSource.timestampMs,
           );
           if (deliveryObservation?.turnCompleted) {
             // The same source id already completed its ordinary delivery-gated

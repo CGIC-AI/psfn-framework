@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, beforeAll, expect, it } from 'vitest';
+import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { makeGroupChatConfig } from '../../core/session/group-chat-harness/fixtures.js';
 import { SessionManager } from '../../core/session/manager.js';
 import { resolveSessionEntryTurnContext } from '../../core/session/turn-provenance.js';
@@ -9,6 +9,7 @@ import { createPostgresPool } from '../../persistence/postgres.js';
 import { createPostgresTranscriptProjection } from '../../persistence/sessions/postgres-adapters.js';
 import { SessionStore } from '../../persistence/sessions/store.js';
 import { startPostgresTestHarness, type PostgresTestHarness } from '../../test-support/postgres-test-harness.js';
+import { recordStatements } from '../../test-support/recorded-statements.js';
 import { createRoomObservations, type HostRoomObservation } from './room-observations.js';
 
 let harness: PostgresTestHarness | undefined;
@@ -82,6 +83,51 @@ it('records committed room speech once across restarts, projects group activity 
     reloaded.manager.resetSourceChannelSession({ sourceChannelId: channelId, reason: 'retire observed room' });
     await expect(reloaded.rooms.recent(channelId, 1)).rejects.toThrow('unavailable');
     await expect(reloaded.rooms.record(event)).rejects.toThrow('unavailable');
+  } finally {
+    await pool.end();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it('waits for the disk without a connection, and names a line in its receipt only once it is there', async () => {
+  if (!harness) throw new Error('Postgres unavailable');
+  const { databaseUrl } = await harness.createDatabase();
+  const pool = createPostgresPool(databaseUrl, { applicationName: 'room-observations-test', max: 1 });
+  const steps = recordStatements(pool);
+  const dir = mkdtempSync(join(tmpdir(), 'psfn-room-observations-'));
+  try {
+    await createPostgresTranscriptProjection(databaseUrl, { pool });
+    const sessions = new SessionStore(join(dir, 'sessions'));
+    const rooms = createRoomObservations({
+      pool, sessions, manager: new SessionManager(sessions, makeGroupChatConfig(dir)), classify: async () => undefined,
+    });
+    const event: HostRoomObservation = {
+      channelId: 'hermes-room:' + 'c'.repeat(64), sourceMessageId: 'event-1', sequence: 1, createdAtMs: 43000,
+      actorId: 'someone', actorKind: 'human', text: 'A line delivered in this room.',
+    };
+    const flush = sessions.flushSessionJournal.bind(sessions);
+    const connectionsInUse: number[] = [];
+    const flushed = vi.spyOn(sessions, 'flushSessionJournal').mockImplementation((channelId) => {
+      connectionsInUse.push(pool.totalCount - pool.idleCount);
+      steps.push('flush');
+      flush(channelId);
+    });
+    const deliver = async () => {
+      steps.length = 0;
+      const outcome = await rooms.record(event);
+      return { outcome, steps: steps.map(step => step.trim().split(/\s+/u)[0]) };
+    };
+
+    flushed.mockImplementationOnce(() => { throw new Error('the disk is full'); });
+    await expect(deliver()).rejects.toThrow('the disk is full');
+    // The line is in the file, but not acknowledged: the host delivers it again.
+    expect(sessions.count(event.channelId)).toBe(1);
+    expect(await deliver()).toEqual({ outcome: 'replayed', steps: ['INSERT', 'SELECT', 'flush', 'UPDATE'] });
+    expect(sessions.count(event.channelId)).toBe(1);
+    expect(await deliver()).toEqual({ outcome: 'replayed', steps: ['INSERT', 'SELECT'] });
+    Object.assign(event, { sourceMessageId: 'event-2', sequence: 2 });
+    expect(await deliver()).toEqual({ outcome: 'recorded', steps: ['INSERT', 'SELECT', 'flush', 'UPDATE'] });
+    expect(connectionsInUse).toEqual([0, 0]);
   } finally {
     await pool.end();
     rmSync(dir, { recursive: true, force: true });

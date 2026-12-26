@@ -2,15 +2,23 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'n
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { SessionStore } from '../../../persistence/sessions/store.js';
+import { buildMessageJournalEntry, signJournalEntry } from '../../../persistence/journals/journal-utils.js';
+import { createFilesystemSessionArchivePort } from '../../../persistence/journals/journal/port.js';
+import { L0_SESSION_FILE_MAX_BYTES, SessionStore } from '../../../persistence/sessions/store.js';
+import { fileCalls } from '../../../test-support/recorded-file-calls.js';
 import { parseTurnId } from '../../turns/id.js';
 import {
   serializeIcpDeliveryObservation,
   type IcpDeliveryObservation,
 } from '../icp-delivery-recovery.js';
 import { CHANNEL, correlation, recoveryResponse } from '../icp-recovery.test-fixtures.js';
-import type { SessionEntry } from '../types.js';
+import type { JournalEntry, SessionEntry } from '../types.js';
 import { createIcpDeliveryProjectionStore } from './icp-delivery-projection-store.js';
+
+vi.mock('node:fs', async (importOriginal) => {
+  const { recordFileCalls } = await import('../../../test-support/recorded-file-calls.js');
+  return recordFileCalls(await importOriginal<typeof import('node:fs')>());
+});
 
 const KEYRING = { activeVersion: 'v1', keys: { v1: 'invented-test-session-secret' } };
 const directories: string[] = [];
@@ -32,13 +40,14 @@ function newDirectory(): string {
 
 type Status = IcpDeliveryObservation['status'];
 
-function observation(sourceMessageId: string, status: Status): string {
+function observation(sourceMessageId: string, status: Status, turnCompleted = false): string {
   return serializeIcpDeliveryObservation({
     channelId: CHANNEL,
     sourceMessageId,
     status,
     ...(status === 'delivered' ? { gatewayMessageId: `gateway-${sourceMessageId}` } : {}),
     ...(status === 'failed' ? { error: 'peer unavailable' } : {}),
+    ...(turnCompleted ? { turnCompleted } : {}),
     recoveryResponse: {
       ...recoveryResponse,
       metadata: {
@@ -62,11 +71,51 @@ function append(store: SessionStore, role: SessionEntry['role'], content: string
   });
 }
 
+function pendingMark(sourceMessageId: string): object {
+  return { icpDelivery: { schemaVersion: 1, status: 'pending' }, turn: { sourceMessageId } };
+}
+
 function appendReply(store: SessionStore, sourceMessageId: string): number {
-  return append(store, 'assistant', `reply to ${sourceMessageId}`, {
-    icpDelivery: { schemaVersion: 1, status: 'pending' },
-    turn: { sourceMessageId },
-  });
+  return append(store, 'assistant', `reply to ${sourceMessageId}`, pendingMark(sourceMessageId));
+}
+
+/** A conversation of answered messages as the runtime leaves it: five lines for each, all signed. */
+function writeAnsweredMessages(count: number): string {
+  const lines: JournalEntry[] = [];
+  const add = (role: SessionEntry['role'], content: string, metadata?: object): void => {
+    lines.push(signJournalEntry(buildMessageJournalEntry(lines.length + 1, {
+      channelId: CHANNEL,
+      role,
+      content,
+      timestamp: 1_600_000_000_000 + lines.length * 1_000,
+      ...(metadata ? { metadata: JSON.stringify(metadata) } : {}),
+    }), KEYRING, lines.at(-1)?._hmac ?? null));
+  };
+  for (let index = 0; index < count; index += 1) {
+    const sourceMessageId = `companion-source-${String(index)}`;
+    add('user', `message ${String(index)}`);
+    add('assistant', `reply to ${sourceMessageId}`, pendingMark(sourceMessageId));
+    add('system', observation(sourceMessageId, 'prepared'));
+    add('system', observation(sourceMessageId, 'delivered'));
+    add('system', observation(sourceMessageId, 'delivered', true));
+  }
+  const directory = newDirectory();
+  const port = createFilesystemSessionArchivePort();
+  port.writeJournalFile(port.createArchive(directory, CHANNEL, { timestamp: lines[0]!.timestamp }), lines);
+  return directory;
+}
+
+/** Conversation files opened and JSON texts parsed. */
+function costOf(read: () => unknown): { opened: number; parsed: number } {
+  fileCalls.clear();
+  const parse = vi.spyOn(JSON, 'parse');
+  read();
+  const cost = {
+    opened: fileCalls.opened.filter(path => path.endsWith('.jsonl')).length,
+    parsed: parse.mock.calls.length,
+  };
+  parse.mockRestore();
+  return cost;
 }
 
 /** The definition of the projection: one independent journal lookup per pending row. */
@@ -139,30 +188,109 @@ describe('ICP delivery projection over a real session journal', () => {
     expect(safePrefix).toEqual(visibleIds.filter(id => id < firstHidden));
   });
 
-  it('scans the journal at most twice per read, however many replies are pending', () => {
+  it('reads each line once for its observations, however many replies are pending', () => {
     const store = openStore(newDirectory());
     const lastId = seedMixedHistory(store);
-    const scan = vi.spyOn(store, 'findLatestEntries');
+    const ranges = vi.spyOn(store, 'getEntriesInRange');
     const projected = createIcpDeliveryProjectionStore(store);
-    const scansOf = (read: () => unknown): number => {
-      scan.mockClear();
+    const linesReadBy = (read: () => unknown): number => {
+      ranges.mockClear();
       read();
-      return scan.mock.calls.length;
+      return ranges.mock.results.reduce((sum, { value }) => sum + (value as SessionEntry[]).length, 0);
     };
 
-    expect(scansOf(() => projected.getRecent(CHANNEL, 5_000))).toBe(2);
-    expect(scansOf(() => projected.getEntriesInRange(CHANNEL, 1, lastId))).toBe(2);
-    expect(scansOf(() => projected.getEntriesBefore(CHANNEL, lastId, 5_000))).toBe(2);
+    // The page itself, and once more for the observations: line 1 is a question.
+    expect(linesReadBy(() => projected.getEntriesInRange(CHANNEL, 1, lastId))).toBe(lastId + lastId - 1);
+    expect(linesReadBy(() => projected.getEntriesInRange(CHANNEL, 1, lastId))).toBe(lastId);
+    expect(linesReadBy(() => projected.getRecent(CHANNEL, 5_000))).toBe(lastId);
 
-    // A reply near the tail is settled by the newest observations alone.
     const reply = appendReply(store, 'companion-source-latest');
     append(store, 'system', observation('companion-source-latest', 'delivered'));
-    const tail = projected.getEntriesInRange(CHANNEL, reply, reply + 1);
-    expect(tail.map(entry => entry.id)).toEqual([reply, reply + 1]);
-    expect(scansOf(() => projected.getEntriesInRange(CHANNEL, reply, reply + 1))).toBe(1);
+    ranges.mockClear();
+    expect(projected.getEntriesInRange(CHANNEL, reply, reply + 1).map(entry => entry.id)).toEqual([reply, reply + 1]);
+    expect(ranges).toHaveBeenCalledTimes(1);
   });
 
-  it('fails closed when the newest observation was made unreadable on disk', () => {
+  it('costs the same in a ten times longer conversation', () => {
+    const [short, long] = [120, 1_200].map((answered) => {
+      const store = openStore(writeAnsweredMessages(answered));
+      // The one search for redactions, which a worker does after a start.
+      store.getRecent(CHANNEL, 1);
+      const projected = createIcpDeliveryProjectionStore(store);
+      const look = () => projected.getRecent(CHANNEL, 24);
+      const costs = [costOf(look), costOf(look)];
+      expect(look().at(-4)?.content).toBe(`reply to companion-source-${String(answered - 1)}`);
+
+      append(store, 'user', 'latest message');
+      appendReply(store, 'companion-source-latest');
+      costs.push(costOf(look));
+      expect(look().at(-1)?.content).toBe('latest message');
+      for (const status of ['prepared', 'delivered'] as const) {
+        append(store, 'system', observation('companion-source-latest', status));
+        costs.push(costOf(look));
+      }
+      expect(look().at(-3)?.content).toBe('reply to companion-source-latest');
+      return costs;
+    });
+    expect(long).toEqual(short);
+  });
+
+  it('follows what another process writes and what a repair changes', () => {
+    const directory = newDirectory();
+    const store = openStore(directory);
+    append(store, 'user', 'first message');
+    appendReply(store, 'companion-source-1');
+    append(store, 'system', observation('companion-source-1', 'delivered'));
+    const projected = createIcpDeliveryProjectionStore(store);
+    const replies = () => projected.getRecent(CHANNEL, 10)
+      .filter(entry => entry.role === 'assistant')
+      .map(entry => entry.content);
+    expect(replies()).toEqual(['reply to companion-source-1']);
+
+    const other = openStore(directory);
+    append(other, 'system', observation('companion-source-1', 'failed'));
+    appendReply(other, 'companion-source-2');
+    append(other, 'system', observation('companion-source-2', 'delivered'));
+    expect(replies()).toEqual(['reply to companion-source-2']);
+
+    append(store, 'system', observation('companion-source-1', 'delivered'));
+    expect(replies()).toEqual(['reply to companion-source-1', 'reply to companion-source-2']);
+
+    // A repair takes the last line away and signs nothing anew.
+    const name = readdirSync(directory).find(file => file.endsWith('.jsonl'))!;
+    const lines = readFileSync(join(directory, name), 'utf8').trimEnd().split('\n');
+    writeFileSync(join(directory, name), `${lines.slice(0, -1).join('\n')}\n`);
+    expect(replies()).toEqual(['reply to companion-source-2']);
+  });
+
+  it('keeps the states through a withdrawn turn and a new file of the conversation', async () => {
+    const directory = newDirectory();
+    const store = openStore(directory);
+    const turnId = '01900000-0000-7000-8000-000000000001';
+    append(store, 'user', 'x'.repeat(L0_SESSION_FILE_MAX_BYTES));
+    append(store, 'assistant', 'withdrawn reply', {
+      icpDelivery: { schemaVersion: 1, status: 'pending' },
+      turn: { schemaVersion: 1, turnId, requestId: 'req-1', role: 'assistant', sourceMessageId: 'companion-source-1' },
+    });
+    append(store, 'system', observation('companion-source-1', 'delivered'));
+    appendReply(store, 'companion-source-2');
+    const projected = createIcpDeliveryProjectionStore(store);
+    const replies = () => projected.getEntriesInRange(CHANNEL, 2, 100)
+      .filter(entry => entry.role === 'assistant')
+      .map(entry => entry.content);
+    expect(replies()).toEqual(['withdrawn reply']);
+
+    // The size is reached and the last line is a reply, so this note begins the next file.
+    append(store, 'system', observation('companion-source-2', 'delivered'));
+    expect(readdirSync(directory).filter(file => file.endsWith('.jsonl'))).toHaveLength(2);
+    expect(replies()).toEqual(['withdrawn reply', 'reply to companion-source-2']);
+    await store.redactTurn(CHANNEL, turnId);
+    expect(replies()).toEqual(['reply to companion-source-2']);
+    await store.restoreTurn(CHANNEL, turnId);
+    expect(replies()).toEqual(['withdrawn reply', 'reply to companion-source-2']);
+  });
+
+  it.each(['the files', 'memory'])('fails closed when the newest observation was made unreadable on disk, read from %s', async (source) => {
     const directory = newDirectory();
     const writer = openStore(directory);
     appendReply(writer, 'companion-source-1');
@@ -180,8 +308,21 @@ describe('ICP delivery projection over a real session journal', () => {
     }
     expect(changed).toBe(1);
 
-    expect(() => createIcpDeliveryProjectionStore(openStore(directory)).getEntriesBefore(CHANNEL, 2, 10))
+    const store = openStore(directory);
+    if (source === 'memory') await store.reloadChannelFromDisk(CHANNEL);
+    expect(() => createIcpDeliveryProjectionStore(store).getEntriesBefore(CHANNEL, 2, 10))
       .toThrow('ICP delivery observation is malformed JSON');
+  });
+
+  it('asks an unreadable observation only about the replies before it', () => {
+    const store = openStore(newDirectory());
+    appendReply(store, 'companion-source-1');
+    append(store, 'system', '{"schemaVersion":1,"kind":"icp_delivery"');
+    const later = appendReply(store, 'companion-source-2');
+    const projected = createIcpDeliveryProjectionStore(store);
+    expect(projected.getEntriesInRange(CHANNEL, later, later)).toEqual([]);
+    expect(() => projected.getEntriesInRange(CHANNEL, 1, later)).toThrow('ICP delivery observation is malformed JSON');
+    expect(projected.getEntriesInRange(CHANNEL, later, later)).toEqual([]);
   });
 
   it('fails closed when the newest observation of a message is malformed, or a newer one names no message', () => {

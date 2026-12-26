@@ -257,3 +257,9 @@ export function wrapUnverifiedHistory(
     + '\n</unverified_history>'
   );
 }
+
+/** What `wrapUnverifiedHistory` was given, or null for a text it did not make. */
+export function unwrapUnverifiedHistory(text: string): string | null {
+  return /^<unverified_history(?: continued>\n|>\n.*\n\n(?:Reason: \w+\n\n)?)([\s\S]*)\n<\/unverified_history>$/
+    .exec(text)?.[1] ?? null;
+}

@@ -223,6 +223,21 @@ describe('ICP target-channel initiation', () => {
     expect(result.recoveredTurn).toBe(false);
   });
 
+  it('looks for an earlier attempt back to the time the permit was issued', async () => {
+    const harness = createHarness();
+    const issued = permit();
+
+    await harness.initiator.initiate({
+      permit: issued,
+      rootInitiationId: ROOT,
+      peerContactId: CONTACT_ID,
+    });
+
+    const lookup = [CHANNEL, `icp-initiation:${CANDIDATE}`, issued.issuedAtMs];
+    expect(harness.findRecordedInitiation).toHaveBeenCalledWith(...lookup);
+    expect(harness.findIcpDeliveryObservation).toHaveBeenCalledWith(...lookup);
+  });
+
   it('rejects an untyped scheduler continuation kind before starting a turn', async () => {
     const harness = createHarness();
 

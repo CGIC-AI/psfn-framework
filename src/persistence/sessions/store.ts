@@ -1,6 +1,5 @@
 import { existsSync, mkdirSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { fsyncDirectorySync, fsyncTreeSync } from '../../shared/utils/fs.js';
+import { join } from 'node:path';
 import type { SessionEntry, CompactionSummary, JournalEntry } from '../../core/session/types.js';
 import type { TurnRecord } from '../../shared/contracts/runtime.js';
 import { createComponentLogger } from '../../shared/logger.js';
@@ -10,6 +9,7 @@ import {
   buildGracefulShutdownMarkerJournalEntry,
   buildMessageJournalEntry,
   buildTurnTombstoneJournalEntry,
+  journalToSessionEntry,
 } from '../journals/journal-utils.js';
 import { toErrorMessage } from '../../shared/utils/errors.js';
 import {
@@ -70,6 +70,7 @@ import {
 } from './store/legacy-import.js';
 import { SessionJournalRuntime } from './store/journal-runtime.js';
 import { shouldPersistSessionChannel } from '../../core/session/session-channel-persistence.js';
+import { IcpDeliveryStates } from '../../core/session/icp-delivery-states.js';
 import { resolveSessionEntryTurnContext } from '../../core/session/turn-provenance.js';
 import { backfillLegacyTurnId, parseTurnId } from '../../core/turns/id.js';
 import {
@@ -82,6 +83,7 @@ import {
   resolvePrimarySessionId,
   type JournalSessionGroup,
 } from './store/session-index-keys.js';
+import { flushSessionJournalFiles, type FlushedFiles } from './store/session-journal-flush.js';
 import { withSessionJournalWriteLock } from './store/session-journal-write-lock.js';
 import type { NamedChannels } from './store/session-file-chains.js';
 import { rollSessionArchiveIfNeeded } from './store/session-rollover.js';
@@ -189,9 +191,11 @@ export class SessionStore implements TranscriptSearchPort {
     archiveFingerprint: string;
     tombstones?: Set<string>;
     compactions?: readonly CompactionSummary[];
+    deliveries?: IcpDeliveryStates;
   }>();
   /** Declared bound on retained authority owners (settings.json sessionTombstoneAuthorityOwners). */
   private readonly turnTombstoneAuthorityOwnerLimit: number;
+  private readonly flushedFiles: FlushedFiles = new Map();
   /**
    * Active turn-tombstone ids as the persisted channel index carried them at
    * startup. Startup priming used to consume these before any later index
@@ -523,6 +527,26 @@ export class SessionStore implements TranscriptSearchPort {
     if (archiveFingerprint) this.rememberJournalAuthority(params.sessionId, archiveFingerprint, { compactions });
     return [...compactions];
   }
+  /**
+   * What the delivery observations say about the replies from the given line on.
+   * They are read once and stay known while nobody else changes the files.
+   */
+  getIcpDeliveryStates(channelId: string, replyId: number): IcpDeliveryStates {
+    this.refreshChannelIndexFromDisk();
+    const session = this.resolveExistingSession(channelId);
+    const archiveFingerprint = session && this.journalRuntime.fingerprintArchiveChain(
+      session.filePaths.map(filePath => this.journalRuntime.openArchive(session.channelId, filePath)),
+    );
+    if (!session || !archiveFingerprint) return new IcpDeliveryStates();
+    const remembered = this.journalAuthority.get(session.sessionId);
+    const deliveries = (remembered?.archiveFingerprint === archiveFingerprint ? remembered.deliveries : undefined)
+      ?? new IcpDeliveryStates();
+    if (!deliveries.covers(replyId)) {
+      deliveries.readBackTo(replyId, (startId, endId) => this.getEntriesInRange(channelId, startId, endId));
+      this.rememberJournalAuthority(session.sessionId, archiveFingerprint, { deliveries });
+    }
+    return deliveries;
+  }
   private syncCacheTurnTombstoneAuthority(
     cache: ChannelCache | undefined,
     tombstones: ReadonlySet<string>,
@@ -725,7 +749,11 @@ export class SessionStore implements TranscriptSearchPort {
   private rememberJournalAuthority(
     sessionId: string,
     archiveFingerprint: string,
-    learned: { tombstones?: Set<string>; compactions?: readonly CompactionSummary[] },
+    learned: {
+      tombstones?: Set<string>;
+      compactions?: readonly CompactionSummary[];
+      deliveries?: IcpDeliveryStates;
+    },
   ): void {
     const remembered = this.journalAuthority.get(sessionId);
     this.journalAuthority.delete(sessionId);
@@ -743,7 +771,8 @@ export class SessionStore implements TranscriptSearchPort {
    * An own line changes nothing about the lines before it. Every caller holds
    * the journal write lock and has reconciled its cache with the files, so
    * `before` is the state this line was appended to and no line of another
-   * process can lie between the two states.
+   * process can lie between the two states. That also holds for the first line
+   * of a new file, with the state from before that file was made.
    */
   private carryJournalAuthority(
     sessionId: string,
@@ -753,8 +782,10 @@ export class SessionStore implements TranscriptSearchPort {
   ): void {
     const remembered = this.journalAuthority.get(sessionId);
     if (remembered?.archiveFingerprint !== before) return;
+    const message = journalToSessionEntry(line);
+    if (message) remembered.deliveries?.add(message);
     this.rememberJournalAuthority(sessionId, after, {
-      ...(line.type === 'tombstone' ? {} : { tombstones: remembered.tombstones }),
+      ...(line.type === 'tombstone' ? {} : { tombstones: remembered.tombstones, deliveries: remembered.deliveries }),
       ...(line.type === 'compaction' ? {} : { compactions: remembered.compactions }),
     });
   }
@@ -866,21 +897,24 @@ export class SessionStore implements TranscriptSearchPort {
     this.upsertChannelIndex(channelId, snapshotIndexEntry(cache));
     return cache;
   }
-  private writeJournalEntry(cache: ChannelCache, journal: JournalEntry): void {
-    if (!this.appendJournalEntry(cache, journal)) return;
+  private writeJournalEntry(cache: ChannelCache, journal: JournalEntry, previousFingerprint?: string | null): void {
+    if (!this.appendJournalEntry(cache, journal, previousFingerprint)) return;
     this.writeIndexAfterAppend({ channelId: cache.channelId }, () => {
       this.upsertChannelIndex(this.resolveCacheSessionKey(cache), snapshotIndexEntry(cache));
     });
   }
   /** Leaves the list to the caller. False when the state of the files after the line is not known. */
-  private appendJournalEntry(cache: ChannelCache, journal: JournalEntry): boolean {
+  private appendJournalEntry(
+    cache: ChannelCache,
+    journal: JournalEntry,
+    previousFingerprint = cache.archiveFingerprint,
+  ): boolean {
     cache.recentEntriesByLimit.clear();
     const archives = cache.archivePaths.map(filePath => (
       this.journalRuntime.openArchive(cache.channelId, filePath)
     ));
     const archive = archives.at(-1)!;
     const sessionId = this.resolveCacheSessionKey(cache);
-    const previousFingerprint = cache.archiveFingerprint;
     this.journalRuntime.writeJournalEntry({
       cache,
       archive,
@@ -1002,14 +1036,13 @@ export class SessionStore implements TranscriptSearchPort {
   ): Promise<SessionEntry[] | null> {
     return this.tailOperations.fetchSessionTailWindow(channelId, options);
   }
-  /** Establish a disk durability boundary before an external ingestion receipt. */
+  /**
+   * Establish a disk durability boundary before an external ingestion receipt.
+   * The list of conversations is left out: a start makes it again from the files.
+   */
   flushSessionJournal(channelId: string): void {
     const flushed = this.withLockedExistingChannelWrite(channelId, cache => {
-      this.upsertChannelIndex(this.resolveCacheSessionKey(cache), snapshotIndexEntry(cache));
-      for (const filePath of [...cache.archivePaths, this.channelIndexPath]) {
-        fsyncTreeSync(filePath);
-        fsyncDirectorySync(dirname(filePath));
-      }
+      flushSessionJournalFiles(cache.archivePaths, this.flushedFiles);
       return true;
     });
     if (!flushed) throw new Error('Cannot flush a missing session journal');
@@ -1070,6 +1103,7 @@ export class SessionStore implements TranscriptSearchPort {
         authorName: entry.authorName,
       },
       (writeCache) => {
+        const previousFingerprint = writeCache.archiveFingerprint;
         const cache = rollSessionArchiveIfNeeded({
           cache: writeCache,
           nextRole: entry.role,
@@ -1108,7 +1142,7 @@ export class SessionStore implements TranscriptSearchPort {
         cache.storedChannelPrivacy = foldStoredChannelPrivacy(cache.storedChannelPrivacy, [entry.channelVisibility]);
         const journal = buildMessageJournalEntry(id, entry);
         try {
-          this.writeJournalEntry(cache, journal);
+          this.writeJournalEntry(cache, journal, previousFingerprint);
         } catch (error) {
           cache.nextId = previousNextId;
           cache.messageCount = previousMessageCount;

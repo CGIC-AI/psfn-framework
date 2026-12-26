@@ -286,13 +286,41 @@ export function loadJournalArchiveChain(
   return loadJournalArchiveChainAttempt(context, archives, 1);
 }
 
+/**
+ * Checks consecutive lines in their order, the signatures ahead together.
+ * `previousHmac` is what the first of them is signed over.
+ */
+export function* normalizeConsecutiveEntries(
+  context: Pick<JournalChainContext, 'normalizeEntry' | 'verifyAhead'>,
+  lines: readonly JournalEntry[],
+  previousHmac: string | null,
+): Generator<NormalizedJournalEntry, void> {
+  let previousHmacCandidates: Array<string | null> = [previousHmac];
+  // The full notice renders once in a failed run, and only after a rendered
+  // failed entry has been seen (bead g59z).
+  let runNoticeRendered = false;
+  let aheadUntil = 0;
+  for (const [index, line] of lines.entries()) {
+    if (index === aheadUntil) {
+      aheadUntil = context.verifyAhead(lines, index, previousHmacCandidates[0] ?? null);
+    }
+    const normalized = context.normalizeEntry(line, previousHmacCandidates, runNoticeRendered);
+    previousHmacCandidates = normalized.nextHmacCandidates;
+    runNoticeRendered = normalized.verified
+      ? false
+      : runNoticeRendered || normalized.renderedUnverifiedNotice;
+    yield normalized;
+  }
+}
+
+/** The signature the first entry of a rolled segment chains to; null for the oldest one. */
 export function previousArchiveHmac(
-  archivePort: SessionArchivePort,
+  context: Pick<JournalChainContext, 'archivePort'>,
   archives: readonly SessionArchiveHandle[],
   archiveIndex: number,
 ): string | null {
   if (archiveIndex <= 0) return null;
-  const tail = archivePort.readJournalTailEntries(archives[archiveIndex - 1]!, {
+  const tail = context.archivePort.readJournalTailEntries(archives[archiveIndex - 1]!, {
     messageLimit: 1,
     includeBoundaryEntry: false,
   });
@@ -316,31 +344,37 @@ function readNewestEntries(
   newestId: number,
 ): SessionEntry[] | null {
   const beforeFingerprint = fingerprintJournalArchiveChain(context.archivePort, archives);
-  const messages: SessionEntry[] = [];
+  let messages: SessionEntry[] = [];
   const lastIdToRead = Math.min(startId - 1, newestId);
   let expectedId = newestId;
   for (let archiveIndex = archives.length - 1; archiveIndex >= 0 && expectedId >= lastIdToRead; archiveIndex -= 1) {
     const archive = archives[archiveIndex]!;
     const { entries, quarantined } = context.archivePort.readJournalTailEntries(archive, {
-      messageLimit: newestId - lastIdToRead + 1,
+      messageLimit: expectedId - lastIdToRead + 1,
       includeBoundaryEntry: true,
     });
-    for (let index = entries.length - 1; index >= 0 && expectedId >= lastIdToRead; index -= 1) {
-      const entry = entries[index]!;
-      const previousHmac = index > 0
-        ? entries[index - 1]!._hmac ?? null
-        : previousArchiveHmac(context.archivePort, archives, archiveIndex);
-      if (entry.id !== expectedId || !context.normalizeEntry(entry, [previousHmac]).verified) return null;
-      const message = journalToSessionEntry(entry);
-      if (message && message.id >= startId) messages.push(message);
+    let firstToCheck = entries.length;
+    while (firstToCheck > 0 && expectedId >= lastIdToRead) {
+      firstToCheck -= 1;
+      if (entries[firstToCheck]!.id !== expectedId) return null;
       expectedId -= 1;
     }
+    const previousHmac = firstToCheck > 0
+      ? entries[firstToCheck - 1]!._hmac ?? null
+      : previousArchiveHmac(context, archives, archiveIndex);
+    const segmentMessages: SessionEntry[] = [];
+    for (const { entry, verified } of normalizeConsecutiveEntries(context, entries.slice(firstToCheck), previousHmac)) {
+      if (!verified) return null;
+      const message = journalToSessionEntry(entry);
+      if (message && message.id >= startId) segmentMessages.push(message);
+    }
+    messages = [...segmentMessages, ...messages];
     if (quarantined.length > 0) {
       context.warnAboutQuarantinedEntries(archive.channelId, archive, quarantined.length, entries.length);
     }
   }
   if (beforeFingerprint !== fingerprintJournalArchiveChain(context.archivePort, archives)) return null;
-  return messages.reverse();
+  return messages;
 }
 
 function readEntriesInRangeFromJournalArchiveChainAttempt(
@@ -348,7 +382,6 @@ function readEntriesInRangeFromJournalArchiveChainAttempt(
   archives: readonly SessionArchiveHandle[],
   startId: number,
   endId: number,
-  tombstones: ReadonlySet<string>,
   retriesRemaining: number,
 ): SessionEntry[] {
   if (archives.length === 0 || endId < startId) return [];
@@ -373,7 +406,7 @@ function readEntriesInRangeFromJournalArchiveChainAttempt(
     }
     const normalized = context.normalizeEntry(
       first,
-      [previousArchiveHmac(context.archivePort, archives, archiveIndex)],
+      [previousArchiveHmac(context, archives, archiveIndex)],
     );
     const probe: FirstEntryProbe = normalized.verified
       ? { state: 'trusted', entry: first }
@@ -427,7 +460,7 @@ function readEntriesInRangeFromJournalArchiveChainAttempt(
   const messages: SessionEntry[] = [];
   let verificationFailed = false;
   for (let archiveIndex = candidateIndex; archiveIndex >= 0; archiveIndex -= 1) {
-    const previousHmac = previousArchiveHmac(context.archivePort, archives, archiveIndex);
+    const previousHmac = previousArchiveHmac(context, archives, archiveIndex);
     const archive = archives[archiveIndex]!;
     const window = context.archivePort.readJournalEntriesBefore(archive, {
       beforeId: endId + 1,
@@ -458,20 +491,12 @@ function readEntriesInRangeFromJournalArchiveChainAttempt(
       const oldestMessageIndex = messageIndexes[
         Math.max(0, messageIndexes.length - messageLimit)
       ]!;
-      let previousHmacCandidates: Array<string | null> = oldestMessageIndex > 0
-        ? [window.entries[oldestMessageIndex - 1]!._hmac ?? null]
-        : [previousHmac];
       const segmentMessages: SessionEntry[] = [];
-      // Per-segment reset is intentional (archive-boundary behavior left as is);
-      // within the segment the full notice renders once, and only after a
-      // rendered failed entry has been seen (bead g59z).
-      let runNoticeRendered = false;
-      for (let index = oldestMessageIndex; index < window.entries.length; index += 1) {
-        const normalized = context.normalizeEntry(window.entries[index]!, previousHmacCandidates, runNoticeRendered);
-        previousHmacCandidates = normalized.nextHmacCandidates;
-        runNoticeRendered = normalized.verified
-          ? false
-          : runNoticeRendered || normalized.renderedUnverifiedNotice;
+      for (const normalized of normalizeConsecutiveEntries(
+        context,
+        window.entries.slice(oldestMessageIndex),
+        oldestMessageIndex > 0 ? window.entries[oldestMessageIndex - 1]!._hmac ?? null : previousHmac,
+      )) {
         verificationFailed ||= !normalized.verified;
         const message = journalToSessionEntry(normalized.entry);
         if (message && message.id >= startId && message.id <= endId) {
@@ -497,7 +522,6 @@ function readEntriesInRangeFromJournalArchiveChainAttempt(
         archives,
         startId,
         endId,
-        tombstones,
         retriesRemaining - 1,
       );
     }
@@ -509,7 +533,7 @@ function readEntriesInRangeFromJournalArchiveChainAttempt(
     const loaded = loadJournalArchiveChain(context, archives);
     return loaded.entries.filter(entry => entry.id >= startId && entry.id <= endId);
   }
-  return applyTurnTombstones(messages, tombstones);
+  return messages;
 }
 
 /** `newestId` is the newest line that the unsigned channel index knows. */
@@ -521,16 +545,10 @@ export function readEntriesInRangeFromJournalArchiveChain(
   newestId: number,
   tombstones: ReadonlySet<string> = new Set(),
 ): SessionEntry[] {
-  const newest = endId > newestId ? readNewestEntries(context, archives, startId, newestId) : null;
-  if (newest) return applyTurnTombstones(newest, tombstones);
-  return readEntriesInRangeFromJournalArchiveChainAttempt(
-    context,
-    archives,
-    startId,
-    endId,
-    tombstones,
-    1,
-  );
+  const newest = endId >= newestId ? readNewestEntries(context, archives, startId, newestId) : null;
+  const messages = newest
+    ?? readEntriesInRangeFromJournalArchiveChainAttempt(context, archives, startId, endId, 1);
+  return applyTurnTombstones(messages, tombstones);
 }
 
 export function rewriteJournalArchiveChain(
@@ -621,27 +639,18 @@ function readRecentEntriesFromJournalArchiveChainAttempt(
     return [];
   }
   const oldestMessageIndex = messageIndexes[Math.max(0, messageIndexes.length - limit)]!;
-  let previousHmacCandidates: Array<string | null> = [null];
-  if (oldestMessageIndex > 0) {
-    const boundaryEntry = rawEntries[oldestMessageIndex - 1]!;
-    previousHmacCandidates = typeof boundaryEntry._hmac === 'string' ? [boundaryEntry._hmac] : [null];
-  } else if (earliestArchiveIndex > 0) {
-    previousHmacCandidates = [context.archivePort.readJournalTailEntries(
-      archives[earliestArchiveIndex - 1]!,
-      { messageLimit: 1, includeBoundaryEntry: false },
-    ).entries.at(-1)?._hmac ?? null];
-  }
+  const previousHmac = oldestMessageIndex > 0
+    ? rawEntries[oldestMessageIndex - 1]!._hmac ?? null
+    : previousArchiveHmac(context, archives, earliestArchiveIndex);
 
   const messages: SessionEntry[] = [];
   let verificationFailed = false;
-  let runNoticeRendered = false;
   const failures = new IntegrityFailureTally();
-  for (let index = oldestMessageIndex; index < rawEntries.length; index += 1) {
-    const normalized = context.normalizeEntry(rawEntries[index]!, previousHmacCandidates, runNoticeRendered);
-    previousHmacCandidates = normalized.nextHmacCandidates;
-    runNoticeRendered = normalized.verified
-      ? false
-      : runNoticeRendered || normalized.renderedUnverifiedNotice;
+  for (const normalized of normalizeConsecutiveEntries(
+    context,
+    rawEntries.slice(oldestMessageIndex),
+    previousHmac,
+  )) {
     verificationFailed ||= !normalized.verified;
     failures.observe(normalized.entry, normalized.verified);
     const message = journalToSessionEntry(normalized.entry);

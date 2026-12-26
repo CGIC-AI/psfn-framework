@@ -5,7 +5,7 @@
 
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { sanitizeChannelId } from '../../persistence/sessions/store.js';
+import { sanitizeChannelId } from '../../persistence/sessions/store-file-contracts.js';
 import type { SessionEntry } from './types.js';
 import {
   classifyChannelDisclosure,

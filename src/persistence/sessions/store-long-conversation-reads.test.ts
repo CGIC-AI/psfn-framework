@@ -11,6 +11,7 @@ import { createCompactionBoundaryStore } from '../../core/session/manager/compac
 import type { CompactionSummary, JournalEntry, SessionEntry } from '../../core/session/types.js';
 import type { TurnID } from '../../shared/contracts/runtime.js';
 import type { SessionIntegrityFailureEvent } from '../../shared/contracts/session-integrity.js';
+import { randomSource } from '../../test-support/random-source.js';
 import {
   buildCompactionJournalEntry,
   buildExtractionMarkerJournalEntry,
@@ -151,10 +152,13 @@ function openCountingStore(dir: string, duringFirstCheck: () => void = () => {})
 }
 
 describe('reading a range of a long conversation', () => {
-  it('reads the newest lines without going back to the first one', () => {
+  it.each([
+    ['is open at its end', OPEN_END],
+    ['ends exactly at the newest line', 5_000],
+  ])('reads the newest lines without going back to the first one when the range %s', (_case, endId) => {
     const { store, measure } = openCountingStore(writeLongTalk(5_000));
 
-    const { result, cost } = measure(() => store.getEntriesInRange(CHANNEL, 4_971, OPEN_END));
+    const { result, cost } = measure(() => store.getEntriesInRange(CHANNEL, 4_971, endId));
 
     expect(result.map(entry => entry.id)).toEqual(
       Array.from({ length: 30 }, (_, index) => 4_971 + index).filter(id => id !== 4_975),
@@ -271,14 +275,6 @@ function readEverything(filePaths: readonly string[]): FullRead {
   };
 }
 
-function randomSource(seed: number): (below: number) => number {
-  let state = seed;
-  return (below) => {
-    state = (Math.imul(state, 1_103_515_245) + 12_345) & 0x7fff_ffff;
-    return Math.floor((state / 0x8000_0000) * below);
-  };
-}
-
 /** Messages in small turns with summaries, markers, redactions and restores between them. */
 function randomTalk(random: (below: number) => number): JournalEntry[] {
   const lineCount = 8 + random(40);
@@ -340,6 +336,21 @@ function expectSameAsReadingEverything(store: SessionStore, filePaths: readonly 
 }
 
 describe('bounded reads of a conversation against reading everything', () => {
+  it('fills a page across a withdrawn turn of many lines', () => {
+    const entries = signAll([
+      ...Array.from({ length: 30 }, (_, index) => messageLine(index + 1)),
+      ...Array.from({ length: 150 }, (_, index) => messageLine(31 + index, 31)),
+      ...Array.from({ length: 10 }, (_, index) => messageLine(181 + index)),
+      tombstoneLine(191, 31, 'redact'),
+    ]);
+    const dir = newDir();
+    writeFileSync(join(dir, ROOT_FILE), toText(entries.map(entry => JSON.stringify(entry))), 'utf8');
+    const { store } = openCountingStore(dir);
+
+    const expected = [...Array.from({ length: 14 }, (_, index) => 17 + index), 181, 182, 183, 184, 185, 186, 187, 188, 189, 190];
+    expect(store.getEntriesBefore(CHANNEL, 191, 24).map(entry => entry.id)).toEqual(expected);
+  });
+
   it('returns the same lines and summaries for random conversations', () => {
     for (let seed = 1; seed <= 60; seed += 1) {
       const random = randomSource(seed);
@@ -568,6 +579,22 @@ describe('what a store remembers of a conversation between reads', () => {
     const summaries = store.getCompactionSummaries(CHANNEL);
     expect(summaries.map(summary => summary.coveredUpTo)).toEqual([30, 80, 170, 180]);
     expect(store.getCompactionSummaries(CHANNEL)).toEqual(summaries);
+  });
+
+  it('keeps a turn out of a range when the line that withdrew it was cut out by hand', () => {
+    const dir = newDir();
+    const lines = signAll(Array.from({ length: 60 }, (_, index) => (
+      index === 30 ? tombstoneLine(31, 25, 'redact') : messageLine(index + 1)
+    ))).map(entry => JSON.stringify(entry));
+    writeFileSync(join(dir, ROOT_FILE), toText(lines), 'utf8');
+    // The first start makes the list of conversations, from which the second one knows the withdrawal.
+    openCountingStore(dir);
+    const { store } = openCountingStore(dir);
+    writeFileSync(join(dir, ROOT_FILE), toText(lines.filter((_, index) => index !== 30)), 'utf8');
+
+    const ids = store.getEntriesInRange(CHANNEL, 23, 33).map(entry => entry.id);
+
+    expect(ids).toEqual([23, 24, 26, 27, 28, 29, 30, 32, 33]);
   });
 
   it('does not carry what it knows over lines of another process', async () => {

@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { SessionStore } from '../../../persistence/sessions/store.js';
+import { IcpDeliveryStates } from '../icp-delivery-states.js';
 import type { SessionEntry } from '../types.js';
 import {
   CHANNEL as FATIGUE_CHANNEL,
@@ -86,6 +87,17 @@ function buildSuppressedRecoveryResponse() {
   };
 }
 
+/** The store's answer without its memory. */
+function deliveryStatesOf(entries: readonly SessionEntry[]): SessionStore['getIcpDeliveryStates'] {
+  return (_channelId, replyId) => {
+    const states = new IcpDeliveryStates();
+    states.readBackTo(replyId, (startId, endId) => (
+      entries.filter(entry => entry.id >= startId && entry.id <= endId)
+    ));
+    return states;
+  };
+}
+
 describe('ICP delivery projection store', () => {
   it.each([
     ['pending', null, [1, 3, 4]],
@@ -156,11 +168,7 @@ describe('ICP delivery projection store', () => {
       );
       const rawStore = {
         getEntriesBefore,
-        findLatestEntries: (
-          _requestedChannelId: string,
-          predicate: (entry: SessionEntry) => boolean,
-          limit: number,
-        ) => entries.filter(predicate).slice(-limit).reverse(),
+        getIcpDeliveryStates: deliveryStatesOf(entries),
       } as SessionStore;
 
       const requestedLimit = status === null ? 3 : 4;
@@ -218,11 +226,7 @@ describe('ICP delivery projection store', () => {
       getRecent: (_requestedChannelId: string, limit: number) => entries.slice(-limit),
       getLastEntry: () => entries.at(-1),
       getEntriesInRange,
-      findLatestEntries: (
-        _requestedChannelId: string,
-        predicate: (entry: SessionEntry) => boolean,
-        limit: number,
-      ) => entries.filter(predicate).slice(-limit).reverse(),
+      getIcpDeliveryStates: deliveryStatesOf(entries),
     } as SessionStore;
     const projectedStore = createIcpDeliveryProjectionStore(rawStore);
 
@@ -279,11 +283,7 @@ describe('ICP delivery projection store', () => {
       getEntriesInRange: (_requestedChannelId: string, startId: number, endId: number) => (
         entries.filter(entry => entry.id >= startId && entry.id <= endId)
       ),
-      findLatestEntries: (
-        _requestedChannelId: string,
-        predicate: (entry: SessionEntry) => boolean,
-        limit: number,
-      ) => entries.filter(predicate).slice(-limit).reverse(),
+      getIcpDeliveryStates: deliveryStatesOf(entries),
     } as SessionStore;
 
     expect(createIcpDeliveryProjectionStore(rawStore).getRecent(channelId, 10)).toEqual(expect.arrayContaining([
@@ -334,11 +334,7 @@ describe('ICP delivery projection store', () => {
         _requestedChannelId: string,
         proposedEntries: readonly SessionEntry[],
       ) => [...proposedEntries],
-      findLatestEntries: (
-        _requestedChannelId: string,
-        predicate: (entry: SessionEntry) => boolean,
-        limit: number,
-      ) => entries.filter(predicate).slice(-limit).reverse(),
+      getIcpDeliveryStates: deliveryStatesOf(entries),
     } as SessionStore;
     const projectedStore = createIcpDeliveryProjectionStore(rawStore);
     const initiallyProjected = projectedStore.getEntriesInRange(channelId, 1, 2);

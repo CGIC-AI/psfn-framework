@@ -215,18 +215,7 @@ export function parseIcpDeliveryObservation(
   if (parsed.turnCompleted === true && status !== 'delivered' && status !== 'suppressed') {
     throw new Error('Incomplete ICP delivery status cannot be turnCompleted');
   }
-  const recoveryResponse = parsed.recoveryResponse === undefined
-    ? undefined
-    : parseIcpRecoveryResponse(parsed.recoveryResponse, {
-        label: 'Recorded ICP delivery recovery response',
-        expectedChannelId: expected.channelId,
-        expectedSourceMessageId: expected.sourceMessageId,
-      });
-  if (!recoveryResponse) {
-    throw new Error(`Recorded ${status} ICP observation is missing recovery response`);
-  }
-  assertIcpRecoveryStatusBinding(status, recoveryResponse, 'Recorded ICP delivery');
-  return {
+  const observation: IcpDeliveryObservation = {
     channelId: expected.channelId,
     sourceMessageId: expected.sourceMessageId,
     status,
@@ -240,12 +229,36 @@ export function parseIcpDeliveryObservation(
       ? { permitOutcome: parsed.permitOutcome }
       : {}),
     ...(typeof parsed.error === 'string' ? { error: parsed.error.trim() } : {}),
-    recoveryResponse,
     ...(parsed.turnCompleted === true ? { turnCompleted: true as const } : {}),
   };
+  return parsed.recoveryResponse === undefined
+    ? observation
+    : withIcpRecoveryResponse(observation, parsed.recoveryResponse);
 }
 
+/** Adds the response a delivery observation is about, which has to fit it. */
+export function withIcpRecoveryResponse(
+  observation: IcpDeliveryObservation,
+  value: unknown,
+): IcpDeliveryObservation {
+  const recoveryResponse = parseIcpRecoveryResponse(value, {
+    label: 'Recorded ICP delivery recovery response',
+    expectedChannelId: observation.channelId,
+    expectedSourceMessageId: observation.sourceMessageId,
+  });
+  assertIcpRecoveryStatusBinding(observation.status, recoveryResponse, 'Recorded ICP delivery');
+  return { ...observation, recoveryResponse };
+}
+
+/**
+ * The response stands in the line of the reply as well, and an observation is
+ * read without one too. It is still written with it: the release before this
+ * one cannot read it otherwise.
+ */
 export function serializeIcpDeliveryObservation(observation: IcpDeliveryObservation): string {
+  if (!observation.recoveryResponse) {
+    throw new Error(`Refusing to record ${observation.status} ICP delivery without its response`);
+  }
   const content = JSON.stringify({ schemaVersion: 1, kind: 'icp_delivery', ...observation });
   parseIcpDeliveryObservation(content, {
     channelId: observation.channelId,

@@ -10,6 +10,7 @@ import {
   startPostgresTestHarness,
   type PostgresTestHarness,
 } from '../../../test-support/postgres-test-harness.js';
+import { sessionEntryReader } from '../../../test-support/session-entry-reader.js';
 import { retrieveEpisodeDrilldown } from '../retrieval/episode-drilldown.js';
 import { EpisodeArcWeaver } from './arc-formation.js';
 import { PostgresEpisodicStore } from './postgres-store.js';
@@ -339,7 +340,7 @@ describe('bounded topic threads (real Postgres)', () => {
         .sort((left, right) => left.startedAt.localeCompare(right.startedAt));
       const latest = spanish.at(-1);
       if (!latest) throw new Error('missing latest spanish episode');
-      const drilldown = await retrieveEpisodeDrilldown(store, { getRecent: () => [] }, {
+      const drilldown = await retrieveEpisodeDrilldown(store, sessionEntryReader([]), {
         episodeId: latest.id,
         channelId: CHANNEL_ID,
         trustLevel: 'primary',
@@ -457,7 +458,7 @@ describe('bounded topic threads (real Postgres)', () => {
       await expect(recomputePostgresEpisodeThreads(pool, { dryRun: false, maxThreadEpisodes: 3 }))
         .resolves.toMatchObject({ plannedEpisodeUpdates: 0, updatedEpisodes: 0 });
 
-      const drilldown = await retrieveEpisodeDrilldown(store, { getRecent: () => [] }, {
+      const drilldown = await retrieveEpisodeDrilldown(store, sessionEntryReader([]), {
         episodeId: 'ep-06',
         channelId: CHANNEL_ID,
         trustLevel: 'primary',

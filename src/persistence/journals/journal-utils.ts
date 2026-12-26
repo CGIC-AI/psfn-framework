@@ -25,6 +25,7 @@ export {
   computeJournalEntryHmac,
   resolveJournalIntegrityChainCandidates,
   signJournalEntry,
+  unwrapUnverifiedHistory,
   verifyJournalEntryIntegrity,
   wrapUnverifiedHistory,
 } from './journal/integrity.js';

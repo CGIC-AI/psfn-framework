@@ -76,6 +76,8 @@ function harness(input: {
     return { messageId: 'companion-continuation-delivery', deliveredTo: [PEER], duplicate: false };
   });
   const recordContinuationOutcome = vi.fn(async () => undefined);
+  const findRecordedIcpInitiation = vi.fn(async () => input.recorded ?? null);
+  const findIcpDeliveryObservation = vi.fn(async () => input.observation ?? null);
   const target = createIcpTargetChannelContinuation({
     localCompanionId: LOCAL,
     agent: {
@@ -88,8 +90,8 @@ function harness(input: {
         await lifecycle.finalizeDelivery(response);
         return response;
       },
-      findRecordedIcpInitiation: async () => input.recorded ?? null,
-      findIcpDeliveryObservation: async () => input.observation ?? null,
+      findRecordedIcpInitiation,
+      findIcpDeliveryObservation,
       recordIcpDeliveryObservation: async observation => {
         observations.push(observation);
       },
@@ -105,6 +107,8 @@ function harness(input: {
     preAuthoredContents,
     sendContinuation,
     recordContinuationOutcome,
+    findRecordedIcpInitiation,
+    findIcpDeliveryObservation,
   };
 }
 
@@ -209,6 +213,9 @@ describe('ICP target-channel dyad continuation', () => {
       privateIntent: 'Try a gentle greeting.',
     })).resolves.toEqual({ disposition: 'delivered' });
     expect(restarted.order).toEqual(['resume-turn', 'transport']);
+    const lookup = [CHANNEL, correlation.messageId, authorization.episode.openedAtMs];
+    expect(restarted.findRecordedIcpInitiation).toHaveBeenCalledWith(...lookup);
+    expect(restarted.findIcpDeliveryObservation).toHaveBeenCalledWith(...lookup);
   });
 
   it('opens a human relay into the real target-channel turn without adjacent source chat', async () => {

@@ -42,14 +42,19 @@ export interface IcpTargetChannelAgentPort {
       finalizeDelivery(response: AgentResponse): Promise<void>;
     },
   ): Promise<AgentResponse>;
-  /** Restart-safe lookup in the canonical channel journal. */
+  /**
+   * Restart-safe lookup in the canonical channel journal, back to `sinceMs`:
+   * the time the gateway gave when it allowed the message.
+   */
   findRecordedIcpInitiation(
     channelId: string,
     sourceMessageId: string,
+    sinceMs: number,
   ): Promise<RecordedIcpInitiationTurn | null> | RecordedIcpInitiationTurn | null;
   findIcpDeliveryObservation(
     channelId: string,
     sourceMessageId: string,
+    sinceMs: number,
   ): Promise<IcpDeliveryObservation | null>
     | IcpDeliveryObservation
     | null;
@@ -220,9 +225,11 @@ export function createIcpTargetChannelInitiator(input: {
       rootInitiationId: request.rootInitiationId,
       sourceMessageId,
     };
+    // A candidate has one permit, also after a restart.
     const previousObservation = await input.agent.findIcpDeliveryObservation(
       permit.channelId,
       sourceMessageId,
+      permit.issuedAtMs,
     );
     const observedRecovery = previousObservation
       ? validateObservedIcpTargetRecovery({
@@ -230,7 +237,11 @@ export function createIcpTargetChannelInitiator(input: {
           binding: recoveryBinding,
         })
       : null;
-    const recorded = await input.agent.findRecordedIcpInitiation(permit.channelId, sourceMessageId);
+    const recorded = await input.agent.findRecordedIcpInitiation(
+      permit.channelId,
+      sourceMessageId,
+      permit.issuedAtMs,
+    );
     let recoveredTurn = recorded !== null;
     let content: string;
     let correlation: IcpConversationCorrelation;

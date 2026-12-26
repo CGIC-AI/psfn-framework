@@ -224,6 +224,13 @@ describe('companion picture route', () => {
       expect(reply.headers).not.toHaveProperty('access-control-allow-origin');
     });
 
+    it('serves a picture under every id that her socket took, and none under another', async () => {
+      const id = 'Made.by_her:1-2';
+      expect(await ask(await announce(id))).toMatchObject({ status: 200, headers: { etag: `"${id}"` }, body: PICTURE });
+      for (const other of ['made by her', 'gemacht-für-dich', 'made?by=her', '"made"']) await expectNothing(await announce(other));
+      expect(warn).not.toHaveBeenCalled();
+    });
+
     it('answers HEAD with the headers of GET and no body', async () => {
       const path = await announce();
       expect(await ask(path, SIGNED_IN, 'HEAD')).toEqual({ ...await ask(path), body: Buffer.alloc(0) });

@@ -782,9 +782,13 @@ browser loads the picture itself, of any size, from its own address:
 | --- | --- |
 | `/v1/companions/<companion id>/pictures/<artifact id>` | The file, streamed, as the type it was announced with. `Cache-Control: private, max-age=31536000, immutable` with an `ETag` and `Vary: Cookie` |
 
-A browser asks for a picture once. `Vary: Cookie` keeps its copy from being shown
-after signing out, or to the next person who signs in. `companionPicturePath` builds
-the address, and `src/boundary/gateway/companion-picture-route.ts` answers it. As for
+A page asks for a picture once, however often it is opened. Another page of the same
+browser takes the copy that is there, except in WebKit: what the app's service worker
+lets pass, WebKit loads from the network, past its own cache. `Vary: Cookie` keeps the
+copy from being shown after signing out, or to the next person who signs in.
+
+`companionPicturePath` builds the address, and
+`src/boundary/gateway/companion-picture-route.ts` answers it. As for
 [her body](embodiment.md#what-a-screen-gets), the caller is a page of the same
 origin, and a reverse proxy must send `/v1/companions/` to the gateway's API.
 

@@ -80,6 +80,25 @@ describe('llm.decide', () => {
     expect(summaries).toEqual([{ siteId: 'room.ambiguity', questionCount: 1 }]);
   });
 
+  it('hands a private call on as one and writes neither its site nor its ids into the audit', async () => {
+    const decide = vi.fn(async () => ({ ok: false as const, reason: 'error' as const, backend: 'jev' as const, latencyMs: 1 }));
+    const { invoke, summaries } = harness({ decide });
+    await invoke({
+      ...PARAMS,
+      siteId: 'memory.rerank',
+      telemetryVisibility: 'companion_private',
+      usageAttribution: { sessionId: 'session-1', turnId: 'turn-1', runtimeLaneClass: 'background_continuation' },
+    });
+    expect(decide).toHaveBeenCalledWith(expect.objectContaining({ telemetryVisibility: 'companion_private' }));
+    expect(summaries).toEqual([{
+      callType: 'background',
+      purpose: 'companion_private.background',
+      originType: 'background',
+      originStage: 'companion_private.background',
+      telemetryVisibility: 'companion_private',
+    }]);
+  });
+
   it('maps a policy refusal to POLICY_DENIED', async () => {
     const { invoke } = harness({
       decide: async () => {

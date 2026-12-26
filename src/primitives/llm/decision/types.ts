@@ -78,8 +78,9 @@ export type DecisionProbabilitySource = 'jev' | 'logprob' | 'self_report_uncalib
 type DecisionBackendId = 'local' | 'jev' | 'local-fallback';
 
 /**
- * Privacy class of a decision site. `companion_private` state never leaves the
- * local backend, whatever the configured mode.
+ * Privacy class of a decision site. `companion_private` state goes to the local
+ * backend only, whatever the configured mode. That keeps it from Jev, not from
+ * the provider of the background model where that one is hosted.
  */
 export type DecisionSitePrivacy = 'shareable' | 'companion_private';
 

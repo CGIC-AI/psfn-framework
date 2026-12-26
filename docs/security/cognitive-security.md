@@ -474,6 +474,45 @@ untrusted item that is not L3-mandatory. Operators who need two independent
 opinions on every untrusted item keep the site in `shadow` or `local`, or list
 the tier in `l3Screener.mandatoryTiers` (`l2-decision-signal.ts#L1-L22`).
 
+**Private decisions and Jev.** A decision marked companion-private does not go to
+Jev, whatever the mode. Marked are all decisions of a `companion_private` site,
+the themes of an episode from an `internal:` session, and the two steps of the
+memory search for a reflection or for a turn in the companion's free time. Her
+background model answers them instead; only the steps of a search are skipped
+where their mode is `jev`. That keeps their content from Jev and OpenRouter;
+where the background model is hosted, its provider reads it, as it reads her
+other background work.
+
+Every other decision follows the mode of its site, also where it is about her own
+life. With `jev` or `shadow`, Jev receives among other things:
+
+- the new messages of a free-time session, from the extraction pre-gate
+  (`memory.extraction_pregate`);
+- the last messages of a recent free-time session and the memories found, when
+  the active memory is refreshed after a restart;
+- the text and the memories of a search by a delegated worker, in world
+  exploration or for a planned task.
+
+No setting singles these out: the mode `local` keeps a whole site from Jev, for
+every session. A standalone host (`@cgic/psfn-core`) is stricter: there every
+decision in a reflection or a free-time session counts as private.
+
+The owner can make one exception. `decisionBackend.privateMemorySearch:
+"configured"` lets Jev answer the two steps of a memory search the companion
+makes for herself, where their mode is `jev`; what Jev then receives is described
+in [the memory projection](../memory/projection.md#the-two-decision-steps-of-a-search).
+The agent and the gateway each check their own settings
+(`resolveDecisionCallMode` in `src/primitives/llm/decision/sites.ts`). The gateway
+refuses a call marked private when its own settings do not allow it, but the mark
+itself comes from the agent.
+
+The operator does not see what such a search was about: the usage row and the
+audit entry name the origin `companion_private.background`, like those of a
+private completion. The row also says whose Jev decision it was and what it cost.
+Neither carries the site, a text, or the id of a session, turn, request or
+channel. The rows do show when and how often she searched for herself, because no
+other private decision goes to Jev.
+
 ### L3: the heavy screener
 
 `src/boundary/gateway/intake/l3-screener.ts` is the deep pass on the canonical

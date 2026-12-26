@@ -7,6 +7,7 @@ import { isExperientialSelfDirectedSessionId } from '../../core/session/session-
 import { resolveCorrelationMetadata } from '../../primitives/llm/correlation.js';
 import type { RemoteDecisionBackend } from '../../primitives/llm/decision/decide.js';
 import { getRequestContext } from '../../primitives/llm/request-context.js';
+import type { CorrelationMetadata } from '../../shared/contracts/runtime.js';
 import type { ModelUsageRecorder } from '../../shared/telemetry/model-usage.js';
 import { getRunChargeSnapshot } from '../../shared/telemetry/run-charge.js';
 
@@ -16,6 +17,11 @@ export interface CompanionJevDecisionOptions extends Pick<JevDecisionServiceOpti
   apiKey: string;
   apiBaseUrl: string;
   usageRecorder: ModelUsageRecorder;
+}
+
+function isPrivate({ telemetryVisibility, channelId, sessionId }: Partial<CorrelationMetadata>): boolean {
+  return telemetryVisibility === 'companion_private'
+    || [channelId, sessionId].some(id => id && isExperientialSelfDirectedSessionId(id));
 }
 
 /** A standalone host owns its credential; only state and typed questions reach the Decisions API. */
@@ -31,13 +37,10 @@ export function createCompanionJevDecisionBackend(options: CompanionJevDecisionO
       const ambient = getRequestContext();
       const declared = usage.correlation;
       // A nested call cannot downgrade its enclosing turn's visibility or change its owner.
+      let companionPrivate = false;
       for (const source of [ambient, declared]) {
         if (!source) continue;
-        if (source.telemetryVisibility === 'companion_private'
-          || (source.channelId && isExperientialSelfDirectedSessionId(source.channelId))
-          || (source.sessionId && isExperientialSelfDirectedSessionId(source.sessionId))) {
-          throw new JevDecisionRefusedError('companion_private_call');
-        }
+        companionPrivate ||= isPrivate(source);
         if (source.companionId && source.companionId !== options.companionId) {
           throw new JevDecisionRefusedError('companion_attribution_mismatch');
         }
@@ -48,6 +51,7 @@ export function createCompanionJevDecisionBackend(options: CompanionJevDecisionO
       }
       return await service.decide({
         siteId, state, questions, companionId: options.companionId,
+        ...(companionPrivate ? { telemetryVisibility: 'companion_private' as const } : {}),
         usageAttribution: {
           ...correlation,
           chargeLane: correlation.icpCorrelation?.chargeLane ?? getRunChargeSnapshot()?.lane ?? correlation.chargeLane,

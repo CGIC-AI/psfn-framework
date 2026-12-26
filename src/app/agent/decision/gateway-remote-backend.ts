@@ -2,7 +2,7 @@
 // (the gateway owns the OpenRouter key), with the work spec's lane and
 // correlation for the gateway's usage row, and re-validates the returned answers
 // against the questions that were asked, so a drifted or tampered result is a
-// typed failure that the decision runtime answers locally.
+// typed failure.
 
 import type { GatewayClient } from '../../../boundary/gateway/client.js';
 import { revalidateDecisionAnswers } from '../../../primitives/llm/decision/answer-validation.js';

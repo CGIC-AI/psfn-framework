@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -80,6 +80,8 @@ describe('decisionBackend settings', () => {
     ['an enabled site without its knobs', { sites: { 'room.ambiguity': { enabled: true } } }, /threshold: required/],
     ['an out-of-range threshold', { sites: { 'room.ambiguity': { enabled: true, threshold: 1.5 } } }, /0-1/],
     ['an unknown key', { extra: true }, /unknown keys: extra/],
+    ['an unknown value for private searches', { privateMemorySearch: 'remote' }, /privateMemorySearch: expected one of local, configured/],
+    ['a switch in place of the value for private searches', { privateMemorySearch: true }, /privateMemorySearch: expected one of/],
   ])('rejects %s', (_label, patch, message) => {
     expect(() => normalizeDecisionBackendSettings({ ...validSettings(), ...patch })).toThrow(message);
   });
@@ -89,6 +91,24 @@ describe('decisionBackend settings', () => {
     expect(normalizeDecisionBackendSettings({ ...validSettings(), jev: jevWithoutCeiling }).jev.dailyBudgetUsd)
       .toBeNull();
     expect(createDefaultDecisionBackendSettings().jev.dailyBudgetUsd).toBeNull();
+  });
+
+  it('is written for private searches only when the owner set it, so an older release still reads the file', () => {
+    const root = mkdtempSync(join(tmpdir(), 'psfn-settings-private-search-'));
+    roots.push(root);
+    const written = () => JSON.parse(readFileSync(join(root, 'settings.json'), 'utf-8')) as { decisionBackend: object };
+    saveSettings(root, { decisionBackend: normalizeDecisionBackendSettings(validSettings()) });
+    expect(written().decisionBackend).not.toHaveProperty('privateMemorySearch');
+    expect(createDefaultDecisionBackendSettings()).not.toHaveProperty('privateMemorySearch');
+
+    for (const privateMemorySearch of ['configured', 'local'] as const) {
+      saveSettings(root, { decisionBackend: normalizeDecisionBackendSettings({ ...validSettings(), privateMemorySearch }) });
+      expect(written().decisionBackend).toHaveProperty('privateMemorySearch', privateMemorySearch);
+      const config = {} as SubstrateConfig;
+      applySettings(config, loadSettings(root));
+      expect(config.decisionBackend).toEqual({ ...validSettings(), privateMemorySearch });
+      expect(getRuntimeSettingsSnapshot(config).decisionBackend).toEqual({ ...validSettings(), privateMemorySearch });
+    }
   });
 
   it('is a structured object field of settings.json', () => {

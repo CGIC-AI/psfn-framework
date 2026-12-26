@@ -317,6 +317,52 @@ After `computeRetrievalScore` ranks candidates, `applyCompositionalRetrievalRank
   score by a relevance and finalist-position multiplier, re-sorts, and reports
   `mode: 'applied'` plus candidate/finalist/batch counts into telemetry.
 
+### The two decision steps of a search
+
+Two optional steps ask a typed question about the search
+(`src/faculties/memory/retrieval/decision-routing.ts`). Each is off until the
+owner enables its site under `decisionBackend.sites` in `settings.json`:
+
+- `memory.query_intent` asks whether the message is about a period of time.
+  Above the owner's threshold the search scores in `temporal` mode.
+- `memory.rerank` asks which of the best `topN` memories help with the message,
+  and blends the answers into their scores.
+
+**The backend chosen for the site answers, or nobody does.** With mode `jev` a
+failed, refused, late or oversized answer ends the step at once and the search
+keeps its own ranking; no language model is asked in place of Jev. Mode `local`
+means the companion's configured background model, which may itself be hosted.
+
+The search for a reflection or for a turn in the companion's free time is
+companion-private. Others that can be about her own life are not, see "Private
+decisions and Jev" in [cognitive security](../security/cognitive-security.md).
+`decisionBackend.privateMemorySearch` says who may answer the two steps of a
+private search:
+
+| Mode of the site | `local`, or no key | `configured` |
+| --- | --- | --- |
+| `local` | background model | background model |
+| `shadow` | background model, no comparison | background model, no comparison |
+| `jev` | nobody, the step is skipped | Jev |
+
+With `configured`, Jev receives what the step is about: the text of the search,
+which for a reflection is its task and the recent messages, and for the
+re-ranking also type and text of the `topN` memories. The gateway sends it to
+OpenRouter with the demand for a provider that retains and collects nothing. No
+id of the companion, session, turn or channel goes along. No other decision and
+nothing that creates memories follows this key.
+
+The agent and the gateway each obey their own copy of the settings, so the key
+takes effect after both restart. An older release refuses a `settings.json` that
+contains it: take the key out before going back.
+
+A search text that makes the request longer than `jev.maxRequestChars` loses its
+middle; its beginning and its newest lines stay. In a request of more than about
+32,000 tokens it is shortened too, but not to less than 6,000 characters. The
+tokens are only estimated, so they never stop a request. The memories are sent
+whole. If they alone are longer than `jev.maxRequestChars`, the step ends without
+an answer.
+
 The context block's telemetry becomes the `ContextManifestMemorySeed`
 (`buildManifestSeedFromTelemetry`) — reason, retrieval source, candidate and
 rejection counts, withheld summaries, selected types, and compositional mode —
@@ -420,6 +466,7 @@ retrieval, while the specific source stays in history with provenance.
 | Presentation of the block | `memoryPresentationProfile` — `sectionOrder`, `episodeCap` (5), headings, valence markers, recency labels, display caps, withheld wording |
 | Selection caps and episodic depth | `memoryRetrievalPolicy` — `episodic` (`maxChains` 3, `maxDepth` 2, `maxEpisodesPerChain` 5, `scanLimit` 1,000, `arcScanLimit` 8, `minRootMatchScore` 0.18, `minRelatedMatchScore` 0.08), `selectionCaps`, `scoreGuaranteeMinK` |
 | Compositional rerank | `compositionalPolicy` (per-channel, purpose `retrieval`); constants `RETRIEVAL_COMPOSITION_BATCH_SIZE` 4 / `MAX_CANDIDATES` 12 / `FINALIST_LIMIT` 6 |
+| Decision steps of a search | `settings.json` `decisionBackend`: `sites` `memory.query_intent` and `memory.rerank`, `privateMemorySearch` (`local` or `configured`) |
 | Active-context cache | constants `ACTIVE_MEMORY_ENTRY_MIN_LIMIT` 12, `ACTIVE_MEMORY_ENTRY_LIMIT_MULTIPLIER` 2, `ACTIVE_MEMORY_MISS_LIMIT` 3, `ACTIVE_MEMORY_MISS_DECAY` 0.72 |
 | Near-turn cadence | `scheduler.json` `nearTurnMemory.direct.cadenceTurns`, `nearTurnMemory.group.minIntervalMinutes` + `minNewEntries` (validated fail-closed at construction) |
 | Startup hydration | `hydrateStartupActiveMemoryContexts` (4 recent sessions, 18 messages, 6,000-char context cap) |

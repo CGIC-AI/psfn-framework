@@ -12,23 +12,25 @@ import {
   type DecisionsFetch,
   type JevTransportResult,
 } from '../../primitives/llm/decision/jev-transport.js';
-import { decisionSitePrivacy } from '../../primitives/llm/decision/sites.js';
+import { decisionSitePrivacy, resolveDecisionCallMode } from '../../primitives/llm/decision/sites.js';
 import type { DecisionOutcome, DecisionQuestionSet } from '../../primitives/llm/decision/types.js';
-import {
-  resolveDecisionSiteMode,
-  type DecisionSiteId,
-} from '../../system/config/decision-backend-config.js';
+import type { DecisionSiteId } from '../../system/config/decision-backend-config.js';
 import type { SubstrateConfig } from '../../system/config/runtime-config-contracts.js';
 import type { TelemetryVisibility } from '../../shared/contracts/runtime.js';
 import type { HealthEventPublisher } from '../../shared/contracts/health-event.js';
-import type { ModelUsageBudgetQueryPort, ModelUsageRecorder } from '../../shared/telemetry/model-usage.js';
+import {
+  COMPANION_PRIVATE_BACKGROUND_TELEMETRY,
+  type ModelUsageBudgetQueryPort,
+  type ModelUsageEventInput,
+  type ModelUsageRecorder,
+} from '../../shared/telemetry/model-usage.js';
 import { bookModelUsage } from '../../shared/telemetry/model-usage-booking.js';
 import { createComponentLogger } from '../../shared/logger.js';
 import type { DecisionUsageAttribution } from '../../primitives/llm/decision/types.js';
 
 const log = createComponentLogger('jev-decision-service');
 
-/** Thrown when policy forbids a remote decision; the caller answers locally. */
+/** Thrown when policy forbids a remote decision; the caller goes on without Jev. */
 export class JevDecisionRefusedError extends Error {
   constructor(readonly reasonCode: string) {
     super(`Remote decision refused: ${reasonCode}`);
@@ -98,6 +100,52 @@ function usageDimensions(attribution: DecisionUsageAttribution | undefined): Omi
   };
 }
 
+function isPrivateCall(input: JevDecisionInput): boolean {
+  return input.telemetryVisibility === 'companion_private';
+}
+
+/** What a log line says about the call: nothing about a private one. */
+function logSubject(input: JevDecisionInput): { siteId?: DecisionSiteId } {
+  return isPrivateCall(input) ? {} : { siteId: input.siteId };
+}
+
+/**
+ * What the ledger says about the origin of a row. A private one says what a
+ * private completion says: whose cost it is, not which step of which turn, no
+ * matter what the caller sent along.
+ */
+function usageOrigin(
+  input: JevDecisionInput,
+): Pick<ModelUsageEventInput, 'telemetryVisibility' | 'attribution' | 'metadata'> {
+  const owner = input.companionId ? { companionId: input.companionId } : {};
+  if (isPrivateCall(input)) {
+    const { telemetryVisibility, ...origin } = COMPANION_PRIVATE_BACKGROUND_TELEMETRY;
+    const runtimeLaneClass = input.usageAttribution?.runtimeLaneClass;
+    return {
+      telemetryVisibility,
+      attribution: {
+        ...owner,
+        ...origin,
+        ...(runtimeLaneClass ? { runtimeLaneClass } : {}),
+        ...JEV_DECISION_USAGE_ATTRIBUTION,
+      },
+    };
+  }
+  return {
+    telemetryVisibility: 'operator_visible',
+    attribution: {
+      ...owner,
+      ...usageDimensions(input.usageAttribution),
+      callType: input.usageAttribution?.callType ?? 'background',
+      purpose: 'decision',
+      originType: 'background',
+      originStage: `decision:${input.siteId}`,
+      ...JEV_DECISION_USAGE_ATTRIBUTION,
+    },
+    metadata: { siteId: input.siteId, questionCount: Object.keys(input.questions).length },
+  };
+}
+
 function resolveFetch(fetch: DecisionsFetch | undefined): DecisionsFetch {
   if (fetch) return fetch;
   return globalThis.fetch as unknown as DecisionsFetch;
@@ -120,17 +168,15 @@ export function createJevDecisionService(
     if (decisionSitePrivacy(input.siteId) === 'companion_private') {
       throw new JevDecisionRefusedError('companion_private_site');
     }
-    if (input.telemetryVisibility === 'companion_private') {
-      throw new JevDecisionRefusedError('companion_private_call');
-    }
-    if (resolveDecisionSiteMode(settings, input.siteId) === 'local') {
-      throw new JevDecisionRefusedError('site_mode_local');
+    // The host's own settings decide, whatever the agent read in its settings.
+    if (resolveDecisionCallMode(settings, input.siteId, input.telemetryVisibility) === 'local') {
+      throw new JevDecisionRefusedError(isPrivateCall(input) ? 'companion_private_call' : 'site_mode_local');
     }
     if (options.requireCompanionAttribution && !input.companionId?.trim()) {
       throw new JevDecisionRefusedError('missing_companion_attribution');
     }
     // An unpriced call could only be ledgered as unknown cost, which an
-    // enforced budget treats as blocking; refuse it so the site answers locally.
+    // enforced budget treats as blocking; refuse it so the site goes on without Jev.
     if (!settings.jev.pricing && options.config.modelRegistry?.budgetPolicy?.enabled === true) {
       throw new JevDecisionRefusedError('jev_pricing_unavailable');
     }
@@ -155,16 +201,7 @@ export function createJevDecisionService(
       durationMs: Math.max(0, completedAtMs - startedAtMs),
       status: outcome.ok ? 'success' : 'failure',
       callKind: 'completion',
-      telemetryVisibility: 'operator_visible',
-      attribution: {
-        ...(input.companionId ? { companionId: input.companionId } : {}),
-        ...usageDimensions(input.usageAttribution),
-        callType: input.usageAttribution?.callType ?? 'background',
-        purpose: 'decision',
-        originType: 'background',
-        originStage: `decision:${input.siteId}`,
-        ...JEV_DECISION_USAGE_ATTRIBUTION,
-      },
+      ...usageOrigin(input),
       provider: 'openrouter',
       model: outcome.ok && outcome.model ? outcome.model : requestedModel,
       requestedProvider: 'openrouter',
@@ -176,7 +213,6 @@ export function createJevDecisionService(
       ...(outcome.ok ? {} : {
         errorCode: result.httpStatus !== undefined ? `http_${result.httpStatus}` : outcome.reason,
       }),
-      metadata: { siteId: input.siteId, questionCount: Object.keys(input.questions).length },
     });
   }
 
@@ -239,8 +275,8 @@ export function createJevDecisionService(
       pausedUntilMs = now() + DEFAULT_CONNECTIVITY_COOLDOWN_MS;
     }
     if (!result.outcome.ok) {
-      log.warn('Jev decision failed; the caller answers locally', {
-        siteId: input.siteId,
+      log.warn('Jev decision failed; the caller goes on without it', {
+        ...logSubject(input),
         reason: result.outcome.reason,
         ...(status !== undefined ? { httpStatus: status } : {}),
       });

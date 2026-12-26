@@ -1,10 +1,13 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   createDefaultDecisionBackendSettings,
+  DECISION_SITE_IDS,
   type DecisionBackendSettings,
   type DecisionSiteId,
 } from '../../../system/config/decision-backend-config.js';
 import { logger } from '../../../shared/logger.js';
+import { runWithRequestContext } from '../request-context.js';
+import { countTokens } from '../tokens.js';
 import { buildLLMWorkSpec } from '../work-spec.js';
 import { createDecisionRuntime, type RemoteDecisionBackend } from './decide.js';
 import type { LocalDecisionBackend } from './local-backend.js';
@@ -201,6 +204,188 @@ describe('createDecisionRuntime', () => {
     const outcome = await runtime.decide(makeRequest({ state: { message: 'x'.repeat(2_000) } }));
     expect(jev.decide).not.toHaveBeenCalled();
     expect(outcome).toMatchObject({ backend: 'local-fallback' });
+  });
+
+  describe('for a caller that goes on without an answer', () => {
+    const ALONE = { localFallback: false } as const;
+    const LONG_STATE = { message: 'x'.repeat(2_000) };
+    const privately = (overrides: Partial<DecisionRequest> = {}): DecisionRequest => makeRequest({
+      workSpec: buildLLMWorkSpec({
+        purpose: 'decision', durable: false, correlation: { telemetryVisibility: 'companion_private' },
+      }),
+      ...overrides,
+    });
+    const untilAborted: RemoteDecisionBackend['decide'] = (_request, signal) => new Promise((_resolve, reject) => {
+      signal.addEventListener('abort', () => reject(new Error('aborted')));
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it.each<[string, string, DecisionRequest['state'], RemoteDecisionBackend['decide']]>([
+      ['failed', 'error', {}, async () => ({ ok: false, reason: 'error', backend: 'jev', latencyMs: 7 })],
+      ['refused', 'error', {}, async () => { throw new Error('Remote decision refused: site_mode_local'); }],
+      ['late', 'aborted', {}, untilAborted],
+      ['oversized', 'invalid_output', LONG_STATE, async () => JEV_OUTCOME],
+    ])('ends with a %s remote answer, which any other caller still gets answered locally', async (_case, reason, state, answer) => {
+      vi.useFakeTimers();
+      const { runtime, local } = rig(settingsWith('jev', {}, { maxRequestChars: 1_000 }), answer);
+      const alone = runtime.decide(makeRequest({ state }), ALONE);
+      await vi.runAllTimersAsync();
+      await expect(alone).resolves.toMatchObject({ ok: false, reason, backend: 'jev' });
+      expect(local.decide).not.toHaveBeenCalled();
+
+      const other = runtime.decide(makeRequest({ state }));
+      await vi.runAllTimersAsync();
+      await expect(other).resolves.toEqual({ ...LOCAL_OUTCOME, backend: 'local-fallback' });
+      expect(local.decide).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not start the strategy of the site either', async () => {
+      const { runtime } = rig(settingsWith('jev'), async () => { throw new Error('network down'); });
+      const localStrategy = vi.fn(async () => LOCAL_OUTCOME);
+      await expect(runtime.decide(makeRequest(), { ...ALONE, localStrategy })).resolves.toMatchObject({ ok: false });
+      expect(localStrategy).not.toHaveBeenCalled();
+    });
+
+    it('asks nobody when the chosen remote backend may not see the call', async () => {
+      const { runtime, local, jev } = rig(settingsWith('jev'));
+      await expect(runtime.decide(privately(), ALONE)).resolves.toMatchObject({ ok: false, backend: 'jev' });
+      await expect(runtime.decide(makeRequest({ siteId: 'intention.post_turn_pregate' }), ALONE))
+        .resolves.toMatchObject({ ok: false, backend: 'jev' });
+      expect(local.decide).not.toHaveBeenCalled();
+      expect(jev.decide).not.toHaveBeenCalled();
+    });
+
+    it.each(['local', 'shadow'] as const)('is answered locally in %s mode, private or not', async (mode) => {
+      const { runtime, local } = rig(settingsWith(mode));
+      await expect(runtime.decide(makeRequest(), ALONE)).resolves.toEqual(LOCAL_OUTCOME);
+      await expect(runtime.decide(privately(), ALONE)).resolves.toEqual(LOCAL_OUTCOME);
+      expect(local.decide).toHaveBeenCalledTimes(2);
+    });
+
+    it('does not announce a local answer, and does not name the site of a private call', async () => {
+      const written = vi.spyOn(logger, 'write');
+      const settings: DecisionBackendSettings = { ...settingsWith('jev'), privateMemorySearch: 'configured' };
+      const { runtime } = rig(settings, async () => { throw new Error('network down'); });
+      await runtime.decide(makeRequest({ siteId: 'memory.rerank' }), ALONE);
+      await runtime.decide(privately({ siteId: 'memory.rerank' }), ALONE);
+      const records = written.mock.calls.map(([info]) => info as Record<string, unknown>);
+      written.mockRestore();
+      expect(records).toEqual([
+        expect.objectContaining({ level: 'warn', message: 'Remote decision backend failed; going on without an answer', siteId: 'memory.rerank' }),
+        expect.objectContaining({ level: 'warn', message: 'Remote decision backend failed; going on without an answer' }),
+      ]);
+      expect(JSON.stringify(records[1])).not.toContain('memory.rerank');
+    });
+  });
+
+  describe('private calls and the setting for the memory search', () => {
+    const PRIVATE = { telemetryVisibility: 'companion_private' } as const;
+    const PRIVATE_SPEC = buildLLMWorkSpec({ purpose: 'decision', durable: false, correlation: PRIVATE });
+    const configured = (mode: DecisionBackendSettings['mode']): DecisionBackendSettings => (
+      { ...settingsWith(mode), privateMemorySearch: 'configured' }
+    );
+
+    it.each(DECISION_SITE_IDS)('sends a private call of %s to jev only when it is a step of the memory search', async (siteId) => {
+      const { runtime, jev } = rig(configured('jev'));
+      const isSearch = siteId === 'memory.query_intent' || siteId === 'memory.rerank';
+      await runtime.decide(makeRequest({ siteId, workSpec: PRIVATE_SPEC }));
+      expect(jev.decide).toHaveBeenCalledTimes(isSearch ? 1 : 0);
+    });
+
+    it.each(DECISION_SITE_IDS)('takes a call of %s for private when the request around it is', async (siteId) => {
+      const written = vi.spyOn(logger, 'write');
+      const { runtime, jev } = rig(configured('jev'), async () => { throw new Error('network down'); });
+      const isSearch = siteId === 'memory.query_intent' || siteId === 'memory.rerank';
+      await runWithRequestContext(PRIVATE, async () => await runtime.decide(makeRequest({ siteId })));
+      const lines = JSON.stringify(written.mock.calls);
+      written.mockRestore();
+      expect(jev.decide).toHaveBeenCalledTimes(isSearch ? 1 : 0);
+      expect(lines).not.toContain(siteId);
+    });
+
+    it('tells a caller beforehand where a private call would go', () => {
+      const privately = (settings: DecisionBackendSettings, siteId: DecisionSiteId) => (
+        rig(settings).runtime.effectiveMode(siteId, 'companion_private')
+      );
+      expect(privately(configured('jev'), 'memory.rerank')).toBe('jev');
+      expect(privately(configured('jev'), 'memory.episodic_themes')).toBe('local');
+      expect(privately(configured('shadow'), 'memory.rerank')).toBe('local');
+      expect(privately(settingsWith('jev'), 'memory.rerank')).toBe('local');
+      expect(rig(settingsWith('jev')).runtime.effectiveMode('memory.rerank')).toBe('jev');
+    });
+
+    it.each(['local', 'shadow'] as const)('sends nothing private anywhere in %s mode', async (mode) => {
+      const { runtime, jev, records } = rig(configured(mode));
+      await expect(runtime.decide(makeRequest({ siteId: 'memory.rerank', workSpec: PRIVATE_SPEC })))
+        .resolves.toEqual(LOCAL_OUTCOME);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(jev.decide).not.toHaveBeenCalled();
+      expect(records).toEqual([]);
+    });
+  });
+
+  describe('a request that is too long for the remote model', () => {
+    const FITTING = { localFallback: false, shortenable: 'message' } as const;
+    const LONG = `What is asked. ${'So "much" was said.\n'.repeat(400)} The newest line.`;
+    const sent = (jev: ReturnType<typeof rig>['jev']) => {
+      expect(jev.decide).toHaveBeenCalledTimes(1);
+      const { usage: _usage, ...content } = jev.decide.mock.calls[0]![0];
+      return content;
+    };
+
+    it('loses the middle of the text the caller named, and no more than it has to', async () => {
+      const { runtime, jev } = rig(settingsWith('jev', {}, { maxRequestChars: 2_000 }));
+      await expect(runtime.decide(makeRequest({ state: { message: LONG, room: 'kept' } }), FITTING))
+        .resolves.toEqual(JEV_OUTCOME);
+      const content = sent(jev);
+      expect(content.state).toEqual({ message: expect.stringMatching(/^What is asked\. [^]*\[\.\.\.\][^]* The newest line\.$/u), room: 'kept' });
+      expect(JSON.stringify(content).length).toBeLessThanOrEqual(2_000);
+      expect(JSON.stringify(content).length).toBeGreaterThan(1_990);
+    });
+
+    it('stays within the tokens of the model in a script that needs many of them', async () => {
+      const { runtime, jev } = rig(settingsWith('jev'));
+      await runtime.decide(makeRequest({ state: { message: '今天天气很好,我们一起去公园散步。'.repeat(5_000) } }), FITTING);
+      expect(countTokens(JSON.stringify(sent(jev)))).toBeLessThanOrEqual(32_000);
+      expect(String(sent(jev).state.message).length).toBeGreaterThan(20_000);
+    });
+
+    it.each([
+      ['a short text whole', 'What is asked?', /^What is asked\?$/u],
+      ['a long one with enough left to ask with', LONG, /^What is asked\. [^]{2900,}\[\.\.\.\][^]{2900,} The newest line\.$/u],
+    ])('is sent although the rest alone needs many tokens, %s', async (_case, message, kept) => {
+      const memories = '今日はとても天気がいいので、みんなで公園に行きました。'.repeat(950);
+      const { runtime, jev } = rig(settingsWith('jev'));
+      await expect(runtime.decide(makeRequest({ state: { message, memories } }), FITTING)).resolves.toEqual(JEV_OUTCOME);
+      expect(sent(jev).state).toEqual({ message: expect.stringMatching(kept), memories });
+      expect(countTokens(JSON.stringify(sent(jev)))).toBeLessThanOrEqual(32_000);
+    });
+
+    it('is left alone when it fits', async () => {
+      const { runtime, jev } = rig(settingsWith('jev'));
+      await runtime.decide(makeRequest({ state: { message: LONG } }), FITTING);
+      expect(sent(jev).state).toEqual({ message: LONG });
+    });
+
+    it('is not sent when the rest alone is too long', async () => {
+      const { runtime, jev, local } = rig(settingsWith('jev', {}, { maxRequestChars: 1_000 }));
+      await expect(runtime.decide(makeRequest({ state: { message: LONG, memories: 'y'.repeat(1_000) } }), FITTING))
+        .resolves.toMatchObject({ ok: false, reason: 'invalid_output', backend: 'jev' });
+      expect(jev.decide).not.toHaveBeenCalled();
+      expect(local.decide).not.toHaveBeenCalled();
+    });
+
+    it('is compared as it is in shadow mode', async () => {
+      const { runtime, jev, local, records } = rig(settingsWith('shadow', {}, { maxRequestChars: 1_000 }));
+      const request = makeRequest({ state: { message: LONG } });
+      await runtime.decide(request, FITTING);
+      await vi.waitFor(() => expect(records).toHaveLength(1));
+      expect(jev.decide).not.toHaveBeenCalled();
+      expect(local.decide).toHaveBeenCalledWith(request);
+    });
   });
 
   it('falls back to local when no remote backend is wired', async () => {

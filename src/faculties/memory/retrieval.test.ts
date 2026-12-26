@@ -3724,6 +3724,7 @@ describe('MemoryRetriever decision outcomes (d5e0p.25)', () => {
     } as const;
     retriever.setDecisionRuntime({
       siteSettings: siteId => sites[siteId as keyof typeof sites],
+      effectiveMode: () => 'jev',
       decide: vi.fn(async (request) => {
         if (request.siteId === 'memory.query_intent') throw new Error('query intent offline');
         return {

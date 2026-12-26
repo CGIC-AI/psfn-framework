@@ -3,6 +3,8 @@ import { createCompanionJevDecisionBackend } from '../../app/companion/jev-decis
 import { createDecisionRuntime } from '../../primitives/llm/decision/decide.js';
 import { runWithRequestContext } from '../../primitives/llm/request-context.js';
 import { extractionPreGateSkips } from '../../faculties/memory/extraction/decision-pregate.js';
+import { resolveQueryIntentRetrievalMode } from '../../faculties/memory/retrieval/decision-routing.js';
+import { logger } from '../../shared/logger.js';
 import {
   createDefaultDecisionBackendSettings,
   type DecisionBackendSettings,
@@ -67,6 +69,23 @@ const INPUT = {
   state: TUTORIAL_REQUEST_BODY.state,
   questions: QUESTIONS,
   companionId: 'companion-test',
+};
+
+/** A search of the companion for herself, with everything a caller could wrongly send along. */
+const PRIVATE_SEARCH = {
+  ...INPUT,
+  siteId: 'memory.rerank' as const,
+  telemetryVisibility: 'companion_private' as const,
+  usageAttribution: {
+    sessionId: 'session-sentinel',
+    turnId: 'turn-sentinel',
+    requestId: 'request-sentinel',
+    channelId: 'internal:reflection:sentinel',
+    channelType: 'discord' as const,
+    callType: 'memory' as const,
+    chargeLane: 'interactive' as const,
+    runtimeLaneClass: 'background_continuation' as const,
+  },
 };
 
 describe('createGatewayJevDecisionService', () => {
@@ -292,8 +311,74 @@ describe('Jev daily decision ceiling fail-closed paths (na1r9)', () => {
       accountingStartMs: Date.parse(new Date(nowMs).toISOString().slice(0, 10)),
     });
   });
+
+  it('reports a ceiling that a private search reached without telling of the search', async () => {
+    const written = vi.spyOn(logger, 'write');
+    const emit = vi.fn(async () => undefined);
+    const svc = createGatewayJevDecisionService({
+      config: makeConfig({ decisionBackend: { ...ceilingConfig().decisionBackend!, privateMemorySearch: 'configured' } }),
+      requireCompanionAttribution: true,
+      fetch: okFetch(),
+      budgetQuery: { getModelBudgetSpend: async () => spend({ dailyEstimatedCostUsd: 1 }) },
+      healthEvents: { emit },
+    });
+    await expect(svc.decide(PRIVATE_SEARCH)).rejects.toMatchObject({ reasonCode: 'jev_daily_budget_exceeded' });
+    await vi.waitFor(() => expect(emit).toHaveBeenCalledTimes(1));
+    const records = JSON.stringify([emit.mock.calls, written.mock.calls]);
+    written.mockRestore();
+    expect(records).toContain('decision_budget_exceeded');
+    expect(records).not.toMatch(/sentinel|memory\.|companion_private/u);
+  });
 });
 
+
+describe('private memory searches', () => {
+  const released = (mode: DecisionBackendSettings['mode'], sites: DecisionBackendSettings['sites'] = {}) => makeConfig({
+    decisionBackend: { ...settings(mode, sites), privateMemorySearch: 'configured' },
+  });
+
+  it.each([
+    ['its own settings say nothing about them', makeConfig(), PRIVATE_SEARCH],
+    ['its own settings keep them local', makeConfig({
+      decisionBackend: { ...settings('jev'), privateMemorySearch: 'local' },
+    }), PRIVATE_SEARCH],
+    ['the site is only compared', released('shadow'), PRIVATE_SEARCH],
+    ['the site is only compared by its own mode', released('jev', { 'memory.rerank': { mode: 'shadow' } }), PRIVATE_SEARCH],
+    ['the site is local', released('local'), PRIVATE_SEARCH],
+    ['the call creates memories', released('jev'), { ...PRIVATE_SEARCH, siteId: 'memory.extraction_pregate' as const }],
+    ['the call names the themes of an episode', released('jev'), { ...PRIVATE_SEARCH, siteId: 'memory.episodic_themes' as const }],
+  ])('are refused before any network call when %s', async (_label, config, input) => {
+    const { svc, fetch, usage } = service(config);
+    await expect(svc.decide(input)).rejects.toMatchObject({ reasonCode: 'companion_private_call' });
+    expect(fetch).not.toHaveBeenCalled();
+    expect(usage).toEqual([]);
+  });
+
+  it.each([
+    ['answered', okFetch(), { status: 'success', providerCostUsd: 0.000019992 }],
+    ['failed', okFetch(502, { error: { message: 'echo: checkout page' } }), { status: 'failure', errorCode: 'http_502' }],
+  ])('leave the operator nothing but the cost and its companion when %s', async (_label, fetch, row) => {
+    const written = vi.spyOn(logger, 'write');
+    const { svc, usage } = service(released('jev'), fetch);
+    await svc.decide(PRIVATE_SEARCH);
+    const records = JSON.stringify(written.mock.calls);
+    written.mockRestore();
+
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(usage).toEqual([expect.objectContaining({ ...row, telemetryVisibility: 'companion_private' })]);
+    expect(usage[0]!.attribution).toEqual({
+      companionId: 'companion-test',
+      callType: 'background',
+      purpose: 'companion_private.background',
+      originType: 'background',
+      originStage: 'companion_private.background',
+      service: 'decision',
+      process: 'jev',
+      runtimeLaneClass: 'background_continuation',
+    });
+    expect(`${JSON.stringify(usage)}${records}`).not.toMatch(/sentinel|memory\.|checkout page/u);
+  });
+});
 
 // The standalone host binds the same service to a real companion decision site.
 describe('standalone companion decision routing', () => {
@@ -336,5 +421,49 @@ describe('standalone companion decision routing', () => {
     expect(await gate('internal:free-time:private')).toBe(false);
     expect(await runWithRequestContext({ companionId: 'other-companion' }, gate)).toBe(false);
     expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('answers a private memory search remotely only with the owner setting', async () => {
+    const owner: DecisionBackendSettings = {
+      ...settings('jev', { 'memory.query_intent': { enabled: true, threshold: 0.7, latencyBudgetMs: 1_000 } }),
+      privateMemorySearch: 'configured',
+    };
+    const fetch = okFetch(200, {
+      model: owner.jev.model,
+      answers: { time_scoped: { type: 'noul', noul: 0.9 } },
+      usage: { input_tokens: 5, output_tokens: 1 },
+    });
+    const events: ModelUsageEventInput[] = [];
+    const search = (decisionBackend: DecisionBackendSettings) => runWithRequestContext({
+      companionId: 'companion-one', channelId: 'internal:reflection:sentinel', turnId: 'turn-sentinel',
+    }, async () => await resolveQueryIntentRetrievalMode({
+      decisions: createDecisionRuntime({
+        // The runtime allows it either way: the host has to look at its own settings.
+        resolveSettings: () => owner,
+        local: { decide: async () => { throw new Error('the local backend must not answer'); } },
+        jev: createCompanionJevDecisionBackend({
+          config: { decisionBackend },
+          apiKey: 'standalone-test-key',
+          apiBaseUrl: 'https://router.example/api/v1',
+          companionId: 'companion-one',
+          usageRecorder: { recordUsageEvent: async row => { events.push(row); } },
+          fetch,
+        }),
+      }),
+      contextText: 'What happened last week?',
+      channelId: 'internal:reflection:sentinel',
+      companionId: 'companion-one',
+      accessScope: 'companion_self_reflection',
+      current: undefined,
+    }));
+
+    const { privateMemorySearch: _released, ...kept } = owner;
+    await expect(search(kept)).resolves.toMatchObject({ mode: undefined, trace: { outcome: 'error', backend: 'jev' } });
+    expect(fetch).not.toHaveBeenCalled();
+
+    await expect(search(owner)).resolves.toMatchObject({ mode: 'temporal', trace: { outcome: 'applied', backend: 'jev' } });
+    expect(events).toEqual([expect.objectContaining({ telemetryVisibility: 'companion_private' })]);
+    expect(events[0]!.attribution).toMatchObject({ companionId: 'companion-one', service: 'decision', process: 'jev' });
+    expect(JSON.stringify(events)).not.toMatch(/sentinel|last week|query_intent/u);
   });
 });

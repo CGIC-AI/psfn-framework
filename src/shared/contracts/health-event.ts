@@ -237,8 +237,8 @@ const HEALTH_EVENT_CODES = [
    * The remote decision backend refused a call because the owning companion's
    * Jev spend for the current UTC day, plus the call's worst-case price, would
    * cross the owner-file `decisionBackend.jev.dailyBudgetUsd` ceiling (bead
-   * psfn-framework-na1r9). The site answers locally, so nothing fails; this is
-   * the signal that remote decisions are off until the day rolls over. Reported
+   * psfn-framework-na1r9). The site goes on without Jev, so nothing fails; this
+   * is the signal that remote decisions are off until the day rolls over. Reported
    * once per companion per UTC day by the emitting gateway. Evidence carries the
    * spend and the ceiling in USD.
    */

@@ -85,7 +85,8 @@ export async function readBodyWithLimit(
       reject(err);
     };
 
-    const onData = (chunk: Buffer): void => {
+    const onData = (data: Buffer | string): void => {
+      const chunk = typeof data === 'string' ? Buffer.from(data) : data;
       bodySize += chunk.length;
       if (bodySize > options.maxBytes) {
         options.logger?.warn('Request body too large', {

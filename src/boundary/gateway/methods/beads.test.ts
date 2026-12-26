@@ -197,17 +197,6 @@ describe('registerBeadsMethods', () => {
     );
   });
 
-  it('keeps the letters of a bead whole, wherever the pipe cuts them', async () => {
-    const title = 'größer – 5 € 🌿';
-    queueSpawnResult({ stdout: JSON.stringify([{ id: 'PSFN-1', title }]) });
-    queueSpawnResult({ stderr: title, exitCode: 1 });
-    const harness = createHarness(makePolicy(['ready']));
-
-    await expect(harness.invoke('beads.ready', { actor: 'agent-main' }))
-      .resolves.toMatchObject({ payload: [{ title }] });
-    await expect(harness.invoke('beads.ready', { actor: 'agent-main' })).rejects.toThrow(title);
-  });
-
   it('does not misreport a succeeded action as failed when the success audit write rejects', async () => {
     queueSpawnResult({
       stdout: JSON.stringify([{ id: 'PSFN-1', title: 'ready issue' }]),
@@ -237,6 +226,17 @@ describe('registerBeadsMethods', () => {
     await expect(harness.invoke('beads.ready', { actor: 'agent-main' })).rejects.toMatchObject({
       message: expect.stringContaining('failed and its audit record could not be persisted'),
     });
+  });
+
+  it('keeps the letters of a bead whole, wherever the pipe cuts them', async () => {
+    const title = 'größer – 5 € 🌿';
+    queueSpawnResult({ stdout: JSON.stringify([{ id: 'PSFN-1', title }]) });
+    queueSpawnResult({ stderr: title, exitCode: 1 });
+    const harness = createHarness(makePolicy(['ready']));
+
+    await expect(harness.invoke('beads.ready', { actor: 'agent-main' }))
+      .resolves.toMatchObject({ payload: [{ title }] });
+    await expect(harness.invoke('beads.ready', { actor: 'agent-main' })).rejects.toThrow(title);
   });
 
   it('denies disallowed beads action via policy gate', async () => {

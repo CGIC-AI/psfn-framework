@@ -195,8 +195,8 @@ describe('readBodyWithLimit', () => {
   const text = 'größer – 5 € 🌿';
   const bytes = Buffer.from(text);
 
-  async function read(pieces: Buffer[], maxBytes = bytes.length): Promise<string | null> {
-    const req = Object.assign(Readable.from(pieces, { objectMode: false }), { headers: {} });
+  async function read(pieces: Array<Buffer | string>, maxBytes = bytes.length): Promise<string | null> {
+    const req = Object.assign(Readable.from(pieces), { headers: {} });
     return await readBodyWithLimit(
       req as unknown as IncomingMessage,
       new CapturingResponse() as unknown as ServerResponse,
@@ -213,5 +213,10 @@ describe('readBodyWithLimit', () => {
 
   it('refuses a body that is one byte over the limit', async () => {
     await expect(read([bytes], bytes.length - 1)).resolves.toBeNull();
+  });
+
+  it('takes a body that is handed over as text, and counts its bytes', async () => {
+    await expect(read([text])).resolves.toBe(text);
+    await expect(read([text], bytes.length - 1)).resolves.toBeNull();
   });
 });

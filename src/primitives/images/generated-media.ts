@@ -4,6 +4,7 @@ import { basename } from 'node:path';
 import type { AgentMessage } from '../../boundary/pi-agent/index.js';
 import type { Attachment } from '../../shared/contracts/runtime.js';
 import { createComponentLogger } from '../../shared/logger.js';
+import { toErrorMessage } from '../../shared/utils/errors.js';
 import { resolvePersonalImagesDir } from '../../persistence/layout.js';
 import { IMAGE_PROVIDER_VALUES } from '../../shared/contracts/image-config-contracts.js';
 import type {
@@ -34,7 +35,9 @@ import {
 } from './asset-validation.js';
 import {
   GENERATED_IMAGE_META_SUFFIX,
+  completeImageArtifact,
   persistImageArtifactTransaction,
+  type ImageArtifactDraft,
 } from './artifact-transaction.js';
 
 const log = createComponentLogger('ImageGeneratedMedia');
@@ -77,6 +80,13 @@ interface CollectedImageGenerationResult {
     content: unknown;
   };
   result: ImageGenerationResult;
+}
+
+interface CollectedImageDelivery {
+  /** In the order in which the pictures were made. */
+  position: number;
+  attachment: Attachment;
+  selected: boolean;
 }
 
 function normalizeImageMode(value: unknown): ImageGenerationResult['mode'] {
@@ -588,44 +598,64 @@ export async function collectGeneratedImageAttachments(params: {
     (now.getUTCMonth() + 1).toString().padStart(2, '0'),
     now.getUTCDate().toString().padStart(2, '0'),
   ].join('-');
-  const drafts: Array<{
-    fileName: string;
-    bytes: Uint8Array;
-    metadata: (localPath: string) => Record<string, unknown>;
-    complete: (localPath: string) => { attachment: Attachment; selected: boolean };
-  }> = [];
+  const deliveries: CollectedImageDelivery[] = [];
+  const drafts: Array<ImageArtifactDraft<CollectedImageDelivery>> = [];
   for (const { message, result, prepared } of deliverableImageResults) {
-    for (const [index, { asset, contentType, bytes }] of prepared.entries()) {
-      const fileName = buildImageFileName({ ...asset, contentType }, result.requestId, index);
+    for (const [index, { asset, contentType, bytes, localPath: storedPath }] of prepared.entries()) {
+      const position = deliveries.length + drafts.length;
       const attachment = (localPath: string): Attachment => ({
         url: asset.url,
         contentType,
         name: resolveAttachmentName(localPath, asset),
         localPath,
       });
+      const metadata = (localPath: string): Record<string, unknown> => buildGeneratedImageGalleryMetadata({
+        localPath,
+        asset,
+        attachment: attachment(localPath),
+        result,
+        message,
+        index,
+        context: params.galleryContext,
+      });
+      const complete = (localPath: string): CollectedImageDelivery => ({
+        position,
+        attachment: attachment(localPath),
+        selected: selectedAssets.has(asset),
+      });
+      if (storedPath) {
+        try {
+          completeImageArtifact({
+            storageRoot: personalImagesRoot,
+            localPath: storedPath,
+            metadata: metadata(storedPath),
+          });
+          deliveries.push(complete(storedPath));
+          continue;
+        } catch (error) {
+          log.warn('A stored image could not be completed where it lies and is stored again', {
+            requestId: result.requestId,
+            error: toErrorMessage(error),
+          });
+        }
+      }
       drafts.push({
-        fileName,
+        fileName: buildImageFileName({ ...asset, contentType }, result.requestId, index),
         bytes,
-        metadata: localPath => buildGeneratedImageGalleryMetadata({
-          localPath,
-          asset,
-          attachment: attachment(localPath),
-          result,
-          message,
-          index,
-          context: params.galleryContext,
-        }),
-        complete: (publishedPath: string) => ({
-          attachment: attachment(publishedPath),
-          selected: selectedAssets.has(asset),
-        }),
+        metadata,
+        complete,
       });
     }
   }
-  const persisted = await persistImageArtifactTransaction({
-    storageRoot: personalImagesRoot,
-    dateDirectory,
-    drafts,
-  });
-  return persisted.filter(entry => entry.selected).map(entry => entry.attachment);
+  if (drafts.length > 0) {
+    deliveries.push(...await persistImageArtifactTransaction({
+      storageRoot: personalImagesRoot,
+      dateDirectory,
+      drafts,
+    }));
+  }
+  return deliveries
+    .filter(({ selected }) => selected)
+    .sort((a, b) => a.position - b.position)
+    .map(({ attachment }) => attachment);
 }

@@ -14,6 +14,8 @@ export interface PreparedImage {
   asset: ImageResultAsset;
   contentType: string;
   bytes: Uint8Array;
+  /** Where it already lies in the caller's own picture folder. */
+  localPath?: string;
 }
 
 export function invalidImageAsset(): never {

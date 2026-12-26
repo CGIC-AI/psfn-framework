@@ -1,4 +1,5 @@
 import {
+  chmodSync,
   existsSync,
   linkSync,
   mkdirSync,
@@ -6,22 +7,25 @@ import {
   readFileSync,
   readdirSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fromAny } from '@total-typescript/shoehorn';
 import { tmpdir } from 'node:os';
-import { describe, expect, it, afterEach, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   collectGeneratedImageAttachments as collectGeneratedImageAttachmentsImpl,
   mergeChargedImageDeliverableSummaries,
+  readGeneratedImageSensitivityClassifications,
   summarizeChargedImageDeliverables,
   summarizePendingPaidImageDeliverables,
 } from './generated-media.js';
 import { resolvePersonalImagesDir } from '../../persistence/layout.js';
 import { createGeneratedImageAssetPreparer } from './asset-preparation.js';
-import type { ImageRuntimeConfig } from './types.js';
+import { ImageService } from './service.js';
+import type { ImageGenerationResult, ImageRuntimeConfig } from './types.js';
 
 const PNG_BYTES = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1]);
 const JPEG_BYTES = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1]);
@@ -1188,6 +1192,228 @@ describe('collectGeneratedImageAttachments', () => {
     });
 
     expect(attachments).toEqual([]);
+  });
+});
+
+describe('a picture that the gateway has already stored', () => {
+  let personalFilesDir: string;
+
+  beforeEach(() => {
+    personalFilesDir = mkdtempSync(join(tmpdir(), 'psfn-stored-picture-'));
+  });
+
+  afterEach(() => {
+    rmSync(personalFilesDir, { recursive: true, force: true });
+  });
+
+  /** Stored and described by the gateway's own code, as its answer to the agent. */
+  async function storedByTheGateway(requestId: string): Promise<ImageGenerationResult> {
+    const service = new ImageService({ imageProvider: 'comfyui_mcp' }, vi.fn() as typeof fetch, {
+      personalFilesDir,
+      mcpInvoker: async () => ({
+        serverId: 'comfyui',
+        toolName: 'generate_image',
+        isError: false,
+        withheld: false,
+        effectiveText: JSON.stringify({
+          structuredContent: {
+            request_id: requestId,
+            images: [{
+              url: `data:image/png;base64,${PNG_BYTES.toString('base64')}`,
+              content_type: 'image/png',
+              file_name: `${requestId}.png`,
+            }],
+          },
+        }),
+      }),
+    });
+    return await service.create({
+      prompt: 'a lighthouse at dusk',
+      sourceToolName: 'generate_image',
+      referenceImageIds: ['reference-1'],
+    });
+  }
+
+  const toolResult = (result: unknown, toolCallId: string) => fromAny<never, unknown>({
+    role: 'toolResult',
+    toolName: 'generate_image',
+    toolCallId,
+    content: [],
+    details: { mediaResult: result },
+  });
+  const descriptionOf = (path: string) => `${path}.image-meta.json`;
+  const described = (path: string) => JSON.parse(readFileSync(descriptionOf(path), 'utf-8')) as Record<string, unknown>;
+  const storedFiles = () => readdirSync(personalFilesDir, { recursive: true, withFileTypes: true })
+    .filter(entry => entry.isFile())
+    .map(entry => join(entry.parentPath, entry.name))
+    .sort();
+  const galleryContext = {
+    channelId: 'discord:harbour',
+    channelType: 'discord',
+    turnId: 'turn-lighthouse',
+    requestId: 'request-lighthouse',
+    sourceMessageId: 'message-lighthouse',
+    sensitivitySources: [],
+  };
+
+  it('completes the description beside it and stores nothing a second time', async () => {
+    const result = await storedByTheGateway('lighthouse');
+    const stored = result.images[0]!.localPath!;
+    const fromTheGateway = described(stored);
+    const before = statSync(stored);
+
+    const attachments = await collectGeneratedImageAttachments({
+      personalFilesDir,
+      turnMessages: [toolResult(result, 'call-lighthouse')],
+      galleryContext,
+    });
+
+    expect(attachments).toEqual([
+      { url: result.images[0]!.url, contentType: 'image/png', name: 'lighthouse.png', localPath: stored },
+    ]);
+    expect(storedFiles()).toEqual([stored, descriptionOf(stored)]);
+    const { ino, size, mtimeMs, ctimeMs } = statSync(stored);
+    expect({ ino, size, mtimeMs, ctimeMs }).toEqual({
+      ino: before.ino, size: before.size, mtimeMs: before.mtimeMs, ctimeMs: before.ctimeMs,
+    });
+    const { sensitivitySources: _sources, ...conversation } = galleryContext;
+    expect(fromTheGateway).toMatchObject({ prompt: 'a lighthouse at dusk', referenceImageIds: ['reference-1'] });
+    expect(described(stored)).toEqual({
+      ...fromTheGateway,
+      toolCallId: 'call-lighthouse',
+      conversation,
+      sensitivityClassification: expect.any(Object),
+    });
+    await expect(readGeneratedImageSensitivityClassifications(attachments))
+      .resolves.toEqual([described(stored).sensitivityClassification]);
+  });
+
+  it('can still be completed after the agent died between the two, and is not shared before', async () => {
+    const result = await storedByTheGateway('lighthouse');
+    const stored = result.images[0]!.localPath!;
+    await expect(readGeneratedImageSensitivityClassifications([
+      { url: result.images[0]!.url, contentType: 'image/png', name: 'lighthouse.png', localPath: stored },
+    ])).rejects.toThrow('missing or invalid');
+
+    const attachments = await collectGeneratedImageAttachments({
+      personalFilesDir,
+      turnMessages: [],
+      paidDeliverables: [{
+        surface: 'paidImageGeneration',
+        toolName: 'generate_image',
+        toolCallId: 'call-lighthouse',
+        identifier: 'lighthouse',
+        artifactCount: 1,
+        artifactKind: 'image',
+        provider: 'fal',
+        mode: 'create',
+        artifacts: result.images,
+      }],
+      galleryContext,
+    });
+
+    expect(attachments.map(({ localPath }) => localPath)).toEqual([stored]);
+    expect(storedFiles()).toEqual([stored, descriptionOf(stored)]);
+    await expect(readGeneratedImageSensitivityClassifications(attachments)).resolves.toHaveLength(1);
+  });
+
+  it('keeps what somebody wrote into the description in the meantime', async () => {
+    const result = await storedByTheGateway('lighthouse');
+    const stored = result.images[0]!.localPath!;
+    const marks = { favorite: true, tags: ['harbour'], updatedAt: '2026-12-25T10:00:00.000Z' };
+    writeFileSync(descriptionOf(stored), JSON.stringify({ ...described(stored), ...marks }));
+
+    await collectGeneratedImageAttachments({
+      personalFilesDir,
+      turnMessages: [toolResult(result, 'call-lighthouse')],
+      galleryContext,
+    });
+
+    expect(described(stored)).toMatchObject({ ...marks, prompt: 'a lighthouse at dusk', toolCallId: 'call-lighthouse' });
+  });
+
+  it.each<[string, (description: string) => void]>([
+    ['there is no description', description => rmSync(description)],
+    ['the description cannot be read', description => writeFileSync(description, '{"schemaVersion": 1,')],
+    ['the description is not one', description => writeFileSync(description, '[]')],
+    ['the description is of a later kind', description => writeFileSync(description, '{"schemaVersion": 2}')],
+    ['the description has a second name', description => linkSync(description, join(personalFilesDir, 'second-name'))],
+    ['an earlier turn has already completed it', description => writeFileSync(description, JSON.stringify({
+      schemaVersion: 1, sensitivityClassification: { sensitivity: 'intimate' },
+    }))],
+  ])('leaves it alone and keeps a copy of its own when %s', async (_reason, change) => {
+    const result = await storedByTheGateway('lighthouse');
+    const stored = result.images[0]!.localPath!;
+    change(descriptionOf(stored));
+    const left = existsSync(descriptionOf(stored)) ? readFileSync(descriptionOf(stored), 'utf-8') : null;
+
+    const [attachment] = await collectGeneratedImageAttachments({
+      personalFilesDir,
+      turnMessages: [toolResult(result, 'call-lighthouse')],
+      galleryContext,
+    });
+
+    expect(attachment!.localPath).not.toBe(stored);
+    expect(readFileSync(attachment!.localPath!)).toEqual(PNG_BYTES);
+    expect(described(attachment!.localPath!)).toMatchObject({
+      toolCallId: 'call-lighthouse', sensitivityClassification: expect.any(Object),
+    });
+    expect(existsSync(descriptionOf(stored)) ? readFileSync(descriptionOf(stored), 'utf-8') : null).toBe(left);
+  });
+
+  it.skipIf(process.getuid?.() === 0)('keeps a copy of its own when it may only read what the gateway wrote', async () => {
+    const result = await storedByTheGateway('lighthouse');
+    const stored = result.images[0]!.localPath!;
+    chmodSync(dirname(stored), 0o500);
+    try {
+      const [attachment] = await collectGeneratedImageAttachments({
+        personalFilesDir,
+        turnMessages: [toolResult(result, 'call-lighthouse')],
+        galleryContext,
+      });
+
+      expect(attachment!.localPath).not.toBe(stored);
+      expect(described(attachment!.localPath!)).toMatchObject({ toolCallId: 'call-lighthouse' });
+      expect(described(stored)).not.toHaveProperty('toolCallId');
+    } finally {
+      chmodSync(dirname(stored), 0o700);
+    }
+  });
+
+  it('withholds it when the gateway stores on a volume the agent does not see', async () => {
+    const result = await storedByTheGateway('lighthouse');
+    const agentFilesDir = mkdtempSync(join(tmpdir(), 'psfn-other-volume-'));
+    try {
+      await expect(collectGeneratedImageAttachments({
+        personalFilesDir: agentFilesDir,
+        turnMessages: [toolResult(result, 'call-lighthouse')],
+        galleryContext,
+      })).resolves.toEqual([]);
+      expect(readdirSync(agentFilesDir)).toEqual([]);
+      expect(described(result.images[0]!.localPath!)).not.toHaveProperty('toolCallId');
+    } finally {
+      rmSync(agentFilesDir, { recursive: true, force: true });
+    }
+  });
+
+  it('delivers in the order in which the pictures were made, completed and copied ones alike', async () => {
+    const first = await storedByTheGateway('first');
+    const second = await storedByTheGateway('second');
+    const third = await storedByTheGateway('third');
+    rmSync(descriptionOf(second.images[0]!.localPath!));
+
+    const attachments = await collectGeneratedImageAttachments({
+      personalFilesDir,
+      turnMessages: [
+        toolResult({ ...first, images: [first, second, third].flatMap(({ images }) => images) }, 'call-three'),
+      ],
+      galleryContext,
+    });
+
+    expect(attachments.map(({ name }) => name)).toEqual(['first.png', 'second.png', 'third.png']);
+    expect(attachments[0]!.localPath).toBe(first.images[0]!.localPath);
+    expect(attachments[1]!.localPath).not.toBe(second.images[0]!.localPath);
+    expect(attachments[2]!.localPath).toBe(third.images[0]!.localPath);
   });
 });
 

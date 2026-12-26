@@ -3,7 +3,7 @@ import {
   rmdirSync,
   unlinkSync,
 } from 'node:fs';
-import { basename, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import {
   assertExactLinkCount,
   assertFilesystemIdentity,
@@ -15,10 +15,15 @@ import {
   pinRelativeDirectory,
   pinnedLeafExists,
   pinnedLeafPath,
+  readPinnedRegularFile,
+  relativeDirectoryPath,
   renamePinnedDirectoryNoReplace,
+  writePinnedFileAtomic,
   writePinnedFileExclusive,
   type PinnedDirectory,
 } from '../../persistence/pinned-filesystem.js';
+import { isRecord } from '../../shared/utils/types.js';
+import { DEFAULT_REMOTE_IMAGE_MAX_BYTES } from './inline-image.js';
 
 export const GENERATED_IMAGE_META_SUFFIX = '.image-meta.json';
 
@@ -348,4 +353,56 @@ export async function persistImageArtifactTransaction<TResult>(
     );
   }
   return results ?? [];
+}
+
+/**
+ * Adds to the description beside a stored picture what whoever stored it could
+ * not know. The picture is not touched, and the description is replaced in one
+ * step: a crash leaves the earlier one or the complete one.
+ *
+ * Throws unless the description is there and still without its sensitivity. One
+ * that has it belongs to an earlier delivery, whose decision must stay.
+ */
+export function completeImageArtifact(params: {
+  storageRoot: string;
+  localPath: string;
+  metadata: Readonly<Record<string, unknown>>;
+}): void {
+  const label = 'Stored image directory';
+  const sidecarName = `${basename(params.localPath)}${GENERATED_IMAGE_META_SUFFIX}`;
+  let root: PinnedDirectory | undefined;
+  let directory: PinnedDirectory | undefined;
+  try {
+    root = pinAbsoluteDirectory(params.storageRoot, 'Generated image storage root');
+    directory = pinRelativeDirectory(
+      root,
+      relativeDirectoryPath(root, dirname(params.localPath), label),
+      label,
+    );
+    if (!directory) throw new Error(`${label} is missing`);
+    const { content } = readPinnedRegularFile(directory, sidecarName, 'Stored image description', {
+      maxBytes: DEFAULT_REMOTE_IMAGE_MAX_BYTES,
+      requireSingleLink: true,
+    });
+    const described = parseDescription(content);
+    if (described?.schemaVersion !== 1 || 'sensitivityClassification' in described) {
+      throw new Error('Stored image description is not open for completion');
+    }
+    const completed = { ...params.metadata, ...described };
+    writePinnedFileAtomic(directory, sidecarName, `${JSON.stringify(completed, null, 2)}\n`);
+    assertPinnedDirectoryAtLogicalPath(directory, label);
+  } finally {
+    closePinnedDirectory(directory);
+    closePinnedDirectory(root);
+  }
+}
+
+/** Null instead of an error of JSON.parse, whose message quotes the wording of the picture. */
+function parseDescription(content: Buffer): Record<string, unknown> | null {
+  try {
+    const parsed: unknown = JSON.parse(content.toString('utf8'));
+    return isRecord(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
 }

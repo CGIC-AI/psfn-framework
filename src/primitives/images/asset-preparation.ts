@@ -46,7 +46,7 @@ export async function prepareImageResultAssets(
         if (!bytes?.byteLength) invalidImageAsset();
         if (inferRasterContentTypeFromBytes(bytes) !== asset.contentType) invalidImageAsset();
         const { localPath: _localPath, ...snapshotAsset } = asset;
-        return { asset: snapshotAsset, contentType: asset.contentType, bytes };
+        return { asset: snapshotAsset, contentType: asset.contentType, bytes, localPath: snapshot.canonicalPath };
       }
       const { contentType, bytes } = asset.url.startsWith('data:')
         ? decodeInlineImageAsset(asset.url)

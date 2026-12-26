@@ -14,7 +14,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
-import { promisify } from 'node:util';
+import { isDeepStrictEqual, promisify } from 'node:util';
 import { hashFile } from '../../shared/utils/fs.js';
 import { isRecord } from '../../shared/utils/types.js';
 import { isStrictSubpath } from '../layout.js';
@@ -623,18 +623,26 @@ interface FleetAuthConsistentFamilyRestoreOptions {
   ) => void | Promise<void>;
 }
 
+/**
+ * A backup cycle restores the files it has just written itself, and rolls back.
+ * Here they may lie anywhere, and what is restored stays: they are compared
+ * once more after pg_restore has read them.
+ */
 export async function restoreFleetAuthConsistentFamily(
   options: FleetAuthConsistentFamilyRestoreOptions,
 ): Promise<FleetAuthConsistentFamilyRestoreResult> {
-  return await restoreVerifiedFleetAuthFamily(
-    options,
-    await verifyFleetAuthBackupManifest(options.manifestPath),
-  );
+  const manifest = await verifyFleetAuthBackupManifest(options.manifestPath);
+  return await restoreVerifiedFleetAuthFamily(options, manifest, async () => {
+    if (!isDeepStrictEqual(await verifyFleetAuthBackupManifest(options.manifestPath), manifest)) {
+      throw new Error('Fleet auth backup manifest changed during the restore');
+    }
+  });
 }
 
 async function restoreVerifiedFleetAuthFamily(
   options: FleetAuthConsistentFamilyRestoreOptions,
   manifest: FleetAuthBackupManifest,
+  assertFilesUnchanged?: () => Promise<void>,
 ): Promise<FleetAuthConsistentFamilyRestoreResult> {
   const disposition = options.disposition ?? 'commit';
   const familyDir = dirname(resolve(options.manifestPath));
@@ -785,6 +793,7 @@ async function restoreVerifiedFleetAuthFamily(
         await backfillRestoredMemorySubjectProjections(restoredPostgres, [schema]);
       }
 
+      await assertFilesUnchanged?.();
       const fleetAuthRestoreOptions = {
         manifestPath: options.manifestPath,
         manifest,

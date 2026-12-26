@@ -106,7 +106,8 @@ function writeFamily(
     artifacts,
   }), 'utf8');
   if (options.tamper) {
-    writeFileSync(join(root, 'postgres/companion_one.dump'), 'tampered\n', 'utf8');
+    // As long as what it replaces: the size alone must not give the answer.
+    writeFileSync(join(root, 'postgres/companion_one.dump'), 'tampered!\n', 'utf8');
   }
   return manifestPath;
 }

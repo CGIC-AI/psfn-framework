@@ -40,6 +40,7 @@ import { runFleetBackupCycle as runFleetBackupCycleProduction } from './service.
 import { prepareFleetSharedSchemaRuntime } from './fleet-shared-schema-startup.js';
 import { PhaseTimer } from '../../test-support/phase-timer.js';
 import { describeStartupOwnerFileChecks } from '../../system/config/startup-owner-files.js';
+import { writeFileDurableAtomicSync } from '../../shared/utils/fs.js';
 
 // Timeout-margin policy (see src/test-support/integration-timeout-registry.json):
 // measured worst-case baseline is the documented clean-main file runtime of 108.5s
@@ -848,7 +849,7 @@ describe('fleet-auth consistent family restore against real Postgres', () => {
         },
         restoredAt: '2026-07-15T16:00:00.000Z',
       })).rejects.toThrow(/routing or authentication query override|role-routing override/i);
-      const result = await restoreFleetAuthConsistentFamily({
+      const targetRestore = {
         manifestPath: backup.manifestPath,
         backupRestoreDatabaseUrl: target.backupUrl,
         fleetAuthSchemaOwnerDatabaseUrl: target.migrationUrl,
@@ -861,7 +862,45 @@ describe('fleet-auth consistent family restore against real Postgres', () => {
           shared: target.sharedOwnerUrl,
         },
         restoredAt: '2026-07-15T16:00:00.000Z',
-      });
+      };
+      const floorBeforeRefusals = floors.read();
+      const companionDump = backup.schemaDumpPaths.companion_one!;
+      for (const { path, change, message } of [
+        {
+          path: companionDump,
+          // pg_restore does not mind bytes after the end of a dump.
+          change: (content: Buffer) => Buffer.concat([content, Buffer.from('\n')]),
+          message: 'Fleet auth backup artifact digest mismatch: postgres/companion_one.dump',
+        },
+        {
+          path: backup.manifestPath,
+          change: (content: Buffer) => content.toString('utf8')
+            .replace('2026-07-15T15:00:00.000Z', '2026-07-15T15:00:01.000Z'),
+          message: 'Fleet auth backup manifest changed during the restore',
+        },
+      ]) {
+        const verified = readFileSync(path);
+        await expect(restoreFleetAuthConsistentFamily({
+          ...targetRestore,
+          faultInjection: (stage) => {
+            if (stage === 'after_database_preflight') writeFileDurableAtomicSync(path, change(verified));
+          },
+        })).rejects.toThrow(message);
+        writeFileDurableAtomicSync(path, verified);
+        const refusedTarget = createPostgresPool(target.runtimeUrl, { max: 1 });
+        try {
+          await expect(refusedTarget.query(`
+            SELECT
+              (SELECT count(*)::integer FROM pg_namespace WHERE nspname
+                IN ('companion_one', 'companion_two', 'shared', 'restore_control')) AS schemas,
+              (SELECT count(*)::integer FROM ${FLEET_AUTH_SCHEMA_NAME}.human_principals) AS principals
+          `)).resolves.toMatchObject({ rows: [{ schemas: 0, principals: 0 }] });
+        } finally {
+          await refusedTarget.end();
+        }
+        expect(floors.read()).toEqual(floorBeforeRefusals);
+      }
+      const result = await restoreFleetAuthConsistentFamily(targetRestore);
 
       endDurableRestore();
 

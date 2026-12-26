@@ -111,6 +111,11 @@ export class BrowserMicrophoneCapture {
         pcm: chunk => this.receivePcm(chunk),
         failed: error => this.fail(error),
       });
+      // The app may have closed while the browser was still asking for permission.
+      if (this.phase !== 'starting') {
+        await opened.close();
+        return;
+      }
       this.opened = opened;
       this.goesOnWith(await this.relay.start());
       this.relayStarted = true;

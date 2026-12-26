@@ -315,11 +315,15 @@ describe('fleet with no SSO provider: full ADMIN_TOKEN access', () => {
     expect(serve).toHaveBeenCalledTimes(2);
     expect(anonymous.body()).toContain('Login with administrator token');
     expect(anonymous.body()).toContain('<form action="/fleet/login/companion-ui" method="post">');
+    const hud = responseProbe();
+    await router.handle(gatewayRequest({ method: 'GET', path: '/companion-ui/hud' }), hud.response as never);
+    expect(hud.body()).toContain('<form action="/fleet/login/companion-hud" method="post">');
   });
 
   it.each([
     ['/fleet/login', '/fleet'],
     ['/fleet/login/companion-ui', '/companion-ui/'],
+    ['/fleet/login/companion-hud', '/companion-ui/hud'],
   ])('returns a key sign-in from %s to %s, whatever the request asks for', async (loginPath, homePath) => {
     const { router } = createNoSsoRouter(config, { companionUi: true });
     expect(router.matches(loginPath)).toBe(true);

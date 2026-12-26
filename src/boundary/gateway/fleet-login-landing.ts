@@ -19,6 +19,7 @@ export interface FleetBreakGlassLoginRegistration {
  */
 export const FLEET_SIGN_INS = Object.freeze({
   portal: Object.freeze({ loginPath: '/fleet/login', homePath: '/fleet' }),
+  companionHud: Object.freeze({ loginPath: '/fleet/login/companion-hud', homePath: '/companion-ui/hud' }),
   companionUi: Object.freeze({ loginPath: '/fleet/login/companion-ui', homePath: '/companion-ui/' }),
 });
 export type FleetSignIn = typeof FLEET_SIGN_INS[keyof typeof FLEET_SIGN_INS];
@@ -183,6 +184,19 @@ h1 {
 .emergency input:focus-visible { outline: 2px solid var(--gold-600); outline-offset: 2px; }
 .emergency button { border: 0; cursor: pointer; }
 .login-error { margin: 0; color: #9f2d20; font-size: 13px; text-align: center; }
+body.glasses {
+  color-scheme: dark;
+  --surface: #000;
+  --sunken: #141414;
+  --ink: #fff;
+  --muted: #ddd;
+  --line: #555;
+  background: #000;
+}
+.glasses main { padding: 16px; }
+.glasses .login { padding: 24px; border: 0; }
+.glasses .intro, .glasses .privacy, .glasses .rule { display: none; }
+.glasses :focus-visible { outline: 4px solid #8fffe2; outline-offset: 4px; }
 @media (max-width: 420px) {
   main { padding: 24px 14px; }
   .login { padding: 28px 20px 24px; }
@@ -239,19 +253,20 @@ function pageBody(
         <a href="${escapeHtml(registration.loginPath)}">Emergency administrator login</a>
       </div>`
     : '';
+  const hud = signIn === FLEET_SIGN_INS.companionHud;
   const adminToken = adminTokenEnabled
     ? `
       <div class="emergency">
         <form action="${signIn.loginPath}" method="post">
           <label for="admin-token">Administrator token</label>
-          <input id="admin-token" name="token" type="password" autocomplete="current-password" required>
+          <input id="admin-token" name="token" type="password" autocomplete="current-password" required${hud && !ssoLoginEnabled ? ' autofocus' : ''}>
           <button class="primary" type="submit">Login with administrator token</button>
           ${error ? `<p class="login-error" role="alert">${escapeHtml(error)}</p>` : ''}
         </form>
       </div>`
     : '';
   const discordLogin = `<p class="intro">Sign in to continue to the PSFN Cluster Portal. Operator identity is verified through Discord, then bound to your session.</p>
-      <a class="primary" href="${DISCORD_LOGIN_PATH}?return_to=${encodeURIComponent(signIn.homePath)}">${DISCORD_MARK}<span>Login with Discord</span></a>`;
+      <a class="primary"${hud ? ' autofocus' : ''} href="${DISCORD_LOGIN_PATH}?return_to=${encodeURIComponent(signIn.homePath)}">${DISCORD_MARK}<span>Login with Discord</span></a>`;
   return Buffer.from(`<!doctype html>
 <html lang="en">
 <head>
@@ -261,7 +276,7 @@ function pageBody(
   <title>Sign in · PSFN Cluster Portal</title>
   <style>${PAGE_STYLE}</style>
 </head>
-<body>
+<body${hud ? ' class="glasses"' : ''}>
   <main>
     <section class="login" aria-labelledby="login-title">
       <div class="brand" aria-label="PSFN Cluster Portal">
@@ -272,7 +287,7 @@ function pageBody(
         </div>
       </div>
       <div class="rule" aria-hidden="true"></div>
-      <h1 id="login-title">Welcome back.</h1>
+      <h1 id="login-title">${hud ? 'Companion HUD' : 'Welcome back.'}</h1>
       ${ssoLoginEnabled ? discordLogin : operatorOnlyIntro(adminTokenEnabled)}
       <p class="privacy">${LOCK_ICON}<span>Authentication is handled at this Gateway.</span></p>${adminToken}${breakGlass}
     </section>

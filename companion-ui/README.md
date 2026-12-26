@@ -184,6 +184,35 @@ one, or Safari’s Share → Add to Home Screen instructions on iPhone and iPad.
 The responsive shell accounts for safe areas and portrait/landscape layouts.
 This package builds a PWA; signed native Android/iOS packages are not included.
 
+## Meta Ray-Ban Display with Neural Band
+
+Open **Settings → Meta Ray-Ban Display → Open glasses HUD** to try it on a
+phone or computer. Copy that link to a glasses web app shortcut in Meta AI.
+The HTTPS address ends in `/companion-ui/hud`. Sign in on the glasses.
+The HUD runs while its web app is open. It uses the existing gateway session
+and conversation protocol. There is no room tracking or cross-app overlay.
+
+- Pinch to open the controls, swipe to choose and pinch to select. On a
+  computer, use the arrow keys and Enter. Tap the display area on a phone.
+- **Message** uses the system text field for dictation, handwriting or typing.
+  Captions clear automatically. Choose **Last reply** and swipe through the
+  pages to read it again. Open the regular app for approvals and history.
+- **Headpat** sends a touch. **3D avatar** loads her model on demand if she
+  has one, preferring the phone model and leaving the room out. Choose
+  **Mini avatar** to release it. The lightweight portrait works without WebGL.
+- **Talk** streams mic audio for transcription. **Camera** shows a preview
+  and sends stills to the vision provider with messages and during speech.
+  Both need confirmation. Pinch while the controls are closed to stop all
+  capture, or swipe to select a single input. Hiding the HUD or losing its
+  connection stops capture. It stays off until you start it again.
+
+For testing capture on your own glasses, use software v131 or newer and enable
+Developer Mode in Meta AI with a linked, verified Wearables developer account.
+A regular shortcut alone cannot grant capture permissions. Availability also
+depends on the browser and the gateway capabilities for the session. See
+[Meta's web app guide](https://developers.meta.com/wearables/web-apps/) and
+[camera and mic requirements](https://wearables.developer.meta.com/docs/develop/webapps/build/camera-and-mic/).
+
 ## Companion appearance and embodiment
 
 A companion who has an avatar of her own is shown without any setup. **Avatar**

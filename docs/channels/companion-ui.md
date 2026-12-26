@@ -286,8 +286,10 @@ an **operator key session**: `Authorization: Bearer <ADMIN_TOKEN>` or
 cookie, no `x-psfn-*` and no `x-identity-claim-*` header. A browser cannot set
 `Authorization` on a WebSocket, so it is admitted with `ADMIN_TOKEN` in the
 HttpOnly `psfn_token` cookie that the sign-in page sets. The app has a sign-in
-page of its own, `/fleet/login/companion-ui`, which returns to the app;
-`/fleet/login` returns to the portal. A key that borrows any of those claims is
+page of its own, `/fleet/login/companion-ui`, which returns to the app.
+The [glasses HUD](../../companion-ui/README.md#meta-ray-ban-display-with-neural-band)
+uses `/fleet/login/companion-hud` to return to `/companion-ui/hud`.
+The portal uses `/fleet/login`. A key that borrows any of those claims is
 rejected, and operator keys must be distinct from satellite keys. The socket's
 origin is pinned to the fleet canonical origin when fleet auth is configured,
 otherwise to `COMPANION_UI_ORIGIN` (one exact HTTPS origin, or HTTP on a

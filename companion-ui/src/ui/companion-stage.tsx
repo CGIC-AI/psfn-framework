@@ -20,8 +20,9 @@ type Status = { readonly phase: 'loading'; readonly percent: number }
 
 /** Her body on the page: loads the stage when it is needed and hands on what the conversation knows. */
 export function CompanionStage({
-  avatar, label, active, animated, scene, picture, turn, movements, touch, voice, onScene, onPicture, onShown, onFramed, onTouch, onRoomActive, onOtherAppearance,
+  hud = false, avatar, label, active, animated, scene, picture, turn, movements, touch, voice, onScene, onPicture, onShown, onFramed, onTouch, onRoomActive, onOtherAppearance,
 }: {
+  hud?: boolean;
   /** Her own avatar, or a file chosen on this device. */
   avatar: OwnAvatar | File;
   label: string;
@@ -49,8 +50,8 @@ export function CompanionStage({
   onOtherAppearance: () => void;
 }) {
   const frameRef = useRef<HTMLDivElement>(null);
-  const tell = useRef({ onFramed, onTouch, onRoomActive });
-  tell.current = { onFramed, onTouch, onRoomActive };
+  const tell = useRef({ onFramed, onTouch, onRoomActive, onOtherAppearance });
+  tell.current = { onFramed, onTouch, onRoomActive, onOtherAppearance };
   const [stage, setStage] = useState<EmbodimentStage | null>(null);
   const [status, setStatus] = useState<Status>({ phase: 'loading', percent: 0 });
   const [live, setLive] = useState<LiveRoomState | null>(null);
@@ -65,7 +66,7 @@ export function CompanionStage({
     const life = new AbortController();
     // A canvas that has given up its graphics context never draws again, so every stage gets a new one.
     const canvas = document.createElement('canvas');
-    canvas.tabIndex = 0;
+    canvas.tabIndex = hud ? -1 : 0;
     canvas.setAttribute('role', 'img');
     canvas.addEventListener('contextmenu', (event) => { event.preventDefault(); });
     frameRef.current?.append(canvas);
@@ -79,6 +80,8 @@ export function CompanionStage({
       if (!life.signal.aborted) setStatus(current => current.phase === 'loading' && current.percent !== percent ? { phase: 'loading', percent } : current);
     };
     const fail = (error: unknown): void => {
+      if (life.signal.aborted) return;
+      if (hud) return tell.current.onOtherAppearance();
       report({ phase: 'failed', message: error instanceof AvatarModelError ? error.message : `${label} could not be shown in 3D.` });
     };
     setLive(null);
@@ -89,7 +92,7 @@ export function CompanionStage({
     import('../lib/embodiment/index.js').then(async ({ createEmbodimentStage }) => {
       if (life.signal.aborted) return;
       created = createEmbodimentStage(canvas, {
-        quality,
+        quality, hud,
         onTouch: (region, event) => tell.current.onTouch(region, event),
         onFramed: (next) => { tell.current.onFramed(next); },
         onInterrupted: (now) => {
@@ -116,7 +119,7 @@ export function CompanionStage({
       setStage(null);
       canvas.remove();
     };
-  }, [avatar, quality, attempt]);
+  }, [avatar, quality, attempt, hud]);
 
   const inRoom = live?.phase === 'active';
   useEffect(() => {
@@ -126,12 +129,12 @@ export function CompanionStage({
 
   useEffect(() => {
     frameRef.current?.querySelector('canvas')?.setAttribute('aria-label',
-      live?.phase === 'active' ? `${label} in Live AR. Tap the floor to walk or touch the avatar.` : `${label} in 3D. Drag to look around, pinch or scroll to come closer. Arrow keys, plus and minus do the same.`);
-  }, [label, stage, live?.phase]);
+      hud ? `${label} in 3D` : live?.phase === 'active' ? `${label} in Live AR. Tap the floor to walk or touch the avatar.` : `${label} in 3D. Drag to look around, pinch or scroll to come closer. Arrow keys, plus and minus do the same.`);
+  }, [label, stage, live?.phase, hud]);
   useEffect(() => { stage?.setLight(light); }, [stage, light]);
   useEffect(() => { stage?.setLook(look); }, [stage, look]);
   useEffect(() => {
-    if (!stage || own === undefined) return;
+    if (hud || !stage || own === undefined) return;
     let current = true;
     setProblem(null);
     // What stood there before stays when the new one cannot be shown.
@@ -139,7 +142,7 @@ export function CompanionStage({
       if (current) setProblem(`${BACKDROP_NAMES[backdrop]} could not be loaded. Try again in a moment.`);
     });
     return () => { current = false; };
-  }, [stage, backdrop, own]);
+  }, [stage, backdrop, own, hud]);
   useEffect(() => { stage?.setTurn(turn); }, [stage, turn]);
   useEffect(() => { stage?.setSpeech(voice); }, [stage, voice]);
   useEffect(() => { stage?.setPaused(!active); }, [stage, active]);
@@ -194,7 +197,7 @@ export function CompanionStage({
           </div>
         </div>
       )}
-      {ready && (
+      {ready && !hud && (
         <StageControls live={live} onLive={() => { stage?.toggleLiveRoom(); }} onCenter={() => { stage?.centerLiveRoom(); }}
           onTurn={direction => { stage?.turnInRoom(direction); }} onTracking={() => { stage?.toggleRoomTracking(); }}
           scene={scene} ar={ar} onAR={() => { stage?.prepareQuickLook(); }}

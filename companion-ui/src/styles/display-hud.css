@@ -1,0 +1,160 @@
+/* Pure black leaves the real scene visible on an additive display. */
+.display-hud {
+  --mint: #8dffe0;
+  position: fixed;
+  z-index: 10;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  color-scheme: dark;
+  background: #000;
+  color: #fff;
+  font: 600 26px/1.2 system-ui, sans-serif;
+  overflow: hidden;
+}
+
+.hud-square {
+  position: relative;
+  width: min(100vw, 100dvh, 680px);
+  aspect-ratio: 1;
+  padding: min(6vw, 6dvh, 41px);
+  container-type: inline-size;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+
+.display-hud button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2cqw;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  min-height: 0;
+  font: inherit;
+  box-shadow: none;
+  border-radius: 8cqw;
+}
+
+.display-hud button:focus-visible {
+  outline: 3px solid #fff;
+  outline-offset: 3px;
+}
+
+.display-hud button svg { width: 6cqw; height: 6cqw; flex: none; }
+.display-hud .hud-wake { position: absolute; inset: 0; width: 100%; border-radius: 0; }
+.hud-square header {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 3cqw;
+  pointer-events: none;
+  padding-right: 21cqw;
+}
+
+.hud-portrait {
+  display: grid;
+  place-items: center;
+  color: var(--mint);
+  width: 22cqw;
+  height: 22cqw;
+  flex: none;
+  animation: hud-breathe 4s ease-in-out infinite;
+}
+
+.hud-portrait svg { width: 100%; }
+.hud-portrait img {
+  width: 90%;
+  height: 90%;
+  object-fit: cover;
+  border-radius: 50%;
+  outline: 0.6cqw solid var(--mint);
+}
+
+.hud-portrait[data-talking="true"] img { outline-width: 1.2cqw; }
+.hud-eyes { transform-origin: center; animation: hud-blink 4.6s linear infinite; }
+.hud-heart { position: absolute; top: 0; left: 16cqw; width: 7cqw; height: 7cqw; color: #ff9cb6; }
+.hud-name { display: grid; gap: 1cqw; min-width: 0; }
+.hud-name strong, .hud-choice span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.hud-name strong { font-size: 6cqw; letter-spacing: -0.025em; }
+.hud-name span, .hud-name small { color: var(--mint); font-size: 4.4cqw; }
+.hud-name small, .display-hud[data-presence="apart"] .hud-name span { color: #ffd68e; }
+.hud-model { position: relative; width: 34cqw; height: 39cqw; flex: none; }
+.hud-model .companion-stage { background: #000; color: #fff; }
+.hud-model .companion-stage-frame { padding: 0; }
+.hud-model .companion-stage-notice { inset: 0; font-size: 3.5cqw; }
+.hud-model .companion-stage-glow { display: none; }
+
+.display-hud .sight-tiles {
+  position: absolute;
+  top: 6%;
+  right: 6%;
+  left: auto;
+  width: 20cqw;
+  pointer-events: none;
+}
+
+.display-hud .sight-tile { border-color: #ffbf81; box-shadow: none; }
+.display-hud .sight-tile video { object-fit: cover; height: 17cqw; }
+.display-hud .sight-tile figcaption, .display-hud .sight-tile button { display: none; }
+.hud-bottom {
+  position: relative;
+  display: grid;
+  gap: 3cqw;
+  font-size: 5cqw;
+  text-align: center;
+  pointer-events: none;
+}
+
+.hud-bottom button, .hud-bottom form { pointer-events: auto; }
+.hud-caption {
+  font-size: 5.4cqw;
+  line-height: 1.25;
+  text-wrap: pretty;
+  overflow-wrap: anywhere;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+
+.hud-caption:empty { display: none; }
+.hud-hint { color: #dadfe7; font-size: 4.5cqw; animation: hud-fade 5s both; }
+.hud-controls, .hud-bottom form { display: flex; align-items: center; gap: 2cqw; }
+.hud-controls button, .hud-bottom form button { height: 13cqw; min-width: 12cqw; color: var(--mint); }
+.display-hud button.hud-choice {
+  flex: 1;
+  height: 13cqw;
+  min-width: 0;
+  padding: 0 4cqw;
+  border: 0.65cqw solid var(--mint);
+  color: var(--mint);
+}
+
+.hud-bottom > button.hud-choice { flex: auto; }
+.hud-bottom .hud-stop { color: #ffbf81; min-height: 9cqw; justify-self: center; }
+.hud-bottom input {
+  flex: 1;
+  min-width: 0;
+  height: 13cqw;
+  padding: 0 4cqw;
+  border-radius: 3cqw;
+  border: 0.6cqw solid var(--mint);
+  background: #000;
+  color: #fff;
+  font: inherit;
+}
+
+.hud-bottom input::placeholder { color: #ddd; }
+.hud-bottom button:disabled { opacity: 0.5; }
+
+@keyframes hud-blink { 0%, 91%, 97%, 100% { transform: scaleY(1); } 94% { transform: scaleY(0.07); } }
+@keyframes hud-breathe { 50% { transform: translateY(-0.8cqw) rotate(-3deg); } }
+@keyframes hud-fade { 0%, 80% { opacity: 1; } 100% { opacity: 0; } }
+
+@media (prefers-reduced-motion: reduce) {
+  .hud-portrait, .hud-eyes, .hud-hint { animation: none; }
+}

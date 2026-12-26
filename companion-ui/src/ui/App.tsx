@@ -51,9 +51,11 @@ import {
   CompanionViewLayout,
   type CompanionView,
 } from './companion-view-layout.js';
+import { DisplayHud } from './display-hud.js';
 import { Composer } from './composer.js';
 import { useComposerController } from './composer-controller.js';
 import {
+  HUD_PATH,
   readCompanionUiRuntimeConfig,
   resolveCompanionUiWebSocketUrl,
   type CompanionUiRuntimeConfig,
@@ -86,6 +88,7 @@ export function App({ onAccessSettled }: {
   /** Called once the page knows whether it has a session, and has renewed the one it has. */
   onAccessSettled?: () => void;
 }) {
+  const hud = window.location.pathname === HUD_PATH;
   const [runtime, setRuntime] = useState<CompanionUiRuntimeConfig | null>(null);
   const [access, setAccess] = useState<AccessState>({ state: 'loading' });
   const [configError, setConfigError] = useState<string | null>(null);
@@ -120,7 +123,7 @@ export function App({ onAccessSettled }: {
   const sightForRef = useRef<{ person: string | null; companionId: string | null } | null>(null);
   const glancedAtRef = useRef(0);
   const [roomActive, setRoomActive] = useState(false);
-  const sight = useSight(streamState.connection === 'ready', () => { storeRef.current?.showViews([]); });
+  const sight = useSight(streamState.connection === 'ready', () => { storeRef.current?.showViews([]); }, hud);
   /** While somebody speaks she looks every few seconds, so that the last look is close to their last word. */
   const lookWhileSpeaking = useCallback((pcm: Uint8Array) => {
     if (Date.now() - glancedAtRef.current < GLANCE_MS || !isLoud(pcm)) return;
@@ -174,7 +177,7 @@ export function App({ onAccessSettled }: {
     access.state === 'signed_in' ? access.displayStateBinding : access.state === 'signed_out' ? null : undefined,
   );
   const spriteEnabled = display.mode === 'sprite';
-  const spriteManifest = useSpriteManifest(spriteEnabled && !display.spritePack);
+  const spriteManifest = useSpriteManifest(!hud && spriteEnabled && !display.spritePack);
   const selectedSpriteManifest = display.spritePack?.manifest
     ?? (spriteManifest.state === 'ready' ? spriteManifest.manifest : null);
   const canSend = access.state === 'signed_in'
@@ -217,7 +220,8 @@ export function App({ onAccessSettled }: {
   });
   const [bodyShown, setBodyShown] = useState(false);
   const [framing, setFraming] = useState<StageFraming>({ shot: FIRST_SCENE.shot, drawn: 'moving' });
-  const { backdrop, light } = display.scene;
+  const { light } = display.scene;
+  const backdrop = hud ? 'studio' : display.scene.backdrop;
   const figure = display.file ? 'file' : 'own';
   // While she can be seen here, her movements come to this page, and she knows how somebody sees them.
   useEffect(() => {
@@ -225,7 +229,9 @@ export function App({ onAccessSettled }: {
   }, [framing, backdrop, light, figure, streamState.connection]);
   useEffect(() => { storeRef.current?.setBodyShown(bodyShown); }, [bodyShown, streamState.connection]);
   const { chosenBackdrop, chosenLight } = streamState;
-  useEffect(() => { display.follow({ backdrop: chosenBackdrop, light: chosenLight }); }, [display.follow, chosenBackdrop, chosenLight]);
+  useEffect(() => {
+    if (!hud) display.follow({ backdrop: chosenBackdrop, light: chosenLight });
+  }, [hud, display.follow, chosenBackdrop, chosenLight]);
   const readAloud = display.readAloud && voicePlayback.audible;
   useEffect(() => {
     storeRef.current?.setSpeechWanted(!voicePlayback.audible ? 'never' : readAloud ? 'always' : 'conversation');
@@ -248,9 +254,23 @@ export function App({ onAccessSettled }: {
   };
 
   useEffect(() => {
-    if (activeView === 'avatar' || !browserMic.state.handsFree) return;
+    if (hud || activeView === 'avatar' || !browserMic.state.handsFree) return;
     void browserMic.stop();
-  }, [activeView, browserMic.state.handsFree, browserMic.stop]);
+  }, [hud, activeView, browserMic.state.handsFree, browserMic.stop]);
+
+  // A dismissed glasses app must also cancel requests still in a permission prompt.
+  useEffect(() => {
+    if (!hud) return;
+    const stop = () => { void browserMic.stop(); sight.stop(); };
+    const check = () => { if (document.hidden) stop(); };
+    if (!canSend) stop();
+    document.addEventListener('visibilitychange', check);
+    window.addEventListener('pagehide', stop);
+    return () => {
+      document.removeEventListener('visibilitychange', check);
+      window.removeEventListener('pagehide', stop);
+    };
+  }, [hud, canSend, browserMic.stop, sight.stop]);
 
   const sendDeviceLocation = useCallback((sample: DeviceLocationSample) => {
     // Only ever reached when the transport can terminate coordinates at a hub
@@ -296,7 +316,7 @@ export function App({ onAccessSettled }: {
   }, []);
 
   // A link has done its work now. A reload follows what the person chooses from here on.
-  useEffect(() => { rememberView(activeView); }, []);
+  useEffect(() => { if (!hud) rememberView(activeView); }, []);
   function chooseView(view: CompanionView) {
     setActiveView(view);
     rememberView(view);
@@ -480,7 +500,7 @@ export function App({ onAccessSettled }: {
       switchedOnFor?.companionId === companionId
       && switchedOnFor.person !== null && switchedOnFor.person === displayStateBindingRef.current;
     releaseInputs(isForHere(microphoneForRef.current));
-    if (!isForHere(sightForRef.current)) sight.stop();
+    if (hud || !isForHere(sightForRef.current)) sight.stop();
     setConnecting(true);
     setStreamState(createInitialHubStreamState());
     const oldStore = storeRef.current;
@@ -567,7 +587,7 @@ export function App({ onAccessSettled }: {
 
   /** Badge and touch belong to one connection. A microphone may wait for the next one of the same person. */
   function releaseInputs(keepMicrophone = false) {
-    if (keepMicrophone) browserMic.hold();
+    if (keepMicrophone && !hud) browserMic.hold();
     else void browserMic.stop();
     z02Link.disconnect();
     touch.reset();
@@ -578,7 +598,7 @@ export function App({ onAccessSettled }: {
     displayStateBindingRef.current = null;
     threadMemoryRef.current.clear();
     releaseInputs(unanswered);
-    if (!unanswered) sight.stop();
+    if (hud || !unanswered) sight.stop();
     const store = storeRef.current;
     storeRef.current = null;
     store?.destroy();
@@ -690,6 +710,38 @@ export function App({ onAccessSettled }: {
     } catch {
       // The transport error event owns Partner-visible denial state.
     }
+  }
+
+  if (hud) {
+    const signedIn = access.state === 'signed_in';
+    return (
+      <DisplayHud
+        key={signedIn ? `${access.displayStateBinding}:${fleet.activeCompanionId}` : access.state}
+        label={signedIn ? identityLabel : 'Companion'}
+        roster={signedIn ? fleet.roster : []}
+        selected={fleet.activeCompanionId}
+        onSelect={id => { void fleet.select(id); }}
+        onReconnect={() => { void refreshAuthority(true); }}
+        onLogin={login}
+        onLogout={signedIn ? () => { void logout(); } : undefined}
+        canSend={canSend}
+        presence={presence}
+        stream={streamState}
+        body={body}
+        mouthOpen={mouthOpen}
+        speaking={voicePlayback.active}
+        touch={touch}
+        pending={approvals.requests.some(request => request.status === 'pending')}
+        microphone={browserMic.state}
+        onVoice={captureAuthorized ? () => { void toggleBrowserMic(true); } : undefined}
+        readAloud={readAloud}
+        onReadAloud={speaks ? toggleReadAloud : undefined}
+        sight={shown}
+        onStop={voiceStopActive || generationStopActive ? stopReply : undefined}
+        onSend={text => { prepareVoice(); sendUserText(text); }}
+        problem={configError ?? streamState.failure?.message ?? composer.voiceNotice ?? touch.error}
+      />
+    );
   }
 
   return (

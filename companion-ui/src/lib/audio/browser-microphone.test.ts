@@ -43,6 +43,16 @@ describe('BrowserMicrophoneCapture', () => {
     expect(fixture.capture.isActive()).toBe(true);
   });
 
+  it('closes a late microphone grant without starting the relay after the wearer leaves', async () => {
+    const fixture = captureFixture();
+    const opening = fixture.capture.startFromUserGesture();
+    await fixture.capture.stop();
+    await opening;
+    expect(fixture.opened.close).toHaveBeenCalledOnce();
+    expect(fixture.relay.start).not.toHaveBeenCalled();
+    expect(fixture.opened.activate).not.toHaveBeenCalled();
+  });
+
   it('forwards bounded PCM sequentially through the authoritative relay', async () => {
     const fixture = captureFixture();
     await fixture.capture.startFromUserGesture();

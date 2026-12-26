@@ -35,7 +35,7 @@ interface Connection {
 }
 
 /** A gateway with ears and a voice, as far as the page can tell. */
-async function openPage(page: Page, idleMs = 3_600_000, sees = false) {
+async function openPage(page: Page, idleMs = 3_600_000, sees = false, hud = false) {
   const connections: Connection[] = [];
   const state = { person: 'a'.repeat(64), renews: true, refused: 0, answersAfterMs: 0 };
   await page.route('**/v1/fleet-auth/**', async route => {
@@ -116,8 +116,9 @@ async function openPage(page: Page, idleMs = 3_600_000, sees = false) {
       return analyser;
     };
   });
-  await page.goto(`${server.origin}/companion-ui/`);
-  await expect(page.getByLabel('Message your companion', { exact: true })).toBeEnabled();
+  await page.goto(`${server.origin}/companion-ui/${hud ? 'hud' : ''}`);
+  if (hud) await expect(page.getByText('Here', { exact: true })).toBeVisible();
+  else await expect(page.getByLabel('Message your companion', { exact: true })).toBeEnabled();
   return { connections, state };
 }
 
@@ -443,6 +444,55 @@ async function look(page: Page, jpegBase64: string) {
     return { width: picture.width, height: picture.height, light: data.reduce((sum, value) => sum + value, 0) / data.length };
   }, jpegBase64);
 }
+
+test('glasses HUD only captures after consent and stops both inputs when hidden', async ({ page }) => {
+  await page.setViewportSize({ width: 600, height: 600 });
+  const { connections } = await openPage(page, undefined, true, true);
+  const connection = connections[0]!;
+  const press = (key: string) => page.keyboard.press(key);
+  const start = async (kind: 'Camera' | 'Talk') => {
+    await press('ArrowRight');
+    await press('ArrowRight');
+    if (kind === 'Camera') await press('ArrowRight');
+    await expect(page.getByRole('button', { name: kind, exact: true })).toBeVisible();
+    await press('Enter');
+    await expect(page.getByRole('button', { name: kind === 'Camera' ? 'Start camera' : 'Start listening' })).toBeVisible();
+    expect(connection.controls.at(-1)?.type).not.toBe('audio.start');
+    await press('Enter');
+  };
+  const video = page.locator('video');
+  await expect(video).toHaveCount(0);
+  await start('Camera');
+  await expect.poll(() => video.evaluate((v: HTMLVideoElement) => v.videoWidth)).toBeGreaterThan(0);
+  const track = await video.evaluateHandle((v: HTMLVideoElement) => (v.srcObject as MediaStream).getVideoTracks()[0]!);
+  await expect(page.getByRole('button', { name: 'Stop camera' })).toBeVisible();
+  expect(connection.said).toHaveLength(0);
+  await press('ArrowRight');
+  await press('Enter');
+  await page.getByRole('textbox').fill('What is here?');
+  await press('Enter');
+  await expect.poll(() => connection.said.map(frame => frame.type ?? frame.resource)).toEqual(['session.sight', 'conversation.interact']);
+  expect(connection.said[0]!.views).toMatchObject([{ source: 'back_camera' }]);
+  await start('Talk');
+  await expect.poll(() => connection.chunks).toBeGreaterThan(0);
+  await expect(page.getByRole('button', { name: 'Stop mic and camera' })).toBeVisible();
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await expect.poll(() => connection.controls.at(-1)?.type).toBe('audio.stop');
+  expect(await track.evaluate(value => value.readyState)).toBe('ended');
+  await expect(video).toHaveCount(0);
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'hidden', { configurable: true, value: false });
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await expect(page.getByText('Here', { exact: true })).toBeVisible();
+  await start('Camera');
+  await expect(video).toHaveCount(1);
+  await press('Enter');
+  await expect(video).toHaveCount(0);
+});
 
 test('shows her the camera and the screen with each message, and nothing once they are off', async ({ page }) => {
   const { connections } = await openPage(page, undefined, true);

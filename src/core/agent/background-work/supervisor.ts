@@ -188,6 +188,13 @@ export class BackgroundWorkDeferredError extends Error {
   }
 }
 
+/** The job is put back or has another owner by now. It runs again, so nothing has failed. */
+export function isBackgroundWorkClaimYield(error: unknown): boolean {
+  return error instanceof BackgroundWorkLeaseLostError
+    || error instanceof BackgroundWorkShutdownRequeueError
+    || (error instanceof BackgroundWorkDeferredError && error.reasonCode === 'foreground_active');
+}
+
 export class BackgroundWorkStaleError extends Error {
   constructor(readonly reasonCode: 'superseded') {
     super(`Background work stale: ${reasonCode}`);

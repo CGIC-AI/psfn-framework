@@ -19,6 +19,7 @@ import {
   BackgroundWorkDeferredError,
   BackgroundWorkPermanentError,
   BackgroundWorkSupervisor,
+  isBackgroundWorkClaimYield,
   type BackgroundWorkSupervisorOptions,
 } from './supervisor.js';
 import type { BackgroundWorkSupervisorTuning } from './config.js';
@@ -1115,6 +1116,43 @@ describe('BackgroundWorkSupervisor', () => {
       state: 'succeeded',
       attemptCount: 0,
     });
+  });
+
+  it.each([
+    { reason: 'a live turn', refuse: async () => 'foreground_active' as const, yielded: true },
+    { reason: 'another owner', refuse: async () => 'lease_lost' as const, yielded: true },
+    { reason: 'a shutdown', refuse: undefined, yielded: true },
+    {
+      reason: 'a database that cannot be asked',
+      refuse: async () => { throw new Error('timeout exceeded when trying to connect'); },
+      yielded: false,
+    },
+  ])('says whether a claim refused at its write boundary has yielded: $reason', async ({ refuse, yielded }) => {
+    const store = new MemoryBackgroundWorkStore();
+    if (refuse) vi.spyOn(store, 'commitEffectBoundary').mockImplementationOnce(refuse);
+    let refusal: unknown;
+    let stopped: Promise<void> | undefined;
+    const supervisor = createBackgroundWorkSupervisor({
+      store,
+      eventBus: new EventBus(),
+      now: () => 1_000,
+      executor: async ({ effects }) => {
+        await effects.run('durable-sink', async (crossBoundary) => {
+          if (!refuse) stopped = supervisor.stop();
+          await crossBoundary().catch((error: unknown) => {
+            refusal = error;
+            throw error;
+          });
+        });
+      },
+    });
+    await supervisor.enqueue([makeInput('session-a', 'turn-a')]);
+    await supervisor.tick();
+    await supervisor.waitForIdle();
+    await stopped;
+
+    expect(refusal).toBeInstanceOf(Error);
+    expect(isBackgroundWorkClaimYield(refusal)).toBe(yielded);
   });
 
   it('fails closed via outcome_unknown when a preemption defer arrives AFTER the effect boundary (mmo9.5.1)', async () => {

@@ -25,6 +25,11 @@ import {
 import { isSessionJournalFilename } from './store/channel-filenames.js';
 import { indexedChannelId } from './store/session-index-keys.js';
 import { withSessionJournalWriteLock } from './store/session-journal-write-lock.js';
+import {
+  deleteTurnRecordRows,
+  eraseWithdrawnTurnRecordTexts,
+  hasTurnRecordRows,
+} from './postgres-turn-record-rows.js';
 import { sanitizeChannelId } from './store-file-contracts.js';
 import { withTurnRecordRotationLock } from './turn-records.js';
 
@@ -76,6 +81,8 @@ function assertIndexTarget(
 
 export function createFilesystemExactSessionPurgeSurfaces(
   sessionsDirInput: string,
+  /** Where the copy of the record files is, which goes with them. */
+  pool: Pool,
 ): Pick<Record<
   'journals' | 'journal_rolls' | 'channel_index' | 'turn_records',
   ExactSessionSurfacePurgePort
@@ -142,9 +149,13 @@ export function createFilesystemExactSessionPurgeSurfaces(
     remove: async (_input, target) => {
       const sanitized = sanitizeChannelId(target.turnRecordChannelId);
       const activePath = join(sessionsDir, '_turn_records', `${sanitized}.jsonl`);
-      return withTurnRecordRotationLock(activePath, () => result(removeExisting(turnRecordPaths(target))));
+      // The files first: as long as they are there, their rows are read from them again.
+      const files = withTurnRecordRotationLock(activePath, () => removeExisting(turnRecordPaths(target)));
+      return result(files + await deleteTurnRecordRows(pool, target.turnRecordChannelId));
     },
-    isAbsent: async (_input, target) => allAbsent(turnRecordPaths(target)),
+    isAbsent: async (_input, target) => (
+      allAbsent(turnRecordPaths(target)) && !await hasTurnRecordRows(pool, target.turnRecordChannelId)
+    ),
   };
 
   return {
@@ -177,6 +188,7 @@ export class PostgresExactSessionProjectionPurgeSurface implements ExactSessionS
       const drift = await client.query(`
         DELETE FROM session_projection_drift WHERE channel_id = $1
       `, [target.channelId]);
+      await eraseWithdrawnTurnRecordTexts(client, target.channelId, true);
       return (messages.rowCount ?? 0) + (drift.rowCount ?? 0);
     });
     this.localProjection.evictChannel(target.channelId);

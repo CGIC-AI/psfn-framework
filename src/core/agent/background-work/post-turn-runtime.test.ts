@@ -13,10 +13,7 @@ import {
 } from '../../session/manager/captured-session-owner.js';
 import type { TurnRecord } from '../../../shared/contracts/runtime.js';
 import { buildTurnRecordInternalStateSnapshotRef } from '../../../shared/contracts/turn-record-internal-state-ref.js';
-import {
-  SessionStore,
-  type SourceTurnRecordEligibility,
-} from '../../../persistence/sessions/store.js';
+import type { SourceTurnRecordEligibility } from '../../../persistence/sessions/store.js';
 import type { SubstrateConfig } from '../../../system/config/runtime-config-contracts.js';
 import type { SessionEntry } from '../../session/types.js';
 import { buildSessionMetadataWithIcpCorrelation } from '../../session/icp-correlation-metadata.js';
@@ -36,6 +33,7 @@ import {
   MemoryExtractor as RealMemoryExtractor,
 } from '../../../faculties/memory/extraction.js';
 import { createDefaultGroupMemorySettings } from '../../../system/config/group-memory-config.js';
+import { openSessionStore } from '../../../test-support/in-memory-turn-record-rows.js';
 import { ModelBudgetExceededError } from '../../../primitives/llm/model-budget.js';
 import { ModelCallPreemptedError } from '../../../primitives/llm/model-call-gate.js';
 import { getRequestContext } from '../../../primitives/llm/request-context.js';
@@ -374,7 +372,7 @@ describe('executePostTurnBackgroundWork', () => {
     const root = mkdtempSync(join(tmpdir(), 'scratch-intention-source-'));
     try {
       const channelId = 'internal:reflection:daily';
-      const store = new SessionStore(join(root, 'sessions'), {
+      const store = openSessionStore(join(root, 'sessions'), {
         turnRecordEligibilityFence: {
           withTurnRecordEligibilityFence: async (_key, operation) => operation(),
           withTurnRecordEligibilityFences: async (_keys, operation) => operation(),
@@ -409,7 +407,7 @@ describe('executePostTurnBackgroundWork', () => {
       const root = mkdtempSync(join(tmpdir(), 'scratch-intention-negative-'));
       try {
         const channelId = scenario === 'persistent' ? 'api:example' : 'internal:reflection:daily';
-        const store = new SessionStore(join(root, 'sessions'), {
+        const store = openSessionStore(join(root, 'sessions'), {
           turnRecordEligibilityFence: {
             withTurnRecordEligibilityFence: async (_key, operation) => operation(),
             withTurnRecordEligibilityFences: async (_keys, operation) => operation(),
@@ -431,8 +429,8 @@ describe('executePostTurnBackgroundWork', () => {
             rmSync(join(root, 'sessions', name));
           }
           // Two cold starts must retain the same durable missing-owner evidence.
-          new SessionStore(join(root, 'sessions'));
-          sessionManager = new SessionManager(new SessionStore(join(root, 'sessions'), {
+          openSessionStore(join(root, 'sessions'));
+          sessionManager = new SessionManager(openSessionStore(join(root, 'sessions'), {
             turnRecordEligibilityFence: {
               withTurnRecordEligibilityFence: async (_key, operation) => operation(),
               withTurnRecordEligibilityFences: async (_keys, operation) => operation(),
@@ -596,7 +594,7 @@ describe('executePostTurnBackgroundWork', () => {
     const sourceChannelId = 'api:physical-background-source';
     const fenceEntered = deferred();
     const releaseFence = deferred();
-    const store = new SessionStore(join(root, 'sessions'), {
+    const store = openSessionStore(join(root, 'sessions'), {
       turnRecordEligibilityFence: {
         withTurnRecordEligibilityFence: async (_key, operation) => operation(),
         withTurnRecordEligibilityFences: async (_keys, operation) => {
@@ -1696,7 +1694,7 @@ describe('executePostTurnBackgroundWork', () => {
 
   it('filters failed ICP while retaining observed shared-room context in bounded memory, emotion, and compaction effects', async () => {
     const root = mkdtempSync(join(tmpdir(), 'psfn-post-turn-icp-projection-'));
-    const store = new SessionStore(join(root, 'sessions'), {
+    const store = openSessionStore(join(root, 'sessions'), {
       turnRecordEligibilityFence: {
         withTurnRecordEligibilityFence: async (_key, operation) => operation(),
         withTurnRecordEligibilityFences: async (_keys, operation) => operation(),
@@ -2233,7 +2231,7 @@ describe('executePostTurnBackgroundWork', () => {
     const root = mkdtempSync(join(tmpdir(), 'bgw-orphaned-context-'));
     try {
       const channelId = 'api:orphaned-bgw';
-      const store = new SessionStore(join(root, 'sessions'), {
+      const store = openSessionStore(join(root, 'sessions'), {
         turnRecordEligibilityFence: {
           withTurnRecordEligibilityFence: async (_key, operation) => operation(),
           withTurnRecordEligibilityFences: async (_keys, operation) => operation(),
@@ -2383,7 +2381,7 @@ describe('executePostTurnBackgroundWork', () => {
     const root = mkdtempSync(join(tmpdir(), 'bgw-long-compaction-'));
     try {
       const channelId = 'api:long-compaction';
-      const store = new SessionStore(join(root, 'sessions'), {
+      const store = openSessionStore(join(root, 'sessions'), {
         turnRecordEligibilityFence: {
           withTurnRecordEligibilityFence: async (_key, operation) => operation(),
           withTurnRecordEligibilityFences: async (_keys, operation) => operation(),
@@ -2455,7 +2453,7 @@ describe('executePostTurnBackgroundWork', () => {
         }
       }
 
-      const record = sessionManager.findSourceRecordedTurn(channelId, channelId, lastTurnId)!;
+      const record = (await sessionManager.findRecordedTurn(channelId, lastTurnId))!;
       expect(record.turnId).toBe(lastTurnId);
       const base = makeExecution(record);
       const compactionPayload: AutoCompactionBackgroundPayload = {
@@ -2499,7 +2497,7 @@ describe('executePostTurnBackgroundWork', () => {
     const root = mkdtempSync(join(tmpdir(), 'bgw-busy-room-'));
     try {
       const channelId = 'api:busy-room';
-      const store = new SessionStore(join(root, 'sessions'), {
+      const store = openSessionStore(join(root, 'sessions'), {
         turnRecordEligibilityFence: {
           withTurnRecordEligibilityFence: async (_key, operation) => operation(),
           withTurnRecordEligibilityFences: async (_keys, operation) => operation(),

@@ -92,11 +92,11 @@ export interface SessionManagerTypeSurface {
   getConversationEvidenceWindow(
     sourceChannelId: string,
     options: { fromMs: number; toMs: number; limit: number },
-  ): {
+  ): Promise<{
     entries: SessionEntry[];
     saturated: boolean;
     promptAssemblyGate: PromptAssemblyGateSummary;
-  };
+  }>;
 
   getRecentMessagesAtOrBefore(
     channelId: string,

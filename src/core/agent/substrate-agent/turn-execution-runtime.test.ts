@@ -16,7 +16,7 @@ import {
   type CapturedSessionOwnerIdentity,
   type CapturedSessionReadOperations,
 } from '../../session/manager/captured-session-owner.js';
-import { SessionStore, type SessionStoreOptions } from '../../../persistence/sessions/store.js';
+import type { SessionStoreOptions } from '../../../persistence/sessions/store.js';
 import {
   getPromptPlanBlockText,
   renderPromptPlanAssembledPrompt,
@@ -93,6 +93,7 @@ import { ConfirmationQueue } from '../../../system/capabilities/confirmation-que
 import { createApprovalQueuePortFromConfirmationQueue } from '../../../system/capabilities/approval-queue-port.js';
 import type { IcpConversationCorrelation } from '../../../shared/contracts/icp-autonomy.js';
 import { makeContextManifestFixture } from '../../../test-support/context-manifest.js';
+import { openSessionStore } from '../../../test-support/in-memory-turn-record-rows.js';
 import { extractTurnRecordSelfSnapshotRef } from '../../../shared/contracts/turn-record-internal-state-ref.js';
 import { buildTurnRecord } from './turn-records.js';
 import { buildAuthenticityProvenance } from '../../../shared/authenticity-provenance.js';
@@ -148,7 +149,7 @@ function makeTempDir(): string {
 
 function createRuntimeSessionManager(dataDir = makeTempDir()): SessionManager {
   return new SessionManager(
-    new SessionStore(dataDir),
+    openSessionStore(dataDir),
     makePersistenceConfig(dataDir),
   );
 }
@@ -665,9 +666,7 @@ function createRuntime(params: {
       versionPointer: 'mock-session-context',
     })),
     recordTurn: vi.fn(),
-    hasRecordedTurn: vi.fn(() => false),
-    findRecordedTurn: vi.fn(() => null),
-    findSourceRecordedTurn: vi.fn(() => null),
+    findRecordedTurn: vi.fn(async () => null),
     findUniqueSourceRecordedTurn: vi.fn(async () => null),
     resolveSessionForIngress: vi.fn((channelId: string) => channelId),
     appendSystemNote: vi.fn(),
@@ -984,7 +983,7 @@ function createPersistenceBackedRuntime(
   eventBus: EventBus,
   storeOptions: SessionStoreOptions = {},
 ) {
-  const store = new SessionStore(dataDir, storeOptions);
+  const store = openSessionStore(dataDir, storeOptions);
   const sessionManager = new SessionManager(store, makePersistenceConfig(dataDir));
   const turnSupportRuntime = new TurnSupportRuntime({
     eventBus,
@@ -3532,9 +3531,7 @@ describe('handleMessageForTurn fatigue enforcement', () => {
       consumeIntentionalNoReplyDecision: vi.fn(() => noReplyMetadata),
       sessionManager: {
         recordTurn,
-        hasRecordedTurn: vi.fn(() => recordedTurn?.status === 'completed'),
-        findRecordedTurn: vi.fn(() => recordedTurn),
-        findSourceRecordedTurn: vi.fn(() => recordedTurn),
+        findRecordedTurn: vi.fn(async () => recordedTurn),
         findUniqueSourceRecordedTurn: vi.fn(async () => recordedTurn),
       },
     });
@@ -3897,8 +3894,7 @@ describe('handleMessageForTurn fatigue enforcement', () => {
       fatigueBudget,
       configOverrides: { companionId: localCompanionId },
       sessionManager: {
-        findRecordedTurn: vi.fn(() => completedTurnRecord),
-        findSourceRecordedTurn: vi.fn(() => completedTurnRecord),
+        findRecordedTurn: vi.fn(async () => completedTurnRecord),
         findUniqueSourceRecordedTurn: vi.fn(async () => completedTurnRecord),
         recordTurn,
       },
@@ -5162,7 +5158,6 @@ describe('handleMessageForTurn compaction scheduling', () => {
     });
     const turnStartLogicalSessionId = reset.newLogicalSessionId;
     runtime.sessionManager = sessionManager;
-    const synchronousSourceLookup = vi.spyOn(sessionManager, 'findSourceRecordedTurn');
     runtime.buildTurnCorrelation = (
       message,
       callType,
@@ -5252,9 +5247,8 @@ describe('handleMessageForTurn compaction scheduling', () => {
     }))).resolves.toMatchObject({ content: 'future reply' });
     releasePrompt.resolve();
     await expect(inFlight).rejects.toThrow('injected routed enqueue failure');
-    expect(synchronousSourceLookup).not.toHaveBeenCalled();
 
-    const physicalRecords = store.getRecentSourceTurnRecords(sourceChannelId, 10);
+    const physicalRecords = await store.getRecentSourceTurnRecords(sourceChannelId, 10);
     const oldTurnRecords = physicalRecords.filter(record => record.requestId === 'msg-routed-handoff');
     expect(oldTurnRecords).toHaveLength(1);
     expect(oldTurnRecords[0]).toMatchObject({
@@ -5305,7 +5299,7 @@ describe('handleMessageForTurn compaction scheduling', () => {
     expect(futureOwnerEntries.filter(entry => (
       resolveSessionEntryTurnContext(entry).requestId === 'msg-future-route'
     )).map(entry => entry.role)).toEqual(['user', 'assistant']);
-    expect(new Set(store.getRecentSourceTurnRecords(sourceChannelId, 10).map(record => record.sessionId)))
+    expect(new Set((await store.getRecentSourceTurnRecords(sourceChannelId, 10)).map(record => record.sessionId)))
       .toEqual(new Set([turnStartLogicalSessionId, futureRoute.newLogicalSessionId]));
   });
 
@@ -5415,7 +5409,7 @@ describe('handleMessageForTurn compaction scheduling', () => {
     expect(emitSpy).toHaveBeenCalledWith('agent.turn.end', expect.objectContaining({
       sessionId: observabilitySessionId,
     }));
-    const records = store.getRecentSourceTurnRecords(sourceChannelId, 10);
+    const records = await store.getRecentSourceTurnRecords(sourceChannelId, 10);
     expect(records).toHaveLength(1);
     expect(records[0]).toMatchObject({
       channelId: sourceChannelId,
@@ -5512,7 +5506,7 @@ describe('handleMessageForTurn compaction scheduling', () => {
     await expect(handleMessageForTurn(runtime, message, {
       finalizeDelivery: vi.fn(async () => undefined),
     })).rejects.toThrow('injected queue crash gap');
-    const physicalRecords = store.getRecentSourceTurnRecords(channelId, 10);
+    const physicalRecords = await store.getRecentSourceTurnRecords(channelId, 10);
     expect(physicalRecords).toHaveLength(1);
     const recordedTurn = physicalRecords[0]!;
     expect(recordedTurn).toMatchObject({
@@ -5550,7 +5544,7 @@ describe('handleMessageForTurn compaction scheduling', () => {
 
     expect(enqueuePostTurnBackgroundWork).toHaveBeenCalledTimes(2);
     expect(enqueuePostTurnBackgroundWork.mock.calls[1]?.[0]).toEqual(recordedJobs);
-    expect(store.getRecentSourceTurnRecords(channelId, 10)).toHaveLength(1);
+    await expect(store.getRecentSourceTurnRecords(channelId, 10)).resolves.toHaveLength(1);
   });
 
   it('resolves the active route after a deferred recovered-record miss', async () => {
@@ -5638,7 +5632,6 @@ describe('handleMessageForTurn compaction scheduling', () => {
 
     await expect(recovery).resolves.toEqual(recoveredResponse);
     expect(runtime.sessionManager.resolveSessionForIngress).toHaveBeenCalledTimes(1);
-    expect(runtime.sessionManager.findSourceRecordedTurn).not.toHaveBeenCalled();
     expect(runtime.sessionManager.recordTurn).toHaveBeenCalledWith(expect.objectContaining({
       channelId,
       sessionId: activeOwner,
@@ -8687,7 +8680,7 @@ describe('handleMessageForTurn pre-response concurrency', () => {
         strategy: 'runtime_nonfabricating_notice',
       },
     });
-    const turnRecord = store.getRecentTurnRecords('ch1', 1)[0];
+    const turnRecord = (await store.getRecentTurnRecords('ch1', 1))[0]!;
     expect(turnRecord.assistantMessage).toMatchObject({
       runtimeFallbackProvenance: {
         schemaVersion: 1,
@@ -8807,7 +8800,7 @@ describe('handleMessageForTurn pre-response concurrency', () => {
       messageClass: 'systemNote',
     });
 
-    const turnRecord = store.getRecentTurnRecords('ch1', 1)[0];
+    const turnRecord = (await store.getRecentTurnRecords('ch1', 1))[0]!;
     expect(turnRecord.assistantMessage).toMatchObject({ content: retriedContradictoryResponse });
     expect(turnRecord.assistantMessage?.runtimeFallbackProvenance).toBeUndefined();
 

@@ -21,6 +21,7 @@ import {
   PostgresTurnRecordEligibilityFence,
   TURN_RECORD_ELIGIBILITY_FENCE_POOL_LANE,
 } from '../../../persistence/postgres/turn-record-eligibility-fence.js';
+import { createDefaultPostgresSessionAdapters } from '../../../persistence/sessions/postgres-adapters.js';
 import { SessionStore } from '../../../persistence/sessions/store.js';
 import { LLMClient } from '../../../primitives/llm/client.js';
 import { PiProviderRuntime } from '../../../primitives/llm/provider-runtime.js';
@@ -236,7 +237,14 @@ async function startAgent(
     lane: TURN_RECORD_ELIGIBILITY_FENCE_POOL_LANE,
     max: 4,
   });
+  const sessionPool = createPostgresPool(world.databaseUrl, { schema: SCHEMA, max: 4 });
+  const { transcriptProjection, turnRecordStore, exactSessionProjection } = await createDefaultPostgresSessionAdapters(
+    world.databaseUrl,
+    { schema: SCHEMA, sessionsDir: world.sessionsDir, pool: sessionPool },
+  );
   const sessionStore = new SessionStore(world.sessionsDir, {
+    transcriptProjection,
+    turnRecordStore,
     turnRecordEligibilityFence: new PostgresTurnRecordEligibilityFence(fencePool, SCHEMA),
   });
   const sessionManager = new SessionManager(sessionStore, config);
@@ -461,6 +469,8 @@ async function startAgent(
     stopped = true;
     await supervisor.stop();
     await store.close();
+    await exactSessionProjection.flushPendingWrites();
+    await sessionPool.end();
     await fencePool.end();
   };
   cleanups.push(stop);

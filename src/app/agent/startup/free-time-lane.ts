@@ -406,9 +406,9 @@ export function registerFreeTimeLane(deps: FreeTimeLaneDeps): void {
       return outcome;
     },
     resolveWorkspaceChannelId: () => selectedWorkspace?.sessionId ?? freeTimeWorkspaceChannelId(),
-    resolveContactDmSessionId: (contactId) => (
+    resolveContactDmSessionId: async (contactId) => (
       selectedContactDm?.contactId === contactId
-        ? sessionManager.resolveSessionOfSourceChannel(selectedContactDm.channelId)
+        ? await sessionManager.resolveSessionOfSourceChannel(selectedContactDm.channelId)
         : null
     ),
     resolveEntryDisclosureLineage: (entry) => entryDisclosureLineage.get(sessionEntryLineageKey(entry)),

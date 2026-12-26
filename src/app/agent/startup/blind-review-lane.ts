@@ -99,8 +99,8 @@ export function wireBlindReviewLane(deps: BlindReviewLaneDeps): BlindReviewLaneR
           .getSessionRouteForLogicalSession(session.sessionId)?.sourceChannelId
           ?? session.channelId,
       })),
-      getRecentSourceTurnRecords: (sourceChannelId, limit) => (
-        deps.sessionStore.getRecentSourceTurnRecords(sourceChannelId, limit)
+      getRecentSourceTurnRecords: async (sourceChannelId, limit) => (
+        await deps.sessionStore.getRecentSourceTurnRecords(sourceChannelId, limit)
       ),
       isSessionRetiredOrQuarantined: sessionId => (
         deps.sessionManager.isSessionRetiredOrQuarantined(sessionId)

@@ -90,14 +90,24 @@ function advisoryKey(scope: string, key: TurnRecordEligibilityFenceKey): string 
   ]);
 }
 
-async function unlock(client: PoolClient, key: string): Promise<void> {
-  const result = await client.query<{ unlocked: boolean }>(
-    'SELECT pg_advisory_unlock(hashtextextended($1, 0)) AS unlocked',
-    [key],
+async function unlock(client: PoolClient, keys: readonly string[]): Promise<void> {
+  if (keys.length === 0) return;
+  const { rows } = await client.query<{ unlocked: boolean }>(
+    'SELECT pg_advisory_unlock(hashtextextended(key, 0)) AS unlocked FROM unnest($1::text[]) AS key',
+    [keys],
   );
-  if (result.rows[0]?.unlocked !== true) {
+  if (rows.filter(row => row.unlocked).length !== keys.length) {
     throw new Error('TurnRecord eligibility fence ownership was lost before release');
   }
+}
+
+/** Takes those of the locks that nobody holds, in one statement, and tells which. */
+async function lockFree(client: PoolClient, keys: readonly string[]): Promise<string[]> {
+  const { rows } = await client.query<{ key: string; acquired: boolean }>(
+    'SELECT key, pg_try_advisory_lock(hashtextextended(key, 0)) AS acquired FROM unnest($1::text[]) AS key',
+    [keys],
+  );
+  return rows.filter(row => row.acquired).map(row => row.key);
 }
 
 async function lockInterruptibly(
@@ -256,7 +266,7 @@ export class PostgresTurnRecordEligibilityFence implements TurnRecordEligibility
       timeoutMs: this.acquireTimeoutMs,
       now: this.now,
     };
-    const acquired: string[] = [];
+    let acquired: readonly string[] = [];
     let operationCompleted = false;
     let operationResult: T | undefined;
     let operationError: unknown;
@@ -268,9 +278,19 @@ export class PostgresTurnRecordEligibilityFence implements TurnRecordEligibility
       // a different logical owner cannot race a consumer of the first copy.
       // Callers acquire it before queue-effect receipts or session/TurnRecord
       // filesystem locks; no writer may acquire it while holding an inner lock.
-      for (const key of keys) {
+      if (keys.length > 1) {
+        // As a rule nobody else holds any of them. Where somebody does, all go
+        // back: only in the order of the keys may one be held while waiting.
+        acquired = keys; // Until the answer is here each of them may be held.
+        acquired = await lockFree(client, keys);
+        if (acquired.length < keys.length) {
+          await unlock(client, acquired);
+          acquired = [];
+        }
+      }
+      for (const key of keys.slice(acquired.length)) {
         await lockInterruptibly(client, key, options?.signal, deadline);
-        acquired.push(key);
+        acquired = [...acquired, key];
       }
       options?.signal?.throwIfAborted();
       operationResult = await operation();
@@ -287,19 +307,12 @@ export class PostgresTurnRecordEligibilityFence implements TurnRecordEligibility
       }
     }
 
-    const releaseErrors: unknown[] = [];
-    for (const key of acquired.reverse()) {
-      try {
-        await unlock(client, key);
-      } catch (error) {
-        releaseErrors.push(error);
-      }
+    let releaseError: unknown;
+    try {
+      await unlock(client, acquired);
+    } catch (error) {
+      releaseError = error;
     }
-    const releaseError = releaseErrors.length === 0
-      ? undefined
-      : releaseErrors.length === 1
-        ? releaseErrors[0]
-        : new AggregateError(releaseErrors, 'Multiple TurnRecord eligibility fence releases failed');
     client.release(releaseError ? new Error('TurnRecord eligibility fence release failed') : undefined);
 
     if (!operationCompleted) {

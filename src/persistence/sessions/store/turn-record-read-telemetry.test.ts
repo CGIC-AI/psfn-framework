@@ -68,14 +68,18 @@ function refBackedRecord(turnId: string, entryIds: readonly number[]): TurnRecor
 }
 
 function operationsOver(records: readonly TurnRecord[], overrides: Partial<OperationsContext> = {}) {
-  const unreachable = (name: string) => () => {
-    throw new Error(`unexpected context call: ${name}`);
-  };
   const context = {
     sessionsDir: '/tmp/does-not-exist',
     journalRuntime: null,
     turnRecordStore: {
-      readRecentTurnRecords: (_sessionId: string, limit: number) => records.slice(0, limit),
+      readTurnRecordsBackwards: (_channelId: string, limit: number) => Promise.resolve(records.map((record, index) => ({
+        place: { segment: 1, offset: index, bytes: 1 },
+        turnId: record.turnId,
+        record,
+        userText: null,
+        assistantText: null,
+      })).reverse().slice(0, limit)),
+      readFullTurnRecord: (_channelId: string, { record }: { record: TurnRecord }) => Promise.resolve(record),
     },
     turnRecordEligibilityFence: null,
     recoveryAuthoritySnapshotHook: undefined,
@@ -83,13 +87,8 @@ function operationsOver(records: readonly TurnRecord[], overrides: Partial<Opera
     resolveSessionId: (channelId: string) => channelId,
     resolveExistingSession: () => null,
     getChannelIndexEntry: () => undefined,
-    ensureChannelIndexEntry: unreachable('ensureChannelIndexEntry'),
     getLoadedCache: () => undefined,
-    loadExistingChannelCache: () => null,
-    ensureChannelFullyLoaded: () => null,
     resolveJournalAuthoritativeTurnTombstones: () => new Set<string>(),
-    syncTranscriptProjectionForChannel: () => {},
-    upsertChannelIndex: () => {},
     // L0 is gone: every id-backed recentEntry heal-drops.
     getEntriesInRange: () => [],
     refreshChannelIndexFromDisk: () => {},
@@ -239,11 +238,11 @@ describe('TurnRecordReadTelemetryWindow (psfn-framework-ylu4i)', () => {
 });
 
 describe('SessionTurnRecordOperations read-window telemetry (psfn-framework-ylu4i)', () => {
-  it('emits O(1) aggregate events for a page of thousands of ref-missing rows', () => {
+  it('emits O(1) aggregate events for a page of thousands of ref-missing rows', async () => {
     const rows = Array.from({ length: 2_000 }, (_, i) => refBackedRecord(`turn-${i}`, [i * 2 + 1, i * 2 + 2]));
     const operations = operationsOver(rows);
 
-    const resolved = operations.getRecentTurnRecords('ch:a', rows.length);
+    const resolved = await operations.getRecentTurnRecords('ch:a', rows.length);
 
     expect(resolved).toHaveLength(rows.length);
     const emitted = events('turn_record_recent_entry_heal_drop');
@@ -268,12 +267,12 @@ describe('SessionTurnRecordOperations read-window telemetry (psfn-framework-ylu4
     }
   });
 
-  it('emits one aggregate per read, not one per process, for repeated bounded reads', () => {
+  it('emits one aggregate per read, not one per process, for repeated bounded reads', async () => {
     const rows = [refBackedRecord('turn-a', [1]), refBackedRecord('turn-b', [2])];
     const operations = operationsOver(rows);
 
-    operations.getRecentTurnRecords('ch:a', 2);
-    operations.getRecentTurnRecords('ch:a', 2);
+    await operations.getRecentTurnRecords('ch:a', 2);
+    await operations.getRecentTurnRecords('ch:a', 2);
 
     const emitted = events('turn_record_recent_entry_heal_drop');
     expect(emitted).toHaveLength(2);
@@ -281,14 +280,14 @@ describe('SessionTurnRecordOperations read-window telemetry (psfn-framework-ylu4
     expect(emitted[1]).toMatchObject({ droppedEntries: 2, healDropsThisProcess: 4 });
   });
 
-  it('flushes the partial window and rethrows when a resolver fails part-way', () => {
+  it('flushes the partial window and rethrows when a resolver fails part-way', async () => {
     const corrupt = refBackedRecord('turn-corrupt', [9]);
     const snapshot = corrupt.observability!.snapshot as unknown as Record<string, unknown>;
     // Both an inline copy and a ref is structural corruption: the resolver throws.
     (snapshot.sessionContext as Record<string, unknown>).recentEntries = [entry(9, 'x')];
     const operations = operationsOver([refBackedRecord('turn-ok', [1]), corrupt]);
 
-    expect(() => operations.getRecentTurnRecords('ch:a', 2)).toThrow(/both inline recentEntries/);
+    await expect(operations.getRecentTurnRecords('ch:a', 2)).rejects.toThrow(/both inline recentEntries/);
 
     const emitted = events('turn_record_recent_entry_heal_drop');
     expect(emitted).toHaveLength(1);

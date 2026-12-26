@@ -59,11 +59,11 @@ export interface CollectDailyReviewEvidenceInput {
     getConversationEvidenceWindow(
       sourceChannelId: string,
       options: { fromMs: number; toMs: number; limit: number },
-    ): {
+    ): Promise<{
       entries: SessionEntry[];
       saturated: boolean;
       promptAssemblyGate?: PromptAssemblyGateSummary;
-    };
+    }>;
   };
   episodicStore?: Pick<EpisodicStorePort, 'searchByTime'> | null;
   memoryStore?: Pick<MemoryStorePort, 'listActiveMemories' | 'listActiveMemoriesInWindow'> | null;
@@ -230,7 +230,7 @@ export async function collectDailyReviewEvidence(
     degradationReasons.push('session_source_unavailable');
   } else {
     try {
-      const window = input.sessionManager.getConversationEvidenceWindow(
+      const window = await input.sessionManager.getConversationEvidenceWindow(
         input.scope.channelId,
         {
           fromMs: windowStartMs,

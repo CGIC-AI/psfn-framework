@@ -23,7 +23,7 @@ export interface ToolUsageTurnRecordAccess {
   /** Logical-session/channel keys for this companion. */
   listChannelKeys: () => readonly string[];
   /** Tombstone-aware newest-first read of a channel's turn records. */
-  readRecentTurnRecords: (channelKey: string, limit: number) => readonly TurnRecordUsageRecord[];
+  readRecentTurnRecords: (channelKey: string, limit: number) => Promise<readonly TurnRecordUsageRecord[]>;
 }
 
 /**

@@ -448,7 +448,8 @@ and revalidates classification immutability plus the `targetRevision` on every
 revalidation point. The four filesystem surfaces (`journals`, `journal_rolls`,
 `channel_index`, `turn_records`) come from
 `createFilesystemExactSessionPurgeSurfaces` and run under the session journal
-write lock and turn-record rotation lock; the transcript projection surface
+write lock and turn-record rotation lock; `turn_records` also deletes the copy of
+those files in `session_turn_records`; the transcript projection surface
 deletes from Postgres; the Redis tail surface deletes tail pointers (a no-op
 `absentRedisSurface` is used when Redis is not configured).
 

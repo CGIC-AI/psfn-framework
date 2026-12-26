@@ -894,6 +894,20 @@
       "measuredBaselineMs": 5100,
       "baselineSource": "measured",
       "note": "psfn-framework-qph02: production post-turn scheduling, supervisor and executor over the real pgvector PostgreSQL harness, with each model call crossing the agent/gateway RPC into the real LLMClient, budget and usage ledger. Focused full-file wall time measured 4.4-5.1s over 16 runs on 2026-12-24 with a warm harness slot; 120s matches the repo integration cap and leaves headroom for a cold image start and shared harness-slot contention."
+    },
+    {
+      "file": "src/persistence/sessions/turn-record-store.integration.test.ts",
+      "timeoutMs": 120000,
+      "measuredBaselineMs": 2000,
+      "baselineSource": "measured",
+      "note": "Recorded turns in the real containerized PostgreSQL: the same answers as from the files, no text of a withdrawn message kept, two processes counting once, and an older backup catching up. Focused full-file wall time measured 1.2-1.9s on 2026-12-25 with a warm harness slot; 120s matches the repo integration cap and leaves headroom for a cold image start and shared harness-slot contention."
+    },
+    {
+      "file": "src/persistence/sessions/turn-record-readers.integration.test.ts",
+      "timeoutMs": 120000,
+      "measuredBaselineMs": 8000,
+      "baselineSource": "measured",
+      "note": "Every reader of recorded turns over 12 and over 120 turns in the real containerized PostgreSQL, counting statements and opened files. Focused full-file wall time measured 0.9-1.2s on 2026-12-25 with a warm harness slot and 8s on a loaded host; 120s matches the repo integration cap and leaves headroom for a cold image start and shared harness-slot contention."
     }
   ]
 }

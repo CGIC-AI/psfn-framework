@@ -52,15 +52,15 @@ describe('work about a person while the companion is in another session', () => 
   });
 
   async function say(principal: string, content: string): Promise<void> {
-    const recorded = () => harness.sessionStore.getRecentSourceTurnRecords(`api:${principal}`, 100).length;
-    const before = recorded();
+    const recorded = async () => (await harness.sessionStore.getRecentSourceTurnRecords(`api:${principal}`, 100)).length;
+    const before = await recorded();
     expect(await harness.backend.runChatCompletion({
       principal: { id: principal, mode: 'api_key' },
       headers: {},
       request: { model: 'test', messages: [{ role: 'user', content }] },
     } as never)).toMatchObject({ ok: true });
     // The record that says which session the turn went to follows the reply.
-    await vi.waitUntil(() => recorded() > before);
+    await vi.waitUntil(async () => await recorded() > before);
   }
 
   const contactId = async (principal: string) => (await contacts.getByChannelIdentity('api', principal))!.id;
@@ -227,7 +227,7 @@ describe('work about a person while the companion is in another session', () => 
 
     // The return note of a free-time block is addressed like this (free-time-lane.ts).
     harness.sessionManager.appendContextSystemNote(
-      harness.sessionManager.resolveSessionOfSourceChannel(`api:${ALEX}`),
+      await harness.sessionManager.resolveSessionOfSourceChannel(`api:${ALEX}`),
       'I finished the drawing of the harbour.',
       'free_time_return',
     );

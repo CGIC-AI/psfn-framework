@@ -31,15 +31,17 @@ const FRAME_ENVELOPE_BYTES = 512;
  * browser that lost its connection or was reloaded in the middle of a reply
  * learns from them that the reply is still coming.
  */
-export function readCompanionUiThreadHistory(
+export async function readCompanionUiThreadHistory(
   sessions: Pick<SessionManager, 'getSourceTurnRecordsInHistoryWindow'>,
   sourceChannelId: string,
   unsettled: Iterable<UnsettledThreadMessage>,
-): readonly CompanionUiThreadHistoryMessage[] {
-  const records = sessions.getSourceTurnRecordsInHistoryWindow(sourceChannelId);
+): Promise<readonly CompanionUiThreadHistoryMessage[]> {
+  // Before the records: a turn that ends in between is then in both, not in neither.
+  const waiting = [...unsettled].filter(message => message.channelId === sourceChannelId);
+  const records = await sessions.getSourceTurnRecordsInHistoryWindow(sourceChannelId);
   const recorded = new Set(records.map(record => record.userMessage.sourceMessageId));
-  const pending = [...unsettled]
-    .filter(message => message.channelId === sourceChannelId && !recorded.has(message.id))
+  const pending = waiting
+    .filter(message => !recorded.has(message.id))
     .map(message => [{
       role: 'user', content: message.content, timestamp: message.timestamp.getTime(), pending: true as const,
     }]);

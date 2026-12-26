@@ -135,7 +135,7 @@ describe('collectDailyReviewEvidence', () => {
       windowMs: WINDOW_MS,
       scope: SCOPE,
       sessionManager: {
-        getConversationEvidenceWindow: () => ({ entries: sessionEntries, saturated: false }),
+        getConversationEvidenceWindow: async () => ({ entries: sessionEntries, saturated: false }),
       },
       episodicStore: { searchByTime },
       memoryStore: { listActiveMemories, listActiveMemoriesInWindow },
@@ -186,7 +186,7 @@ describe('collectDailyReviewEvidence', () => {
       windowMs: WINDOW_MS,
       scope: SCOPE,
       sessionManager: {
-        getConversationEvidenceWindow: () => ({
+        getConversationEvidenceWindow: async () => ({
           entries: [sessionEntry({
             id: 20,
             role: 'system',
@@ -245,7 +245,7 @@ describe('collectDailyReviewEvidence', () => {
         metadata: '{"intakeScreening":{"schemaVersion":999}}',
       });
 
-      const window = sessionManager.getConversationEvidenceWindow(SCOPE.sessionId, {
+      const window = await sessionManager.getConversationEvidenceWindow(SCOPE.sessionId, {
         fromMs: NOW_MS - WINDOW_MS,
         toMs: NOW_MS,
         limit: 50,
@@ -297,7 +297,7 @@ describe('collectDailyReviewEvidence', () => {
       windowMs: WINDOW_MS,
       scope: SCOPE,
       sessionManager: {
-        getConversationEvidenceWindow: () => ({ entries: [], saturated: false }),
+        getConversationEvidenceWindow: async () => ({ entries: [], saturated: false }),
       },
       episodicStore: { searchByTime: async () => [] },
       memoryStore: {
@@ -320,7 +320,7 @@ describe('collectDailyReviewEvidence', () => {
       windowMs: WINDOW_MS,
       scope: SCOPE,
       sessionManager: {
-        getConversationEvidenceWindow: () => ({
+        getConversationEvidenceWindow: async () => ({
           entries: [sessionEntry({ id: 9, content: 'A grounded conversation marker' })],
           saturated: false,
         }),
@@ -349,7 +349,7 @@ describe('collectDailyReviewEvidence', () => {
       windowMs: WINDOW_MS,
       scope: SCOPE,
       sessionManager: {
-        getConversationEvidenceWindow: () => ({
+        getConversationEvidenceWindow: async () => ({
           entries: [sessionEntry({
             id: 10,
             channelId: 'discord:foreign',
@@ -402,7 +402,7 @@ describe('collectDailyReviewEvidence', () => {
       nowMs: NOW_MS,
       windowMs: WINDOW_MS,
       scope: { ...SCOPE, sessionId: elsewhere },
-      sessionManager: { getConversationEvidenceWindow: () => ({ entries: [], saturated: false }) },
+      sessionManager: { getConversationEvidenceWindow: async () => ({ entries: [], saturated: false }) },
       episodicStore: {
         searchByTime: async () => [
           episode({
@@ -450,7 +450,7 @@ describe('collectDailyReviewEvidence', () => {
       windowMs: WINDOW_MS,
       scope: SCOPE,
       sessionManager: {
-        getConversationEvidenceWindow: () => ({
+        getConversationEvidenceWindow: async () => ({
           entries: [sessionEntry({ id: 11, content: 'Conversation inside a saturated source' })],
           saturated: true,
         }),

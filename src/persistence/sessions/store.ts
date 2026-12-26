@@ -37,7 +37,7 @@ import {
   type UserLineSpeakers,
 } from './transcript-projection-port.js';
 import { createFilesystemSessionArchivePort } from '../journals/journal/port.js';
-import { createFilesystemTurnRecordStorePort } from './turn-records.js';
+import { createTurnRecordStore } from './turn-record-store.js';
 import type {
   TurnRecordPage,
   TurnRecordPageCursor,
@@ -256,7 +256,7 @@ export class SessionStore implements TranscriptSearchPort {
       this.transcriptSearch = this.transcriptProjection;
     }
     this.automataRetentionWriteBarrier = options.automataRetentionWriteBarrier ?? null;
-    this.turnRecordStore = options.turnRecordStore ?? createFilesystemTurnRecordStorePort(
+    this.turnRecordStore = options.turnRecordStore ?? createTurnRecordStore(
       this.sessionsDir,
       {
         ...(this.automataRetentionWriteBarrier
@@ -332,13 +332,8 @@ export class SessionStore implements TranscriptSearchPort {
       resolveSessionId: this.resolveSessionId.bind(this),
       resolveExistingSession: this.resolveExistingSession.bind(this),
       getChannelIndexEntry: (sessionId) => this.channelIndex.get(sessionId),
-      ensureChannelIndexEntry: this.ensureChannelIndexEntry.bind(this),
       getLoadedCache: this.getLoadedCache.bind(this),
-      loadExistingChannelCache: this.loadExistingChannelCache.bind(this),
-      ensureChannelFullyLoaded: this.ensureChannelFullyLoaded.bind(this),
       resolveJournalAuthoritativeTurnTombstones: this.resolveJournalAuthoritativeTurnTombstones.bind(this),
-      syncTranscriptProjectionForChannel: this.syncTranscriptProjectionForChannel.bind(this),
-      upsertChannelIndex: this.upsertChannelIndex.bind(this),
       getEntriesInRange: this.cursorOperations.getEntriesInRange.bind(this.cursorOperations),
       refreshChannelIndexFromDisk: this.refreshChannelIndexFromDisk.bind(this),
       assertSessionWritable: (sessionId, channelId) => {
@@ -1207,19 +1202,8 @@ export class SessionStore implements TranscriptSearchPort {
       operation,
     );
   }
-  findTurnRecord(channelId: string, turnId: string): TurnRecord | null {
+  async findTurnRecord(channelId: string, turnId: string): Promise<TurnRecord | null> {
     return this.turnRecordOperations.findTurnRecord(channelId, turnId);
-  }
-  findSourceTurnRecord(
-    sourceChannelId: string,
-    logicalSessionId: string,
-    turnId: string,
-  ): TurnRecord | null {
-    return this.turnRecordOperations.findSourceTurnRecord(
-      sourceChannelId,
-      logicalSessionId,
-      turnId,
-    );
   }
   async findUniqueSourceTurnRecord(
     sourceChannelId: string,
@@ -1258,14 +1242,20 @@ export class SessionStore implements TranscriptSearchPort {
       purpose,
     );
   }
-  getRecentTurnRecords(channelId: string, limit: number): TurnRecord[] {
+  async getRecentTurnRecords(channelId: string, limit: number): Promise<TurnRecord[]> {
     return this.turnRecordOperations.getRecentTurnRecords(channelId, limit);
   }
-  getRecentTurnRecordUsage(channelId: string, limit: number): TurnRecordUsageRecord[] {
+  async findRecentTurnRecord(channelId: string, limit: number, turnId: string): Promise<TurnRecord | null> {
+    return this.turnRecordOperations.findRecentTurnRecord(channelId, limit, turnId);
+  }
+  async getRecentTurnRecordUsage(channelId: string, limit: number): Promise<TurnRecordUsageRecord[]> {
     return this.turnRecordOperations.getRecentTurnRecordUsage(channelId, limit);
   }
-  getRecentSourceTurnRecords(sourceChannelId: string, limit: number): TurnRecord[] {
+  async getRecentSourceTurnRecords(sourceChannelId: string, limit: number): Promise<TurnRecord[]> {
     return this.turnRecordOperations.getRecentSourceTurnRecords(sourceChannelId, limit);
+  }
+  async findLatestSessionOfSource(sourceChannelId: string): Promise<string | undefined> {
+    return this.turnRecordOperations.findLatestSessionOfSource(sourceChannelId);
   }
   async readSourceTurnRecordPage(
     sourceChannelId: string,

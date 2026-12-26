@@ -1141,8 +1141,8 @@ async function main(): Promise<void> {
       agent: agentLoop,
       turnRecordAccess: {
         listChannelKeys: () => sessionStore.listChannels().map(channel => channel.sessionId),
-        readRecentTurnRecords: (channelKey, limit) => (
-          sessionStore.getRecentTurnRecordUsage(channelKey, limit)
+        readRecentTurnRecords: async (channelKey, limit) => (
+          await sessionStore.getRecentTurnRecordUsage(channelKey, limit)
         ),
       },
       getMemoryWriter: () => memoryWriter,

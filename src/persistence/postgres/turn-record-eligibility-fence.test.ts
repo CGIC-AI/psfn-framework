@@ -171,14 +171,17 @@ describe('PostgresTurnRecordEligibilityFence', () => {
   it('releases a partially acquired key set when a later key times out', async () => {
     let now = 0;
     const release = vi.fn();
-    const query = vi.fn(async (sql: string, params: unknown[]) => {
+    const held = new Set<string>();
+    const query = vi.fn(async (sql: string, [asked]: [string | string[]]) => {
+      const keys = [asked].flat();
       if (sql.includes('pg_try_advisory_lock')) {
         now += 100;
-        const key = String(params[0]);
-        return { rows: [{ acquired: key.includes('turn-a') }] };
+        const free = keys.filter(key => key.includes('turn-a'));
+        for (const key of free) held.add(key);
+        return { rows: keys.map(key => ({ key, acquired: free.includes(key) })) };
       }
       if (sql.includes('pg_advisory_unlock')) {
-        return { rows: [{ unlocked: true }] };
+        return { rows: keys.map(key => ({ unlocked: held.delete(key) })) };
       }
       throw new Error(`Unexpected query: ${sql}`);
     });
@@ -197,10 +200,65 @@ describe('PostgresTurnRecordEligibilityFence', () => {
       async () => 'should-not-run',
     )).rejects.toMatchObject({ name: 'TurnRecordEligibilityFenceTimeoutError' });
 
-    const unlocks = query.mock.calls.filter(([sql]) => String(sql).includes('pg_advisory_unlock'));
-    expect(unlocks).toHaveLength(1);
-    expect(String(unlocks[0]?.[1]?.[0])).toContain('turn-a');
+    expect(held).toEqual(new Set());
     expect(release).toHaveBeenCalledWith(undefined);
+  });
+
+  it.each([2, 40])('takes and gives back %i free locks with one statement each', async (count) => {
+    const release = vi.fn();
+    const query = vi.fn(async (sql: string, [asked]: [string | string[]]) => ({
+      rows: [asked].flat().map(key => (
+        sql.includes('pg_try_advisory_lock') ? { key, acquired: true } : { unlocked: true }
+      )),
+    }));
+    const client = { query, release } as unknown as PoolClient;
+    const pool = { options: {}, connect: vi.fn(async () => client) } as unknown as Pool;
+    const fence = new PostgresTurnRecordEligibilityFence(pool, 'companion:test');
+
+    await expect(fence.withTurnRecordEligibilityFences(
+      Array.from({ length: count }, (_, index) => ({ logicalSessionId: 'session', turnId: `turn-${String(index)}` })),
+      async () => 'completed',
+    )).resolves.toBe('completed');
+
+    expect(query).toHaveBeenCalledTimes(2);
+    expect(release).toHaveBeenCalledWith(undefined);
+  });
+
+  it('does not hand a connection back that lost one of its locks', async () => {
+    const release = vi.fn();
+    const query = vi.fn(async (sql: string, [asked]: [string | string[]]) => ({
+      rows: [asked].flat().map(key => (
+        sql.includes('pg_try_advisory_lock') ? { key, acquired: true } : { unlocked: !key.includes('turn-b') }
+      )),
+    }));
+    const client = { query, release } as unknown as PoolClient;
+    const pool = { options: {}, connect: vi.fn(async () => client) } as unknown as Pool;
+    const fence = new PostgresTurnRecordEligibilityFence(pool, 'companion:test');
+
+    await expect(fence.withTurnRecordEligibilityFences(
+      ['turn-a', 'turn-b', 'turn-c'].map(turnId => ({ logicalSessionId: 'session', turnId })),
+      async () => { throw new Error('not completed'); },
+    )).rejects.toThrow('fence release both failed');
+
+    expect(release).toHaveBeenCalledWith(expect.any(Error));
+  });
+
+  it('does not hand a connection back that may hold some locks of a statement that failed', async () => {
+    const release = vi.fn();
+    const query = vi.fn(async (sql: string, [asked]: [string | string[]]) => {
+      if (sql.includes('pg_try_advisory_lock')) throw new Error('out of shared memory');
+      return { rows: [asked].flat().map(key => ({ unlocked: key.includes('turn-a') })) };
+    });
+    const client = { query, release } as unknown as PoolClient;
+    const pool = { options: {}, connect: vi.fn(async () => client) } as unknown as Pool;
+    const fence = new PostgresTurnRecordEligibilityFence(pool, 'companion:test');
+
+    await expect(fence.withTurnRecordEligibilityFences(
+      ['turn-a', 'turn-b'].map(turnId => ({ logicalSessionId: 'session', turnId })),
+      async () => 'should-not-run',
+    )).rejects.toThrow('fence release both failed');
+
+    expect(release).toHaveBeenCalledWith(expect.any(Error));
   });
 });
 

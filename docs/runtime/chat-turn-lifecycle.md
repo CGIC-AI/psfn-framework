@@ -344,6 +344,10 @@ rendered prompt strings live on the schema-versioned `PromptPlan` because the
 persisted snapshot **is** the plan (`src/core/turns/observability.ts#L104-L133`,
 `L217-L240`; `src/core/turns/snapshot.ts#L198-L222`).
 
+The record is appended to its file first and copied into
+`session_turn_records` right after it; everything that later asks about the turn
+reads the copy ([L0 archive](../memory/l0-archive.md#turn-records)).
+
 Ordering matters: the TurnRecord is persisted **before** background work is
 enqueued, so no queue row can outlive its canonical source, and startup replay
 can re-enqueue stable turn IDs (`src/core/agent/substrate-agent/turn-execution/post-turn-scheduling.ts#L389-L404`).

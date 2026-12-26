@@ -230,4 +230,53 @@ describe('PostgresTurnRecordEligibilityFence against PostgreSQL', () => {
       await pool.end();
     }
   }, 30_000);
+
+  it('keeps only the earlier locks of a set while it waits for one that is held', async () => {
+    const database = await harness.createDatabase();
+    await provisionSchema(database.databaseUrl);
+    const pool = createPostgresPool(database.databaseUrl, {
+      applicationName: 'fence-set',
+      schema: SCHEMA,
+      max: 4,
+    });
+    try {
+      const fence = new PostgresTurnRecordEligibilityFence(pool, SCHEMA);
+      const turn = (turnId: string) => ({ logicalSessionId: 'session', turnId });
+      const holderIn = deferred();
+      const holderMayGo = deferred();
+      const holder = fence.withTurnRecordEligibilityFence(turn('turn-2'), async () => {
+        holderIn.resolve();
+        await holderMayGo.promise;
+      });
+      await holderIn.promise;
+
+      const order: string[] = [];
+      const set = fence.withTurnRecordEligibilityFences(
+        [turn('turn-3'), turn('turn-1'), turn('turn-2')],
+        async () => { order.push('set'); },
+      );
+      const firstOfSet = JSON.stringify(['turn-record-source-eligibility-v2', SCHEMA, 'turn-1']);
+      let isWaiting = false;
+      while (!isWaiting) {
+        const { rows } = await pool.query<{ held: boolean }>(`
+          SELECT EXISTS (
+            SELECT 1 FROM pg_locks, hashtextextended($1, 0) AS lock(id)
+            WHERE locktype = 'advisory' AND granted
+              AND (classid::bigint << 32 | objid::bigint) = lock.id
+          ) AS held
+        `, [firstOfSet]);
+        isWaiting = rows[0]?.held === true;
+      }
+      // Whoever needs the last one meanwhile gets it.
+      await fence.withTurnRecordEligibilityFence(turn('turn-3'), async () => { order.push('last'); });
+      holderMayGo.resolve();
+      await Promise.all([holder, set]);
+
+      expect(order).toEqual(['last', 'set']);
+      const { rows } = await pool.query("SELECT 1 FROM pg_locks WHERE locktype = 'advisory'");
+      expect(rows).toEqual([]);
+    } finally {
+      await pool.end();
+    }
+  }, 30_000);
 });

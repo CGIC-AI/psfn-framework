@@ -730,7 +730,7 @@ async function main(): Promise<void> {
             const correlation = parseIcpConversationCorrelation(
               response.metadata.icpCorrelation,
             );
-            const senderRecord = sessionRuntime.sessionStore.findTurnRecord(
+            const senderRecord = await sessionRuntime.sessionStore.findTurnRecord(
               channelId,
               correlation.turnId,
             );
@@ -1184,7 +1184,7 @@ async function main(): Promise<void> {
         }
         if (raw.type === 'turn_records_snapshot') {
           await agent.waitForIdle();
-          const records = sessionRuntime.sessionStore.getRecentTurnRecords(raw.channelId, 100);
+          const records = await sessionRuntime.sessionStore.getRecentTurnRecords(raw.channelId, 100);
           reply({
             id: raw.id,
             ok: true,
@@ -1218,13 +1218,12 @@ async function main(): Promise<void> {
         }
         if (raw.type === 'has_completed_fatigue_suppression') {
           await agent.waitForIdle();
-          const completed = sessionRuntime.sessionStore
-            .getRecentTurnRecords(raw.channelId, 100)
-            .some(record => (
-              record.status === 'completed'
-              && record.icpCorrelation?.rootInitiationId === raw.rootInitiationId
-              && record.icpCorrelation.fatigueDecision === 'suppress'
-            ));
+          const recent = await sessionRuntime.sessionStore.getRecentTurnRecords(raw.channelId, 100);
+          const completed = recent.some(record => (
+            record.status === 'completed'
+            && record.icpCorrelation?.rootInitiationId === raw.rootInitiationId
+            && record.icpCorrelation.fatigueDecision === 'suppress'
+          ));
           reply({ id: raw.id, ok: true, result: { completed } });
           return;
         }

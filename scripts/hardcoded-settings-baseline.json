@@ -10297,54 +10297,14 @@
       "note": "Existing mutable policy candidate SessionStore.RECOVERY_AUTHORITY_LIMITS moved during psfn-framework-aicg6.27 slice 2; explicitly baselined as named migration debt and not approved as immutable code ownership."
     },
     {
-      "file": "src/persistence/sessions/turn-record-recovery.ts",
-      "name": "streamTurnRecordRecoverySnapshot.$call:timer:setTimeout.arg1#1",
-      "value": "250",
-      "form": "timer",
-      "note": "Reviewed existing call-site policy surfaced by psfn-framework-aicg6.32; explicitly baselined as acknowledged migration debt, not silently accepted as immutable code ownership."
-    },
-    {
       "file": "src/persistence/sessions/turn-records.ts",
       "name": "ROTATION_LOCK_TIMEOUT_MS",
       "value": "5_000"
     },
     {
       "file": "src/persistence/sessions/turn-records.ts",
-      "name": "TAIL_READ_ROTATION_RETRIES",
-      "value": "3"
-    },
-    {
-      "file": "src/persistence/sessions/turn-records.ts",
-      "name": "TURN_RECORD_CURSOR_ROW_LIMITS.maxBytes",
-      "value": "2 * 1024 * 1024",
-      "form": "object-member",
-      "note": "Existing mutable policy candidate TURN_RECORD_CURSOR_ROW_LIMITS.maxBytes; explicitly baselined as named migration debt by psfn-framework-7qeo1.18 and not approved as immutable code ownership."
-    },
-    {
-      "file": "src/persistence/sessions/turn-records.ts",
       "name": "TURN_RECORD_SEGMENT_MAX_BYTES",
       "value": "64 * 1024 * 1024"
-    },
-    {
-      "file": "src/persistence/sessions/turn-records.ts",
-      "name": "identityLookupCache.maxEntries",
-      "value": "256",
-      "form": "object-member",
-      "note": "Existing mutable policy candidate identityLookupCache.maxEntries; explicitly baselined as named migration debt by psfn-framework-7qeo1.18 and not approved as immutable code ownership."
-    },
-    {
-      "file": "src/persistence/sessions/turn-records.ts",
-      "name": "identityLookupCache.maxRecordBytes",
-      "value": "256 * 1024",
-      "form": "object-member",
-      "note": "Existing mutable policy candidate identityLookupCache.maxRecordBytes; explicitly baselined as named migration debt by psfn-framework-7qeo1.18 and not approved as immutable code ownership."
-    },
-    {
-      "file": "src/persistence/sessions/turn-records.ts",
-      "name": "identityLookupCache.maxRetainedBytes",
-      "value": "16 * 1024 * 1024",
-      "form": "object-member",
-      "note": "Existing mutable policy candidate identityLookupCache.maxRetainedBytes; explicitly baselined as named migration debt by psfn-framework-7qeo1.18 and not approved as immutable code ownership."
     },
     {
       "file": "src/persistence/sessions/turn-records.ts",

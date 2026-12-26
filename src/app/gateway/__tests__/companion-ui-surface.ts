@@ -30,7 +30,6 @@ import { CompanionEventRelay } from '../../../channels/backplane/companion-relay
 import { parseSatelliteRegistryConfig, SATELLITE_CLAIM_HEADERS } from '../../../channels/backplane/satellite-registry.js';
 import { SessionManager } from '../../../core/session/manager.js';
 import { createTurnId } from '../../../core/turns/id.js';
-import { SessionStore } from '../../../persistence/sessions/store.js';
 import type { MessageHandlerOptions } from '../../../shared/contracts/channel-prompt-port.js';
 import type { CompanionView } from '../../../shared/contracts/companion-sight.js';
 import type { SubstrateMessage, TurnRecord } from '../../../shared/contracts/runtime.js';
@@ -41,6 +40,7 @@ import { markBrokenOff } from '../../../shared/utils/broken-off.js';
 import type { FleetAuthAction, FleetAuthConfig, FleetAuthRole } from '../../../system/config/fleet-auth-config.js';
 import type { SubstrateConfig } from '../../../system/config/runtime-config-contracts.js';
 import type { EditableSettings } from '../../../system/settings.js';
+import { openSessionStore } from '../../../test-support/in-memory-turn-record-rows.js';
 import { testShadowIntakeScreening } from '../../../test-support/intake-screening.js';
 import { startOptionalGatewayApiServer } from '../api-surface.js';
 import { createGatewayCompanionConfigResolver } from '../companion-config-resolver.js';
@@ -241,7 +241,7 @@ export class SurfaceAgent {
     /** What the end of a model's answer waits for at the gateway. */
     mayFinish: (requestId: string) => Promise<void>;
   }) {
-    this.sessions = new SessionManager(new SessionStore(options.dataDir), fromAny({
+    this.sessions = new SessionManager(openSessionStore(options.dataDir), fromAny({
       primaryModel: 'test-model',
       primaryProvider: 'test',
       sessionHistoryBudgetPct: 6,

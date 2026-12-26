@@ -37,7 +37,7 @@ import type { TurnRecord } from '../../../shared/contracts/runtime.js';
 /** The narrow read surface this adapter needs from the live session runtime. */
 interface BlindReviewTurnRecordReader {
   listRecentSessions(limit: number): Array<{ sessionId: string; sourceChannelId: string }>;
-  getRecentSourceTurnRecords(sourceChannelId: string, limit: number): TurnRecord[];
+  getRecentSourceTurnRecords(sourceChannelId: string, limit: number): Promise<TurnRecord[]>;
   isSessionRetiredOrQuarantined(sessionId: string): boolean;
 }
 
@@ -142,7 +142,7 @@ export function createTurnRecordBlindReviewEvidenceSource(
         if (reader.isSessionRetiredOrQuarantined(session.sessionId)) continue;
         if (seen.has(session.sourceChannelId)) continue;
         seen.add(session.sourceChannelId);
-        const records = reader.getRecentSourceTurnRecords(session.sourceChannelId, input.limit);
+        const records = await reader.getRecentSourceTurnRecords(session.sourceChannelId, input.limit);
         for (const record of records) {
           if (record.status !== 'completed') continue;
           if (record.completedAt <= input.sinceMs) continue;

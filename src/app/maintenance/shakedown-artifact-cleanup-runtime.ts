@@ -42,6 +42,7 @@ import { isSessionJournalFilename } from '../../persistence/sessions/store/chann
 import { indexedChannelId } from '../../persistence/sessions/store/session-index-keys.js';
 import { sanitizeChannelId } from '../../persistence/sessions/store-file-contracts.js';
 import { normalizeTurnRecord } from '../../persistence/sessions/turn-records.js';
+import { hasTurnRecordRows } from '../../persistence/sessions/postgres-turn-record-rows.js';
 import { purgeTestingSessionPostgresData } from '../../persistence/sessions/testing-session-postgres-purge.js';
 import { TESTING_HARNESS_SESSION_CHANNEL_ID } from '../../shared/contracts/testing-harness.js';
 import { createComponentLogger } from '../../shared/logger.js';
@@ -70,6 +71,8 @@ const SAGA_DIR_NAME = 'shakedown-cleanup-sagas';
 
 interface PostgresArtifactInventory {
   count: number;
+  /** The copy of the record files. It goes with them, so it does not count here. */
+  hasTurnRecordRows: boolean;
   memoryIds: string[];
   revisionParts: string[];
   taskIds: string[];
@@ -150,11 +153,13 @@ async function inspectPostgresArtifacts(
       background_jobs: string | null;
       memories: string | null;
       recent_contact_shapes: string | null;
+      turn_records: string | null;
     }>(`
       SELECT
         to_regclass('agent_background_work_jobs')::text AS background_jobs,
         to_regclass('l2_memories')::text AS memories,
-        to_regclass('recent_contact_shapes')::text AS recent_contact_shapes
+        to_regclass('recent_contact_shapes')::text AS recent_contact_shapes,
+        to_regclass('session_turn_records')::text AS turn_records
     `);
     const tables = availability.rows[0];
     if (Boolean(tables?.memories) !== Boolean(tables?.recent_contact_shapes)) {
@@ -230,6 +235,7 @@ async function inspectPostgresArtifacts(
     }
     return {
       count: rows.length,
+      hasTurnRecordRows: Boolean(tables?.turn_records) && await hasTurnRecordRows(client, input.channelId),
       memoryIds,
       revisionParts: rows.map(row => `postgres:${sha256(row)}`),
       taskIds,
@@ -591,7 +597,13 @@ export async function createShakedownArtifactCleanupRuntime(input: {
       sessionId: target.sessionId,
     });
     if (!indexed) {
-      if (runJournalFiles.length > 0 || turnRecordPaths.length > 0 || postgres.count > 0 || tailCachePresent) {
+      if (
+        runJournalFiles.length > 0
+        || turnRecordPaths.length > 0
+        || postgres.count > 0
+        || postgres.hasTurnRecordRows
+        || tailCachePresent
+      ) {
         throw new Error('Shakedown cleanup found orphaned artifacts without session provenance authority');
       }
       latestTurnRecordPaths = [];
@@ -797,7 +809,7 @@ export async function createShakedownArtifactCleanupRuntime(input: {
           }
         },
       };
-      const filesystem = createFilesystemExactSessionPurgeSurfaces(input.sessionsDir);
+      const filesystem = createFilesystemExactSessionPurgeSurfaces(input.sessionsDir, pool);
       const surfaces: Record<AutomataSessionPurgeSurface, ExactSessionSurfacePurgePort> = {
         redis_tail_pointers: tailCache ? new RedisExactSessionTailPurgeSurface(tailCache) : absentSurface(),
         transcript_projection: new ShakedownPostgresPurgeSurface(pool, adapters.exactSessionProjection),

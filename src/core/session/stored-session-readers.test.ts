@@ -12,11 +12,12 @@ import { hydrateStartupActiveMemoryContexts } from '../../faculties/memory/start
 import { hydrateStartupWikiContexts } from '../../faculties/wiki/startup-hydration.js';
 import { AdminPromptsServiceContext } from '../../operator/garden/services/prompts-service-context.js';
 import { PostgresEpisodicStore } from '../../faculties/memory/episodic/postgres-store.js';
-import { SessionStore } from '../../persistence/sessions/store.js';
+import type { SessionStore } from '../../persistence/sessions/store.js';
 import { EventBus } from '../../shared/event-bus.js';
 import { DEFAULT_TEMPORAL_WAKEUP_CONFIG } from '../../system/config/scheduler-config.js';
 import { FakeEpisodicPool } from '../../test-support/fake-postgres-episodic-pool.js';
 import { InMemoryMemoryStore } from '../../test-support/in-memory-memory-store.js';
+import { openSessionStore } from '../../test-support/in-memory-turn-record-rows.js';
 import { makeReasoningWireConfig } from '../../test-support/reasoning-wire.js';
 import { registerAmbientPresenceOperation } from '../scheduler/ambient-presence.js';
 import { collectDailyReviewEvidence } from '../scheduler/reflection-template-runtime/daily-review-evidence.js';
@@ -55,7 +56,7 @@ describe('background lanes while the companion is in another session', () => {
     });
     dir = mkdtempSync(join(tmpdir(), 'stored-session-readers-'));
     rmSync(config.dataDir, { recursive: true, force: true });
-    store = new SessionStore(dir);
+    store = openSessionStore(dir);
     manager = new SessionManager(store, { ...config, dataDir: dir }, new EventBus());
     seen = [];
     for (const [session, word, author, minutes] of [

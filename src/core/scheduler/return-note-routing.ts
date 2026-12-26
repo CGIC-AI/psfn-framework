@@ -75,7 +75,7 @@ export function returnPolicyToDisclosureDestination(
 }
 
 /** Resolves a verified contact's DM session id, or `null` when unresolvable. */
-export type ContactDmSessionResolver = (contactId: string) => string | null;
+export type ContactDmSessionResolver = (contactId: string) => Promise<string | null>;
 
 export interface ReturnNoteRoutingPorts {
   /**
@@ -121,10 +121,10 @@ export interface ReturnNoteRoute {
  * so this routes uniformly whether the destination came from a workspace return
  * policy or the legacy no-workspace seam.
  */
-export function routeReturnNote(
+export async function routeReturnNote(
   destination: DisclosureDestination,
   ports: ReturnNoteRoutingPorts,
-): ReturnNoteRoute {
+): Promise<ReturnNoteRoute> {
   const collapse = (reason: string): ReturnNoteRoute => ({
     destination: { kind: 'companion_self' },
     targetSessionId: ports.privateSelfSessionId,
@@ -143,7 +143,7 @@ export function routeReturnNote(
         reason: 'private/self note (companion-self sink)',
       };
     case 'contact_dm': {
-      const dmSessionId = ports.resolveContactDmSessionId?.(destination.contactId)?.trim() || null;
+      const dmSessionId = (await ports.resolveContactDmSessionId?.(destination.contactId))?.trim() || null;
       if (!dmSessionId) return collapse(`unresolvable contact DM ${destination.contactId} — collapsed to private/self`);
       return {
         destination,

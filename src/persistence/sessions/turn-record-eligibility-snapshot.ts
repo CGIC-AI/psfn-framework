@@ -68,6 +68,34 @@ function referenceKey(reference: Pick<ConsumedTurnReference, 'sourceChannelId' |
   return `${reference.sourceChannelId}\u0000${reference.turnId}`;
 }
 
+/** The turns behind these entries that the records are asked about: all but those only observed. */
+function turnsToLookUp(entries: readonly SessionEntry[]): ReadonlyMap<string, ConsumedTurnReference> {
+  const uniqueConsumed = new Map<string, ConsumedTurnReference>();
+  for (const entry of entries) {
+    const reference = consumedTurnReference(entry);
+    const key = referenceKey(reference);
+    const existing = uniqueConsumed.get(key);
+    if (!existing
+      || existing.turnRecordExpectation === 'none'
+      || (existing.turnRecordExpectation === 'not_expected'
+        && reference.turnRecordExpectation === 'required')
+      || (existing.turnRecordExpectation === reference.turnRecordExpectation
+        && existing.turnIdSource === 'backfilled'
+        && reference.turnIdSource === 'persisted')) {
+      uniqueConsumed.set(key, reference);
+    }
+  }
+  return new Map([...uniqueConsumed].filter(([, reference]) => (
+    reference.turnIdSource !== 'persisted'
+    || reference.turnRecordExpectation !== 'not_expected'
+  )));
+}
+
+/** The channels whose records {@link selectEligibleTurnRecordSnapshotEntries} asks for these entries. */
+export function sourceChannelsToLookUp(entries: readonly SessionEntry[]): readonly string[] {
+  return [...new Set([...turnsToLookUp(entries).values()].map(reference => reference.sourceChannelId))];
+}
+
 /**
  * Exposes only entries whose canonical source remains eligible.
  *
@@ -87,56 +115,25 @@ function referenceKey(reference: Pick<ConsumedTurnReference, 'sourceChannelId' |
  */
 export async function selectEligibleTurnRecordSnapshotEntries(input: {
   entries: readonly SessionEntry[];
-  logicalSessionId: string;
   requiredTurnIds?: readonly string[];
-  /** Answers all TurnIDs of one source channel together, so a window needs one scan. */
+  /** Answers for all TurnIDs of the window together, by source channel. */
   lookupEligibility: (
-    sourceChannelId: string,
-    logicalSessionId: string,
-    turnIds: readonly string[],
-  ) => Promise<ReadonlyMap<string, SourceTurnRecordEligibilityKind>>;
+    turnIdsBySource: ReadonlyMap<string, readonly string[]>,
+  ) => Promise<ReadonlyMap<string, ReadonlyMap<string, SourceTurnRecordEligibilityKind>>>;
 }): Promise<readonly SessionEntry[]> {
   const requiredTurnIdSet = new Set(
     (input.requiredTurnIds ?? [])
       .map(turnId => turnId.trim())
       .filter(turnId => turnId.length > 0),
   );
-  const uniqueConsumed = new Map<string, ConsumedTurnReference>();
-  for (const entry of input.entries) {
-    const reference = consumedTurnReference(entry);
-    const key = referenceKey(reference);
-    const existing = uniqueConsumed.get(key);
-    if (!existing
-      || existing.turnRecordExpectation === 'none'
-      || (existing.turnRecordExpectation === 'not_expected'
-        && reference.turnRecordExpectation === 'required')
-      || (existing.turnRecordExpectation === reference.turnRecordExpectation
-        && existing.turnIdSource === 'backfilled'
-        && reference.turnIdSource === 'persisted')) {
-      uniqueConsumed.set(key, reference);
-    }
-  }
-
-  const lookedUp = [...uniqueConsumed].filter(([, reference]) => (
-    reference.turnIdSource !== 'persisted'
-    || reference.turnRecordExpectation !== 'not_expected'
-  ));
+  const lookedUp = turnsToLookUp(input.entries);
   const turnIdsBySource = new Map<string, string[]>();
-  for (const [, { sourceChannelId, turnId }] of lookedUp) {
+  for (const { sourceChannelId, turnId } of lookedUp.values()) {
     const turnIds = turnIdsBySource.get(sourceChannelId);
     if (turnIds) turnIds.push(turnId);
     else turnIdsBySource.set(sourceChannelId, [turnId]);
   }
-  const eligibilityBySource = new Map<
-    string,
-    ReadonlyMap<string, SourceTurnRecordEligibilityKind>
-  >();
-  for (const [sourceChannelId, turnIds] of turnIdsBySource) {
-    eligibilityBySource.set(
-      sourceChannelId,
-      await input.lookupEligibility(sourceChannelId, input.logicalSessionId, turnIds),
-    );
-  }
+  const eligibilityBySource = await input.lookupEligibility(turnIdsBySource);
 
   const omittedReferences = new Set<string>();
   for (const [key, reference] of lookedUp) {

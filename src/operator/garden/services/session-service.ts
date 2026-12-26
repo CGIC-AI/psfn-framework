@@ -1385,7 +1385,7 @@ export class AdminSessionDataService implements AdminSessionService {
       : [];
     const turnRecords = includeTurnDetail
       ? await this.resolveTurnRecordMemoryRefs(
-        this.deps.sessionStore.getRecentTurnRecords(sessionId, DEFAULT_ADMIN_TURN_LIMIT),
+        await this.deps.sessionStore.getRecentTurnRecords(sessionId, DEFAULT_ADMIN_TURN_LIMIT),
       )
       : [];
     const turns = await Promise.all(turnRecords.map(async (record) => {
@@ -1445,9 +1445,8 @@ export class AdminSessionDataService implements AdminSessionService {
     if (!normalizedTurnId) {
       throw new AdminSessionTurnNotFoundError(sessionId, turnId);
     }
-    const record = this.deps.sessionStore
-      .getRecentTurnRecords(sessionId, DEFAULT_ADMIN_TURN_LIMIT)
-      .find(candidate => candidate.turnId === normalizedTurnId);
+    const record = await this.deps.sessionStore
+      .findRecentTurnRecord(sessionId, DEFAULT_ADMIN_TURN_LIMIT, normalizedTurnId);
     if (!record) {
       throw new AdminSessionTurnNotFoundError(sessionId, normalizedTurnId);
     }

@@ -26,7 +26,11 @@ import type {
   UserLineSpeakers,
 } from './transcript-projection-port.js';
 import type { TurnRecordStorePort } from './turn-record-store-port.js';
-import { createFilesystemTurnRecordStorePort } from './turn-records.js';
+import { createTurnRecordStore } from './turn-record-store.js';
+import {
+  eraseWithdrawnTurnRecordTexts,
+  PostgresTurnRecordRows,
+} from './postgres-turn-record-rows.js';
 import type { TurnRecordEligibilityFencePort } from './turn-record-eligibility-fence-port.js';
 import {
   DEFAULT_TURN_RECORD_ELIGIBILITY_FENCE_ACQUIRE_TIMEOUT_MS,
@@ -579,6 +583,7 @@ class PostgresTranscriptProjection implements KeywordSearchableTranscriptProject
       this.enqueueWrite(channelId, async (client) => {
         const deleted = await deleteProjectionRecord(client, channelId, entry.id);
         await deleteConversationActivity(client, channelId, entry.id);
+        await eraseWithdrawnTurnRecordTexts(client, channelId);
         this.reconcileProjectionDelete(channelId, prediction, deleted);
         if (clearTrackedDrift) {
           await client.query(
@@ -637,6 +642,10 @@ class PostgresTranscriptProjection implements KeywordSearchableTranscriptProject
     const activityRecords = entries
       .filter(entry => !isCogSecTombstoneSessionEntry(entry))
       .map(entry => projectConversationActivity(entry, channelId));
+    // One that failed before, and is made up for now, withdraws as well. So does a chat that is gone.
+    const withdraws = redaction
+      || records.length === 0
+      || this.driftByChannel.get(channelId)?.kind === 'redaction';
     this.replaceCachedChannel(channelId, records.map(record => record.messageId));
     this.userLineSpeakers.replaceLines(channelId, records);
     // Best-effort 'sync' drift keeps its pre-6oott synchronous clear (callers
@@ -663,6 +672,7 @@ class PostgresTranscriptProjection implements KeywordSearchableTranscriptProject
       for (const activity of activityRecords) {
         await upsertConversationActivity(client, activity);
       }
+      await eraseWithdrawnTurnRecordTexts(client, channelId, withdraws);
       // A full successful replacement makes the projection match canon, so it
       // clears drift of ANY kind — including fail-closed redaction drift. The
       // durable clear runs inside the write transaction; on failure it rolls
@@ -897,6 +907,8 @@ export async function createPostgresTranscriptProjection(
     ...(options.role ? { role: options.role } : {}),
   });
   await ensurePostgresSchema(pool, POSTGRES_TRANSCRIPT_MIGRATIONS);
+  // A release that does not know the rows may have taken messages out meanwhile.
+  await withPostgresClient(pool, client => eraseWithdrawnTurnRecordTexts(client));
   const [messageMetadataByChannel, driftByChannel] = await Promise.all([
     preloadProjectionMessageMetadata(pool),
     preloadDrift(pool),
@@ -933,7 +945,8 @@ export async function createDefaultPostgresSessionAdapters(
     sessionArchivePort: createFilesystemSessionArchivePort(),
     transcriptProjection,
     transcriptSearch: transcriptProjection,
-    turnRecordStore: createFilesystemTurnRecordStorePort(options.sessionsDir, {
+    turnRecordStore: createTurnRecordStore(options.sessionsDir, {
+      rows: new PostgresTurnRecordRows(pool, () => transcriptProjection.flushPendingWrites()),
       ...(options.automataRetentionWriteBarrier
         ? {
             assertWritable: record => options.automataRetentionWriteBarrier?.assertWritable([

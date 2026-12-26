@@ -180,12 +180,14 @@ repeated warnings, never silent loss (`promptWhenIdle`,
 `src/app/agent/gateway-message-handlers.ts#L699-L724`; covered by tests at
 `src/app/agent/gateway-message-handlers.test.ts#L819-L863`).
 
-**A message over the API waits before it is recorded.** `AgentApiBackend` hands its
-turns over with `waitWhileBusy`, and `SubstrateAgent.handleMessage` begins such a turn
-only when no other one is under way, for as long as the request may take. Those who wait
-are answered in the order in which they came. A message from another channel can still
-come first while the turn is being prepared. Then the turn is tried once more, and only
-after that the answer is `503 agent_busy`.
+**A message from Discord or over the API waits before it is recorded.** The Discord
+pump and `AgentApiBackend` hand their turns over with `waitWhileBusy`, and
+`SubstrateAgent.handleMessage` begins such a turn only when no other one is under way,
+for as long as an API request may take. It logs a warning for a message it holds. Those
+who wait are answered in the order in which they came. A message from another channel can
+still come first while the turn is being prepared, and what was recorded for it is then
+recorded again. The Discord pump goes on trying as above. Over the API the turn is tried
+once more, and only after that the answer is `503 agent_busy`.
 
 **Background turns never make a person's chat busy** (bead
 `psfn-framework-z4vhu`). Sleeptime review, dream-pass, heartbeat and other

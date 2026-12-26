@@ -586,7 +586,9 @@ describe('turn-record session-entry diet (psfn-framework-9ree)', () => {
       'ch:other', { isSummary: true },
     )!;
     const own = entry(1, 'I am here now');
-    const shown = [summary, ...[said, saidNext].map(line => toForeignEntry(line, 'ch:other')!), own];
+    const shown = [
+      summary, toForeignEntry(said, 'ch:other')!, toForeignEntry(saidNext, 'ch:other', { answeredByMovement: true })!, own,
+    ];
 
     function recordOfTurn(): TurnRecord {
       return buildRecord({

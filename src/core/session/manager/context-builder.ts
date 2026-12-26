@@ -268,6 +268,7 @@ export async function captureTurnSessionContext(
       ownChannelLines,
       crossChannelContinuity: params.crossChannelContinuity,
       maxHistorySpanMs,
+      turnBudgetCharacteristics: params.turnBudgetCharacteristics,
     })
     : null;
   if (bondedTimeline) {

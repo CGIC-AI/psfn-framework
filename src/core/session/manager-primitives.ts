@@ -278,7 +278,7 @@ export function applyTemporalSessionHistoryWindow(
   return backfilled.sort((a, b) => a.timestamp - b.timestamp || a.id - b.id);
 }
 
-function isConversationalDialogueEntry(entry: SessionEntry): boolean {
+export function isConversationalDialogueEntry(entry: SessionEntry): boolean {
   return (entry.role === 'user' || entry.role === 'assistant')
     && !isNonConversationalSessionEntry(entry);
 }

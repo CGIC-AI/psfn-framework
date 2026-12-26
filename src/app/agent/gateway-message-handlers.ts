@@ -1338,7 +1338,8 @@ export function registerGatewayMessageHandlers(
           ?? entries.flatMap((entry) => entry.dedupeKey ? [entry.dedupeKey] : []);
         try {
           if (!checkpoint) {
-            const response = await promptWhenIdle(message);
+            // Waits before anything of it is on record: a turn that is refused as busy and tried again records it twice.
+            const response = await promptWhenIdle(message, undefined, { waitWhileBusy: true });
             checkpoint = createDiscordDeliveryCheckpoint(response, dedupeKeys);
           }
           deliveryStartedAt = nowMonotonicMs();

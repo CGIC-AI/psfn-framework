@@ -44,17 +44,17 @@ export async function prepareImageResultAssets(
         }
         const bytes = snapshot.bytes;
         if (snapshot.sizeBytes < 1 || !bytes) invalidImageAsset();
-        if (inferRasterContentTypeFromBytes(bytes) !== asset.contentType) invalidImageAsset();
+        // The label is the provider's word; what the file is, its bytes say.
+        const contentType = inferRasterContentTypeFromBytes(bytes);
+        if (!contentType) invalidImageAsset();
         const { localPath: _localPath, ...snapshotAsset } = asset;
         return freezePreparedImageAsset({
           ...snapshotAsset,
-          url: `data:${asset.contentType};base64,${bytes.toString('base64')}`,
+          url: `data:${contentType};base64,${bytes.toString('base64')}`,
+          contentType,
         }, asset.url);
       }
       const remote = await fetchRemoteImageBinary(asset.url, config, fetchImpl, group.signal);
-      if (asset.contentType && asset.contentType !== remote.contentType) {
-        invalidImageAsset();
-      }
       const bytes = Buffer.from(remote.bytes);
       if (bytes.byteLength === 0) invalidImageAsset();
       return freezePreparedImageAsset({

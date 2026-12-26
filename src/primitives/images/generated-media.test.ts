@@ -126,7 +126,7 @@ describe('collectGeneratedImageAttachments', () => {
     }
   });
 
-  it('withholds a contained local image whose bytes contradict its declared MIME', async () => {
+  it('attaches a stored picture as what its bytes are when the provider labelled it differently', async () => {
     const personalFilesDir = mkdtempSync(join(tmpdir(), 'psfn-local-image-mime-'));
     tempDirs.push(personalFilesDir);
     const imagesDir = resolvePersonalImagesDir(personalFilesDir);
@@ -157,7 +157,29 @@ describe('collectGeneratedImageAttachments', () => {
       fetchImpl: vi.fn() as typeof fetch,
     });
 
-    expect(attachments).toEqual([]);
+    expect(attachments).toMatchObject([{ contentType: 'image/png', name: 'mislabeled.jpg' }]);
+    expect(readFileSync(attachments[0]!.localPath!)).toEqual(PNG_BYTES);
+  });
+
+  it('withholds a file that is no image, whatever its label says', async () => {
+    const personalFilesDir = mkdtempSync(join(tmpdir(), 'psfn-local-image-none-'));
+    tempDirs.push(personalFilesDir);
+    const imagesDir = resolvePersonalImagesDir(personalFilesDir);
+    mkdirSync(imagesDir, { recursive: true });
+    const localPath = join(imagesDir, 'page.jpg');
+    writeFileSync(localPath, '<html></html>');
+    const images = [{
+      url: 'https://images.example.test/page.jpg', contentType: 'image/jpeg', fileName: 'page.jpg', localPath,
+    }];
+
+    expect(await collectGeneratedImageAttachments({
+      personalFilesDir,
+      turnMessages: [fromAny({
+        role: 'toolResult', toolName: 'selfie_create', content: [],
+        details: { imageResult: { provider: 'fal', mode: 'edit', fallbackUsed: false, images } },
+      })],
+      fetchImpl: vi.fn() as typeof fetch,
+    })).toEqual([]);
     expect(existsSync(`${localPath}.image-meta.json`)).toBe(false);
   });
 

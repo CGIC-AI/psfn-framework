@@ -149,6 +149,13 @@ function truncateExecuteOutput(text: string): { text: string; truncated: boolean
   };
 }
 
+/**
+ * A picture is made and then looked at, which alone takes longer than a script
+ * gets by default. Cut off, it is paid for and made a second time.
+ */
+const PICTURE_EXECUTE_TIMEOUT_MS = 3 * MAX_EXECUTE_TIMEOUT_MS;
+const MAKES_A_PICTURE = /\bsdk\s*\.\s*(?:selfie_create|generate_image)\b/u;
+
 function clampTimeoutMs(requested: unknown): number {
   if (typeof requested !== 'number' || !Number.isFinite(requested)) {
     return DEFAULT_EXECUTE_TIMEOUT_MS;
@@ -199,7 +206,7 @@ export function createCodeModeExecuteTool(
         };
       }
 
-      const timeoutMs = clampTimeoutMs(params.timeout_ms);
+      const timeoutMs = MAKES_A_PICTURE.test(code) ? PICTURE_EXECUTE_TIMEOUT_MS : clampTimeoutMs(params.timeout_ms);
       const callableTools = runtime.getCallableTools()
         .filter(tool => isCodeModeSdkCallableTool(tool.name));
       const hostHelpers: Record<string, SandboxHostHelper> = {};

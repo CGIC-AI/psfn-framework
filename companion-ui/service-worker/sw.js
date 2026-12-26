@@ -164,7 +164,9 @@ self.addEventListener('fetch', (event) => {
     event.respondWith(fetchNavigation(request));
     return;
   }
-  if (CACHE_FIRST_PATHS.has(url.pathname)) {
+  // What a worker lets pass, WebKit loads from the network, past its own cache. So the worker answers
+  // for every hashed file, also for those it does not keep.
+  if (CACHE_FIRST_PATHS.has(url.pathname) || url.pathname.startsWith(`${APP_SCOPE}assets/`)) {
     event.respondWith(fetchCachedResource(request));
   }
 });

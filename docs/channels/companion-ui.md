@@ -876,8 +876,9 @@ that changes none of them brings no new worker:
   to somebody who is signed in, so the worker asks for it with the session of
   the page that installs it, and `index.html` names the manifest with
   `crossorigin="use-credentials"`;
-- it handles only query-free same-origin GET shell navigations and the
-  allowlisted assets; Fleet, Garden, callback, authentication, WebSocket,
+- it handles only query-free same-origin GET shell navigations, the
+  precached files, and the other hashed assets, which it passes on without
+  keeping them; Fleet, Garden, callback, authentication, WebSocket,
   query-bearing, credential-header, and no-store traffic stays on the
   browser network;
 - offline mode serves only the build-time unauthenticated shell; online shell

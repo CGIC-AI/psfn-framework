@@ -536,6 +536,19 @@ describe('companion-ui production service worker', () => {
     expect(harness.fetch).not.toHaveBeenCalled();
   });
 
+  it('answers also for the hashed files of a room, which it leaves to the cache of the browser', async () => {
+    const shapes = testResponse('the shapes of a room');
+    const harness = createServiceWorkerHarness(built.serviceWorker, { fetchResponse: shapes });
+
+    expect(await harness.dispatchFetch({
+      method: 'GET',
+      mode: 'cors',
+      url: `${APP_URL}assets/apartment-AbCd1234.glb`,
+    })).toBe(shapes);
+    expect(harness.fetch).toHaveBeenCalledOnce();
+    expect(harness.cache.put).not.toHaveBeenCalled();
+  });
+
   it('leaves unversioned non-shell resources to the browser network', async () => {
     const { serviceWorker } = built;
     const harness = createServiceWorkerHarness(serviceWorker, {

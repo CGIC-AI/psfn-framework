@@ -170,9 +170,11 @@ cache and redirects only a foreground client already at the canonical shell.
 Generated-worker updates remain passive and never navigate an open client.
 
 Every production URL is rooted at `/companion-ui/`. The service worker is
-registered with that exact scope and handles only the query-free shell and its
-build-generated static allowlist. The files of a room behind her are not on that
-list: a device fetches them when it first shows the room. Fleet, Garden, callback, authentication,
+registered with that exact scope and handles only the query-free shell and the
+static files of the build. The files of a room behind her are not among those it
+keeps: a device fetches them when it first shows the room, and the cache of the
+browser holds them. The worker passes these requests on itself, because WebKit does
+not use that cache for a request that a worker leaves alone. Fleet, Garden, callback, authentication,
 WebSocket, query-bearing, credential-header, and no-store request traffic stays
 on the browser network. Online shell responses are never written to Cache
 Storage; offline mode serves only the build-time unauthenticated shell.

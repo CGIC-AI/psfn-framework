@@ -76,8 +76,8 @@ describe('intake release canonical conversation turn', () => {
       delivery: { sendText, sendMedia: vi.fn(async () => {}) },
       sessions: {
         resolveSessionForIngress: () => 'logical-session-1',
-        findRecordedSourceMessageEntry: (_channelId, sourceMessageId) => entries.find(
-          entry => entry.metadata?.includes(sourceMessageId),
+        findRecordedSourceMessageEntry: (_channelId, sourceMessageId, sinceMs) => entries.find(
+          entry => entry.metadata?.includes(sourceMessageId) && entry.timestamp >= sinceMs,
         ) ?? null,
       },
       classifyChannelPrivacy: () => 'private',
@@ -85,12 +85,16 @@ describe('intake release canonical conversation turn', () => {
 
     const result = await place(releaseInput());
 
-    expect(result).toEqual({
+    const delivered = {
       delivered: true,
       channelId: '123456789012345678',
       logicalSessionId: 'logical-session-1',
       entryId: 41,
-    });
+    };
+    expect(result).toEqual(delivered);
+    // Released once more days later: the line of the first release is found.
+    await expect(place({ ...releaseInput(), atMs: releaseInput().atMs + 5 * 86_400_000 }))
+      .resolves.toEqual(delivered);
     expect(handleMessage).toHaveBeenCalledTimes(1);
     const message = handleMessage.mock.calls[0]?.[0];
     expect(message).toMatchObject({

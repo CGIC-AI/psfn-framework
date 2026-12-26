@@ -22,6 +22,7 @@ export interface IntakeReleaseConversationTurnDeps {
     findRecordedSourceMessageEntry(
       channelId: string,
       sourceMessageId: string,
+      sinceMs: number,
     ): SessionEntry | null;
   };
   classifyChannelPrivacy(channelId: string): ChannelPrivacy;
@@ -69,9 +70,12 @@ export function createIntakeReleaseConversationTurn(
 
     const logicalSessionId = deps.sessions.resolveSessionForIngress(sourceChannelId);
     const sourceMessageId = releaseMessageId(input);
+    // The id is made of the envelope's, so no line with it is older than the
+    // envelope; the time of this release would miss an earlier attempt.
     const existing = deps.sessions.findRecordedSourceMessageEntry(
       logicalSessionId,
       sourceMessageId,
+      input.envelope.createdAtMs,
     );
     if (existing) {
       if (existing.role !== 'system' || existing.authorId !== 'system:intake-firewall') {
@@ -115,6 +119,7 @@ export function createIntakeReleaseConversationTurn(
     const recorded = deps.sessions.findRecordedSourceMessageEntry(
       logicalSessionId,
       sourceMessageId,
+      input.envelope.createdAtMs,
     );
     if (!recorded) {
       return {

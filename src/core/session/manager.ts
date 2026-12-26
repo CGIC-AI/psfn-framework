@@ -236,6 +236,19 @@ const RECENT_ACTIVE_CHANNEL_PARTNER_SCAN_LIMIT = 128;
  */
 const RECENT_ACTIVE_CHANNEL_PARTNER_SCAN_CEILING = 8192;
 
+/** The gateway may date a message by another clock than the one that dates the stored lines. */
+const MESSAGE_CLOCK_TOLERANCE_MS = 60 * 60_000;
+
+/**
+ * A line about a message cannot be older than the message, so a lookup ends
+ * there and an unknown id does not have the whole conversation read. Pass
+ * `sinceMs` only when it is a time the sender cannot choose and that stays the
+ * same when the message is delivered again.
+ */
+function noOlderThanMessage(sinceMs: number | undefined): { stopBeforeTimestamp?: number } {
+  return sinceMs === undefined ? {} : { stopBeforeTimestamp: sinceMs - MESSAGE_CLOCK_TOLERANCE_MS };
+}
+
 export interface LegacyChatImportRunRequest extends LegacyChatImportRequest {
   canonicalContactId?: string;
   bootstrap?: boolean;
@@ -1964,24 +1977,31 @@ export class SessionManager implements SessionManagerTypeSurface {
   }
 
   /** The latest assistant entry recorded for the turn triggered by `sourceMessageId`. */
-  findAssistantEntryForSourceMessage(channelId: string, sourceMessageId: string): SessionEntry | null {
+  findAssistantEntryForSourceMessage(
+    channelId: string,
+    sourceMessageId: string,
+    sinceMs?: number,
+  ): SessionEntry | null {
     return this.store.findLatestEntries(
       this.resolveStoredSessionId(channelId),
       (entry) => entry.role === 'assistant'
         && resolveSessionEntryTurnContext(entry).sourceMessageId === sourceMessageId,
       1,
+      noOlderThanMessage(sinceMs),
     )[0] ?? null;
   }
 
   findRecordedIcpInitiation(
     channelId: string,
     sourceMessageId: string,
+    sinceMs?: number,
   ): { content: string; correlation: IcpConversationCorrelation; recoveryResponse: AgentResponse } | null {
     const entries = this.store.findLatestEntries(
       this.resolveStoredSessionId(channelId),
       (entry) => entry.role === 'assistant'
         && resolveSessionEntryTurnContext(entry).sourceMessageId === sourceMessageId,
       1,
+      noOlderThanMessage(sinceMs),
     );
     for (const entry of entries) {
       if (entry.role !== 'assistant') continue;
@@ -2003,6 +2023,7 @@ export class SessionManager implements SessionManagerTypeSurface {
   findIcpDeliveryObservation(
     channelId: string,
     sourceMessageId: string,
+    sinceMs?: number,
   ): IcpDeliveryObservation | null {
     const resolvedChannelId = this.resolveStoredSessionId(channelId);
     const entries = this.store.findLatestEntries(
@@ -2010,6 +2031,7 @@ export class SessionManager implements SessionManagerTypeSurface {
       entry => entry.role === 'system'
         && isIcpDeliveryObservationCandidate(entry.content, sourceMessageId),
       1,
+      noOlderThanMessage(sinceMs),
     );
     for (const entry of entries) {
       return parseIcpDeliveryObservation(entry.content, {
@@ -2052,6 +2074,7 @@ export class SessionManager implements SessionManagerTypeSurface {
   findRecordedSourceMessageEntry(
     channelId: string,
     sourceMessageId: string,
+    sinceMs?: number,
   ): SessionEntry | null {
     const entries = this.store.findLatestEntries(
       this.resolveStoredSessionId(channelId),
@@ -2061,6 +2084,7 @@ export class SessionManager implements SessionManagerTypeSurface {
         return resolveSessionEntryTurnContext(entry).sourceMessageId === sourceMessageId;
       },
       1,
+      noOlderThanMessage(sinceMs),
     );
     return entries.at(0) ?? null;
   }

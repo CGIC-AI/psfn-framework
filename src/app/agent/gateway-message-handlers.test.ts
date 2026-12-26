@@ -1887,6 +1887,13 @@ describe('registerGatewayMessageHandlers', () => {
     );
     const handled = restarted.agentLoop.handleMessage.mock.calls[0][0] as SubstrateMessage;
     expect(handled.timestamp).toEqual(new Date('2026-03-02T00:00:00.000Z'));
+    // Looked for since the stored message, not since this repeated delivery.
+    const lookup = [ICP_CHANNEL, INBOUND_ICP_MESSAGE_ID, Date.parse('2026-03-02T00:00:00.000Z')];
+    expect(restarted.agentLoop.findRecordedIcpInitiation).toHaveBeenCalledWith(...lookup);
+    expect(restarted.agentLoop.findIcpDeliveryObservation).toHaveBeenCalledWith(...lookup);
+    // No time says how old the first delivery is.
+    expect(restarted.agentLoop.findRecordedCompanionSourceMessage)
+      .toHaveBeenCalledWith(ICP_CHANNEL, INBOUND_ICP_MESSAGE_ID);
   });
 
   it.each([

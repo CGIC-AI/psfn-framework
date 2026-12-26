@@ -74,8 +74,9 @@ export interface BackgroundWorkStorePort {
   /**
    * For each handoff: does the permanent turn-level ledger hold it with exactly
    * these jobs, so that {@link recoverBatch} would add nothing? One read for all
-   * of them, without a lock. `false` means unconfirmed, not unknown: a different
-   * or malformed handoff is named by {@link recoverBatch}.
+   * of them, without a lock. `true` speaks for that ledger only: whether the job
+   * rows were altered since is not checked. `false` means unconfirmed, not
+   * unknown: a different or malformed handoff is named by {@link recoverBatch}.
    */
   acceptedHandoffs(
     inputs: readonly BackgroundWorkHandoffRecoveryInput[],

@@ -1159,7 +1159,7 @@ export class MemoryRetriever implements MemoryProvider {
       : canonicalContactId
         ? await productMemoryStore.getRecentContactShape(canonicalContactId)
         : undefined;
-    const quarantineFilter = snapshotSessionQuarantineFilter(this.sessionQuarantineFilter);
+    let quarantineFilter = snapshotSessionQuarantineFilter(this.sessionQuarantineFilter);
     const shapeAccess = await resolveRecentContactShapeAccess({
       memoryStore: productMemoryStore,
       sessionQuarantineFilter: quarantineFilter,
@@ -1314,15 +1314,14 @@ export class MemoryRetriever implements MemoryProvider {
           .map(memory => ({ ...memory, retrievalChannel: 'fts' as const }));
       }
 
-      const embeddingQuarantine = this.filterIneligibleMemories(quarantineFilter, embeddingMemories);
-      embeddingMemories = embeddingQuarantine.memories;
-      withheldSummary = mergeMemoryWithheldSummaries(withheldSummary, embeddingQuarantine.summary);
-
-      const ftsQuarantine = this.filterIneligibleMemories(quarantineFilter, ftsMemories);
-      ftsMemories = ftsQuarantine.memories;
-      withheldSummary = mergeMemoryWithheldSummaries(withheldSummary, ftsQuarantine.summary);
-
+      const admit = (memories: readonly RetrievedMemoryCandidate[]): RetrievedMemoryCandidate[] => {
+        const result = this.filterIneligibleMemories(quarantineFilter, memories);
+        withheldSummary = mergeMemoryWithheldSummaries(withheldSummary, result.summary);
+        return result.memories;
+      };
       if (!turnSnapshot) {
+        embeddingMemories = admit(embeddingMemories);
+        ftsMemories = admit(ftsMemories);
         const recentLexicalStartedAt = performance.now();
         telemetry.searchCalls += 1;
         lexicalAugmentMemories = await collectRecentLexicalMemoryCandidates({
@@ -1337,9 +1336,13 @@ export class MemoryRetriever implements MemoryProvider {
         });
         addRetrievalStageTiming(telemetry, 'lexical_search', recentLexicalStartedAt);
       }
-      const augmentQuarantine = this.filterIneligibleMemories(quarantineFilter, lexicalAugmentMemories);
-      lexicalAugmentMemories = augmentQuarantine.memories;
-      withheldSummary = mergeMemoryWithheldSummaries(withheldSummary, augmentQuarantine.summary);
+
+      // The ranking may show these texts to a model, and the reads took a while:
+      // look again, so that nothing withdrawn meanwhile is among them.
+      quarantineFilter = snapshotSessionQuarantineFilter(this.sessionQuarantineFilter);
+      embeddingMemories = admit(embeddingMemories);
+      ftsMemories = admit(ftsMemories);
+      lexicalAugmentMemories = admit(lexicalAugmentMemories);
 
       telemetry.embeddingCandidateCount = embeddingMemories.length;
       telemetry.lexicalAugmentCandidateCount = lexicalAugmentMemories.length;

@@ -112,14 +112,21 @@ function summarize(store: InMemoryMemoryStore, sourceMemoryIds: string[]): void 
   });
 }
 
+const DECISION_SITES = {
+  'memory.query_intent': { enabled: true, threshold: 0.7, latencyBudgetMs: 60_000 },
+  'memory.rerank': { enabled: true, topN: 10, latencyBudgetMs: 60_000, blendWeight: 0.5 },
+};
+
 function makeRetriever(input: {
   store: InMemoryMemoryStore;
   embeddings?: EmbeddingProviderPort;
   episodes?: Episode[];
   episodicStore?: EpisodicRetrievalStore;
   filter?: MemorySessionQuarantineFilter;
-  /** Answers how deep to search; without it nobody asks. */
+  /** Answers the question of `site`; without it nobody asks. */
   decide?: LocalDecisionBackend['decide'];
+  /** How deep to search, unless it is about which of the memories found help. */
+  site?: keyof typeof DECISION_SITES;
   onTelemetry?: (telemetry: Parameters<CostTelemetryPort['recordMemoryRetrieval']>[0]) => void;
 }): MemoryRetriever {
   const retriever = new MemoryRetriever(
@@ -137,11 +144,12 @@ function makeRetriever(input: {
     true,
   );
   if (input.decide) {
+    const site = input.site ?? 'memory.query_intent';
     retriever.setDecisionRuntime(createDecisionRuntime({
       local: { decide: input.decide },
       resolveSettings: () => ({
         ...createDefaultDecisionBackendSettings(),
-        sites: { 'memory.query_intent': { enabled: true, threshold: 0.7, latencyBudgetMs: 60_000 } },
+        sites: { [site]: DECISION_SITES[site] },
       }),
     }));
   }
@@ -237,7 +245,7 @@ describe('cost of one memory search', () => {
     expect(await questions(600)).toEqual(await questions(80));
   });
 
-  it('looks up the retired conversations once per phase, whatever it finds', async () => {
+  it('looks up the retired conversations five times, whatever it finds', async () => {
     const reads = { list: 0, single: 0 };
     const filter: MemorySessionQuarantineFilter = {
       isSessionRetiredOrQuarantined: () => {
@@ -257,8 +265,9 @@ describe('cost of one memory search', () => {
     const first = await refresh(retriever, 'which lantern does the lighthouse keeper like');
     expect(first.contextBlock).toContain('prefers lantern harbour-000');
     expect(first.contextBlock).toContain('A lantern festival');
-    // One for the question whether anything changed at all, then loading, choosing and building the prompt.
-    expect(reads).toEqual({ list: 4, single: 0 });
+    // For the question whether anything changed at all, for the loading, for the choosing before it reads and
+    // again before a model may see what was found, and for building the prompt.
+    expect(reads).toEqual({ list: 5, single: 0 });
 
     // The second search finds nothing of the first, so memories and episodes are kept from it and checked again.
     for (const memory of harbour) store.softDeleteMemory(memory.id);
@@ -267,7 +276,7 @@ describe('cost of one memory search', () => {
     expect(second.contextBlock).toContain('The garden grows rose-000');
     expect(second.contextBlock).toContain('prefers lantern harbour-000');
     expect(second.contextBlock).toContain('A lantern festival');
-    expect(reads).toEqual({ list: 8, single: 0 });
+    expect(reads).toEqual({ list: 10, single: 0 });
   });
 
   it('leaves out what was withdrawn while the search ran', async () => {
@@ -297,6 +306,61 @@ describe('cost of one memory search', () => {
     expect(after.selectedMemoryIds).toEqual([kept.id]);
     expect(after.contextBlock).toContain(kept.text);
     for (const text of texts) expect(after.contextBlock).not.toContain(text);
+  });
+
+  it.each(['direct search', 'refresh'])('shows no model what was withdrawn during any read of a %s', async (kind) => {
+    const kept = [makeMemory('kept'), makeMemory('kept-too')];
+    const byMeaning = makeMemory('by-meaning');
+    const byWords = makeMemory('by-words', { text: 'A lantern of the lighthouse stands in the garden' });
+    const shownWhenWithdrawnDuring = async (moment: number): Promise<{ shown: string; reads: number }> => {
+      const { filter, withdrawWhileSearching } = makeWithdrawal();
+      withdrawWhileSearching.ids = [byMeaning.id, byWords.id];
+      const store = makeStore(...kept, byMeaning, byWords);
+      summarize(store, [kept[0]!.id]);
+      const shown: string[] = [];
+      let reads = 0;
+      const read = (): void => {
+        if (shown.length > 0) return;
+        reads += 1;
+        if (reads === moment) withdrawWhileSearching.run();
+      };
+      for (const method of ['getRecentContactShape', 'queryAuthorizedMemorySubjects', 'aggregateAuthorizedMemorySubjects'] as const) {
+        const ask = store[method].bind(store) as (...input: unknown[]) => unknown;
+        vi.spyOn(store, method).mockImplementation(((...input: unknown[]) => {
+          read();
+          return ask(...input);
+        }) as never);
+      }
+      const retriever = makeRetriever({
+        store,
+        filter,
+        embeddings: {
+          ...embeddingService,
+          embed: async (text) => {
+            read();
+            return vectorFor(text);
+          },
+        },
+        site: 'memory.rerank',
+        decide: async ({ state }) => {
+          shown.push(JSON.stringify(state));
+          return { ok: false, reason: 'error', backend: 'local', latencyMs: 1 };
+        },
+      });
+      const question = 'which lantern does the lighthouse keeper like best in the harbour';
+      if (kind === 'refresh') await refresh(retriever, question);
+      else await retriever.retrieve(question, CHANNEL, 'primary', { isDirectMessage: true }, CONTACT);
+      expect(shown).toHaveLength(1);
+      return { shown: shown[0]!, reads };
+    };
+
+    const { shown, reads } = await shownWhenWithdrawnDuring(0);
+    for (const { text } of [...kept, byMeaning, byWords]) expect(shown).toContain(text);
+    for (let moment = 1; moment <= reads; moment += 1) {
+      const without = (await shownWhenWithdrawnDuring(moment)).shown;
+      for (const { text } of kept) expect(without).toContain(text);
+      for (const { text } of [byMeaning, byWords]) expect(without, `read ${moment} of ${reads}`).not.toContain(text);
+    }
   });
 
   it('leaves out a withdrawn memory that an earlier search had linked', async () => {

@@ -40,7 +40,7 @@ function giveScreenBack(): void {
 /**
  * One view that fills the window, over the rest of the page, and the whole screen where the browser gives it.
  * Style sheets read `data-full-screen` on the view: `on`, or `quiet` while nobody does anything. It also has `data-keys`
- * while the last thing somebody used was a key.
+ * while the last thing somebody used was a key, and `data-covered` while the keyboard of a phone lies over the page.
  */
 export function createFullScreen(installation: Pick<typeof appInstallation, 'getSnapshot'> = appInstallation) {
   let state: FullScreenState = { on: false, hint: false };
@@ -135,6 +135,7 @@ export function createFullScreen(installation: Pick<typeof appInstallation, 'get
     const { visualViewport: visible } = window;
     const fit = (): void => {
       const keyboard = !signal.aborted && visible && visible.scale < 1.01 && root.clientHeight - visible.height > KEYBOARD_PX;
+      target.toggleAttribute('data-covered', Boolean(keyboard));
       target.style.setProperty('--shown-top', keyboard ? `${visible.offsetTop}px` : '');
       target.style.setProperty('--shown-height', keyboard ? `${visible.height}px` : '');
     };

@@ -682,8 +682,14 @@ test.describe('on a phone', () => {
             for (const name of names) Reflect.deleteProperty(owner, name);
           }
           Object.defineProperty(window, 'visualViewport', { value: Object.assign(new EventTarget(), { height: 844, offsetTop: 0, scale: 1 }) });
+          // A press takes the focus from the text field there, and the button does not get it.
+          window.addEventListener('mousedown', (event) => {
+            if (event.defaultPrevented || !(event.target as Element).closest('button:not([tabindex])')) return;
+            event.preventDefault();
+            (document.activeElement as HTMLElement | null)?.blur();
+          });
         });
-        const { opened, sockets } = await attachCluster(page, {}, open);
+        const { opened, sockets, frames } = await attachCluster(page, {}, open);
         const body = page.getByRole('img', { name: /^Canopy in 3D/ });
         await expect(page.getByRole('button', { name: 'Bust', exact: true }).or(page.getByRole('button', { name: 'Framing', exact: true })).first()).toBeVisible();
         const picture = await body.elementHandle();
@@ -704,8 +710,6 @@ test.describe('on a phone', () => {
         const hint = page.getByText('tap Share, then Add to Home Screen');
         await expect(hint).toBeInViewport({ ratio: 1 });
         await expect(page.locator('meta[name="apple-mobile-web-app-capable"]')).toHaveAttribute('content', 'yes');
-        await page.getByRole('button', { name: 'Got it', exact: true }).tap();
-        await expect(hint).toHaveCount(0);
 
         if (name === 'Garden') {
           // A list with the focus stays for somebody who works with the keys, and not where a finger has closed it.
@@ -728,11 +732,13 @@ test.describe('on a phone', () => {
         expect(await page.evaluate(() => document.activeElement!.matches('input, textarea'))).toBe(false);
         await write.tap();
         await field.fill('Here I am');
-        await keyboard(page, { height: 330, offsetTop: 90 });
         const content = 'Two letters are waiting for you, and one of them made me laugh. '.repeat(8);
         sockets.get(CANOPY)!.send(JSON.stringify({ schemaVersion: 1, type: 'event', event: { type: 'message', data: { role: 'assistant', content, live: true, final: false } } }));
         const words = page.getByLabel('Canopy says', { exact: true });
         await expect(words).toContainText('one of them made me laugh');
+        // Below her words it would push them over her face.
+        await expect(hint).toBeHidden();
+        await keyboard(page, { height: 330, offsetTop: 90 });
         expect(await wholePixels(body)).toEqual([0, 90, 390, 330]);
         // Her face is in the upper half of that.
         expect((await words.boundingBox())!.y).toBeGreaterThan(90 + 330 * 0.45);
@@ -740,11 +746,25 @@ test.describe('on a phone', () => {
           expect(y).toBeGreaterThan(90);
           expect(y + height).toBeLessThan(90 + 330);
         }
+        // On a small phone on its side they are beside her.
+        await page.setViewportSize({ width: 667, height: 331 });
+        await keyboard(page, { height: 156, offsetTop: 0 });
+        expect((await words.boundingBox())!.x).toBeGreaterThan(667 / 2 + 15);
+        await expect(field).toBeInViewport({ ratio: 1 });
+        await page.setViewportSize({ width: 390, height: 844 });
+        await keyboard(page, { height: 330, offsetTop: 90 });
         await expect.poll(() => opacityOf(leave), { timeout: 10_000 }).toBe(0);
         expect(await opacityOf(field)).toBe(1);
+        // The button is still under the finger when that leaves it.
+        await page.getByRole('button', { name: name === 'app' ? 'Send to Canopy' : 'Send', exact: true }).tap();
+        await expect.poll(() => frames.filter(frame => frame.resource === 'conversation.interact')).toMatchObject([{ body: { content: 'Here I am' } }]);
+        await expect(words).toHaveCount(0, { timeout: 15_000 });
+        await expect(hint).toBeHidden();
         await keyboard(page, { height: 844, offsetTop: 0 });
+        await expect(hint).toBeInViewport({ ratio: 1 });
+        await page.getByRole('button', { name: 'Got it', exact: true }).tap();
+        await expect(hint).toHaveCount(0);
 
-        await page.touchscreen.tap(195, 300);
         await leave.tap();
         await expect(enter).toBeVisible();
         expect(await body.evaluate((node, before) => node === before, picture)).toBe(true);

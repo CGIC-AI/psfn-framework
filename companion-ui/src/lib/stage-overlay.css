@@ -94,6 +94,12 @@ p.full-screen-hint button {
   font-weight: 700;
 }
 
+/* It can wait for the end of her words, and until the keyboard of a phone is gone. With either it takes the room that her
+   face needs. */
+[data-full-screen]:is([data-covered], :has(.presence-subtitle, .presence-subtitles)) .full-screen-hint {
+  display: none;
+}
+
 /* While nobody does anything she is what one sees. What is in use stays, and so does what the keyboard is at. Browsers
    say that of every list with the focus, and a list keeps it when the mouse has closed it. One that does not know `:open`
    yet would drop the rule, but not with `:where` around it. (The Garden's build takes an `:is` away again.) */
@@ -109,9 +115,11 @@ p.full-screen-hint button {
   transition-duration: 700ms;
 }
 
-/* While somebody types, a phone's keyboard leaves room for her face, her words and the field with its button. */
+/* A phone's keyboard leaves room for her face, her words and the field with its button. What can wait is gone for as
+   long as the keyboard is there, and not only while the field has the focus: an iPhone takes that away when somebody
+   presses the button, which must not move under the finger. */
 @container (max-height: 36rem) {
-  [data-full-screen]:has(:is(input, textarea):focus, :is(input, textarea) + button:focus) .fades:not(.full-screen-button, [data-in-use], :has(:focus)) {
+  [data-covered] .fades:not(.full-screen-button, [data-in-use], :has(input:not([hidden]))) {
     display: none;
   }
 }

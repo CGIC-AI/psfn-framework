@@ -123,19 +123,19 @@ describe('the full view', () => {
     vi.stubGlobal('visualViewport', visible);
     const fullScreen = open();
     fullScreen.toggle(view);
-    const place = () => [view.style.getPropertyValue('--shown-top'), view.style.getPropertyValue('--shown-height')];
+    const place = () => [view.style.getPropertyValue('--shown-top'), view.style.getPropertyValue('--shown-height'), 'covered' in view.dataset];
     const become = (next: Partial<typeof visible>) => { Object.assign(visible, next); send(visible, 'resize'); };
-    expect(place()).toEqual(['', '']);
+    expect(place()).toEqual(['', '', false]);
     become({ height: 508, offsetTop: 90 });
-    expect(place()).toEqual(['90px', '508px']);
+    expect(place()).toEqual(['90px', '508px', true]);
     // The bars of the browser come and go too, and somebody may look closer. The style sheet follows the first.
     become({ height: 790, offsetTop: 0 });
-    expect(place()).toEqual(['', '']);
+    expect(place()).toEqual(['', '', false]);
     become({ height: 422, scale: 2 });
-    expect(place()).toEqual(['', '']);
+    expect(place()).toEqual(['', '', false]);
     become({ height: 508, scale: 1 });
     fullScreen.leave();
-    expect(place()).toEqual(['', '']);
+    expect(place()).toEqual(['', '', false]);
   });
 });
 

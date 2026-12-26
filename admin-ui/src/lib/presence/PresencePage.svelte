@@ -320,7 +320,7 @@
   /* On a lying phone with its keyboard open the words go beside her. */
   @container (max-height: 15rem) {
     .presence-words {
-      width: 17rem;
+      width: clamp(11rem, 50cqw - 6rem, 17rem);
       margin: 0.75rem calc(max(0.75rem, env(safe-area-inset-right)) + 44px + 0.75rem) 0.75rem auto;
     }
     .presence-subtitle { max-height: calc(100cqh - 5.5rem); }

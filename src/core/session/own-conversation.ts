@@ -43,8 +43,9 @@ interface OwnConversationResolverDeps {
 
 /**
  * Decides which private one-to-one channels of a person are one conversation.
- * The platform vouches for the channel of the turn. The others have to prove it
- * by what is stored of them, one channel at a time, and stay apart otherwise.
+ * Each has to prove it by what is stored of it, one channel at a time, and
+ * stays apart otherwise. That holds for the channel of the turn as well: its
+ * platform may call a chat one to one that somebody else has joined.
  */
 export class OwnConversationResolver {
   /** What was last said about a channel, so that a refusal is not logged with every message. */
@@ -68,13 +69,16 @@ export class OwnConversationResolver {
     if (currentSessionOf(sourceChannelId) !== turn.logicalSessionId) {
       return this.refuse(sourceChannelId, 'turn_in_another_session', 'turn');
     }
+    const { sessionIds } = this.deps.store.getStoredConversation(turn.logicalSessionId);
+    const refusal = await this.refusalByStoredLines(sourceChannelId, sessionIds, bondedUserIds);
+    // The first message of a conversation finds no line of the person yet.
+    if (refusal && refusal !== 'no_user_line') return this.refuse(sourceChannelId, refusal, 'turn');
 
     const own = await Promise.all([...others].map(async channelId => (
       this.proveOwnChannel(channelId, currentSessionOf(channelId), bondedUserIds)
     )));
     const proven = own.filter(channel => channel !== undefined);
     if (proven.length === 0) return undefined;
-    const { sessionIds } = this.deps.store.getStoredConversation(turn.logicalSessionId);
     return [{ channelId: sourceChannelId, sessionIds }, ...proven];
   }
 
@@ -111,13 +115,24 @@ export class OwnConversationResolver {
     bondedUserIds: ReadonlyMap<string, ReadonlySet<string>>,
   ): Promise<OwnChannel | undefined> {
     if (!this.isOneToOneChannel(channelId)) return this.refuse(channelId, 'not_one_to_one');
-    const platformKey = resolveChannelPlatformKey(channelId);
-    const allowedAuthors = platformKey ? bondedUserIds.get(platformKey) : undefined;
-    if (!allowedAuthors) return this.refuse(channelId, 'platform_not_bonded');
-
+    if (!bondedUserIds.has(resolveChannelPlatformKey(channelId) ?? '')) {
+      return this.refuse(channelId, 'platform_not_bonded');
+    }
     const { sessionIds, storedChannelPrivacy } = this.deps.store.getStoredConversation(sessionId);
     if (storedChannelPrivacy !== 'private') return this.refuse(channelId, 'not_stored_as_private');
+    const refusal = await this.refusalByStoredLines(channelId, sessionIds, bondedUserIds);
+    if (refusal) return this.refuse(channelId, refusal);
 
+    this.lastAnswer.set(`other ${channelId}`, 'own');
+    return { channelId, sessionIds };
+  }
+
+  /** Every line of a person that is stored has to be this person's, and none may have been said to a group. */
+  private async refusalByStoredLines(
+    channelId: string,
+    sessionIds: readonly string[],
+    bondedUserIds: ReadonlyMap<string, ReadonlySet<string>>,
+  ): Promise<Refusal | undefined> {
     let speakers;
     try {
       speakers = await this.deps.store.readUserLineSpeakers(sessionIds);
@@ -126,20 +141,15 @@ export class OwnConversationResolver {
         channelId,
         error: toErrorMessage(error),
       });
-      return undefined;
     }
-    if (!speakers) return this.refuse(channelId, 'user_lines_unproven');
+    if (!speakers) return 'user_lines_unproven';
+    const allowedAuthors = bondedUserIds.get(resolveChannelPlatformKey(channelId) ?? '');
     // Older conversations keep a few lines of the runtime itself with the role of a person.
     const people = [...speakers.authorIds].map(authorId => authorId?.trim() ?? '')
       .filter(authorId => !detectInternalAuthorId(authorId));
-    if (people.length === 0) return this.refuse(channelId, 'no_user_line');
-    if (people.some(authorId => !allowedAuthors.has(authorId))) {
-      return this.refuse(channelId, 'user_line_by_somebody_else');
-    }
-    if (speakers.saidInGroup) return this.refuse(channelId, 'not_one_to_one');
-
-    this.lastAnswer.set(`other ${channelId}`, 'own');
-    return { channelId, sessionIds };
+    if (people.some(authorId => !allowedAuthors?.has(authorId))) return 'user_line_by_somebody_else';
+    if (speakers.saidInGroup) return 'not_one_to_one';
+    return people.length === 0 ? 'no_user_line' : undefined;
   }
 
   private refuse(channelId: string, reason: Refusal, seenAs: 'turn' | 'other' = 'other'): undefined {

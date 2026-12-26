@@ -350,6 +350,10 @@ conversation of its own, one channel at a time:
 5. It is one to one as well. Companion DMs are never an own channel, and the rules
    for reading in a companion DM are asked first and win.
 
+Rules 4 and 5 are asked of the turn's own conversation too: a platform may call a
+chat one to one that somebody else has joined. Only its first message need not find
+a line of the person there.
+
 If no other channel passes, the turn has no own conversation and is handled as if
 the others did not exist.
 

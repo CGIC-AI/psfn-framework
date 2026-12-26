@@ -125,6 +125,11 @@ describe('the private channels that are one conversation with a turn', () => {
     expect(isOwnSession(own, MESSAGES)).toBe(false);
   });
 
+  it('are found from the first message of a conversation on', async () => {
+    stored.delete(APP);
+    await expect(newResolver().resolve(inTheApp())).resolves.toHaveLength(2);
+  });
+
   it('are proven by the lines of people: what the runtime said itself does not count', async () => {
     stored.set(MESSAGES, {
       privacy: 'private', authors: ['scheduler', ROBIN_ON_DISCORD, 'system:intention', 'internal:reflection'],
@@ -235,6 +240,16 @@ describe('a channel stays a conversation of its own', () => {
 
   it('when the turn was put into another stored conversation than its own', async () => {
     expect(await refused({ ...inTheApp(), logicalSessionId: 'api:somebody' })).toEqual(['turn_in_another_session']);
+  });
+
+  it.each<[reason: string, talk: StoredTalk]>([
+    ['user_line_by_somebody_else', { authors: [ROBIN_SIGNED_IN, 'somebody-else'] }],
+    ['user_line_by_somebody_else', { authors: [ROBIN_SIGNED_IN, null] }],
+    ['not_one_to_one', { authors: [ROBIN_SIGNED_IN], saidInGroup: true }],
+    ['user_lines_unproven', { authors: [ROBIN_SIGNED_IN], unproven: true }],
+  ])('when the conversation of the turn is not the person\'s alone: %s', async (reason, talk) => {
+    stored.set(APP, { privacy: 'private', ...talk });
+    expect(await refused()).toEqual([reason]);
   });
 
   it('for a turn whose lines cannot be read, and only for that one', async () => {

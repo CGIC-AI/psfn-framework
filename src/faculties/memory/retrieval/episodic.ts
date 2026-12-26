@@ -27,6 +27,13 @@ import {
   retrieveRolledOutBreadcrumbs,
 } from './rolled-out-breadcrumbs.js';
 import {
+  createEpisodeScorer,
+  episodeMatchesScopeQuery,
+  normalizeTheme,
+  type EpisodeCandidate,
+  type EpisodeScorer,
+} from './episode-scoring.js';
+import {
   cloneEpisode,
   cloneEpisodeArc,
   episodeForAudience,
@@ -37,6 +44,7 @@ import {
   type MemorySessionQuarantineFilter,
 } from './session-quarantine.js';
 import type {
+  EpisodicChainStore,
   EpisodicLexicalSearchResult,
   EpisodicQuarantineWithheld,
   EpisodicRetrievalChain,
@@ -155,83 +163,35 @@ export interface EpisodicTimelineInput {
   onVisibilityWithheld?: (episodeId: string) => void;
 }
 
-interface EpisodeCandidate {
-  episode: Episode;
-  score: number;
-  lexicalScore: number;
-  matchedTerms: string[];
+/**
+ * What one search knows of the episodes it has met. Its chains lead over the
+ * same episodes again and again, so all parts of one search use the same state
+ * and check and score each episode once.
+ */
+export interface EpisodicSearchState {
+  scorer: EpisodeScorer;
+  /** By id, as the audience of this search may read them. */
+  episodes: Map<string, Episode>;
 }
 
-const QUERY_STOP_WORDS = new Set([
-  'about',
-  'again',
-  'all',
-  'also',
-  'and',
-  'anything',
-  'are',
-  'been',
-  'being',
-  'but',
-  'can',
-  'chain',
-  'could',
-  'did',
-  'does',
-  'for',
-  'from',
-  'had',
-  'happen',
-  'happened',
-  'has',
-  'have',
-  'her',
-  'him',
-  'his',
-  'how',
-  'into',
-  'its',
-  'just',
-  'know',
-  'memory',
-  'more',
-  'not',
-  'now',
-  'our',
-  'out',
-  'please',
-  'recall',
-  'remember',
-  'she',
-  'that',
-  'the',
-  'their',
-  'them',
-  'then',
-  'there',
-  'they',
-  'this',
-  'through',
-  'too',
-  'very',
-  'was',
-  'were',
-  'what',
-  'when',
-  'who',
-  'why',
-  'will',
-  'with',
-  'would',
-  'you',
-  'your',
-]);
+export function createEpisodicSearchState(
+  text: string,
+  scopeQuery: MemoryScopeQuery | undefined,
+): EpisodicSearchState {
+  return { scorer: createEpisodeScorer(text, scopeQuery), episodes: new Map() };
+}
+
+/** One ranked chain and the root it grew from. */
+interface RankedEpisodicChain {
+  root: EpisodeCandidate;
+  chain: EpisodicRetrievalChain;
+}
 
 export async function retrieveEpisodicChains(
   store: EpisodicRetrievalStore,
   input: EpisodicRetrievalInput,
 ): Promise<EpisodicRetrievalChain[]> {
-  const queryTokens = tokenizeQuery(input.contextText);
+  const state = createEpisodicSearchState(input.contextText, input.scopeQuery);
   const episodicPolicy = resolveMemoryRetrievalPolicy(input.memoryRetrievalPolicy).episodic;
   const maxChains = positiveIntegerOr(input.maxChains, episodicPolicy.maxChains);
   const quarantineFilter = input.sessionQuarantineFilter ?? null;
@@ -246,20 +206,24 @@ export async function retrieveEpisodicChains(
     ),
     readEpisode: episode => readEpisode(episode, input),
   });
-  if (queryTokens.length === 0 && !input.scopeQuery) {
+  if (!state.scorer.hasWords && !input.scopeQuery) {
     return rolledOutBreadcrumbs;
   }
-  const rankedChains = await retrieveRankedEpisodicChains(store, input, maxChains);
-  return mergePreferredBreadcrumbs(rolledOutBreadcrumbs, rankedChains, maxChains);
+  const rankedChains = await retrieveRankedEpisodicChains(store, input, state, maxChains);
+  return mergePreferredBreadcrumbs(
+    rolledOutBreadcrumbs,
+    rankedChains.map(({ chain }) => chain),
+    maxChains,
+  );
 }
 
 async function retrieveRankedEpisodicChains(
-  store: EpisodicRetrievalStore,
+  store: EpisodicChainStore,
   input: EpisodicRetrievalInput,
+  state: EpisodicSearchState,
   maxChains: number,
-): Promise<EpisodicRetrievalChain[]> {
-  const queryTokens = tokenizeQuery(input.contextText);
-  const normalizedQuery = normalizeSearchText(input.contextText);
+): Promise<RankedEpisodicChain[]> {
+  const { scorer } = state;
   const episodicPolicy = resolveMemoryRetrievalPolicy(input.memoryRetrievalPolicy).episodic;
   const maxDepth = normalizeNonNegativeInteger(input.maxDepth, episodicPolicy.maxDepth);
   const maxEpisodesPerChain = positiveIntegerOr(
@@ -280,14 +244,14 @@ async function retrieveRankedEpisodicChains(
       if (!isEpisodeQuarantined(quarantineFilter, episode)) return true;
       if (
         input.onQuarantineWithheld
-        && isRootCandidate(scoreEpisode(episode, queryTokens, normalizedQuery, input.scopeQuery))
+        && isRootCandidate(scorer.score(episode))
       ) {
         input.onQuarantineWithheld({ kind: 'episode', id: episode.id });
       }
       return false;
     },
   });
-  const episodeIndex = new Map(episodes.map(episode => [episode.id, episode]));
+  for (const episode of episodes) state.episodes.set(episode.id, episode);
   const roots = episodes
     .filter((episode) => {
       if (isEpisodeVisibleForTurn(episode, input)) return true;
@@ -295,17 +259,17 @@ async function retrieveRankedEpisodicChains(
       if (
         input.onVisibilityWithheld
         && isEpisodeWithheldByVisibility(episode, input)
-        && isRootCandidate(scoreEpisode(episode, queryTokens, normalizedQuery, input.scopeQuery))
+        && isRootCandidate(scorer.score(episode))
       ) {
         input.onVisibilityWithheld(episode.id);
       }
       return false;
     })
-    .map(episode => scoreEpisode(episode, queryTokens, normalizedQuery, input.scopeQuery))
+    .map(episode => scorer.score(episode))
     .filter(isRootCandidate)
     .sort(compareEpisodeCandidates);
 
-  const chains: EpisodicRetrievalChain[] = [];
+  const chains: RankedEpisodicChain[] = [];
   const usedEpisodeIds = new Set<string>();
   for (const root of roots) {
     if (usedEpisodeIds.has(root.episode.id)) continue;
@@ -313,27 +277,24 @@ async function retrieveRankedEpisodicChains(
       store,
       root,
       input,
-      queryTokens,
-      normalizedQuery,
-      episodeIndex,
+      state,
       maxDepth,
       maxEpisodesPerChain,
       arcScanLimit: episodicPolicy.arcScanLimit,
       minRelatedMatchScore: episodicPolicy.minRelatedMatchScore,
     });
     if (chain.episodes.length === 0) continue;
-    chains.push(chain);
+    chains.push({ root, chain });
     for (const episode of chain.episodes) {
       usedEpisodeIds.add(episode.id);
     }
     if (chains.length >= maxChains) break;
   }
 
-  const rankedChains = chains.sort((left, right) => {
+  return chains.sort(({ chain: left }, { chain: right }) => {
     if (right.score !== left.score) return right.score - left.score;
     return left.rootEpisodeId.localeCompare(right.rootEpisodeId);
   });
-  return rankedChains;
 }
 
 /**
@@ -341,8 +302,9 @@ async function retrieveRankedEpisodicChains(
  * visibility rules, and arc expansion as foreground episodic retrieval.
  */
 export async function searchEpisodicEpisodesLexically(
-  store: EpisodicRetrievalStore,
+  store: EpisodicChainStore,
   input: EpisodicLexicalSearchInput,
+  state: EpisodicSearchState = createEpisodicSearchState(input.query, input.scopeQuery),
 ): Promise<EpisodicLexicalSearchResult[]> {
   const query = input.query.trim();
   if (!query) return [];
@@ -352,23 +314,19 @@ export async function searchEpisodicEpisodesLexically(
   const chains = await retrieveRankedEpisodicChains(store, {
     ...retrievalInput,
     contextText: query,
-  }, includeChain
+  }, state, includeChain
     ? positiveIntegerOr(input.scanLimit, episodicPolicy.scanLimit)
     : resultLimit);
-  const queryTokens = tokenizeQuery(query);
-  const normalizedQuery = normalizeSearchText(query);
 
-  return chains.flatMap((chain) => {
+  return chains.flatMap(({ root, chain }) => {
     if (includeChain && !includeChain(chain)) return [];
-    const episode = chain.episodes.find(candidate => candidate.id === chain.rootEpisodeId);
-    if (!episode) return [];
-    const evidence = scoreEpisode(episode, queryTokens, normalizedQuery);
-    if (!evidence) return [];
+    // The requested scope alone can select a root, which is no lexical match.
+    if (root.matchedTerms.length === 0) return [];
     return [{
-      episode: cloneEpisode(episode),
+      episode: cloneEpisode(root.episode),
       chain,
-      lexicalScore: evidence.lexicalScore,
-      matchedTerms: [...evidence.matchedTerms].sort(),
+      lexicalScore: root.lexicalScore,
+      matchedTerms: [...root.matchedTerms].sort(),
       retrievalMode: 'lexical' as const,
     }];
   }).slice(0, resultLimit);
@@ -379,36 +337,33 @@ export async function searchEpisodicEpisodesLexically(
  * retrieval mode (for example semantic episode search).
  */
 export async function buildEpisodicChainFromRoot(
-  store: EpisodicRetrievalStore,
+  store: EpisodicChainStore,
   input: EpisodicSelectedRootInput,
+  state: EpisodicSearchState = createEpisodicSearchState(input.contextText ?? '', input.scopeQuery),
 ): Promise<EpisodicRetrievalChain | null> {
   if (!Number.isFinite(input.rootScore) || input.rootScore < 0 || input.rootScore > 1) {
     throw new Error('episodic selected-root score must be between 0 and 1');
   }
-  const root = await store.getEpisode(input.episodeId);
+  const root = await findEpisode(store, input, state, input.episodeId);
   if (!root) return null;
-  const parsedRoot = readEpisode(root, input);
   const quarantineFilter = input.sessionQuarantineFilter ?? null;
-  if (isEpisodeQuarantined(quarantineFilter, parsedRoot)) {
-    input.onQuarantineWithheld?.({ kind: 'episode', id: parsedRoot.id });
+  if (isEpisodeQuarantined(quarantineFilter, root)) {
+    input.onQuarantineWithheld?.({ kind: 'episode', id: root.id });
     return null;
   }
-  const rootVisibilityInput = { ...input, contextText: input.contextText ?? '' };
-  if (!isEpisodeVisibleForTurn(parsedRoot, rootVisibilityInput)) {
-    if (isEpisodeWithheldByVisibility(parsedRoot, rootVisibilityInput)) {
-      input.onVisibilityWithheld?.(parsedRoot.id);
+  const retrievalInput = { ...input, contextText: input.contextText?.trim() ?? '' };
+  if (!isEpisodeVisibleForTurn(root, retrievalInput)) {
+    if (isEpisodeWithheldByVisibility(root, retrievalInput)) {
+      input.onVisibilityWithheld?.(root.id);
     }
     return null;
   }
-  if (input.scopeQuery?.mode === 'only' && !episodeMatchesScopeQuery(parsedRoot, input.scopeQuery)) {
+  if (input.scopeQuery?.mode === 'only' && !episodeMatchesScopeQuery(root, input.scopeQuery)) {
     return null;
   }
 
   const episodicPolicy = resolveMemoryRetrievalPolicy(input.memoryRetrievalPolicy).episodic;
-  const query = input.contextText?.trim() ?? '';
-  const queryTokens = tokenizeQuery(query);
-  const normalizedQuery = normalizeSearchText(query);
-  const lexicalEvidence = scoreEpisode(parsedRoot, queryTokens, normalizedQuery, input.scopeQuery);
+  const lexicalEvidence = state.scorer.score(root);
   const matchedTerms = new Set([
     ...(input.matchedTerms ?? []),
     ...(lexicalEvidence?.matchedTerms ?? []),
@@ -416,19 +371,13 @@ export async function buildEpisodicChainFromRoot(
   return await buildEpisodeChain({
     store,
     root: {
-      episode: parsedRoot,
+      episode: root,
       score: input.rootScore,
       lexicalScore: lexicalEvidence?.lexicalScore ?? 0,
       matchedTerms: [...matchedTerms].sort(),
     },
-    input: {
-      ...input,
-      contextText: query,
-    },
-    queryTokens,
-    normalizedQuery,
-    // The walk reads each episode it reaches from the store.
-    episodeIndex: new Map([[parsedRoot.id, parsedRoot]]),
+    input: retrievalInput,
+    state,
     maxDepth: normalizeNonNegativeInteger(input.maxDepth, episodicPolicy.maxDepth),
     maxEpisodesPerChain: positiveIntegerOr(
       input.maxEpisodesPerChain,
@@ -479,9 +428,9 @@ export async function retrieveEpisodicTimeline(
     isRetained: episode => !isEpisodeQuarantined(quarantineFilter, episode),
   })).sort(compareEpisodesChronological);
 
-  const episodeIndex = new Map<string, Episode>();
+  const state = createEpisodicSearchState('', input.scopeQuery);
   for (const episode of scannedEpisodes) {
-    episodeIndex.set(episode.id, episode);
+    state.episodes.set(episode.id, episode);
   }
 
   const visibleRoots = scannedEpisodes
@@ -514,9 +463,7 @@ export async function retrieveEpisodicTimeline(
         matchedTerms: [],
       },
       input: visibilityInput,
-      queryTokens: [],
-      normalizedQuery: '',
-      episodeIndex,
+      state,
       maxDepth,
       maxEpisodesPerChain: maxEpisodesPerRoot,
       arcScanLimit: episodicPolicy.arcScanLimit,
@@ -631,12 +578,10 @@ export function collectEpisodicChainProvenanceRefs(
 }
 
 async function buildEpisodeChain(input: {
-  store: EpisodicRetrievalStore;
+  store: EpisodicChainStore;
   root: EpisodeCandidate;
   input: EpisodicRetrievalInput;
-  queryTokens: string[];
-  normalizedQuery: string;
-  episodeIndex: Map<string, Episode>;
+  state: EpisodicSearchState;
   maxDepth: number;
   maxEpisodesPerChain: number;
   arcScanLimit: number;
@@ -644,21 +589,21 @@ async function buildEpisodeChain(input: {
 }): Promise<EpisodicRetrievalChain> {
   const episodes: Episode[] = [cloneEpisode(input.root.episode)];
   const arcs: EpisodeArc[] = [];
+  let relatedScore = 0;
   const matchedTerms = new Set(input.root.matchedTerms);
   const visited = new Set([input.root.episode.id]);
   const queue: Array<{ episode: Episode; depth: number }> = [
     { episode: input.root.episode, depth: 0 },
   ];
   const quarantineFilter = input.input.sessionQuarantineFilter ?? null;
-  const resolveRelated = async (arc: EpisodeArc, episodeId: string): Promise<Episode> => (
-    await resolveEpisode(
-      input.store,
-      input.input,
-      input.episodeIndex,
-      arc.sourceEpisodeId === episodeId ? arc.targetEpisodeId : arc.sourceEpisodeId,
-      arc.id,
-    )
-  );
+  const resolveRelated = async (arc: EpisodeArc, episodeId: string): Promise<Episode> => {
+    const relatedId = arc.sourceEpisodeId === episodeId ? arc.targetEpisodeId : arc.sourceEpisodeId;
+    const related = await findEpisode(input.store, input.input, input.state, relatedId);
+    if (!related) {
+      throw new Error(`episode arc "${arc.id}" references unavailable episode "${relatedId}"`);
+    }
+    return related;
+  };
 
   while (queue.length > 0 && episodes.length < input.maxEpisodesPerChain) {
     const current = queue.shift();
@@ -694,17 +639,12 @@ async function buildEpisodeChain(input: {
         continue;
       }
 
-      const candidate = scoreEpisode(
-        related,
-        input.queryTokens,
-        input.normalizedQuery,
-        input.input.scopeQuery,
-      );
+      const candidate = input.state.scorer.score(related);
       if (!isRelatedEpisodeUseful(
         input.root,
         arc,
         candidate,
-        input.queryTokens,
+        input.state.scorer,
         input.minRelatedMatchScore,
       )) {
         continue;
@@ -713,6 +653,7 @@ async function buildEpisodeChain(input: {
       visited.add(related.id);
       episodes.push(cloneEpisode(related));
       arcs.push(cloneEpisodeArc(arc));
+      relatedScore += (candidate?.score ?? 0) * 0.35;
       for (const term of candidate?.matchedTerms ?? []) {
         matchedTerms.add(term);
       }
@@ -721,10 +662,6 @@ async function buildEpisodeChain(input: {
   }
 
   const arcScore = arcs.reduce((sum, arc) => sum + (arc.salience * arc.confidence * 0.12), 0);
-  const relatedScore = episodes
-    .slice(1)
-    .map(episode => scoreEpisode(episode, input.queryTokens, input.normalizedQuery, input.input.scopeQuery)?.score ?? 0)
-    .reduce((sum, score) => sum + (score * 0.35), 0);
 
   return {
     rootEpisodeId: input.root.episode.id,
@@ -735,23 +672,20 @@ async function buildEpisodeChain(input: {
   };
 }
 
-async function resolveEpisode(
-  store: EpisodicRetrievalStore,
+/** An episode of this search; the store is asked only for one it has not met. */
+async function findEpisode(
+  store: EpisodicChainStore,
   audience: Pick<EpisodicRetrievalInput, 'audienceChannelId'>,
-  episodeIndex: Map<string, Episode>,
+  state: EpisodicSearchState,
   episodeId: string,
-  arcId: string,
-): Promise<Episode> {
-  const indexed = episodeIndex.get(episodeId);
-  if (indexed) return indexed;
-
-  const episode = await store.getEpisode(episodeId);
-  if (!episode) {
-    throw new Error(`episode arc "${arcId}" references unavailable episode "${episodeId}"`);
-  }
-  const parsed = readEpisode(episode, audience);
-  episodeIndex.set(parsed.id, parsed);
-  return parsed;
+): Promise<Episode | undefined> {
+  const known = state.episodes.get(episodeId);
+  if (known) return known;
+  const stored = await store.getEpisode(episodeId);
+  if (!stored) return undefined;
+  const episode = readEpisode(stored, audience);
+  state.episodes.set(episode.id, episode);
+  return episode;
 }
 
 /** Every stored episode enters recall here, so none is scored or shown unfiltered. */
@@ -762,88 +696,22 @@ function readEpisode(
   return episodeForAudience(parseEpisode(cloneEpisode(stored)), audience.audienceChannelId);
 }
 
-function scoreEpisode(
-  episode: Episode,
-  queryTokens: readonly string[],
-  normalizedQuery: string,
-  scopeQuery?: MemoryScopeQuery,
-): EpisodeCandidate | null {
-  const matchedTerms = new Set<string>();
-  let weightedMatches = 0;
-
-  const weightedFields = [
-    { weight: 2.4, tokens: tokenizeSearchText(episode.themes.join(' ')) },
-    {
-      weight: 2.0,
-      tokens: tokenizeSearchText([episode.title, episode.meaning?.text ?? ''].join(' ')),
-    },
-    { weight: 1.3, tokens: tokenizeSearchText(episode.landmark) },
-    { weight: 0.8, tokens: tokenizeSearchText(episode.affect.labels.join(' ')) },
-  ];
-
-  for (const queryToken of queryTokens) {
-    let bestWeight = 0;
-    for (const field of weightedFields) {
-      if (field.tokens.some(token => tokensMatch(token, queryToken))) {
-        bestWeight = Math.max(bestWeight, field.weight);
-      }
-    }
-    if (bestWeight > 0) {
-      matchedTerms.add(queryToken);
-      weightedMatches += bestWeight;
-    }
-  }
-
-  const scopeMatch = episodeMatchesScopeQuery(episode, scopeQuery);
-  const searchableText = normalizeSearchText([
-    episode.title,
-    episode.landmark,
-    episode.themes.join(' '),
-    episode.affect.labels.join(' '),
-    episode.meaning?.text ?? '',
-  ].join(' '));
-  const phraseBoost = normalizedQuery.length >= 6 && searchableText.includes(normalizedQuery)
-    ? 0.25
-    : 0;
-  const queryDenominator = Math.max(1, queryTokens.length * 2.4);
-  const lexicalScore = Math.min(1, (weightedMatches / queryDenominator) + phraseBoost);
-  const score = Math.min(
-    1,
-    lexicalScore
-      + (episode.salience.score * 0.22)
-      + (scopeMatch ? 0.18 : 0),
-  );
-
-  if (matchedTerms.size === 0 && !scopeMatch) {
-    return null;
-  }
-
-  return {
-    episode,
-    score,
-    lexicalScore,
-    matchedTerms: [...matchedTerms],
-  };
-}
-
 function isRelatedEpisodeUseful(
   root: EpisodeCandidate,
   arc: EpisodeArc,
   related: EpisodeCandidate | null,
-  queryTokens: readonly string[],
+  scorer: EpisodeScorer,
   minRelatedMatchScore: number,
 ): boolean {
   if (related && related.score >= minRelatedMatchScore) {
     return true;
   }
-  const queryThemeMatch = arc.themes.some(theme => (
-    queryTokens.some(token => tokensMatch(normalizeToken(theme), token))
-  ));
-  if (queryThemeMatch) {
+  const arcThemes = arc.themes.map(normalizeTheme);
+  if (arcThemes.some(theme => scorer.matches(theme))) {
     return true;
   }
-  const rootThemeSet = new Set(root.episode.themes.map(normalizeToken));
-  const sharedRootTheme = arc.themes.some(theme => rootThemeSet.has(normalizeToken(theme)));
+  const rootThemeSet = new Set(root.episode.themes.map(normalizeTheme));
+  const sharedRootTheme = arcThemes.some(theme => rootThemeSet.has(theme));
   if (sharedRootTheme && arc.confidence >= 0.4) {
     return true;
   }
@@ -890,23 +758,6 @@ export function isEpisodeVisibleForTurn(episode: Episode, input: EpisodicRetriev
 function isEpisodeWithheldByVisibility(episode: Episode, input: EpisodicRetrievalInput): boolean {
   if (isEpisodeVisibleForTurn(episode, input)) return false;
   return !(input.scopeQuery?.mode === 'only' && !episodeMatchesScopeQuery(episode, input.scopeQuery));
-}
-
-function episodeMatchesScopeQuery(episode: Episode, scopeQuery: MemoryScopeQuery | undefined): boolean {
-  if (!scopeQuery) return false;
-  const refMatch = scopeQuery.refs?.some((ref) => {
-    if (ref.kind === 'conversation') {
-      return episode.threadId === ref.id || episode.channelId === ref.id;
-    }
-    if (ref.kind === 'contact') {
-      return episode.participantContactIds.includes(ref.id);
-    }
-    return false;
-  }) ?? false;
-  if (refMatch) return true;
-
-  const episodeThemeSet = new Set(episode.themes.map(normalizeToken));
-  return scopeQuery.tags?.some(tag => episodeThemeSet.has(normalizeToken(tag))) ?? false;
 }
 
 function compareEpisodeCandidates(left: EpisodeCandidate, right: EpisodeCandidate): number {
@@ -963,42 +814,6 @@ function episodeOverlapsRange(episode: Episode, from: string | undefined, to: st
   if (to !== undefined && episode.startedAt > to) return false;
   return true;
 }
-
-function tokenizeQuery(value: string): string[] {
-  return [...new Set(tokenizeSearchText(value).filter(token => !QUERY_STOP_WORDS.has(token)))];
-}
-
-function tokenizeSearchText(value: string): string[] {
-  return normalizeSearchText(value).match(/[a-z0-9][a-z0-9_-]{2,}/g) ?? [];
-}
-
-function normalizeSearchText(value: string): string {
-  return value.toLowerCase().replace(/[^a-z0-9_-]+/g, ' ').replace(/\s+/g, ' ').trim();
-}
-
-function normalizeToken(value: string): string {
-  return normalizeSearchText(value).replace(/\s+/g, '_');
-}
-
-function tokensMatch(candidateToken: string, queryToken: string): boolean {
-  if (candidateToken === queryToken) return true;
-  const candidateStem = singularizeToken(candidateToken);
-  const queryStem = singularizeToken(queryToken);
-  if (candidateStem === queryStem) return true;
-  return (
-    candidateToken.length >= 5
-    && queryToken.length >= 5
-    && (candidateToken.includes(queryToken) || queryToken.includes(candidateToken))
-  );
-}
-
-function singularizeToken(token: string): string {
-  if (token.endsWith('ies') && token.length > 4) return `${token.slice(0, -3)}y`;
-  if (token.endsWith('es') && token.length > 4) return token.slice(0, -2);
-  if (token.endsWith('s') && token.length > 4) return token.slice(0, -1);
-  return token;
-}
-
 
 function normalizeNonNegativeInteger(value: number | undefined, fallback: number): number {
   if (!Number.isFinite(value)) return fallback;

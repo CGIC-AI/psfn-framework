@@ -1,6 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { EmbeddingProviderPort } from '../../../shared/contracts/embedding-provider.js';
-import { parseEpisode, type Episode } from '../../../shared/contracts/episodic-memory.js';
+import {
+  parseEpisode,
+  parseEpisodeArc,
+  type Episode,
+  type EpisodeArc,
+} from '../../../shared/contracts/episodic-memory.js';
 import type {
   EpisodeEmbeddingProfile,
   EpisodeEmbeddingStorePort,
@@ -48,12 +53,13 @@ function store(
   const byId = new Map(episodes.map(value => [value.id, value]));
   return {
     listEpisodes: vi.fn(async ({ limit } = {}) => episodes.slice(0, limit)),
-    searchByTime: vi.fn(async () => episodes),
-    getEpisode: vi.fn(async id => byId.get(id)),
+    getEpisodesByIds: vi.fn(async ids => ids.flatMap(id => byId.get(id) ?? [])),
     listEpisodeArcsForEpisode: vi.fn(async () => []),
+    listEpisodeArcsForEpisodes: vi.fn(async () => []),
     listEpisodeEmbeddingTargets: vi.fn(async () => embeddingTargets),
     writeEpisodeEmbedding: vi.fn(async () => true),
     recordEpisodeEmbeddingFailure: vi.fn(async () => true),
+    getEpisodeEmbeddingIndexHealth: vi.fn(),
     searchEpisodesByEmbedding: vi.fn(async () => semantic),
   };
 }
@@ -82,8 +88,8 @@ describe('createHybridEpisodeSearch', () => {
     });
     const search = createHybridEpisodeSearch({
       store: store([lexical, semanticOnly], [
-        { episode: semanticOnly, similarity: 0.94 },
-        { episode: lexical, similarity: 0.72 },
+        { episodeId: semanticOnly.id, similarity: 0.94 },
+        { episodeId: lexical.id, similarity: 0.72 },
       ]),
       embeddingService: embedding(),
       profile: PROFILE,
@@ -137,7 +143,7 @@ describe('createHybridEpisodeSearch', () => {
     const search = createHybridEpisodeSearch({
       store: store(
         [lexical],
-        [{ episode: lexical, similarity: 0.82 }],
+        [{ episodeId: lexical.id, similarity: 0.82 }],
         [{ episode: lexical, reason: 'stale' }],
       ),
       embeddingService: embedding(),
@@ -165,8 +171,8 @@ describe('createHybridEpisodeSearch', () => {
     const plain = episode('episode-plain', 'A quiet garden', own);
     const search = createHybridEpisodeSearch({
       store: store([meant, plain], [
-        { episode: meant, similarity: 0.94 },
-        { episode: plain, similarity: 0.72 },
+        { episodeId: meant.id, similarity: 0.94 },
+        { episodeId: plain.id, similarity: 0.72 },
       ]),
       embeddingService: embedding(),
       profile: PROFILE,
@@ -192,9 +198,9 @@ describe('createHybridEpisodeSearch', () => {
     });
     const search = createHybridEpisodeSearch({
       store: store([visible, foreign, quarantined], [
-        { episode: foreign, similarity: 0.99 },
-        { episode: quarantined, similarity: 0.98 },
-        { episode: visible, similarity: 0.8 },
+        { episodeId: foreign.id, similarity: 0.99 },
+        { episodeId: quarantined.id, similarity: 0.98 },
+        { episodeId: visible.id, similarity: 0.8 },
       ]),
       embeddingService: embedding(),
       profile: PROFILE,
@@ -209,5 +215,94 @@ describe('createHybridEpisodeSearch', () => {
 
     expect(result.results.map(item => item.episode.id)).toEqual(['episode-visible']);
     expect(result.modes.semantic).toEqual({ status: 'completed', candidateCount: 1 });
+  });
+});
+
+describe('the work of one episode search', () => {
+  const NEWEST_LISTED = 1000;
+
+  function arc(source: Episode, target: Episode): EpisodeArc {
+    return parseEpisodeArc({
+      schemaVersion: 1,
+      id: `${source.id}-${target.id}`,
+      sourceEpisodeId: source.id,
+      targetEpisodeId: target.id,
+      arcKind: 'continuation',
+      salience: 0.8,
+      confidence: 0.9,
+      themes: ['continuity'],
+      spanRefs: [],
+      artifactRefs: [],
+      provenanceRefs: [],
+      createdAt: '2026-08-09T09:30:00.000Z',
+      updatedAt: '2026-08-09T09:30:00.000Z',
+    });
+  }
+
+  /**
+   * As many pairs as asked for: a listed episode and a retired one only its arc
+   * leads to. Both halves find every listed episode.
+   */
+  function pairs(count: number) {
+    const listed = Array.from({ length: count }, (_, index) => episode(`listed-${index}`, 'Apollo repair'));
+    const retired = Array.from({ length: count }, (_, index) => episode(`retired-${index}`, 'Apollo garden'));
+    const arcs = listed.map((source, index) => arc(source, retired[index]!));
+    const byId = new Map([...listed, ...retired].map(value => [value.id, value]));
+    let reads = 0;
+    const read = <Args extends unknown[], Result>(answer: (...args: Args) => Result) => (
+      async (...args: Args): Promise<Result> => {
+        reads += 1;
+        return answer(...args);
+      }
+    );
+    const touching = (ids: readonly string[]): EpisodeArc[] => (
+      arcs.filter(({ sourceEpisodeId, targetEpisodeId }) => (
+        ids.includes(sourceEpisodeId) || ids.includes(targetEpisodeId)
+      ))
+    );
+    const pairStore: HybridEpisodeSearchStore = {
+      ...store([], []),
+      listEpisodes: read(() => listed.slice(0, NEWEST_LISTED)),
+      getEpisodesByIds: read(ids => ids.flatMap(id => byId.get(id) ?? [])),
+      listEpisodeArcsForEpisode: read(id => touching([id])),
+      listEpisodeArcsForEpisodes: read(ids => touching(ids)),
+      searchEpisodesByEmbedding: read(() => listed.map(found => ({ episodeId: found.id, similarity: 0.9 }))),
+      listEpisodeEmbeddingTargets: read(() => []),
+    };
+    return { store: pairStore, reads: () => reads };
+  }
+
+  async function search(count: number) {
+    const { store: pairStore, reads } = pairs(count);
+    let turns = 0;
+    let running = true;
+    const countTurns = (): void => {
+      if (!running) return;
+      turns += 1;
+      setImmediate(countTurns);
+    };
+    setImmediate(countTurns);
+    const response = await createHybridEpisodeSearch({
+      store: pairStore,
+      embeddingService: embedding(),
+      profile: PROFILE,
+    }).search({ ...foregroundInput, audienceChannelId: undefined });
+    running = false;
+    return { response, reads: reads(), turns };
+  }
+
+  it('asks the store as often for many candidates as for a few', async () => {
+    const few = await search(5);
+    const many = await search(200);
+
+    expect(few.response.modes.semantic.candidateCount).toBe(5);
+    expect(many.response.modes.semantic.candidateCount).toBe(200);
+    expect(many.response.results[0]!.chain.episodes.map(found => found.id)).toEqual(['listed-0', 'retired-0']);
+    expect(many.reads).toBe(few.reads);
+    expect(many.reads).toBeLessThanOrEqual(10);
+  });
+
+  it('lets other work run while it walks many chains', async () => {
+    expect((await search(400)).turns).toBeGreaterThanOrEqual(10);
   });
 });

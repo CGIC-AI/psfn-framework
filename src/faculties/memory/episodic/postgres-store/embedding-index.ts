@@ -191,9 +191,8 @@ export class PostgresEpisodeEmbeddingIndex implements EpisodeEmbeddingStorePort 
       throw new Error('PostgreSQL episode embedding search contains non-finite values');
     }
     const limit = normalizeLimit(input.limit);
-    const rows = await queryRows<PostgresEpisodeRow & { similarity: number | string }>(this.pool, `
-      SELECT id, episode_json,
-             1 - (embedding <=> $1::vector) AS similarity
+    const rows = await queryRows<{ id: string; similarity: number | string }>(this.pool, `
+      SELECT id, 1 - (embedding <=> $1::vector) AS similarity
       FROM l01_episodes
       WHERE ${ACTIVE_CANONICAL_EPISODE_FILTER}
         AND embedding IS NOT NULL
@@ -223,7 +222,7 @@ export class PostgresEpisodeEmbeddingIndex implements EpisodeEmbeddingStorePort 
       if (!Number.isFinite(similarity)) {
         throw new Error(`malformed semantic score for episode "${row.id}"`);
       }
-      return { episode: mapEpisodeRow(row), similarity };
+      return { episodeId: row.id, similarity };
     });
   }
 

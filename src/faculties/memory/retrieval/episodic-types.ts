@@ -2,7 +2,7 @@ import type {
   Episode,
   EpisodeArc,
 } from '../../../shared/contracts/episodic-memory.js';
-import type { EpisodicStorePort } from '../episodic/store-port.js';
+import type { EpisodicStorePort, EpisodicStoreResult } from '../episodic/store-port.js';
 
 /**
  * An episode as one audience reads it. The marker says her meaning was taken
@@ -14,6 +14,16 @@ export type EpisodicRetrievalStore = Pick<
   EpisodicStorePort,
   'listEpisodes' | 'searchByTime' | 'getEpisode' | 'listEpisodeArcsForEpisode'
 >;
+
+/** All that ranking the roots and walking their chains asks of a store. */
+export interface EpisodicChainStore extends Pick<EpisodicStorePort, 'listEpisodes'> {
+  getEpisode(id: string): EpisodicStoreResult<Episode | undefined>;
+  /** The arcs on both sides of one episode, newest first. */
+  listEpisodeArcsForEpisode(
+    episodeId: string,
+    page: { direction: 'both'; limit: number; offset: number },
+  ): EpisodicStoreResult<EpisodeArc[]>;
+}
 
 export interface EpisodicRetrievalChain {
   rootEpisodeId: string;

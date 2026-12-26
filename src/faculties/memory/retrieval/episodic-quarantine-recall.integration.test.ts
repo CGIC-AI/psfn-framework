@@ -15,6 +15,7 @@ import {
   startPostgresTestHarness,
   type PostgresTestHarness,
 } from '../../../test-support/postgres-test-harness.js';
+import { recordStatements } from '../../../test-support/recorded-statements.js';
 import { EventBus, type EventMap } from '../../../shared/event-bus.js';
 import { EPISODE_SEARCH_DOCUMENT_SCHEMA, EpisodeSemanticIndexer } from '../episodic/episode-index.js';
 import { PostgresEpisodicStore } from '../episodic/postgres-store.js';
@@ -23,6 +24,7 @@ import { createPostgresMemoryStoreFromPool } from '../postgres-store.js';
 import { MemoryRetriever } from '../retrieval.js';
 import { retrieveEpisodeDrilldown } from './episode-drilldown.js';
 import { createHybridEpisodeSearch } from './episode-search.js';
+import { createEpisodeSearchReads } from './episode-search-reads.js';
 import {
   collectEpisodicChainProvenanceRefs,
   retrieveEpisodicTimeline,
@@ -196,13 +198,14 @@ const embedding: EmbeddingProviderPort = {
 };
 
 let harness: PostgresTestHarness | null = null;
-let subject: { pool: Pool; store: PostgresEpisodicStore } | null = null;
-let control: { pool: Pool; store: PostgresEpisodicStore } | null = null;
+interface EpisodeDatabase { pool: Pool; store: PostgresEpisodicStore; statements: string[] }
+let subject: EpisodeDatabase | null = null;
+let control: EpisodeDatabase | null = null;
 
 async function openDatabase(
   episodes: readonly EpisodeCreateInput[],
   arcs: readonly EpisodeArcWriteInput[],
-): Promise<{ pool: Pool; store: PostgresEpisodicStore }> {
+): Promise<EpisodeDatabase> {
   if (!harness) throw new Error('PostgreSQL integration harness is not available');
   const database = await harness.createDatabase();
   const pool = createPostgresPool(database.databaseUrl, {
@@ -210,13 +213,14 @@ async function openDatabase(
     allowExitOnIdle: true,
     max: 2,
   });
+  const statements = recordStatements(pool);
   await ensurePostgresSchema(pool, POSTGRES_MEMORY_MIGRATIONS);
   const store = new PostgresEpisodicStore(pool, { now: () => NOW });
   for (const entry of episodes) await store.createEpisode(entry);
   for (const entry of arcs) await store.writeEpisodeArc(entry);
   const indexer = new EpisodeSemanticIndexer(store, embedding, { ...EMBEDDING_MODEL, now: () => NOW });
   await indexer.runBackfill({ limit: episodes.length });
-  return { pool, store };
+  return { pool, store, statements };
 }
 
 beforeAll(async () => {
@@ -363,6 +367,72 @@ describe('episodic recall with quarantined roots and relationships (ik47b.4)', (
     expect(response.results.map(result => result.episode.id).sort()).toEqual(['ep-lamp-lens', 'ep-lamp-paint']);
     expectNoQuarantinedMaterial(response.results);
     expect(withheld).toEqual(new Set(['episode:ep-lamp-root']));
+  });
+
+  it('the reads of one search answer every question like the store', async () => {
+    const { subjectStore } = stores();
+    const reads = createEpisodeSearchReads(subjectStore);
+    await reads.listEpisodes({ limit: 5, order: 'desc' });
+    for (const entry of [...CLEAN_EPISODES, ...QUARANTINED_EPISODES]) {
+      const id = entry.id as string;
+      expect(await reads.getEpisode(id)).toEqual(await subjectStore.getEpisode(id));
+      // The mill visit has more arcs than three pages, most of them equally old.
+      for (const offset of [0, 8, 16, 24, 32]) {
+        const page = { direction: 'both', limit: 8, offset } as const;
+        expect(await reads.listEpisodeArcsForEpisode(id, page))
+          .toEqual(await subjectStore.listEpisodeArcsForEpisode(id, page));
+      }
+    }
+    expect(await reads.getEpisode('ep-never-stored')).toBeUndefined();
+  });
+
+  it('hybrid search sends as many statements for many episodes as for a few', async () => {
+    /**
+     * The scan reaches only the walks, and the vectors, all alike, find only the
+     * older ones. Each walk is linked to an older one and to a quarantined one.
+     */
+    const searchWalks = async (count: number) => {
+      const numbers = Array.from({ length: count }, (_, index) => String(index).padStart(2, '0'));
+      const database = await openDatabase(
+        numbers.flatMap(number => [
+          episode(`ep-walk-${number}`, 'Orchard walk', { hour: 9 }),
+          episode(`ep-older-${number}`, 'Orchard walk before', { hour: 1 }),
+          episode(`ep-retired-${number}`, 'Orchard walk retired chat', { hour: 2, retired: true }),
+        ]),
+        numbers.flatMap(number => [
+          arc(`arc-older-${number}`, `ep-older-${number}`, `ep-walk-${number}`),
+          arc(`arc-retired-${number}`, `ep-retired-${number}`, `ep-walk-${number}`),
+        ]),
+      );
+      try {
+        const before = database.statements.length;
+        const { modes, results } = await createHybridEpisodeSearch({
+          store: database.store,
+          embeddingService: embedding,
+          profile: PROFILE,
+        }).search({
+          query: 'orchard walk',
+          ...visibility,
+          audienceChannelId: undefined,
+          sessionQuarantineFilter: quarantine,
+          scanLimit: count,
+          limit: count * 2,
+        });
+        return { modes, results, statements: database.statements.length - before };
+      } finally {
+        await database.pool.end();
+      }
+    };
+
+    const few = await searchWalks(4);
+    const many = await searchWalks(40);
+
+    expect(few.modes.lexical.candidateCount + few.modes.semantic.candidateCount).toBe(8);
+    expect(many.modes.lexical.candidateCount + many.modes.semantic.candidateCount).toBe(80);
+    expect(many.results.map(result => result.chain.episodes.length)).toEqual(Array(80).fill(2));
+    expectNoQuarantinedMaterial(many.results);
+    expect(many.statements).toBe(few.statements);
+    expect(many.statements).toBeLessThanOrEqual(10);
   });
 
   it('drilldown withholds a quarantined root and every quarantined relationship', async () => {

@@ -97,6 +97,15 @@ const messageContent = Type.Union([
 const gatewayConversationMessage = strictObject({
   role: enumSchema(['user', 'assistant', 'system']),
   content: messageContent,
+  messageClass: Type.Optional(enumSchema(['systemNote', 'internalWhisper'])),
+  provenance: Type.Optional(unknownRecord),
+});
+const gatewayProducedAssistantMessage = strictObject({
+  role: Type.Literal('assistant'),
+  content: messageContent,
+  api: nonEmptyCanonicalString,
+  provider: nonEmptyCanonicalString,
+  model: nonEmptyCanonicalString,
   provenance: Type.Optional(unknownRecord),
 });
 const gatewayToolResultMessage = strictObject({
@@ -124,6 +133,7 @@ const gatewayToolResultMessage = strictObject({
 });
 const gatewayMessage = Type.Union([
   gatewayConversationMessage,
+  gatewayProducedAssistantMessage,
   gatewayToolResultMessage,
 ]);
 const toolSchema = strictObject({

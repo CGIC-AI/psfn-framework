@@ -1,7 +1,9 @@
-import { fromAny } from '@total-typescript/shoehorn';
+import type { AssistantMessage } from '@earendil-works/pi-ai';
+import { fromAny, fromPartial } from '@total-typescript/shoehorn';
 import { describe, expect, it, vi } from 'vitest';
 import {
   extractReasoningContent,
+  extractReasoningReplay,
   extractTextContent,
   toPiContext,
   toPiMessages,
@@ -18,6 +20,31 @@ describe('llm conversion helpers', () => {
 
     expect(extractTextContent(blocks)).toBe('hello world');
     expect(extractReasoningContent(blocks)).toBe('hmm');
+  });
+
+  it('keeps every thinking block with its signature, its place and the model that was asked', () => {
+    const produced = { api: 'anthropic-messages', provider: 'anthropic', model: 'claude-example' };
+    expect(extractReasoningReplay(fromPartial<AssistantMessage>({
+      ...produced,
+      responseModel: 'claude-example-20260101',
+      content: [
+        { type: 'thinking', thinking: 'first', thinkingSignature: 'signed-1' },
+        { type: 'thinking', thinking: '', thinkingSignature: 'signed-2', redacted: true },
+        { type: 'text', text: 'Let me look.' },
+        { type: 'text', text: ' Now.' },
+        { type: 'toolCall', id: 'call-1', name: 'lookup', arguments: {} },
+        { type: 'thinking', thinking: 'unsigned' },
+      ],
+    }))).toEqual({
+      ...produced,
+      blocks: [
+        { thinking: 'first', thinkingSignature: 'signed-1', contentIndex: 0 },
+        { thinking: '', thinkingSignature: 'signed-2', redacted: true, contentIndex: 1 },
+        { thinking: 'unsigned', contentIndex: 4 },
+      ],
+    });
+    expect(extractReasoningReplay(fromPartial<AssistantMessage>({ ...produced, content: [{ type: 'text', text: 'hi' }] })))
+      .toBeUndefined();
   });
 
   it('converts context to pi context with tools', () => {

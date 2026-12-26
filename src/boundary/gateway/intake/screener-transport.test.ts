@@ -20,7 +20,7 @@ import {
 } from './screener-transport.js';
 
 function model(provider: string, id: string): Model<'openai-completions'> {
-  return fromAny({ provider, id, api: 'openai-completions' });
+  return fromAny({ provider, id, api: 'openai-completions', baseUrl: 'https://router.example.test/v1' });
 }
 
 function assistant(provider: string, id: string, text: string): AssistantMessage {

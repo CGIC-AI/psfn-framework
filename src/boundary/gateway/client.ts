@@ -708,6 +708,7 @@ export class GatewayClient implements
       const response: LLMResponse = {
         content: result.content,
         ...(result.reasoning ? { reasoning: result.reasoning } : {}),
+        ...(result.reasoningReplay ? { reasoningReplay: result.reasoningReplay } : {}),
         ...(result.providerObservability ? { providerObservability: result.providerObservability } : {}),
         toolCalls: resultToolCalls.map(({ gatewayMcpPermit: _permit, ...toolCall }) => toolCall),
         model: result.model,

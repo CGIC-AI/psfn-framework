@@ -1,9 +1,11 @@
 import { describe, it, expect } from 'vitest';
 import {
   createOpenAICompatibleEndpointModel,
+  resolveRegisteredModel,
   resolveSystemRoleCapabilityMetadata,
 } from './models.js';
 import { normalizeContent } from './client.js';
+import { PiProviderRuntime } from './provider-runtime.js';
 
 describe('createOpenAICompatibleEndpointModel', () => {
   it('creates a model with correct baseUrl and api type', () => {
@@ -132,6 +134,36 @@ describe('createOpenAICompatibleEndpointModel', () => {
     });
 
     expect((model.compat as { zaiToolStream?: boolean } | undefined)?.zaiToolStream).toBeUndefined();
+  });
+});
+
+describe('an assistant message without text, at Z.AI itself', () => {
+  const runtime = new PiProviderRuntime();
+  const catalogued = (provider: string, id: string) => runtime.getModels(provider).find(model => model.id === id)!;
+
+  it('is sent as a string to a catalogue model, whose other settings stay', () => {
+    const listed = catalogued('zai', 'glm-5.4');
+    expect(listed.compat).toMatchObject({ thinkingFormat: 'zai', zaiToolStream: true });
+    expect(resolveRegisteredModel(runtime, 'zai', 'glm-5.4')).toEqual({
+      ...listed,
+      compat: { ...listed.compat, requiresNonNullAssistantContent: true },
+    });
+    expect(catalogued('zai', 'glm-5.4').compat).not.toHaveProperty('requiresNonNullAssistantContent');
+  });
+
+  it.each([
+    ['https://api.z.ai/api/coding/paas/v4', true],
+    ['https://router.example.test/v1', undefined],
+  ])('is sent as a string to an operator\'s endpoint only if it is Z.AI: %s', (baseUrl, expected) => {
+    const { compat } = createOpenAICompatibleEndpointModel({
+      baseUrl, modelId: 'glm-5.4', provider: 'shared', maxTokens: 8192, reasoning: true,
+    });
+    expect(compat?.requiresNonNullAssistantContent).toBe(expected);
+    expect(compat?.zaiToolStream).toBe(expected);
+  });
+
+  it('leaves GLM on OpenRouter as the catalogue lists it', () => {
+    expect(resolveRegisteredModel(runtime, 'openrouter', 'z-ai/glm-5.4')).toBe(catalogued('openrouter', 'z-ai/glm-5.4'));
   });
 });
 

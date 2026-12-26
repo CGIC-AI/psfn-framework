@@ -214,6 +214,12 @@ export type GatewayToolResultContentBlock =
 export type GatewayLLMMessage =
   | (Omit<ContextMessage, 'content'> & {
       content: string | GatewayLLMContentBlock[];
+      /** The model that produced an assistant message: all three or none. Its reasoning goes to no other. */
+      api?: string;
+      provider?: string;
+      model?: string;
+      /** Marks a runtime note, which is not Participant speech. */
+      messageClass?: 'systemNote' | 'internalWhisper';
     })
   | {
       role: 'toolResult';
@@ -827,6 +833,7 @@ export type MemoryDeletionProposeResult = {
 export interface LLMChatResult {
   content: string;
   reasoning?: string;
+  reasoningReplay?: LLMResponse['reasoningReplay'];
   providerObservability?: LLMProviderObservability;
   toolCalls: Array<LLMResponse['toolCalls'][number] & {
     /** Gateway-client transport detail; stripped before the model loop sees the tool call. */

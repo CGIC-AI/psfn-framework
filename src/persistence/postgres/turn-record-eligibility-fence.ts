@@ -311,7 +311,15 @@ export class PostgresTurnRecordEligibilityFence implements TurnRecordEligibility
       }
       throw operationError;
     }
-    if (releaseError) throw releaseError;
+    if (releaseError) {
+      // The work is done. Reported as failed it would be done a second time, and
+      // the destroyed session holds no lock any more.
+      log.warn('TurnRecord eligibility fence was not released in order; its connection is closed', {
+        scope: this.scope,
+        keyCount: keys.length,
+        error: toErrorMessage(releaseError),
+      });
+    }
     return operationResult as T;
   }
 }

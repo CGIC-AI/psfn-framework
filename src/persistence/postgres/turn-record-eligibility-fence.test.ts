@@ -101,6 +101,24 @@ describe('PostgresTurnRecordEligibilityFence', () => {
     expect(release).toHaveBeenCalledWith(undefined);
   });
 
+  it('keeps the result of finished work when the connection breaks before the lock is given back', async () => {
+    const release = vi.fn();
+    const query = vi.fn(async (sql: string) => {
+      if (sql.includes('pg_try_advisory_lock')) return { rows: [{ acquired: true }] };
+      throw new Error('Connection terminated unexpectedly');
+    });
+    const client = { query, release } as unknown as PoolClient;
+    const pool = { options: {}, connect: vi.fn(async () => client) } as unknown as Pool;
+    const fence = new PostgresTurnRecordEligibilityFence(pool, 'companion:test');
+
+    await expect(fence.withTurnRecordEligibilityFence(FENCE_KEY, async () => 'recorded')).resolves.toBe('recorded');
+    // The connection is destroyed, and the lock with it.
+    expect(release).toHaveBeenCalledWith(expect.any(Error));
+
+    await expect(fence.withTurnRecordEligibilityFence(FENCE_KEY, async () => { throw new Error('not recorded'); }))
+      .rejects.toThrow('both failed');
+  });
+
   it('releases a waiter that cannot acquire the advisory key inside the bound', async () => {
     let now = 1_000;
     const release = vi.fn();

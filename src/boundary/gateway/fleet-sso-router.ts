@@ -1063,6 +1063,11 @@ export class GatewayFleetSsoRouter {
     } catch (error) {
       this.recordRequestFailure(request, error, response);
       if (response.writableEnded || response.destroyed) return;
+      if (response.headersSent) {
+        // Too late for another answer, and the browser would wait for the rest of this one.
+        response.destroy();
+        return;
+      }
       if (error instanceof FleetSsoRequestError) {
         sendJson(response, error.status, {
           error: {

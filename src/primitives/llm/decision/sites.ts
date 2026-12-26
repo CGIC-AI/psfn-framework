@@ -4,7 +4,7 @@
 // The class is deliberately NOT an owner-file setting: whether a site's state
 // may go to the remote backend is a property of the data the site handles, not
 // an operator preference. Neither a call of a `companion_private` site nor a
-// companion-private call of any other site goes there, even when settings
+// call of any other site marked companion-private goes there, even when settings
 // select `jev` or `shadow`. It is answered locally, or by nobody where the owner
 // chose `jev` and the caller goes on without an answer. "Locally" means with the
 // companion's own background model. Where that model is hosted, the state does

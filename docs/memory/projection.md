@@ -327,9 +327,11 @@ failed, refused, late or oversized answer ends the step at once and the search
 keeps its own ranking; no language model is asked in place of Jev. Mode `local`
 means the companion's configured background model, which may itself be hosted.
 
-A search the companion makes for herself, in a reflection or in her free time,
-is companion-private. `decisionBackend.privateMemorySearch` says who may answer
-its two steps:
+The search for a reflection or for a turn in the companion's free time is
+companion-private. Others that can be about her own life are not, see "Private
+decisions and Jev" in [cognitive security](../security/cognitive-security.md).
+`decisionBackend.privateMemorySearch` says who may answer the two steps of a
+private search:
 
 | Mode of the site | `local`, or no key | `configured` |
 | --- | --- | --- |

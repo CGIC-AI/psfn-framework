@@ -169,12 +169,12 @@ describe('Kubernetes Helm recovery snapshot', () => {
     roots.length = 0;
   });
 
-  it('captures and verifies a versioned chart bundle without live values or Secrets', () => {
+  it('captures and verifies a versioned chart bundle without live values or Secrets', async () => {
     const root = join(tmpdir(), `psfn-kube-helm-backup-${Date.now()}`);
     roots.push(root);
     const chartDir = writeChart(root);
     const backupDir = join(root, 'backup');
-    const result = captureKubernetesHelmSnapshot({
+    const result = await captureKubernetesHelmSnapshot({
       config: makeConfig(chartDir),
       backupDir,
       now: () => Date.UTC(2026, 6, 10, 12, 0, 0),
@@ -190,7 +190,7 @@ describe('Kubernetes Helm recovery snapshot', () => {
     expect(descriptorText).toContain('"kubernetesSecrets": true');
     expect(descriptorText).not.toContain('must-not-be-captured');
 
-    const verification = verifyKubernetesHelmSnapshot(backupDir);
+    const verification = await verifyKubernetesHelmSnapshot(backupDir);
     expect(verification.chart.verifiedFileCount).toBe(5);
     expect(verification.descriptor.release).toEqual({
       name: 'psfn',
@@ -199,55 +199,55 @@ describe('Kubernetes Helm recovery snapshot', () => {
     });
   });
 
-  it('rejects an ad hoc live values overlay at the chart root', () => {
+  it('rejects an ad hoc live values overlay at the chart root', async () => {
     const root = join(tmpdir(), `psfn-kube-helm-values-${Date.now()}`);
     roots.push(root);
     const chartDir = writeChart(root);
     writeFileSync(join(chartDir, 'values-live.yaml'), 'apiKey: real-secret\n', 'utf-8');
 
-    expect(() => captureKubernetesHelmSnapshot({
+    await expect(async () => await captureKubernetesHelmSnapshot({
       config: makeConfig(chartDir),
       backupDir: join(root, 'backup'),
-    })).toThrow('unsupported file: values-live.yaml');
+    })).rejects.toThrow('unsupported file: values-live.yaml');
   });
 
-  it('rejects deployment metadata that does not match the chart source', () => {
+  it('rejects deployment metadata that does not match the chart source', async () => {
     const root = join(tmpdir(), `psfn-kube-helm-metadata-${Date.now()}`);
     roots.push(root);
     const chartDir = writeChart(root);
 
-    expect(() => captureKubernetesHelmSnapshot({
+    await expect(async () => await captureKubernetesHelmSnapshot({
       config: {
         ...makeConfig(chartDir),
         chartVersion: '9.9.9',
       },
       backupDir: join(root, 'backup'),
-    })).toThrow('deployment metadata does not match the chart source');
+    })).rejects.toThrow('deployment metadata does not match the chart source');
   });
 
-  it('validates programmatic backup configuration before reading the chart', () => {
+  it('validates programmatic backup configuration before reading the chart', async () => {
     const root = join(tmpdir(), `psfn-kube-helm-config-${Date.now()}`);
     roots.push(root);
     const chartDir = writeChart(root);
-    expect(() => captureKubernetesHelmSnapshot({
+    await expect(async () => await captureKubernetesHelmSnapshot({
       config: {
         ...makeConfig(chartDir),
         chartSourceDir: 'relative/chart',
       },
       backupDir: '/tmp/unused-kubernetes-helm-backup',
-    })).toThrow('chart source directory must be absolute');
+    })).rejects.toThrow('chart source directory must be absolute');
   });
 
-  it('rejects non-placeholder secret defaults in the source chart', () => {
+  it('rejects non-placeholder secret defaults in the source chart', async () => {
     const root = join(tmpdir(), `psfn-kube-helm-secret-${Date.now()}`);
     roots.push(root);
     const chartDir = writeChart(root);
     writeFileSync(join(chartDir, 'values.yaml'), 'secrets:\n  values:\n    apiKey: real-secret\n', 'utf-8');
 
-    expect(() => captureKubernetesHelmSnapshot({
+    await expect(async () => await captureKubernetesHelmSnapshot({
       config: makeConfig(chartDir),
       backupDir: join(root, 'backup'),
-    })).toThrow('non-placeholder secret material at values.secrets.values.apiKey');
+    })).rejects.toThrow('non-placeholder secret material at values.secrets.values.apiKey');
   });
 
   it.each([
@@ -258,16 +258,16 @@ describe('Kubernetes Helm recovery snapshot', () => {
     ['compound token key', 'accessToken: real-secret\n'],
     ['compound secret key', 'secretKey: real-secret\n'],
     ['opaque block scalar', 'apiKey: |-\n  real-secret\n'],
-  ])('rejects %s secret syntax in values.yaml', (_label, values) => {
+  ])('rejects %s secret syntax in values.yaml', async (_label, values) => {
     const root = join(tmpdir(), `psfn-kube-helm-secret-syntax-${Date.now()}-${Math.random()}`);
     roots.push(root);
     const chartDir = writeChart(root);
     writeFileSync(join(chartDir, 'values.yaml'), values, 'utf-8');
 
-    expect(() => captureKubernetesHelmSnapshot({
+    await expect(async () => await captureKubernetesHelmSnapshot({
       config: makeConfig(chartDir),
       backupDir: join(root, 'backup'),
-    })).toThrow('non-placeholder secret material');
+    })).rejects.toThrow('non-placeholder secret material');
   });
 
   it('rejects credentials embedded in an otherwise non-sensitive values block', () => {
@@ -597,22 +597,22 @@ describe('Kubernetes Helm recovery snapshot', () => {
     expect(() => makeConfig(chartDir)).toThrow('unsupported file: rendered.yaml');
   });
 
-  it('rejects stale chart contents that do not match the active release digest', () => {
+  it('rejects stale chart contents that do not match the active release digest', async () => {
     const root = join(tmpdir(), `psfn-kube-helm-stale-${Date.now()}`);
     roots.push(root);
     const chartDir = writeChart(root);
     const config = makeConfig(chartDir);
     writeFileSync(join(chartDir, 'templates', 'deployment.yaml'), 'kind: StatefulSet\n', 'utf-8');
 
-    expect(() => captureKubernetesHelmSnapshot({
+    await expect(captureKubernetesHelmSnapshot({
       config,
       backupDir: join(root, 'backup'),
-    })).toThrow('contents do not match recovery-chart.sha256');
+    })).rejects.toThrow('contents do not match recovery-chart.sha256');
   });
 
   it.each(['same', 'destination-inside-source', 'source-inside-destination'])(
     'rejects chart/backup overlap before modifying the source: %s',
-    scenario => {
+    async scenario => {
       const root = join(tmpdir(), `psfn-kube-helm-overlap-${Date.now()}-${Math.random()}`);
       roots.push(root);
       const chartDir = writeChart(root);
@@ -625,35 +625,35 @@ describe('Kubernetes Helm recovery snapshot', () => {
       }
       const chartText = readFileSync(join(chartDir, 'Chart.yaml'), 'utf-8');
 
-      expect(() => captureKubernetesHelmSnapshot({
+      await expect(async () => await captureKubernetesHelmSnapshot({
         config: makeConfig(sourceDir),
         backupDir,
-      })).toThrow('must not overlap');
+      })).rejects.toThrow('must not overlap');
       expect(readFileSync(join(chartDir, 'Chart.yaml'), 'utf-8')).toBe(chartText);
       expect(existsSync(join(chartDir, 'backup'))).toBe(false);
     },
   );
 
-  it('rejects overlap hidden behind a symlinked backup parent', () => {
+  it('rejects overlap hidden behind a symlinked backup parent', async () => {
     const root = join(tmpdir(), `psfn-kube-helm-overlap-link-${Date.now()}`);
     roots.push(root);
     const chartDir = writeChart(root);
     const chartAlias = join(root, 'chart-alias');
     symlinkSync(chartDir, chartAlias, 'dir');
 
-    expect(() => captureKubernetesHelmSnapshot({
+    await expect(async () => await captureKubernetesHelmSnapshot({
       config: makeConfig(chartDir),
       backupDir: join(chartAlias, 'backup'),
-    })).toThrow('must not overlap');
+    })).rejects.toThrow('must not overlap');
     expect(existsSync(join(chartDir, 'backup'))).toBe(false);
   });
 
-  it('rejects chart manifest paths that escape the restore root', () => {
+  it('rejects chart manifest paths that escape the restore root', async () => {
     const root = join(tmpdir(), `psfn-kube-helm-escape-${Date.now()}`);
     roots.push(root);
     const chartDir = writeChart(root);
     const backupDir = join(root, 'backup');
-    captureKubernetesHelmSnapshot({ config: makeConfig(chartDir), backupDir });
+    await captureKubernetesHelmSnapshot({ config: makeConfig(chartDir), backupDir });
 
     const manifestPath = join(backupDir, KUBERNETES_HELM_CHART_MANIFEST_NAME);
     const manifest = JSON.parse(readFileSync(manifestPath, 'utf-8')) as {
@@ -670,7 +670,7 @@ describe('Kubernetes Helm recovery snapshot', () => {
       .digest('hex');
     writeFileSync(recoveryManifestPath, `${JSON.stringify(recoveryManifest, null, 2)}\n`, 'utf-8');
 
-    expect(() => verifyKubernetesHelmSnapshot(backupDir)).toThrow(
+    await expect(verifyKubernetesHelmSnapshot(backupDir)).rejects.toThrow(
       'Kubernetes Helm chart manifest entry escapes the capture root',
     );
   });

@@ -27,7 +27,7 @@ function fixtureBackupDir(rootDir: string): string {
   return join(rootDir, REPOSITORY_BACKUP_RESTORE_FIXTURE_SNAPSHOT)
 }
 
-function fixtureIsComplete(rootDir: string): boolean {
+async function fixtureIsComplete(rootDir: string): Promise<boolean> {
   const backupDir = fixtureBackupDir(rootDir)
   const expectedFilesExist = existsSync(join(backupDir, 'system-config-manifest.json'))
     && existsSync(join(backupDir, KUBERNETES_HELM_RECOVERY_MANIFEST_NAME))
@@ -35,19 +35,19 @@ function fixtureIsComplete(rootDir: string): boolean {
     && existsSync(join(backupDir, 'sessions', FIXTURE_SESSION_FILE_NAME))
   if (!expectedFilesExist) return false
   try {
-    return verifySystemConfigSnapshot(backupDir).verifiedFileCount > 0
+    return (await verifySystemConfigSnapshot(backupDir)).verifiedFileCount > 0
       && readKubernetesHelmRecoveryDescriptor(backupDir).chart.name === 'companion-runtime'
-      && verifyKubernetesHelmSnapshot(backupDir).chart.verifiedFileCount > 0
+      && (await verifyKubernetesHelmSnapshot(backupDir)).chart.verifiedFileCount > 0
   } catch {
     return false
   }
 }
 
-export function ensureRepositoryBackupRestoreFixture(
+export async function ensureRepositoryBackupRestoreFixture(
   rootDir: string = REPOSITORY_BACKUP_RESTORE_FIXTURE_ROOT,
-): string {
+): Promise<string> {
   const resolvedRootDir = resolve(rootDir)
-  if (fixtureIsComplete(resolvedRootDir)) {
+  if (await fixtureIsComplete(resolvedRootDir)) {
     return resolvedRootDir
   }
 
@@ -72,7 +72,7 @@ export function ensureRepositoryBackupRestoreFixture(
       readFileSync(join(process.cwd(), 'config', descriptor.seedFileName)),
     )
   }
-  captureSystemConfigSnapshot({
+  await captureSystemConfigSnapshot({
     systemDataDir,
     backupDir,
     now: () => Date.parse('2026-02-27T10:11:12.123Z'),
@@ -103,7 +103,7 @@ export function ensureRepositoryBackupRestoreFixture(
     `${chartContentSha256}\n`,
     'utf8',
   )
-  captureKubernetesHelmSnapshot({
+  await captureKubernetesHelmSnapshot({
     backupDir,
     config: {
       chartSourceDir,

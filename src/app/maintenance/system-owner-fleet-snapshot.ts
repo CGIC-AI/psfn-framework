@@ -26,13 +26,13 @@ function assertExactOptions(argv: string[], expected: ReadonlySet<string>): void
   }
 }
 
-function main(): void {
+async function main(): Promise<void> {
   const [command, ...argv] = process.argv.slice(2);
   if (command === 'capture') {
     assertExactOptions(argv, new Set(['--output']));
     const outputDir = resolve(optionValue(argv, '--output'));
     const { layout, fleet } = resolveSystemOwnerFleetContext(process.env);
-    const result = captureSystemOwnerFleetSnapshot({
+    const result = await captureSystemOwnerFleetSnapshot({
       systemDataDir: layout.systemDataDir,
       fleet,
       outputDir,
@@ -42,7 +42,7 @@ function main(): void {
   }
   if (command === 'restore') {
     assertExactOptions(argv, new Set(['--manifest', '--restore-runtime-root']));
-    const result = restoreSystemOwnerFleetSnapshot({
+    const result = await restoreSystemOwnerFleetSnapshot({
       manifestPath: resolve(optionValue(argv, '--manifest')),
       restorePersistenceRoot: resolve(optionValue(argv, '--restore-runtime-root')),
     });
@@ -55,9 +55,7 @@ function main(): void {
   );
 }
 
-try {
-  main();
-} catch (error) {
+main().catch((error: unknown) => {
   console.error(`System-owner fleet snapshot failed: ${toErrorMessage(error)}`);
   process.exit(1);
-}
+});

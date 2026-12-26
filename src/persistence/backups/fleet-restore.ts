@@ -275,7 +275,10 @@ function parseFleetManifest(fleetManifestPath: string): ParsedFleetManifest {
   return { mode: parsed.mode, backupRootDir: realpathSync(dirname(manifestPath)), units };
 }
 
-function resolveArtifactDir(manifest: ParsedFleetManifest, unit: FleetBackupUnitOutcome): string {
+async function resolveArtifactDir(
+  manifest: ParsedFleetManifest,
+  unit: FleetBackupUnitOutcome,
+): Promise<string> {
   assertCanonicalArtifactLayout(unit);
   const relativePath = unit.artifactDir!;
   if (isAbsolute(relativePath) || relativePath === '..' || relativePath.startsWith('../')) {
@@ -290,7 +293,7 @@ function resolveArtifactDir(manifest: ParsedFleetManifest, unit: FleetBackupUnit
   if (!isStrictSubpath(artifactDir, manifest.backupRootDir)) {
     throw new Error(`Fleet restore artifact resolves outside the backup root: ${relativePath}`);
   }
-  verifyBackupContentsManifest(artifactDir);
+  await verifyBackupContentsManifest(artifactDir);
   verifyArtifactIdentity(artifactDir, unit);
   return artifactDir;
 }
@@ -899,16 +902,16 @@ async function verifyRecoveryFamilyExactlyMatchesCoordinator(options: {
       }
       companionIds.add(unit.companionId);
     }
-    const artifactDir = resolveArtifactDir(options.recoveryManifest, unit);
+    const artifactDir = await resolveArtifactDir(options.recoveryManifest, unit);
     if (unit.kind === 'companion') {
-      verifyCompanionTreeSnapshot(artifactDir);
-      verifyWorkspaceTreeSnapshot(artifactDir);
+      await verifyCompanionTreeSnapshot(artifactDir);
+      await verifyWorkspaceTreeSnapshot(artifactDir);
     } else {
-      verifySystemConfigSnapshot(artifactDir);
-      verifyWorkspaceTreeSnapshot(artifactDir);
-      const contents = verifyBackupContentsManifest(artifactDir);
+      await verifySystemConfigSnapshot(artifactDir);
+      await verifyWorkspaceTreeSnapshot(artifactDir);
+      const contents = await verifyBackupContentsManifest(artifactDir);
       if (contents.kubernetesHelmRecovery === 'required') {
-        verifyKubernetesHelmSnapshot(artifactDir);
+        await verifyKubernetesHelmSnapshot(artifactDir);
       }
     }
     const dumpPath = findDatabaseDump(artifactDir);
@@ -1187,9 +1190,9 @@ export async function restoreFleetCompanionSlice(options: {
     candidate => candidate.kind === 'companion' && candidate.companionId === options.companionId,
     `companion ${options.companionId}`,
   );
-  const artifactDir = resolveArtifactDir(manifest, unit);
-  verifyCompanionTreeSnapshot(artifactDir);
-  verifyWorkspaceTreeSnapshot(artifactDir);
+  const artifactDir = await resolveArtifactDir(manifest, unit);
+  await verifyCompanionTreeSnapshot(artifactDir);
+  await verifyWorkspaceTreeSnapshot(artifactDir);
   const dumpPath = findDatabaseDump(artifactDir);
   return await commitRestore({
     kind: 'companion',
@@ -1231,9 +1234,9 @@ export async function restoreFleetClusterArtifact(options: {
   const manifest = parseFleetManifest(options.fleetManifestPath);
   if (manifest.mode !== 'per-companion') throw new Error('Cluster restore requires a per-companion fleet backup');
   const unit = requireSingleUnit(manifest, candidate => candidate.kind === 'cluster', 'cluster');
-  const artifactDir = resolveArtifactDir(manifest, unit);
-  verifySystemConfigSnapshot(artifactDir);
-  verifyWorkspaceTreeSnapshot(artifactDir);
+  const artifactDir = await resolveArtifactDir(manifest, unit);
+  await verifySystemConfigSnapshot(artifactDir);
+  await verifyWorkspaceTreeSnapshot(artifactDir);
   const dumpPath = findDatabaseDump(artifactDir);
   return await commitRestore({
     kind: 'cluster',
@@ -1260,10 +1263,10 @@ export async function restoreFleetGroupArtifact(options: {
   const manifest = parseFleetManifest(options.fleetManifestPath);
   if (manifest.mode !== 'group') throw new Error('Group restore requires a group fleet backup');
   const unit = requireSingleUnit(manifest, candidate => candidate.kind === 'group', 'group');
-  const artifactDir = resolveArtifactDir(manifest, unit);
-  verifyCompanionTreeSnapshot(artifactDir);
-  verifyWorkspaceTreeSnapshot(artifactDir);
-  verifySystemConfigSnapshot(artifactDir);
+  const artifactDir = await resolveArtifactDir(manifest, unit);
+  await verifyCompanionTreeSnapshot(artifactDir);
+  await verifyWorkspaceTreeSnapshot(artifactDir);
+  await verifySystemConfigSnapshot(artifactDir);
   const dumpPath = findDatabaseDump(artifactDir);
   return await commitRestore({
     kind: 'group',

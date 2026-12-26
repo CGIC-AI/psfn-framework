@@ -1,17 +1,15 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
-  copyFileSync,
   existsSync,
   lstatSync,
   mkdtempSync,
   mkdirSync,
-  readdirSync,
   readFileSync,
   rmSync,
   statSync,
 } from 'node:fs';
-import { copyFile, cp } from 'node:fs/promises';
+import { copyFile, cp, mkdir, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { promisify } from 'node:util';
@@ -47,13 +45,15 @@ import {
 import {
   createBackupContentsManifest,
   FLEET_ARTIFACT_IDENTITY_NAME,
+  inspectJsonlSnapshot,
   verifyBackupContentsManifest,
+  type SessionSnapshotMember,
 } from './backup-contents.js';
 import type { BackupRuntimeConfig } from './config.js';
 import { DEFAULT_BACKUP_DAILY_COUNT } from './config.js';
 import { applyTieredRetention } from './retention.js';
 import { assertValidPostgresSchemaName } from '../postgres.js';
-import { writeJsonAtomic } from '../../shared/utils/fs.js';
+import { copyFileWithDigest, removeTree, writeJsonAtomic } from '../../shared/utils/fs.js';
 import {
   createSanitizedPostgresChildEnv,
   redactPostgresCredential,
@@ -114,18 +114,13 @@ function formatTimestamp(timestampMs: number): string {
   return iso.replace(/[-:]/g, '').replace('.', '');
 }
 
-function copySessionSnapshotFiles(
+async function copySessionSnapshotFiles(
   sourceDir: string,
   destinationDir: string,
   additionalFiles: readonly string[] = [],
-): string[] {
-  mkdirSync(destinationDir, { recursive: true });
-  const files = listSessionSnapshotFiles(sourceDir);
-
-  for (const file of files) {
-    copyFileSync(join(sourceDir, file), join(destinationDir, file));
-  }
-  const copied = new Set(files);
+): Promise<SessionSnapshotMember[]> {
+  await mkdir(destinationDir, { recursive: true });
+  const names = new Set(await listSessionSnapshotFiles(sourceDir));
   for (const relativePath of additionalFiles) {
     const sourcePath = resolve(sourceDir, relativePath);
     const normalizedRelative = relative(resolve(sourceDir), sourcePath);
@@ -138,30 +133,36 @@ function copySessionSnapshotFiles(
     ) {
       throw new Error(`Additional session snapshot file is unsafe or missing: ${relativePath}`);
     }
-    const destinationPath = join(destinationDir, normalizedRelative);
-    mkdirSync(dirname(destinationPath), { recursive: true });
-    copyFileSync(sourcePath, destinationPath);
-    copied.add(normalizedRelative);
+    names.add(normalizedRelative);
   }
-  return [...copied].sort((a, b) => a.localeCompare(b));
+  const members: SessionSnapshotMember[] = [];
+  for (const name of [...names].sort((a, b) => a.localeCompare(b))) {
+    const destinationPath = join(destinationDir, name);
+    await mkdir(dirname(destinationPath), { recursive: true });
+    const { sha256 } = await copyFileWithDigest(join(sourceDir, name), destinationPath);
+    members.push({ name, sha256 });
+  }
+  return members;
 }
 
-function listSessionSnapshotFiles(directory: string): string[] {
+async function listSessionSnapshotFiles(directory: string): Promise<string[]> {
   if (!existsSync(directory)) return [];
-  return readdirSync(directory, { withFileTypes: true })
+  return (await readdir(directory, { withFileTypes: true }))
     .filter(entry => entry.isFile() && entry.name.endsWith('.jsonl'))
-    .map(entry => entry.name)
-    .sort((a, b) => a.localeCompare(b));
+    .map(entry => entry.name);
 }
 
-function copyOptionalBackupFile(
+/** Copies a file that this deployment may do without; answers with the path of the copy. */
+async function copyOptionalBackupFile(
   sourcePath: string | undefined,
   destinationDir: string,
-): void {
+): Promise<string | undefined> {
   const normalizedPath = sourcePath?.trim();
-  if (!normalizedPath || !existsSync(normalizedPath)) return;
-  mkdirSync(destinationDir, { recursive: true });
-  copyFileSync(normalizedPath, join(destinationDir, basename(normalizedPath)));
+  if (!normalizedPath || !existsSync(normalizedPath)) return undefined;
+  await mkdir(destinationDir, { recursive: true });
+  const destinationPath = join(destinationDir, basename(normalizedPath));
+  await copyFileWithDigest(normalizedPath, destinationPath, { followLinks: true });
+  return destinationPath;
 }
 
 function isSameOrSubpath(path: string, root: string): boolean {
@@ -210,18 +211,10 @@ function describeExecError(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-function verifyJsonlSnapshot(path: string): { lineCount: number } {
-  const lines = readFileSync(path, 'utf-8').split('\n');
-  let lineCount = 0;
-  for (let index = 0; index < lines.length; index += 1) {
-    const line = lines[index]?.trim() ?? '';
-    if (!line) continue;
-    try {
-      JSON.parse(line);
-    } catch {
-      throw new Error(`L0 journal snapshot has invalid JSONL at ${path}:${index + 1}`);
-    }
-    lineCount += 1;
+async function verifyJsonlSnapshot(path: string): Promise<{ lineCount: number }> {
+  const { lineCount, invalidLine } = await inspectJsonlSnapshot(path);
+  if (invalidLine !== undefined) {
+    throw new Error(`L0 journal snapshot has invalid JSONL at ${path}:${invalidLine}`);
   }
   return { lineCount };
 }
@@ -363,30 +356,26 @@ export async function runBackupCycle(
       )
       : await dumpPostgresDatabase(options.postgres, databaseDir);
 
-    const copiedSessionFiles = copySessionSnapshotFiles(
+    const sessionSnapshots = await copySessionSnapshotFiles(
       options.sessionsDir,
       sessionSnapshotDir,
       options.additionalSessionSnapshotFiles,
     );
 
     // Back up the L0 memories journal (notes/memories.jsonl) if available.
-    const { memoriesJournalPath } = options;
-    let memoriesJournalBackupPath: string | undefined;
-    if (memoriesJournalPath && existsSync(memoriesJournalPath)) {
-      const notesDir = join(backupDir, 'notes');
-      mkdirSync(notesDir, { recursive: true });
-      memoriesJournalBackupPath = join(notesDir, basename(memoriesJournalPath));
-      copyFileSync(memoriesJournalPath, memoriesJournalBackupPath);
-    }
+    const memoriesJournalBackupPath = await copyOptionalBackupFile(
+      options.memoriesJournalPath,
+      join(backupDir, 'notes'),
+    );
 
     const companionDir = join(backupDir, 'companion');
-    copyOptionalBackupFile(options.characterCardPath, companionDir);
-    copyOptionalBackupFile(options.characterCardHistoryPath, companionDir);
+    await copyOptionalBackupFile(options.characterCardPath, companionDir);
+    await copyOptionalBackupFile(options.characterCardHistoryPath, companionDir);
 
     let companionTree: CompanionTreeCaptureResult | undefined;
     const companionDataDir = options.companionDataDir?.trim();
     if (companionDataDir) {
-      companionTree = captureCompanionTree({
+      companionTree = await captureCompanionTree({
         companionDataDir,
         backupDir,
         excludePaths: [
@@ -405,7 +394,7 @@ export async function runBackupCycle(
 
     let workspaceTree: WorkspaceTreeCaptureResult | undefined;
     if (workspacePath) {
-      workspaceTree = captureWorkspaceTree({
+      workspaceTree = await captureWorkspaceTree({
         workspacePath,
         backupDir,
         excludePaths: [
@@ -421,7 +410,7 @@ export async function runBackupCycle(
     let systemConfig: SystemConfigSnapshotCaptureResult | undefined;
     const systemDataDir = options.systemDataDir?.trim();
     if (systemDataDir) {
-      systemConfig = captureSystemConfigSnapshot({
+      systemConfig = await captureSystemConfigSnapshot({
         systemDataDir,
         backupDir,
         now,
@@ -429,7 +418,7 @@ export async function runBackupCycle(
     }
 
     const kubernetesHelm = options.kubernetesHelm
-      ? captureKubernetesHelmSnapshot({
+      ? await captureKubernetesHelmSnapshot({
         config: options.kubernetesHelm,
         backupDir,
         now,
@@ -445,16 +434,7 @@ export async function runBackupCycle(
       backupDir,
       kubernetesHelmRecovery: Boolean(kubernetesHelm),
       ...(fleetArtifactIdentitySha256 ? { fleetArtifactIdentitySha256 } : {}),
-      ...(options.preCapturedPostgresDumpPath
-        ? {
-            sessionSnapshots: copiedSessionFiles.map(name => ({
-              name,
-              sha256: createHash('sha256')
-                .update(readFileSync(join(sessionSnapshotDir, name)))
-                .digest('hex'),
-            })),
-          }
-        : {}),
+      ...(options.preCapturedPostgresDumpPath ? { sessionSnapshots } : {}),
       now,
     });
 
@@ -475,26 +455,26 @@ export async function runBackupCycle(
       : undefined;
 
     const companionTreeVerification = options.verifyRestore && companionTree
-      ? verifyCompanionTreeSnapshot(backupDir)
+      ? await verifyCompanionTreeSnapshot(backupDir)
       : undefined;
 
     const workspaceTreeVerification = options.verifyRestore && workspaceTree
-      ? verifyWorkspaceTreeSnapshot(backupDir)
+      ? await verifyWorkspaceTreeSnapshot(backupDir)
       : undefined;
 
     const systemConfigVerification = options.verifyRestore && systemConfig
-      ? verifySystemConfigSnapshot(backupDir)
+      ? await verifySystemConfigSnapshot(backupDir)
       : undefined;
 
     const kubernetesHelmVerification = options.verifyRestore && kubernetesHelm
-      ? verifyKubernetesHelmSnapshot(backupDir)
+      ? await verifyKubernetesHelmSnapshot(backupDir)
       : undefined;
     const backupContentsVerification = options.verifyRestore
-      ? verifyBackupContentsManifest(backupDir)
+      ? await verifyBackupContentsManifest(backupDir)
       : undefined;
 
     const l0JournalVerification = options.verifyRestore && memoriesJournalBackupPath
-      ? verifyJsonlSnapshot(memoriesJournalBackupPath)
+      ? await verifyJsonlSnapshot(memoriesJournalBackupPath)
       : undefined;
 
     let encryptedBackup: EncryptedBackupPackageResult | undefined;
@@ -520,7 +500,7 @@ export async function runBackupCycle(
     const maxWeekly = options.maxWeeklyBackups ?? 2;
     const maxMonthly = options.maxMonthlyBackups ?? 1;
 
-    const tieredRetention = applyTieredRetention(options.backupRootDir, {
+    const tieredRetention = await applyTieredRetention(options.backupRootDir, {
       maxRotatingBackups: maxRotating,
       maxDailyBackups: maxDaily,
       maxWeeklyBackups: maxWeekly,
@@ -555,7 +535,7 @@ export async function runBackupCycle(
       ...(options.encryption ? {} : { postgresDumpPath }),
       postgresDumpCaptured: Boolean(postgresDumpPath),
       sessionSnapshotDir: options.encryption ? finalBackupDir : sessionSnapshotDir,
-      copiedSessionFiles,
+      copiedSessionFiles: sessionSnapshots.map(member => member.name),
       prunedBackupDirs: tieredRetention.prunedBackupDirs,
       postgresDumpVerification,
       postgresRestoreVerification,
@@ -575,9 +555,7 @@ export async function runBackupCycle(
       mirrorDir,
     };
   } finally {
-    if (stagingRootDir && existsSync(stagingRootDir)) {
-      rmSync(stagingRootDir, { recursive: true, force: true });
-    }
+    if (stagingRootDir && existsSync(stagingRootDir)) await removeTree(stagingRootDir);
   }
 }
 

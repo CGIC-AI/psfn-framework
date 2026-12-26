@@ -4,13 +4,12 @@ import {
   mkdtempSync,
   rmSync,
 } from 'node:fs';
-import { rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import type { Scheduler } from '../../core/scheduler/scheduler.js';
 import { recordBackupDiagnosticOutcome } from '../../shared/diagnostics/runtime-diagnostics.js';
 import { createComponentLogger } from '../../shared/logger.js';
-import { hashFile } from '../../shared/utils/fs.js';
+import { hashFile, removeTree } from '../../shared/utils/fs.js';
 import type { FleetAuthFamilyDatabaseRoles } from '../postgres/fleet-auth/schema.js';
 import type { FleetAuthAuthorityFloorStore } from '../postgres/fleet-auth/authority-floor.js';
 import type { BackupRuntimeConfig } from './config.js';
@@ -225,7 +224,7 @@ export async function runFleetAuthConsistentBackupCycleImplementation(
     await assertEncryptedBackupPackage(finalBackupDir);
     const encrypted = true;
 
-    const retention = applyTieredRetention(options.backupRootDir, {
+    const retention = await applyTieredRetention(options.backupRootDir, {
       maxRotatingBackups: options.config.maxRotatingBackups,
       maxDailyBackups: options.config.maxDailyBackups,
       maxWeeklyBackups: options.config.maxWeeklyBackups,
@@ -263,7 +262,7 @@ export async function runFleetAuthConsistentBackupCycleImplementation(
       ...(mirrorDir ? { mirrorDir } : {}),
     };
   } finally {
-    await rm(stagingRootDir, { recursive: true, force: true });
+    await removeTree(stagingRootDir);
   }
 }
 

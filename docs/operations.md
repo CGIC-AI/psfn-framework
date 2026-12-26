@@ -652,6 +652,14 @@ with AES-256-GCM under an scrypt-derived key, with an `encrypted-backup.json`
 manifest recording the KDF parameters, IV, auth tag, sha256, and size, and the
 package is asserted immediately.
 
+The cycle runs inside a process that also answers messages. Files are therefore
+copied, hashed and checked one after the other in small pieces, between the
+other work. The digest in a tree manifest belongs to the bytes that were read
+from the source, so the check of the copy also finds damage done on the way. An
+entry that was renamed or removed after its directory had been listed makes the
+capture look at that directory once more; if entries go on disappearing there,
+the cycle fails.
+
 ```mermaid
 flowchart TD
   TICK["scheduled-backup task fires on the runtime scheduler"]

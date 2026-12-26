@@ -295,7 +295,7 @@ describe('runBackupCycle', () => {
     expect(result.prunedBackupDirs).toEqual([]);
     expect(result.kubernetesHelm).toBeUndefined();
     expect(result.backupContents.kubernetesHelmRecovery).toBe('absent');
-    expect(verifyBackupContentsManifest(result.backupDir).kubernetesHelmRecovery).toBe('absent');
+    expect((await verifyBackupContentsManifest(result.backupDir)).kubernetesHelmRecovery).toBe('absent');
     expect(existsSync(join(result.backupDir, KUBERNETES_HELM_RECOVERY_MANIFEST_NAME))).toBe(false);
   });
 
@@ -716,7 +716,7 @@ describe('runBackupCycle', () => {
       'partner-affect-shadow.json',
     ))).toBe(false);
     expect(existsSync(join(result.backupDir, SYSTEM_CONFIG_DIR_NAME, '.env'))).toBe(false);
-    expect(verifySystemConfigSnapshot(result.backupDir).verifiedFileCount)
+    expect((await verifySystemConfigSnapshot(result.backupDir)).verifiedFileCount)
       .toBe(EXPECTED_SYSTEM_OWNER_FILES.length);
 
     writeFileSync(
@@ -724,7 +724,7 @@ describe('runBackupCycle', () => {
       '{"schemaVersion":1,"servers":[{}]}',
       'utf-8',
     );
-    expect(() => verifySystemConfigSnapshot(result.backupDir)).toThrow(/hash mismatch/i);
+    await expect(verifySystemConfigSnapshot(result.backupDir)).rejects.toThrow(/hash mismatch/i);
   });
 
   it('fails closed when a system-data owner file is malformed', async () => {
@@ -804,13 +804,13 @@ describe('runBackupCycle', () => {
       .toBe(TEST_COMPANIONS_BYTES);
     expect(existsSync(join(decryptDir, SYSTEM_CONFIG_DIR_NAME, '.env'))).toBe(false);
     expect(existsSync(join(decryptDir, KUBERNETES_HELM_RECOVERY_MANIFEST_NAME))).toBe(true);
-    expect(verifyKubernetesHelmSnapshot(decryptDir).chart.verifiedFileCount).toBe(4);
-    expect(verifyBackupContentsManifest(decryptDir).kubernetesHelmRecovery).toBe('required');
+    expect((await verifyKubernetesHelmSnapshot(decryptDir)).chart.verifiedFileCount).toBe(4);
+    expect((await verifyBackupContentsManifest(decryptDir)).kubernetesHelmRecovery).toBe('required');
     expect(readFileSync(join(decryptDir, 'companion-tree', 'journal', 'private.md'), 'utf-8'))
       .toBe('memory and chat are sensitive\n');
     rmSync(join(decryptDir, KUBERNETES_HELM_RECOVERY_DIR_NAME), { recursive: true, force: true });
     rmSync(join(decryptDir, KUBERNETES_HELM_RECOVERY_MANIFEST_NAME), { force: true });
-    expect(() => verifyBackupContentsManifest(decryptDir)).toThrow(
+    await expect(verifyBackupContentsManifest(decryptDir)).rejects.toThrow(
       'requires a complete Kubernetes Helm recovery bundle',
     );
   });

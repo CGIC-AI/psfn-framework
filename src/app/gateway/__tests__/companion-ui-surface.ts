@@ -266,6 +266,7 @@ export class SurfaceAgent {
           ? { id, displayName: 'Synthetic person', trustLevel: 'regular', relationshipType: 'friend' }
           : undefined,
         getByChannelIdentity: async () => undefined,
+        listMutationAuditEntries: async () => [],
         linkChannelIdentity: async (contactId: string, _channel: string, principalId: string) => {
           const owner = options.appIdentities.get(principalId) ?? contactId;
           options.appIdentities.set(principalId, owner);

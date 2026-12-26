@@ -1,8 +1,6 @@
 import {
   mkdirSync,
   mkdtempSync,
-  readdirSync,
-  readlinkSync,
   renameSync,
   rmSync,
   statSync,
@@ -32,6 +30,7 @@ import { avatarManifestPath } from '../../shared/contracts/avatar-manifest.js';
 import { companionUiThreadChannelId } from '../../shared/contracts/browser-session-attachment.js';
 import { companionPicturePath } from '../../shared/contracts/companion-pictures.js';
 import { EventBus } from '../../shared/event-bus.js';
+import { openFilesBelow } from '../../test-support/open-files.js';
 import { CompanionAvatarRoute } from './companion-avatar-route.js';
 import { CompanionPictureRoute } from './companion-picture-route.js';
 import {
@@ -110,15 +109,6 @@ describe('companion picture route', () => {
     return companionPicturePath(companionId, id);
   };
 
-  /** Files of the companions this process holds open. */
-  const openFiles = (): number => readdirSync('/proc/self/fd').filter((descriptor) => {
-    try {
-      return readlinkSync(`/proc/self/fd/${descriptor}`).startsWith(root);
-    } catch {
-      return false;
-    }
-  }).length;
-
   const open_ = async (path: string, headers: OutgoingHttpHeaders, method = 'GET'): Promise<IncomingMessage> =>
     await new Promise((resolve, reject) => {
       httpRequest({ host: '127.0.0.1', port, method, path, headers: { Host: HOST, ...headers } }, resolve)
@@ -187,7 +177,7 @@ describe('companion picture route', () => {
 
   afterEach(async () => {
     // Served, refused or broken off: no request leaves a file open.
-    await vi.waitFor(() => { expect(openFiles()).toBe(0); });
+    await vi.waitFor(() => { expect(openFilesBelow(root)).toBe(0); });
     relay.stop();
     await server?.stop();
     server = undefined;
@@ -283,7 +273,7 @@ describe('companion picture route', () => {
       await probe.close();
       try {
         const response = await open_(path, SIGNED_IN);
-        expect(openFiles()).toBe(1);
+        expect(openFilesBelow(root)).toBe(1);
         response.destroy();
         await Promise.all(handle.mock.results.map(result => result.value as Promise<void>));
         const sizes = reads.mock.calls.map(([options]) => (options as unknown as { buffer: Buffer }).buffer.byteLength);
@@ -292,7 +282,7 @@ describe('companion picture route', () => {
       } finally {
         reads.mockRestore();
       }
-      expect(openFiles()).toBe(0);
+      expect(openFilesBelow(root)).toBe(0);
       expect(warn).not.toHaveBeenCalled();
     });
   });

@@ -25,10 +25,11 @@ export type {
   AdminGeneratedImageAutobiographyInput,
   AutobiographyEditorPrincipal,
   AdminGeneratedImageListQuery,
+  AdminGeneratedImagePosition,
   AdminGeneratedImageUpdateInput,
   AdminGeneratedImageListData,
+  AdminOpenedGeneratedImage,
   AdminPromoteReferenceInput,
-  AdminImageBlob,
   AdminImagesService,
 } from './types/images.js';
 

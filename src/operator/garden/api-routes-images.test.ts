@@ -72,12 +72,9 @@ function makeImagesService(): AdminImagesService {
           localPath: '/workspace/images/2026-05-24/image.png',
         }],
       }],
+      total: 1,
     })),
-    getGeneratedImageBlob: vi.fn(async () => ({
-      fileName: 'image.png',
-      contentType: 'image/png',
-      data: Buffer.from([1, 2, 3, 4]),
-    })),
+    openGeneratedImage: vi.fn(async () => null),
     updateGeneratedImage: vi.fn(async (id) => ({
       id,
       url: `/api/admin/images/generated/${id}/blob`,
@@ -244,7 +241,7 @@ async function invokeRoute(
 }
 
 describe('image admin API routes', () => {
-  it('serves generated image metadata and image blobs behind admin routes', async () => {
+  it('serves generated image metadata behind admin routes', async () => {
     const imagesService = makeImagesService();
     const routes = makeRoutes(imagesService);
 
@@ -263,11 +260,6 @@ describe('image admin API routes', () => {
     expect(JSON.parse(String(listResponse.body))).toMatchObject({
       images: [expect.objectContaining({ sourceToolName: 'selfie_create' })],
     });
-
-    const blobResponse = await invokeRoute(routes, 'GET', '/api/admin/images/generated/img-1/blob');
-    expect(blobResponse.status).toBe(200);
-    expect(blobResponse.headers['Content-Type']).toBe('image/png');
-    expect(blobResponse.body).toEqual(Buffer.from([1, 2, 3, 4]));
   });
 
   it('updates generated image gallery metadata behind admin routes', async () => {

@@ -151,6 +151,7 @@ import {
 import {
   createRuntimeHealthDetectorCycle,
 } from '../../shared/observability/health-detectors/runtime.js';
+import { createGatewayCompanionConfigResolver } from './companion-config-resolver.js';
 import { createGatewayFleetChargePolicyResolver } from './fleet-charge-policy-resolver.js';
 import { parseVerifiedDiscordContactAuthoritySnapshot } from '../../shared/contracts/contact-authority-snapshot.js';
 import { evaluateProactiveOutboundTimeGate } from '../../core/intention/proactive-time-gate.js';
@@ -239,6 +240,7 @@ async function main(): Promise<void> {
     entrypoint: RUNTIME_MODE.GATEWAY_AGENT,
     env,
     logger: log,
+    settingsOf: config.multiCompanion === true ? 'fleet' : 'companion',
   });
   configureOperationalLogPersistence({
     logsDir: startupHydration.pathSnapshot.runtimePathLayout.logsDir,
@@ -391,6 +393,14 @@ async function main(): Promise<void> {
     });
   }
 
+  // With one companion the config is hers already.
+  const configForCompanion = config.multiCompanion === true && config.companionFleet
+    ? createGatewayCompanionConfigResolver({
+      config,
+      sharedSettings: startupHydration.effectiveRuntimeSettings,
+      companions: config.companionFleet.companions,
+    })
+    : undefined;
   const resolveFleetChargePolicy = config.multiCompanion === true && config.companionFleet
     ? createGatewayFleetChargePolicyResolver({
       companions: config.companionFleet.companions,
@@ -836,6 +846,7 @@ async function main(): Promise<void> {
             privilegedCore.intakeScreening.screeningFor(companionId),
         }
       : {}),
+    ...(configForCompanion ? { configForCompanion } : {}),
     log,
     enableDiscordEvidenceLifecycle: fleetAuthPersistence?.discordEvidenceLifecycle !== undefined,
   });

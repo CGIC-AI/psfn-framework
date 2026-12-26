@@ -38,6 +38,7 @@ export {
   isRuntimeSettingKey,
   getRuntimeSettingsSnapshot,
   applySettings,
+  withSettings,
 } from './settings/runtime.js';
 
 export {

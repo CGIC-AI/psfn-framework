@@ -225,6 +225,12 @@ export interface LoadGatewayChannelSurfacesInput {
   intakeScreeningForCompanion?: (
     companionId: CompanionId,
   ) => IntakeScreeningService | null;
+  /**
+   * On a gateway for several companions: the config with what this one has
+   * chosen for herself, such as her voice and the words that wake her. Throws
+   * while her choices are not known; her surface then stays off.
+   */
+  configForCompanion?: (companionId: CompanionId) => SubstrateConfig;
   log: GatewayChannelStartupLogger;
   enableDiscordEvidenceLifecycle?: boolean;
   /** Test seam; production uses the builtin channel plugin registry. */
@@ -233,6 +239,25 @@ export interface LoadGatewayChannelSurfacesInput {
 
 export interface GatewayChannelStartupLogger extends RuntimeChannelLifecycleLogger {
   info(message: string, meta?: Record<string, unknown>): void;
+}
+
+interface DiscordAccountConfig {
+  config: SubstrateConfig;
+  /** Why the choices of its companion are not known. */
+  error?: unknown;
+}
+
+function resolveDiscordConfig(
+  input: LoadGatewayChannelSurfacesInput,
+  companionId: CompanionId | undefined,
+): DiscordAccountConfig {
+  if (!input.configForCompanion || !companionId) return { config: input.config };
+  try {
+    return { config: input.configForCompanion(companionId) };
+  } catch (error) {
+    // The adapter is needed all the same, but it is never started with these.
+    return { config: input.config, error };
+  }
 }
 
 export interface GatewayChannelIntakeScreeningRouting {
@@ -322,13 +347,18 @@ export async function loadGatewayChannelSurfaces(
     surface: 'telegram',
   });
 
+  const discordConfigs = (multiAccount
+    ? accountConfigs.map(account => account.companionId)
+    : [singleDiscordCompanionId]
+  ).map(companionId => resolveDiscordConfig(input, companionId));
+
   const gatewayChannelRegistry = new ChannelAdapterRegistry();
   const accountRegistryIds = accountConfigs.map(account => `discord:${account.accountId}`);
   const discordEntries = multiAccount
     ? accountConfigs.map((account, index) => {
       const selfRegistryId = accountRegistryIds[index]!;
       return createDiscordChannelAdapterFactoryEntry({
-        config: input.config,
+        config: discordConfigs[index]!.config,
         eventBus: input.eventBus,
         eligibilityGate: input.eligibilityGate,
         personalFilesDir: resolvePersonalFilesDir(
@@ -370,7 +400,7 @@ export async function loadGatewayChannelSurfaces(
     })
     : [
       createDiscordChannelAdapterFactoryEntry({
-        config: input.config,
+        config: discordConfigs[0]!.config,
         discordConfig: discordChannelConfig,
         eventBus: input.eventBus,
         eligibilityGate: input.eligibilityGate,
@@ -474,6 +504,7 @@ export async function loadGatewayChannelSurfaces(
       companionId: account.companionId,
     }));
     observeDiscordClientErrors(isolation, discordAccounts.map(account => account.adapter), discordSurfaces);
+    disableDiscordWithoutSettings(isolation, discordConfigs, discordSurfaces);
     return {
       discord: discordAccounts[0]!.adapter,
       discordAccounts,
@@ -491,6 +522,7 @@ export async function loadGatewayChannelSurfaces(
     ...(singleDiscordCompanionId ? { companionId: singleDiscordCompanionId } : {}),
   }];
   observeDiscordClientErrors(isolation, [discord], discordSurfaces);
+  disableDiscordWithoutSettings(isolation, discordConfigs, discordSurfaces);
   return {
     discord,
     telegram,
@@ -509,6 +541,16 @@ function observeDiscordClientErrors(
   for (const [index, adapter] of adapters.entries()) {
     const surface = surfaces[index]!;
     adapter.onClientError(error => isolation.reportRuntimeFailure(surface, error));
+  }
+}
+
+function disableDiscordWithoutSettings(
+  isolation: ChannelSurfaceSupervisor,
+  configs: readonly DiscordAccountConfig[],
+  surfaces: readonly ChannelSurfaceIdentity[],
+): void {
+  for (const [index, { error }] of configs.entries()) {
+    if (error) isolation.disable(surfaces[index]!, 'load', error);
   }
 }
 

@@ -4,8 +4,13 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createEnvCredentialVault } from '../../../boundary/custody/credential-vault.js';
-import type { SubstrateConfig } from '../../../system/config/runtime-config-contracts.js';
-import { saveSettings } from '../../../system/settings.js';
+import { createCompanionId } from '../../../shared/routing/companion-id.js';
+import {
+  createDefaultObserverEvalSidecarSettings,
+  type SubstrateConfig,
+} from '../../../system/config/runtime-config-contracts.js';
+import { COMPANION_SETTINGS_OVERLAY_FILE_NAME } from '../../../system/config/settings-overlay.js';
+import { saveSettings, type EditableSettings } from '../../../system/settings.js';
 import {
   DEFAULT_BACKGROUND_WORK_WELFARE_CONFIG,
   loadSchedulerSeedDefaults,
@@ -196,6 +201,77 @@ describe('resolveStartupPreflightBundle', () => {
     expect(config.sessionMessageLimit).toBe(30);
     expect(config.memoryRetrievalLimit).toBe(15);
     expect(config.maintenanceIntervalMs).toBe(300_000);
+  });
+
+  describe('for the gateway of several companions', () => {
+    /** The gateway carries the identity of one of them; her overlay lies in its companion data. */
+    function startFleetGateway(overlay: string, shared: EditableSettings) {
+      const rootDir = mkdtempSync(join(tmpdir(), 'psfn-startup-preflight-fleet-'));
+      const systemDataDir = join(rootDir, 'system-data');
+      const companionDataDir = join(rootDir, 'companion-data');
+      const legacyDataDir = join(rootDir, 'legacy-data-empty');
+      for (const dir of [systemDataDir, companionDataDir, legacyDataDir]) mkdirSync(dir, { recursive: true });
+      tempDirs.push(rootDir);
+      for (const ownerFile of requiredOwnerFiles) copyOwnerExample(systemDataDir, companionDataDir, ownerFile);
+      saveSchedulerConfig(companionDataDir, loadSchedulerSeedDefaults());
+      saveSettings(systemDataDir, shared);
+      writeFileSync(join(companionDataDir, COMPANION_SETTINGS_OVERLAY_FILE_NAME), overlay, 'utf-8');
+
+      const config = makeStartupHydrationConfig(systemDataDir, companionDataDir);
+      config.multiCompanion = true;
+      config.companionId = createCompanionId('11111111-1111-4111-8111-111111111111');
+      const { startupHydration } = resolveStartupPreflightBundle(config, {
+        entrypoint: RUNTIME_MODE.GATEWAY_AGENT,
+        env: {
+          ...process.env,
+          CONFIG_DIR: './config',
+          PSFN_RUNTIME_LAYOUT_MODE: 'continuous',
+          DATA_DIR: legacyDataDir,
+        },
+        settingsOf: 'fleet',
+      });
+      return { config, settings: startupHydration.effectiveRuntimeSettings };
+    }
+
+    it('takes only what they share, not what the companion it belongs to has chosen', () => {
+      const shared = {
+        speechServerVoice: 'house-voice',
+        imageProvider: 'fal' as const,
+        modelPurposeSelection: { chat: 'primary' },
+      };
+      const { config, settings } = startFleetGateway(JSON.stringify({
+        speechServerVoice: 'her-voice',
+        imageProvider: 'comfyui',
+        modelPurposeSelection: { vision: 'kimi-k2.6' },
+      }), shared);
+
+      expect(config).toMatchObject(shared);
+      expect(config.modelPurposeSelection).toEqual(shared.modelPurposeSelection);
+      expect(settings).toMatchObject(shared);
+      expect(settings.modelPurposeSelection).toEqual(shared.modelPurposeSelection);
+    });
+
+    it('starts for the others when her overlay is broken', () => {
+      const { config } = startFleetGateway('{ "speechServerVoice": ', { speechServerVoice: 'house-voice' });
+
+      expect(config.speechServerVoice).toBe('house-voice');
+    });
+
+    it('leaves the observer of each companion to her agent', () => {
+      const observerEvalSidecar = {
+        ...createDefaultObserverEvalSidecarSettings(),
+        enabled: true,
+        adapter: {
+          kind: 'emosim_server' as const,
+          serverUrl: 'http://shared-observer.test:17342',
+          sessionLabel: 'shared-session',
+          agentName: 'shared-agent',
+          includeWorldState: false,
+        },
+      };
+
+      expect(() => startFleetGateway('{}', { observerEvalSidecar })).not.toThrow();
+    });
   });
 
   it('requires explicit WORKSPACE_PATH for production startup preflight', () => {

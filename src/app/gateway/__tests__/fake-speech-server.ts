@@ -12,6 +12,7 @@ export const SPOKEN_MS_PER_CHARACTER = 10;
  */
 export async function startFakeSpeechServer() {
   const spoken: string[] = [];
+  const voices: string[] = [];
   const abandoned: string[] = [];
   const recordings: number[] = [];
   const state = {
@@ -33,8 +34,9 @@ export async function startFakeSpeechServer() {
         response.end(JSON.stringify({ text: state.hears }));
         return;
       }
-      const { input } = JSON.parse(body.toString()) as { input: string };
+      const { input, voice } = JSON.parse(body.toString()) as { input: string; voice: string };
       spoken.push(input);
+      voices.push(voice);
       response.once('close', () => { if (!response.writableFinished) abandoned.push(input); });
       await new Promise(resolve => setTimeout(resolve, state.speechDelayMs(input)));
       if (response.destroyed) return;
@@ -56,6 +58,8 @@ export async function startFakeSpeechServer() {
     state,
     /** Every sentence it was asked to speak. */
     spoken,
+    /** The voice of each of them. */
+    voices,
     /** The ones whose request was cancelled before it had answered. */
     abandoned,
     recordings,

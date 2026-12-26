@@ -314,10 +314,16 @@ class MemoryBackgroundWorkStore implements BackgroundWorkStorePort {
         )))
       .filter(job => !excluded.has(job.logicalSessionId) && !runningSessions.has(job.logicalSessionId));
     const sessionCandidates = new Map<string, StoredBackgroundWorkJob>();
+    const waitingSince = new Map<string, number>();
     for (const job of eligible) {
+      waitingSince.set(
+        job.logicalSessionId,
+        Math.min(job.createdAtMs, waitingSince.get(job.logicalSessionId) ?? Infinity),
+      );
       const current = sessionCandidates.get(job.logicalSessionId);
       if (!current || (
-        job.updatedAtMs - current.updatedAtMs
+        Number(job.kind === 'memory_extraction') - Number(current.kind === 'memory_extraction')
+        || job.updatedAtMs - current.updatedAtMs
         || job.createdAtMs - current.createdAtMs
         || backgroundWorkKindPriority(job.kind) - backgroundWorkKindPriority(current.kind)
         || job.jobId.localeCompare(current.jobId)
@@ -327,7 +333,7 @@ class MemoryBackgroundWorkStore implements BackgroundWorkStorePort {
     }
     const candidate = [...sessionCandidates.values()]
       .sort((left, right) => (
-        left.createdAtMs - right.createdAtMs
+        waitingSince.get(left.logicalSessionId)! - waitingSince.get(right.logicalSessionId)!
         || backgroundWorkKindPriority(left.kind) - backgroundWorkKindPriority(right.kind)
         || left.jobId.localeCompare(right.jobId)
       ))

@@ -379,6 +379,13 @@ a live turn of its own conversation. Heavier memory passes
 (sleep consolidation, arc weaving, dream meaning, orientation rewrite) are
 rest-window only.
 
+A conversation runs one job at a time. An extraction can take minutes, and in a
+lively conversation every turn adds one, so waiting extractions come after the
+other jobs of their conversation (`claimNext`,
+`src/persistence/postgres/background-work-store.ts`): the next prompts need the
+summary of a compaction that is due and the mood that has changed. Between
+conversations the one with the oldest waiting job goes first.
+
 ## 8. Deferred post-turn actions and the post-turn appraisal lanes
 
 `wirePostTurnActionRuntime` (`src/app/startup/composition/post-turn-actions.ts`)

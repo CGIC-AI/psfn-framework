@@ -1568,7 +1568,6 @@ async function main(): Promise<void> {
     intakeScreening,
     icpRuntimeEnablement,
     runtimeStatusMeta,
-    log,
   });
 
   // ── Admin transport (optional) ──

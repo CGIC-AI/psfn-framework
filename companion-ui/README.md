@@ -149,10 +149,12 @@ npm run preview
 ```
 
 Build output goes to `dist/`. Static manifest and icon sources are in `public/`.
-Vite renders the production `dist/sw.js` from `service-worker/sw.js`, injects
-the current hashed asset list, and versions its cache with
-`COMPANION_UI_BUILD_REVISION`. Container builds set that value to the pinned
-source commit; local builds fall back to a deterministic bundle hash.
+Vite renders the production `dist/sw.js` from `service-worker/sw.js`, injects the
+list of the files that the app needs without a network, each with the hash of its
+content, and names the cache after that list. A release that changes none of them
+leaves the worker as it is. After any other release a device takes over what it
+already has and loads only the files that have changed; the new worker takes over
+once it has them all.
 Updates activate without navigating an open client. The current page keeps its
 draft, local appearance choices, and live session state, and
 shows an update-ready notice so the Partner can reload at a safe point.

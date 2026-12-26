@@ -1,21 +1,23 @@
 // @vitest-environment node
 
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { cp, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { resolve } from 'node:path';
+import { relative, resolve } from 'node:path';
 import { runInNewContext } from 'node:vm';
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { build } from 'vite';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { build, type InlineConfig } from 'vite';
 
 const COMPANION_UI_ROOT = resolve(import.meta.dirname, '..');
+const APP_URL = 'https://companion.test/companion-ui/';
 const temporaryDirectories: string[] = [];
 
 interface TestResponse {
+  body: string | Uint8Array<ArrayBuffer>;
   headers: Headers;
-  label: string;
   ok: boolean;
   redirected: boolean;
   url: string;
+  arrayBuffer(): Promise<ArrayBuffer>;
   clone(): TestResponse;
 }
 
@@ -24,6 +26,10 @@ interface ServiceWorkerHarnessOptions {
   cachedResponse?: TestResponse;
   fetchResponse?: TestResponse;
   fetchError?: Error;
+  /** What earlier releases have left on the device, by address. */
+  keptResponses?: ReadonlyMap<string, TestResponse>;
+  /** What the server holds, by address. */
+  servedResponses?: ReadonlyMap<string, TestResponse>;
   windowClients?: Array<{
     focused: boolean;
     navigate: ReturnType<typeof vi.fn>;
@@ -42,17 +48,18 @@ interface TestRequest {
 }
 
 function testResponse(
-  label: string,
+  body: TestResponse['body'],
   headers: HeadersInit = {},
   options: { redirected?: boolean; url?: string } = {},
 ): TestResponse {
   return {
+    arrayBuffer: () => new Response(body).arrayBuffer(),
+    body,
     headers: new Headers(headers),
-    label,
     ok: true,
     redirected: options.redirected ?? false,
-    url: options.url ?? 'https://companion.test/companion-ui/',
-    clone: () => testResponse(label, headers, options),
+    url: options.url ?? APP_URL,
+    clone: () => testResponse(body, headers, options),
   };
 }
 
@@ -75,21 +82,25 @@ function createServiceWorkerHarness(
   dispatchInstall(): Promise<void>;
   dispatchFetch(request: TestRequest): Promise<TestResponse | undefined>;
   fetch: ReturnType<typeof vi.fn>;
+  /** What the worker has put into its cache, by address. */
+  storedResponses(): Map<string, TestResponse>;
 } {
   const listeners = new Map<string, (event: unknown) => void>();
   const cache = {
     addAll: vi.fn(async () => undefined),
     match: vi.fn(async () => options.cachedResponse),
-    put: vi.fn(async () => undefined),
+    put: vi.fn(async (_request: Request, _response: TestResponse) => undefined),
   };
   const cacheStorage = {
     delete: vi.fn(async () => true),
     keys: vi.fn(async () => options.cacheKeys ?? []),
-    match: vi.fn(async () => options.cachedResponse),
+    match: vi.fn(async (request: Request) => options.keptResponses?.get(request.url) ?? options.cachedResponse),
     open: vi.fn(async () => cache),
   };
   const fetch = vi.fn(async (request?: Request) => {
     if (options.fetchError) throw options.fetchError;
+    const served = request && options.servedResponses?.get(request.url);
+    if (served) return served;
     if (!options.fetchResponse) throw new Error('Test fetch response was not configured');
     if (request instanceof Request && !options.fetchResponse.redirected) {
       const response = options.fetchResponse.clone();
@@ -116,8 +127,10 @@ function createServiceWorkerHarness(
     Headers,
     Request,
     URL,
+    btoa,
     caches: cacheStorage,
     console,
+    crypto,
     fetch,
     Promise,
     self,
@@ -128,6 +141,7 @@ function createServiceWorkerHarness(
     cacheStorage,
     clients,
     fetch,
+    storedResponses: () => new Map(cache.put.mock.calls.map(([request, response]) => [request.url, response])),
     async dispatchActivate() {
       const listener = listeners.get('activate');
       if (!listener) throw new Error('Service worker did not register an activate listener');
@@ -186,48 +200,61 @@ function createServiceWorkerHarness(
   };
 }
 
-async function buildCompanionUi(revision: string, bundleMarker?: string): Promise<{
+interface BuiltCompanionUi {
+  directory: string;
   indexHtml: string;
   manifest: string;
   serviceWorker: string;
-}> {
-  const outDir = await mkdtemp(resolve(tmpdir(), 'psfn-companion-ui-build-'));
-  temporaryDirectories.push(outDir);
-  const previousRevision = process.env.COMPANION_UI_BUILD_REVISION;
-  process.env.COMPANION_UI_BUILD_REVISION = revision;
-  try {
-    await build({
-      root: COMPANION_UI_ROOT,
-      configFile: resolve(COMPANION_UI_ROOT, 'vite.config.ts'),
-      logLevel: 'silent',
-      ...(bundleMarker ? {
-        define: {
-          __PSFN_COMPANION_UI_SW_UPDATE_INTERVAL_MS__: JSON.stringify(
-            bundleMarker === 'bundle-a' ? 60_001 : 60_002,
-          ),
-        },
-      } : {}),
-      build: {
-        emptyOutDir: true,
-        outDir,
-      },
-    });
-  } finally {
-    if (previousRevision === undefined) {
-      delete process.env.COMPANION_UI_BUILD_REVISION;
-    } else {
-      process.env.COMPANION_UI_BUILD_REVISION = previousRevision;
-    }
-  }
+}
+
+async function temporaryDirectory(): Promise<string> {
+  const directory = await mkdtemp(resolve(tmpdir(), 'psfn-companion-ui-build-'));
+  temporaryDirectories.push(directory);
+  return directory;
+}
+
+async function buildCompanionUi(changes: InlineConfig = {}): Promise<BuiltCompanionUi> {
+  const directory = await temporaryDirectory();
+  await build({
+    ...changes,
+    root: COMPANION_UI_ROOT,
+    configFile: resolve(COMPANION_UI_ROOT, 'vite.config.ts'),
+    logLevel: 'silent',
+    build: { emptyOutDir: true, outDir: directory },
+  });
   return {
-    indexHtml: await readFile(resolve(outDir, 'index.html'), 'utf8'),
-    manifest: await readFile(resolve(outDir, 'manifest.webmanifest'), 'utf8'),
-    serviceWorker: await readFile(resolve(outDir, 'sw.js'), 'utf8'),
+    directory,
+    indexHtml: await readFile(resolve(directory, 'index.html'), 'utf8'),
+    manifest: await readFile(resolve(directory, 'manifest.webmanifest'), 'utf8'),
+    serviceWorker: await readFile(resolve(directory, 'sw.js'), 'utf8'),
   };
 }
 
-afterEach(async () => {
-  await Promise.all(temporaryDirectories.splice(0).map(
+function cacheNameOf({ serviceWorker }: BuiltCompanionUi): string {
+  const cacheName = serviceWorker.match(/const CACHE_NAME = "([^"]+)";/u)?.[1];
+  if (!cacheName) throw new Error('Built service worker did not contain its cache name');
+  return cacheName;
+}
+
+/** Every file of a build as its server answers for it, by address. */
+async function servedResponses({ directory }: BuiltCompanionUi): Promise<Map<string, TestResponse>> {
+  const entries = await readdir(directory, { recursive: true, withFileTypes: true });
+  const files = entries.filter((entry) => entry.isFile()).map((entry) => resolve(entry.parentPath, entry.name));
+  const served = new Map(await Promise.all(files.map(async (file) => {
+    const url = `${APP_URL}${relative(directory, file)}`;
+    return [url, testResponse(await readFile(file), {}, { url })] as const;
+  })));
+  return served.set(APP_URL, testResponse(await readFile(resolve(directory, 'index.html')), {}, { url: APP_URL }));
+}
+
+let built: BuiltCompanionUi;
+
+beforeAll(async () => {
+  built = await buildCompanionUi();
+}, 60_000);
+
+afterAll(async () => {
+  await Promise.all(temporaryDirectories.map(
     (directory) => rm(directory, { force: true, recursive: true }),
   ));
 });
@@ -252,11 +279,12 @@ describe('companion-ui production service worker', () => {
     expect(dockerfile).toContain(
       'COPY --from=build /build/companion-ui/dist/ /usr/share/nginx/html/companion-ui/',
     );
+    // The files must not know their commit, or every release would be another app to the browser.
+    expect(dockerfile.split(' AS runtime')[0]).not.toContain('SOURCE_REVISION');
   });
 
   it('builds every production URL under the canonical companion-ui subpath', async () => {
-    const buildOutput = await buildCompanionUi('subpath-build');
-    const manifest = JSON.parse(buildOutput.manifest) as {
+    const manifest = JSON.parse(built.manifest) as {
       icons: Array<{ src: string }>;
       scope: string;
       start_url: string;
@@ -271,14 +299,14 @@ describe('companion-ui production service worker', () => {
       '/companion-ui/icon.svg',
       '/companion-ui/icon-maskable.svg',
     ]);
-    expect(buildOutput.indexHtml).toMatch(/href="\/companion-ui\/manifest\.webmanifest"/u);
-    expect(buildOutput.indexHtml).toMatch(/href="\/companion-ui\/icon\.svg"/u);
-    expect(buildOutput.indexHtml).toMatch(/(?:src|href)="\/companion-ui\/assets\//u);
-    expect(buildOutput.indexHtml).not.toMatch(/(?:src|href)="\/(?!companion-ui\/)/u);
-    expect(buildOutput.serviceWorker).toContain('const APP_SCOPE = "/companion-ui/";');
-    expect(buildOutput.serviceWorker).not.toMatch(/"\/(?:index\.html|manifest\.webmanifest|icon(?:-maskable)?\.svg|assets\/)/u);
+    expect(built.indexHtml).toMatch(/href="\/companion-ui\/manifest\.webmanifest"/u);
+    expect(built.indexHtml).toMatch(/href="\/companion-ui\/icon\.svg"/u);
+    expect(built.indexHtml).toMatch(/(?:src|href)="\/companion-ui\/assets\//u);
+    expect(built.indexHtml).not.toMatch(/(?:src|href)="\/(?!companion-ui\/)/u);
+    expect(built.serviceWorker).toContain('const APP_SCOPE = "/companion-ui/";');
+    expect(built.serviceWorker).not.toMatch(/"\/(?:index\.html|manifest\.webmanifest|icon(?:-maskable)?\.svg|assets\/)/u);
     const cached = testResponse('cached public icon');
-    const harness = createServiceWorkerHarness(buildOutput.serviceWorker, {
+    const harness = createServiceWorkerHarness(built.serviceWorker, {
       cachedResponse: cached,
       fetchError: new Error('offline'),
     });
@@ -290,42 +318,73 @@ describe('companion-ui production service worker', () => {
     expect(harness.fetch).not.toHaveBeenCalled();
   });
 
-  it('versions each deployment and precaches that build\'s immutable assets', async () => {
-    const buildA = await buildCompanionUi('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa');
-    const buildB = await buildCompanionUi('bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb');
+  it('precaches the immutable assets of its build', () => {
+    expect(built.serviceWorker).not.toContain('__PSFN_COMPANION_UI_');
+    expect(built.serviceWorker).not.toMatch(/\/assets\/[^"']+\.map/gu);
 
-    expect(buildA.serviceWorker).not.toBe(buildB.serviceWorker);
-    expect(buildA.serviceWorker).toContain('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa');
-    expect(buildB.serviceWorker).toContain('bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb');
-    expect(buildB.serviceWorker).not.toContain('__PSFN_COMPANION_UI_');
-    expect(buildB.serviceWorker).not.toMatch(/\/assets\/[^"']+\.map/gu);
-
-    const assetPaths = [...buildB.indexHtml.matchAll(
+    const assetPaths = [...built.indexHtml.matchAll(
       /(?:src|href)="(\/companion-ui\/assets\/[^"]+)"/gu,
     )]
       .map((match) => match[1]);
     expect(assetPaths.length).toBeGreaterThan(0);
     for (const assetPath of assetPaths) {
-      expect(buildB.serviceWorker).toContain(JSON.stringify(assetPath));
+      expect(built.serviceWorker).toContain(JSON.stringify(assetPath));
     }
   });
 
-  it('uses a distinct cache generation when one revision produces different bundles', async () => {
-    const revision = '2222222222222222222222222222222222222222';
-    const buildA = await buildCompanionUi(revision, 'bundle-a');
-    const buildB = await buildCompanionUi(revision, 'bundle-b');
-    const cacheA = buildA.serviceWorker.match(/const CACHE_NAME = "([^"]+)";/u)?.[1];
-    const cacheB = buildB.serviceWorker.match(/const CACHE_NAME = "([^"]+)";/u)?.[1];
+  it('is another worker as soon as one file of the app is another, and the same worker otherwise', async () => {
+    const publicDir = await temporaryDirectory();
+    await cp(resolve(COMPANION_UI_ROOT, 'public'), publicDir, { recursive: true });
+    await writeFile(resolve(publicDir, 'icon.svg'), '<svg xmlns="http://www.w3.org/2000/svg"/>');
+    const [same, ...others] = await Promise.all([
+      buildCompanionUi(),
+      buildCompanionUi({ define: { __PSFN_COMPANION_UI_SW_UPDATE_INTERVAL_MS__: '60001' } }),
+      buildCompanionUi({ publicDir }),
+      buildCompanionUi({
+        plugins: [{ name: 'another-page', transformIndexHtml: (html) => html.replace('<title>', '<title>New ') }],
+      }),
+    ]);
 
-    expect(cacheA).toBeTruthy();
-    expect(cacheB).toBeTruthy();
-    expect(cacheA).not.toBe(cacheB);
+    expect(same.serviceWorker).toBe(built.serviceWorker);
+    const cacheNames = [built, ...others].map(cacheNameOf);
+    expect(new Set(cacheNames).size).toBe(cacheNames.length);
+  }, 60_000);
+
+  it('takes over from an earlier release what has not changed, and asks only for the rest', async () => {
+    const served = await servedResponses(built);
+    const firstVisit = createServiceWorkerHarness(built.serviceWorker, { servedResponses: served });
+    await firstVisit.dispatchInstall();
+    const appShell = firstVisit.storedResponses();
+    expect(firstVisit.fetch).toHaveBeenCalledTimes(appShell.size);
+
+    const kept = new Map(appShell);
+    const newScript = [...appShell.keys()].find((url) => url.endsWith('.js')) ?? '';
+    kept.delete(newScript);
+    const newPage = `${APP_URL}index.html`;
+    kept.set(newPage, testResponse('the page of an earlier release', {}, { url: newPage }));
+    const newIcon = `${APP_URL}icon-192.png`;
+    kept.set(newIcon, testResponse('the icon of an earlier release', {}, { url: newIcon }));
+    const personal = `${APP_URL}icon-512.png`;
+    kept.set(personal, testResponse(served.get(personal)?.body ?? '', { Vary: 'Cookie' }, { url: personal }));
+    const update = createServiceWorkerHarness(built.serviceWorker, {
+      keptResponses: kept,
+      servedResponses: served,
+    });
+    await update.dispatchInstall();
+
+    const requests = update.fetch.mock.calls.map(([request]) => request as Request);
+    const loaded = [newScript, newPage, newIcon, personal];
+    expect(requests.map(({ url }) => url).sort()).toEqual([...loaded].sort());
+    // Past the browser's own cache, everything that the page has just loaded would come a second time.
+    expect(new Set(requests.map(({ cache }) => cache))).toEqual(new Set(['no-cache']));
+    expect(update.storedResponses().size).toBe(appShell.size);
+    for (const [url, response] of update.storedResponses()) {
+      expect(response === (loaded.includes(url) ? served : kept).get(url), url).toBe(true);
+    }
   });
 
   it('uses the network for navigations even when an older shell is cached', async () => {
-    const { serviceWorker } = await buildCompanionUi(
-      'cccccccccccccccccccccccccccccccccccccccc',
-    );
+    const { serviceWorker } = built;
     const cached = testResponse('cached build A shell');
     const current = testResponse('network build B shell');
     const harness = createServiceWorkerHarness(serviceWorker, {
@@ -344,15 +403,11 @@ describe('companion-ui production service worker', () => {
   });
 
   it('activates a generated update without deleting unrelated caches or navigating open clients', async () => {
-    const { serviceWorker } = await buildCompanionUi(
-      'dddddddddddddddddddddddddddddddddddddddd',
-    );
-    const currentCacheName = serviceWorker.match(/const CACHE_NAME = "([^"]+)";/u)?.[1];
-    if (!currentCacheName) throw new Error('Built service worker did not contain its cache name');
+    const { serviceWorker } = built;
     const navigate = vi.fn(async () => undefined);
     const harness = createServiceWorkerHarness(serviceWorker, {
       cacheKeys: [
-        currentCacheName,
+        cacheNameOf(built),
         'psfn-companion-ui-previous-build',
         'psfn-satellite-mobile-chat-app-v1',
         'unrelated-origin-cache',
@@ -377,14 +432,10 @@ describe('companion-ui production service worker', () => {
   });
 
   it('schedules a focused legacy-client recovery without awaiting navigation during activation', async () => {
-    const { serviceWorker } = await buildCompanionUi(
-      'dddddddddddddddddddddddddddddddddddddddd',
-    );
-    const currentCacheName = serviceWorker.match(/const CACHE_NAME = "([^"]+)";/u)?.[1];
-    if (!currentCacheName) throw new Error('Built service worker did not contain its cache name');
+    const { serviceWorker } = built;
     const navigate = vi.fn(() => new Promise<never>(() => {}));
     const harness = createServiceWorkerHarness(serviceWorker, {
-      cacheKeys: [currentCacheName, 'psfn-satellite-mobile-chat-app-v1'],
+      cacheKeys: [cacheNameOf(built), 'psfn-satellite-mobile-chat-app-v1'],
       windowClients: [{
         focused: true,
         navigate,
@@ -404,9 +455,7 @@ describe('companion-ui production service worker', () => {
   });
 
   it('falls back to the current cached shell when a navigation is offline', async () => {
-    const { serviceWorker } = await buildCompanionUi(
-      'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee',
-    );
+    const { serviceWorker } = built;
     const cached = testResponse('current cached shell');
     const harness = createServiceWorkerHarness(serviceWorker, {
       cachedResponse: cached,
@@ -423,9 +472,7 @@ describe('companion-ui production service worker', () => {
   });
 
   it('serves hashed immutable assets cache-first', async () => {
-    const { indexHtml, serviceWorker } = await buildCompanionUi(
-      'ffffffffffffffffffffffffffffffffffffffff',
-    );
+    const { indexHtml, serviceWorker } = built;
     const assetPath = indexHtml.match(/(?:src|href)="(\/companion-ui\/assets\/[^"]+)"/u)?.[1];
     if (!assetPath) throw new Error('Built index did not reference a hashed asset');
     const cached = testResponse('cached immutable asset');
@@ -445,9 +492,7 @@ describe('companion-ui production service worker', () => {
   });
 
   it('leaves unversioned non-shell resources to the browser network', async () => {
-    const { serviceWorker } = await buildCompanionUi(
-      '1111111111111111111111111111111111111111',
-    );
+    const { serviceWorker } = built;
     const harness = createServiceWorkerHarness(serviceWorker, {
       cachedResponse: testResponse('stale unversioned response'),
       fetchResponse: testResponse('current unversioned response'),
@@ -483,7 +528,7 @@ describe('companion-ui production service worker', () => {
   });
 
   it('does not intercept requests outside the safe unauthenticated shell and static allowlist', async () => {
-    const { serviceWorker } = await buildCompanionUi('strict-fetch-boundary');
+    const { serviceWorker } = built;
     const harness = createServiceWorkerHarness(serviceWorker, {
       cachedResponse: testResponse('cached response'),
       fetchResponse: testResponse('network response'),
@@ -553,7 +598,7 @@ describe('companion-ui production service worker', () => {
   });
 
   it('never persists runtime navigation responses with private cache or cookie policy', async () => {
-    const { serviceWorker } = await buildCompanionUi('private-response-boundary');
+    const { serviceWorker } = built;
     for (const headers of [
       new Headers({ 'Cache-Control': 'no-store' }),
       new Headers({ 'Cache-Control': 'private, max-age=60' }),
@@ -573,7 +618,7 @@ describe('companion-ui production service worker', () => {
   });
 
   it('fails installation before caching a private or cookie-varying static response', async () => {
-    const { serviceWorker } = await buildCompanionUi('private-install-boundary');
+    const { serviceWorker } = built;
     for (const headers of [
       new Headers({ 'Cache-Control': 'no-store' }),
       new Headers({ 'Cache-Control': 'private, max-age=60' }),
@@ -595,7 +640,7 @@ describe('companion-ui production service worker', () => {
   });
 
   it('fails installation before caching a redirect or callback response', async () => {
-    const { serviceWorker } = await buildCompanionUi('redirect-install-boundary');
+    const { serviceWorker } = built;
     const callbackResponse = testResponse('callback response', {}, {
       redirected: true,
       url: 'https://companion.test/oauth/callback?code=secret-code&state=secret-state',

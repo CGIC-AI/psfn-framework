@@ -12,11 +12,6 @@ FROM node:24.24.0-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f
 
 WORKDIR /build/companion-ui
 
-# The build helper passes the commit SHA here. Vite injects it into sw.js so a
-# new image always installs a new cache generation in returning browsers.
-ARG SOURCE_REVISION=unknown
-ENV COMPANION_UI_BUILD_REVISION=${SOURCE_REVISION}
-
 COPY companion-ui/package.json companion-ui/package-lock.json ./
 RUN npm ci
 

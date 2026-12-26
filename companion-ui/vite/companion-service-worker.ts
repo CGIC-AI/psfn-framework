@@ -1,47 +1,24 @@
 import { createHash } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import type { OutputBundle } from 'rollup';
 import type { Plugin } from 'vite';
 
 const CACHE_PREFIX = 'psfn-companion-ui-';
 const APP_SCOPE = '/companion-ui/';
-const BUILD_REVISION_PATTERN = /^[A-Za-z0-9._-]{1,128}$/u;
 const STATIC_APP_SHELL = [
-  APP_SCOPE,
-  `${APP_SCOPE}index.html`,
-  `${APP_SCOPE}manifest.webmanifest`,
-  `${APP_SCOPE}icon.svg`,
-  `${APP_SCOPE}icon-maskable.svg`,
-  `${APP_SCOPE}icon-192.png`,
-  `${APP_SCOPE}icon-512.png`,
-  `${APP_SCOPE}icon-maskable-512.png`,
-  `${APP_SCOPE}apple-touch-icon.png`,
+  '',
+  'index.html',
+  'manifest.webmanifest',
+  'icon.svg',
+  'icon-maskable.svg',
+  'icon-192.png',
+  'icon-512.png',
+  'icon-maskable-512.png',
+  'apple-touch-icon.png',
 ];
 
-function configuredBuildRevision(): string | null {
-  const revision = process.env.COMPANION_UI_BUILD_REVISION?.trim();
-  if (!revision || revision === 'unknown') return null;
-  if (!BUILD_REVISION_PATTERN.test(revision)) {
-    throw new Error(
-      'COMPANION_UI_BUILD_REVISION must be a 1-128 character token containing only '
-      + 'letters, digits, period, underscore, or hyphen',
-    );
-  }
-  return revision;
-}
-
-function hashBundle(bundle: OutputBundle): string {
-  const hash = createHash('sha256');
-  for (const fileName of Object.keys(bundle).sort()) {
-    const output = bundle[fileName];
-    if (!output) continue;
-    hash.update(fileName);
-    hash.update('\0');
-    hash.update(output.type === 'chunk' ? output.code : output.source);
-    hash.update('\0');
-  }
-  return hash.digest('hex').slice(0, 16);
+function sha256(content: string | Uint8Array): Buffer {
+  return createHash('sha256').update(content).digest();
 }
 
 function replaceRequiredPlaceholder(source: string, placeholder: string, value: string): string {
@@ -54,29 +31,29 @@ function replaceRequiredPlaceholder(source: string, placeholder: string, value: 
 
 export function companionServiceWorker(): Plugin {
   let projectRoot = '';
+  let outDir = '';
   return {
     name: 'psfn-companion-service-worker',
     apply: 'build',
     configResolved(config) {
       projectRoot = config.root;
+      outDir = resolve(config.root, config.build.outDir);
     },
-    async generateBundle(_options, bundle) {
-      const bundleHash = hashBundle(bundle);
-      const configuredRevision = configuredBuildRevision();
-      const buildRevision = configuredRevision
-        ? `${configuredRevision}-${bundleHash}`
-        : bundleHash;
-      const assetUrls = Object.keys(bundle)
+    // Only now is every file there as a browser gets it, the page and the icons too.
+    async writeBundle(_options, bundle) {
+      const assets = Object.keys(bundle)
         // Pictures and shapes of a room are fetched when somebody first sees it; the browser keeps them itself.
         .filter((fileName) => fileName.startsWith('assets/') && !/\.(?:map|glb|webp)$/u.test(fileName))
-        .sort()
-        .map((fileName) => `${APP_SCOPE}${fileName}`);
-      const precacheUrls = [...STATIC_APP_SHELL, ...assetUrls];
+        .sort();
+      const appShell = JSON.stringify(await Promise.all([...STATIC_APP_SHELL, ...assets].map(async (path) => [
+        `${APP_SCOPE}${path}`,
+        sha256(await readFile(resolve(outDir, path || 'index.html'))).toString('base64'),
+      ])));
       const template = await readFile(resolve(projectRoot, 'service-worker/sw.js'), 'utf8');
       const withCacheName = replaceRequiredPlaceholder(
         template,
         '__PSFN_COMPANION_UI_CACHE_NAME__',
-        JSON.stringify(`${CACHE_PREFIX}${buildRevision}`),
+        JSON.stringify(`${CACHE_PREFIX}${sha256(appShell).toString('hex').slice(0, 16)}`),
       );
       const withAppScope = replaceRequiredPlaceholder(
         withCacheName,
@@ -85,14 +62,10 @@ export function companionServiceWorker(): Plugin {
       );
       const rendered = replaceRequiredPlaceholder(
         withAppScope,
-        '__PSFN_COMPANION_UI_PRECACHE_URLS__',
-        JSON.stringify(precacheUrls),
+        '__PSFN_COMPANION_UI_APP_SHELL__',
+        appShell,
       );
-      this.emitFile({
-        type: 'asset',
-        fileName: 'sw.js',
-        source: rendered,
-      });
+      await writeFile(resolve(outDir, 'sw.js'), rendered);
     },
   };
 }

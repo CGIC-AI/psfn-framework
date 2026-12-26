@@ -1,5 +1,5 @@
 import { createServer, type Server } from 'node:http';
-import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { extname, resolve, sep } from 'node:path';
 import { expect, test } from '@playwright/test';
@@ -18,16 +18,18 @@ const MIME_TYPES: Readonly<Record<string, string>> = {
 };
 
 interface BuiltFixture {
+  cacheName: string;
   directory: string;
   legacyWorker: boolean;
   marker: string;
-  revision: string;
 }
 
 /** What the gateway answers for every file of the app while nobody is signed in. */
 const SIGN_IN_PAGE = '<!doctype html><title>PSFN</title><p>Sign in to go on</p>';
 
 class MutableBuildServer {
+  /** Which files of the app the worker itself has asked for since the active build is there. */
+  readonly askedByWorker: string[] = [];
   private activeFixture: BuiltFixture;
   private server: Server | null = null;
 
@@ -76,6 +78,7 @@ class MutableBuildServer {
 
   use(fixture: BuiltFixture): void {
     this.activeFixture = fixture;
+    this.askedByWorker.length = 0;
   }
 
   async start(): Promise<string> {
@@ -111,10 +114,12 @@ class MutableBuildServer {
           return;
         }
         const canonicalRequest = requestedPath.startsWith('/companion-ui/');
-        // The worker asks for the manifest past every cache, and the page never does.
-        if (requestedPath.endsWith('.webmanifest') && request.headers['cache-control'] === 'no-cache') {
-          this.precaching();
-          await new Promise((waited) => { setTimeout(waited, 300); });
+        if (request.headers.referer?.endsWith('/companion-ui/sw.js')) {
+          this.askedByWorker.push(requestedPath);
+          if (requestedPath.endsWith('.webmanifest')) {
+            this.precaching();
+            await new Promise((waited) => { setTimeout(waited, 300); });
+          }
         }
         if (canonicalRequest && this.sessionCookie && request.headers.cookie !== this.sessionCookie) {
           response.writeHead(200, {
@@ -188,52 +193,45 @@ class MutableBuildServer {
 
 async function buildFixture(
   marker: string,
-  revision: string,
-  options: { legacyClient?: boolean; legacyWorker?: boolean } = {},
+  options: { legacyClient?: boolean; legacyWorker?: boolean; updateIntervalMs?: number } = {},
 ): Promise<BuiltFixture> {
   const directory = await mkdtemp(resolve(tmpdir(), 'psfn-companion-ui-browser-'));
-  const previousRevision = process.env.COMPANION_UI_BUILD_REVISION;
-  process.env.COMPANION_UI_BUILD_REVISION = revision;
-  try {
-    const legacyClientPlugin: Plugin = {
-      name: 'psfn-legacy-client-entry',
-      enforce: 'pre',
-      resolveId(source) {
-        return options.legacyClient && ['/src/main.tsx', './src/main.tsx'].includes(source)
-          ? LEGACY_CLIENT_PATH
-          : null;
-      },
-    };
-    await build({
-      root: COMPANION_UI_ROOT,
-      configFile: resolve(COMPANION_UI_ROOT, 'vite.config.ts'),
-      plugins: [legacyClientPlugin],
-      define: {
-        __PSFN_COMPANION_UI_SW_UPDATE_INTERVAL_MS__: JSON.stringify(100),
-      },
-      logLevel: 'silent',
-      build: {
-        emptyOutDir: true,
-        outDir: directory,
-      },
-    });
-  } finally {
-    if (previousRevision === undefined) {
-      delete process.env.COMPANION_UI_BUILD_REVISION;
-    } else {
-      process.env.COMPANION_UI_BUILD_REVISION = previousRevision;
-    }
-  }
-  const indexPath = resolve(directory, 'index.html');
-  const indexHtml = await readFile(indexPath, 'utf8');
-  await writeFile(
-    indexPath,
-    indexHtml.replace('<html lang="en">', `<html lang="en" data-test-build="${marker}">`),
-  );
+  const fixturePlugin: Plugin = {
+    name: 'psfn-browser-fixture',
+    enforce: 'pre',
+    resolveId(source) {
+      return options.legacyClient && ['/src/main.tsx', './src/main.tsx'].includes(source)
+        ? LEGACY_CLIENT_PATH
+        : null;
+    },
+    transformIndexHtml(html) {
+      return html.replace('<html lang="en">', `<html lang="en" data-test-build="${marker}">`);
+    },
+  };
+  await build({
+    root: COMPANION_UI_ROOT,
+    configFile: resolve(COMPANION_UI_ROOT, 'vite.config.ts'),
+    plugins: [fixturePlugin],
+    define: {
+      __PSFN_COMPANION_UI_SW_UPDATE_INTERVAL_MS__: JSON.stringify(options.updateIntervalMs ?? 100),
+    },
+    logLevel: 'silent',
+    build: {
+      emptyOutDir: true,
+      outDir: directory,
+    },
+  });
+  const workerPath = resolve(directory, 'sw.js');
+  const cacheName = (await readFile(workerPath, 'utf8')).match(/const CACHE_NAME = "([^"]+)";/u)?.[1];
+  if (!cacheName) throw new Error('Built service worker did not contain its cache name');
   if (options.legacyWorker) {
-    await writeFile(resolve(directory, 'sw.js'), await readFile(LEGACY_WORKER_PATH));
+    await writeFile(workerPath, await readFile(LEGACY_WORKER_PATH));
   }
-  return { directory, legacyWorker: options.legacyWorker ?? false, marker, revision };
+  return { cacheName, directory, legacyWorker: options.legacyWorker ?? false, marker };
+}
+
+async function hashedFiles({ directory }: BuiltFixture): Promise<string[]> {
+  return (await readdir(resolve(directory, 'assets'))).filter((name) => /\.(?:js|css)$/u.test(name));
 }
 
 async function installNavigationRecorder(
@@ -267,16 +265,15 @@ async function navigationHistory(
   });
 }
 
-async function waitForWorkerRevision(
+async function waitForWorker(
   page: import('@playwright/test').Page,
-  revision: string,
+  { cacheName }: BuiltFixture,
   staleCacheName?: string,
 ): Promise<void> {
-  await expect.poll(async () => page.evaluate(async ({ expectedRevision, staleName }) => {
+  await expect.poll(async () => page.evaluate(async ({ expectedName, staleName }) => {
     const keys = await caches.keys();
-    return keys.some((key) => key.includes(expectedRevision))
-      && (!staleName || !keys.includes(staleName));
-  }, { expectedRevision: revision, staleName: staleCacheName })).toBe(true);
+    return keys.includes(expectedName) && (!staleName || !keys.includes(staleName));
+  }, { expectedName: cacheName, staleName: staleCacheName })).toBe(true);
 }
 
 async function cacheSnapshot(page: import('@playwright/test').Page): Promise<{
@@ -301,11 +298,11 @@ test('legacy root control is retired when the client migrates to the subpath', a
   context,
   page,
 }) => {
-  const legacy = await buildFixture('legacy-A', 'legacy-a', {
+  const legacy = await buildFixture('legacy-A', {
     legacyClient: true,
     legacyWorker: true,
   });
-  const current = await buildFixture('current-B', 'current-b');
+  const current = await buildFixture('current-B');
   const server = new MutableBuildServer(legacy);
   const origin = await server.start();
   try {
@@ -328,7 +325,7 @@ test('legacy root control is retired when the client migrates to the subpath', a
     await expect(async () => {
       expect(await navigationHistory(page)).toEqual([legacy.marker, current.marker, current.marker]);
     }).toPass({ timeout: 5_000 });
-    await waitForWorkerRevision(page, current.revision, 'psfn-satellite-mobile-chat-app-v1');
+    await waitForWorker(page, current, 'psfn-satellite-mobile-chat-app-v1');
     await expect.poll(async () => page.evaluate(async () => (
       (await navigator.serviceWorker.getRegistrations()).map(({ scope }) => scope)
     ))).toEqual([`${origin}/companion-ui/`]);
@@ -362,8 +359,8 @@ test('generated A to B ignores a legacy cache, keeps active state, and remains a
   context,
   page,
 }) => {
-  const buildA = await buildFixture('generated-A', 'generated-a');
-  const buildB = await buildFixture('generated-B', 'generated-b');
+  const buildA = await buildFixture('generated-A');
+  const buildB = await buildFixture('generated-B', { updateIntervalMs: 101 });
   const server = new MutableBuildServer(buildA);
   const origin = await server.start();
   try {
@@ -383,7 +380,12 @@ test('generated A to B ignores a legacy cache, keeps active state, and remains a
     ))).toBe(`${origin}/companion-ui/`);
 
     server.use(buildB);
-    await waitForWorkerRevision(page, buildB.revision, 'psfn-satellite-mobile-chat-app-v1');
+    await waitForWorker(page, buildB, 'psfn-satellite-mobile-chat-app-v1');
+    const filesOfA = await hashedFiles(buildA);
+    const newFiles = (await hashedFiles(buildB)).filter((name) => !filesOfA.includes(name));
+    expect(server.askedByWorker.sort()).toEqual([
+      '/companion-ui/', '/companion-ui/index.html', ...newFiles.map((name) => `/companion-ui/assets/${name}`),
+    ].sort());
 
     await expect(page.locator('html')).toHaveAttribute('data-test-build', buildA.marker);
     await expect(page.getByRole('heading', { name: 'Settings', exact: true })).toBeVisible();
@@ -413,7 +415,7 @@ test('generated A to B ignores a legacy cache, keeps active state, and remains a
       if (!registration) throw new Error('Missing companion-ui service-worker registration');
       await registration.update();
     });
-    await waitForWorkerRevision(page, buildA.revision);
+    await waitForWorker(page, buildA);
     await page.reload();
     await expect(page.locator('html')).toHaveAttribute('data-test-build', buildA.marker);
     await context.setOffline(true);
@@ -433,7 +435,7 @@ test('installs behind the sign-in, and still opens after the session has ended',
   context,
   page,
 }) => {
-  const fixture = await buildFixture('signed-in', 'signed-in');
+  const fixture = await buildFixture('signed-in');
   const server = new MutableBuildServer(fixture, 'session=signed-in');
   const origin = await server.start();
   const appUrl = `${origin}/companion-ui/`;
@@ -478,7 +480,7 @@ test('installs behind the sign-in, and still opens after the session has ended',
 });
 
 test('installs although opening the page renews the session', async ({ context, page }) => {
-  const fixture = await buildFixture('renewed', 'renewed');
+  const fixture = await buildFixture('renewed');
   const server = new MutableBuildServer(fixture, 'session=signed-in', true);
   const origin = await server.start();
   const refused: string[] = [];

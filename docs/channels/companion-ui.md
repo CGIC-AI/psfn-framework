@@ -862,9 +862,13 @@ itself. Transcripts and drafts are kept in memory only, never on the device.
 
 The service worker is generated at build time (`vite/companion-service-worker.ts`)
 from `service-worker/sw.js`, registered with the exact `/companion-ui/`
-scope, and versioned by `COMPANION_UI_BUILD_REVISION` (pinned commit in
-container builds, deterministic bundle hash locally):
+scope. Its cache is named after the content of the files in it, so a release
+that changes none of them brings no new worker:
 
+- at install it compares every file of the new release with what earlier ones
+  have left on the device, takes over what has the same content, and loads the
+  rest. If one file is missing, the worker in use stays, and the browser tries
+  again at its next check;
 - it precaches only the build-time static shell (scope, index, manifest,
   icons, hashed assets), refusing any response that is not a public static
   asset (no-store, private, cookie-varied, or set-cookie responses are

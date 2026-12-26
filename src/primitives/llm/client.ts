@@ -176,6 +176,7 @@ export interface LLMClientRuntimeOptions {
   onBudgetBlocked?: (event: ModelBudgetBlockedEvent) => void;
   onBudgetThresholdExceeded?: (event: ModelBudgetThresholdExceededEvent) => void;
   usageRecorder?: ModelUsageRecorder;
+  /** It must count a row from the moment `usageRecorder` was given it, written or not. */
   usageBudgetQuery?: ModelUsageBudgetQueryPort;
   icpConversationCostAccounting?: IcpConversationCostAccountingPort;
   onIcpConversationCostDecision?: (event: IcpConversationCostBreakerEvent) => void;

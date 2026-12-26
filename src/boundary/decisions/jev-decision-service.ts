@@ -66,7 +66,10 @@ export interface JevDecisionServiceOptions {
    */
   requireCompanionAttribution: boolean;
   usageRecorder?: ModelUsageRecorder;
-  /** Ledgered spend for the daily ceiling; with a ceiling set and none wired, calls refuse. */
+  /**
+   * Ledgered spend for the daily ceiling; with a ceiling set and none wired, calls refuse.
+   * It must count a row from the moment `usageRecorder` was given it, written or not.
+   */
   budgetQuery?: ModelUsageBudgetQueryPort;
   /** Health plane for the once-per-day ceiling signal. */
   healthEvents?: HealthEventPublisher;

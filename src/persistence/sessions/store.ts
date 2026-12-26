@@ -766,7 +766,8 @@ export class SessionStore implements TranscriptSearchPort {
    * An own line changes nothing about the lines before it. Every caller holds
    * the journal write lock and has reconciled its cache with the files, so
    * `before` is the state this line was appended to and no line of another
-   * process can lie between the two states.
+   * process can lie between the two states. That also holds for the first line
+   * of a new file, with the state from before that file was made.
    */
   private carryJournalAuthority(
     sessionId: string,
@@ -887,14 +888,17 @@ export class SessionStore implements TranscriptSearchPort {
     this.upsertChannelIndex(channelId, snapshotIndexEntry(cache));
     return cache;
   }
-  private writeJournalEntry(cache: ChannelCache, journal: JournalEntry): void {
+  private writeJournalEntry(
+    cache: ChannelCache,
+    journal: JournalEntry,
+    previousFingerprint = cache.archiveFingerprint,
+  ): void {
     cache.recentEntriesByLimit.clear();
     const archives = cache.archivePaths.map(filePath => (
       this.journalRuntime.openArchive(cache.channelId, filePath)
     ));
     const archive = archives.at(-1)!;
     const sessionId = this.resolveCacheSessionKey(cache);
-    const previousFingerprint = cache.archiveFingerprint;
     this.journalRuntime.writeJournalEntry({
       cache,
       archive,
@@ -1080,6 +1084,7 @@ export class SessionStore implements TranscriptSearchPort {
         authorName: entry.authorName,
       },
       (writeCache) => {
+        const previousFingerprint = writeCache.archiveFingerprint;
         const cache = rollSessionArchiveIfNeeded({
           cache: writeCache,
           nextRole: entry.role,
@@ -1118,7 +1123,7 @@ export class SessionStore implements TranscriptSearchPort {
         cache.storedChannelPrivacy = foldStoredChannelPrivacy(cache.storedChannelPrivacy, [entry.channelVisibility]);
         const journal = buildMessageJournalEntry(id, entry);
         try {
-          this.writeJournalEntry(cache, journal);
+          this.writeJournalEntry(cache, journal, previousFingerprint);
         } catch (error) {
           cache.nextId = previousNextId;
           cache.messageCount = previousMessageCount;

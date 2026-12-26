@@ -6,7 +6,7 @@ import type { JournalEntry, SessionEntry } from '../../core/session/types.js';
 import { fileCalls } from '../../test-support/recorded-file-calls.js';
 import { buildMessageJournalEntry, signJournalEntry } from '../journals/journal-utils.js';
 import { createFilesystemSessionArchivePort } from '../journals/journal/port.js';
-import { SessionStore } from './store.js';
+import { L0_SESSION_FILE_MAX_BYTES, SessionStore } from './store.js';
 import { makeRolledFilePath } from './store/channel-filenames.js';
 
 vi.mock('node:fs', async (importOriginal) => {
@@ -24,7 +24,7 @@ afterEach(() => {
 });
 
 /** A signed conversation of questions and answers, in files of 200 lines each. */
-function openLongTalk(lineCount: number): SessionStore {
+function openLongTalk(lineCount: number, port = createFilesystemSessionArchivePort()): SessionStore {
   const directory = mkdtempSync(join(tmpdir(), 'psfn-read-cost-'));
   directories.push(directory);
   const lines: JournalEntry[] = [];
@@ -37,13 +37,12 @@ function openLongTalk(lineCount: number): SessionStore {
       discordMessageId: `message-${String(id)}`,
     }), KEYRING, lines.at(-1)?._hmac ?? null));
   }
-  const port = createFilesystemSessionArchivePort();
   const firstPath = port.resolveArchivePath(port.createArchive(directory, CHANNEL, { timestamp: 1_000 }));
   for (let part = 0; part * 200 < lineCount; part += 1) {
     const path = part === 0 ? firstPath : makeRolledFilePath(firstPath, part + 1);
     port.writeJournalFile(port.openArchive(CHANNEL, path), lines.slice(part * 200, (part + 1) * 200));
   }
-  const store = new SessionStore(directory, { integrityKeyring: KEYRING });
+  const store = new SessionStore(directory, { integrityKeyring: KEYRING, sessionArchivePort: port });
   // The one search for redactions, which a worker does after a start.
   store.getRecent(CHANNEL, 1);
   return store;
@@ -90,6 +89,19 @@ describe('what a look at the newest lines costs', () => {
       store.append({ channelId: CHANNEL, role: 'user', content: '', timestamp: 10_000_000 });
       const { result, cost } = measure(() => store.getRecent(CHANNEL, 24));
       expect(result.at(-1)?.content).toBe('');
+      return cost;
+    });
+    expect(long).toEqual(short);
+  });
+
+  it('is the same after the message that began a new file', () => {
+    const [short, long] = [500, 5_000].map((lineCount) => {
+      const port = createFilesystemSessionArchivePort();
+      const store = openLongTalk(lineCount, port);
+      vi.spyOn(port, 'archiveByteLength').mockReturnValueOnce(L0_SESSION_FILE_MAX_BYTES);
+      store.append({ channelId: CHANNEL, role: 'user', content: 'first in its file', timestamp: 10_000_000 });
+      const { result, cost } = measure(() => store.getRecent(CHANNEL, 24));
+      expect(result).toHaveLength(24);
       return cost;
     });
     expect(long).toEqual(short);

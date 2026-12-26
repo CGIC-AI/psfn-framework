@@ -152,10 +152,10 @@ import {
 import {
   createRuntimeHealthDetectorCycle,
 } from '../../shared/observability/health-detectors/runtime.js';
+import { createGatewayCompanionConfigResolver } from './companion-config-resolver.js';
 import { createGatewayFleetChargePolicyResolver } from './fleet-charge-policy-resolver.js';
+import { createSharedDeviceQuietHours } from './shared-device-quiet-hours.js';
 import { parseVerifiedDiscordContactAuthoritySnapshot } from '../../shared/contracts/contact-authority-snapshot.js';
-import { evaluateProactiveOutboundTimeGate } from '../../core/intention/proactive-time-gate.js';
-import { createFleetOutwardQuietHoursResolver } from '../../core/scheduler/quiet-hours-release-stagger.js';
 import {
   loadTestingHarnessGardenAdminConfig,
   resolveTestingHarnessGardenVerifierConfig,
@@ -243,6 +243,7 @@ async function main(): Promise<void> {
     entrypoint: RUNTIME_MODE.GATEWAY_AGENT,
     env,
     logger: log,
+    settingsOf: config.multiCompanion === true ? 'fleet' : 'companion',
   });
   configureOperationalLogPersistence({
     logsDir: startupHydration.pathSnapshot.runtimePathLayout.logsDir,
@@ -255,20 +256,6 @@ async function main(): Promise<void> {
     startupHydration.pathSnapshot.workspacePath,
     startupHydration.pathSnapshot.runtimePathLayout.backupsDir,
   ];
-  // Per-companion outward quiet window (psfn-framework-m7jf2): in a
-  // multi-companion fleet each companion's release is offset by its manifest
-  // ordinal across scheduler.json fleetStagger.windowMs, mirroring the agent.
-  // Resolved per call so it tracks the live scheduler config like before.
-  const fleetCompanionIds = config.multiCompanion === true && config.companionFleet
-    ? config.companionFleet.companions.map(companion => companion.companionId)
-    : null;
-  const resolveCompanionOutwardQuietHours = (companionId: string) => (fleetCompanionIds
-    ? createFleetOutwardQuietHoursResolver({
-        quietHours: startupHydration.schedulerConfig.episodicProcessing,
-        fleetCompanionIds,
-        windowMs: startupHydration.schedulerConfig.fleetStagger.windowMs,
-      })(companionId)
-    : startupHydration.schedulerConfig.episodicProcessing);
   const companionDatabaseTopology = config.companionFleet
     ? (() => {
         if (!config.credentialVault || !config.postgresDatabaseUrl) {
@@ -395,6 +382,14 @@ async function main(): Promise<void> {
     });
   }
 
+  // With one companion the config is hers already.
+  const configForCompanion = config.multiCompanion === true && config.companionFleet
+    ? createGatewayCompanionConfigResolver({
+      config,
+      sharedSettings: startupHydration.effectiveRuntimeSettings,
+      companions: config.companionFleet.companions,
+    })
+    : undefined;
   const resolveFleetChargePolicy = config.multiCompanion === true && config.companionFleet
     ? createGatewayFleetChargePolicyResolver({
       companions: config.companionFleet.companions,
@@ -842,6 +837,7 @@ async function main(): Promise<void> {
             privilegedCore.intakeScreening.screeningFor(companionId),
         }
       : {}),
+    ...(configForCompanion ? { configForCompanion } : {}),
     log,
     enableDiscordEvidenceLifecycle: fleetAuthPersistence?.discordEvidenceLifecycle !== undefined,
   });
@@ -1151,12 +1147,17 @@ async function main(): Promise<void> {
     ...(companionChannelLane ? { companionChannels: companionChannelLane } : {}),
     ...(icpAutonomyStore ? { icpAutonomyStore } : {}),
     ...(icpInitiationPolicyAuthority ? { icpInitiationPolicyAuthority } : {}),
-    // Each companion is held to its own fleet release offset (m7jf2), the same
-    // one its agent lanes apply, so the gateway never releases it earlier.
-    sharedSatelliteQuietHoursAllows: (nowMs, companionId) => evaluateProactiveOutboundTimeGate({
-      nowMs,
-      quietHours: resolveCompanionOutwardQuietHours(companionId),
-    }).allowed,
+    sharedSatelliteQuietHoursAllows: createSharedDeviceQuietHours({
+      settings: () => startupHydration.schedulerConfig,
+      ...(configForCompanion && config.companionFleet
+        ? {
+            fleet: {
+              companionIds: config.companionFleet.companions.map(({ companionId }) => companionId),
+              configForCompanion,
+            },
+          }
+        : {}),
+    }),
     ...(welfareGrantVerifier ? { welfareGrantVerifier } : {}),
     shardApprovalWorkloads: shardWorkloadRegistry,
     ...(fleetAuthPersistence?.contactLifecycleAuthority
@@ -1371,6 +1372,7 @@ async function main(): Promise<void> {
     adminHost,
     adminPort,
     config,
+    ...(configForCompanion ? { configForCompanion } : {}),
     env: process.env,
     eligibilityGate,
     gateway,

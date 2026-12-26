@@ -59,6 +59,7 @@ import { isCapabilityTier } from '../capabilities/tiers.js';
 import {
   resolveActiveTimezone,
   setActiveTimezone,
+  validateActiveTimezone,
 } from '../../shared/time/active-timezone.js';
 import { nonEmptyStringOrUndefined } from '../../shared/utils/strings.js';
 import {
@@ -1252,4 +1253,23 @@ export function applySettings(
   applyChannelSettings(config, settings);
   applyObsidianAndMoaSettings(config, settings);
   applyModelSettings(config, settings);
+}
+
+/**
+ * A copy of the config with these settings. applySettings would move the clock
+ * of the whole process along with the timezone, so here it is only checked.
+ */
+export function withSettings(
+  config: SubstrateConfig,
+  settings: EditableSettings,
+): SubstrateConfig {
+  const { activeTimezone, ...rest } = settings;
+  const copy = { ...config };
+  const timezone = activeTimezone?.trim();
+  if (timezone) {
+    validateActiveTimezone(timezone);
+    copy.activeTimezone = timezone;
+  }
+  applySettings(copy, rest);
+  return copy;
 }

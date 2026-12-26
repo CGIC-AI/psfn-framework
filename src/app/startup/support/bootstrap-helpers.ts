@@ -62,7 +62,7 @@ export interface StartupConfigHydrationResult {
   runtimePathLayout: RuntimePathSnapshot['runtimePathLayout'];
   pathSnapshot: RuntimePathSnapshot;
   settingsDomains: SettingsDomainSplit;
-  /** settings.json with this companion's overlay, as this process loaded it. */
+  /** The settings this process runs on, as it loaded them. See `settingsOf`. */
   effectiveRuntimeSettings: EditableSettings;
   modelsLoadResult: ModelsLoadResult;
   providersLoadResult: ProvidersLoadResult;
@@ -76,6 +76,12 @@ export interface StartupConfigHydrationResult {
 export interface StartupConfigHydrationOptions {
   env?: NodeJS.ProcessEnv;
   secretAuthority?: 'gateway' | 'agent';
+  /**
+   * 'companion' (default): settings.json with the settings.overlay.json of the companion this
+   * process belongs to. 'fleet': only what all companions share, for the gateway of several.
+   * What one of them chose for herself is not everybody's, and her broken file stops nobody else.
+   */
+  settingsOf?: 'companion' | 'fleet';
   configStore?: ConfigStorePort;
 }
 
@@ -281,17 +287,23 @@ export function hydrateCanonicalStartupConfig(
   });
   assertPersistenceCutoverReady(buildPersistenceCutoverOptionsFromConfig(config, env));
   const { settingsDomains } = configStore.loadStartupRuntimeSettings();
+  const sharedOnly = options.settingsOf === 'fleet';
   // Per-companion overlay (dnll.1): deep-merge companion-data/settings.overlay.json
   // over the global runtime settings for the whitelisted keys. Absent overlay =
   // byte-identical to the global settings.
-  const effectiveRuntimeSettings = configStore.loadEffectiveRuntimeSettings();
+  const effectiveRuntimeSettings = sharedOnly
+    ? configStore.loadSharedRuntimeSettings()
+    : configStore.loadEffectiveRuntimeSettings();
   applySettings(config, effectiveRuntimeSettings);
-  bindCompanionObserverEvalSidecar(config);
-  validateObserverEvalSidecarStartupConfig(config, pathSnapshot);
-  assertCompanionOwnedEmoSimProactivityProfile(
-    config,
-    loadCompanionSettingsOverlay(companionDataDir),
-  );
+  // The observer and its proactivity belong to one companion; her agent checks them.
+  if (!sharedOnly) {
+    bindCompanionObserverEvalSidecar(config);
+    validateObserverEvalSidecarStartupConfig(config, pathSnapshot);
+    assertCompanionOwnedEmoSimProactivityProfile(
+      config,
+      loadCompanionSettingsOverlay(companionDataDir),
+    );
+  }
   if (secretAuthority === 'gateway') {
     assertSecuritySensitiveStartupConfig(config);
   }

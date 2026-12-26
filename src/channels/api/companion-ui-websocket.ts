@@ -487,10 +487,10 @@ export class CompanionUiWebSocketAdapter {
       || hasForbiddenAuthorityHeader(request)) throw new Error('invalid upgrade metadata');
   }
 
-  /** What this gateway can offer any session: whether it can hear, and whether she can speak. */
+  /** What this gateway can offer a session with her: whether she can hear, and whether she can speak. */
   private directCeiling(companionId: CompanionId): CompanionUiPhysicalCapabilityCeiling {
     return companionUiDeviceFreeCeiling({
-      hears: this.config.audioIngress !== undefined,
+      hears: this.config.audioIngress?.available(companionId) ?? false,
       speaks: this.config.speech?.available(companionId) ?? false,
     });
   }

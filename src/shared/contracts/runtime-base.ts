@@ -389,6 +389,11 @@ export interface CorrelationMetadata extends LLMRequestMetadata {
   purpose: string;
   /** Caller-owned completion ceiling propagated to the final provider request. */
   requestedMaxOutputTokens?: number;
+  /**
+   * The lane whose models answer this turn. Its stage says nothing about that: a turn with a picture is prompted
+   * like any other. Only the turn's own stream reads it, so it is no part of the persisted keys below.
+   */
+  modelLane?: TurnModelLane;
   /** The turn's reply is delivered only on completion (see MessageRoutingMetadata). */
   bufferedTextDelivery?: boolean;
   viewerTrustLevel?: TrustLevel;
@@ -1789,6 +1794,8 @@ export interface ModelBudgetAlertDeliveryEvent {
 }
 
 export type ModelPurpose = 'chat' | 'background' | 'memory' | 'context' | 'reasoning' | 'longContext' | 'vision' | 'moa';
+/** What answers a turn: the models of a lane, or the one its message names. */
+export type TurnModelLane = ModelPurpose | 'named';
 /**
  * Canonical set of completion purposes. `CompletionPurpose` is derived from this
  * tuple so the runtime union and the runtime-validatable list can never drift

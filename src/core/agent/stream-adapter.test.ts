@@ -7,7 +7,7 @@ import { Agent, replaceAgentTranscript } from '../../boundary/pi-agent/index.js'
 import type { AgentEvent } from '../../boundary/pi-agent/index.js';
 import type { Context } from '@earendil-works/pi-ai';
 import { Type } from '@sinclair/typebox';
-import type { CanonicalModelRegistry, LLMContext, LLMResponse, ModelRegistryEntry, ModelSlot, StreamCallbacks } from '../../shared/contracts/runtime.js';
+import type { CanonicalModelRegistry, LLMContext, LLMResponse, ModelRegistryEntry, ModelSlot, StreamCallbacks, TurnModelLane } from '../../shared/contracts/runtime.js';
 import type { SubstrateConfig } from '../../system/config/runtime-config-contracts.js';
 import { createSubstrateStreamFn, resolveExplicitModel, resolveModel } from './stream-adapter.js';
 import { validateToolArguments } from '../../primitives/llm/tool-argument-validation.js';
@@ -1536,6 +1536,26 @@ describe('createSubstrateStreamFn', () => {
         provider: 'openrouter',
         pin: true,
       });
+  });
+
+  it('takes the lane the turn names, whatever its stage is called', async () => {
+    const config = makeCompanionSelectedChatConfig();
+    streamAdapterMocks.transportStream.mockResolvedValue({
+      content: 'Answered.', toolCalls: [], model: 'any', inputTokens: 1, outputTokens: 1, stopReason: 'stop',
+    });
+    const askedOn = async (modelLane?: TurnModelLane) => {
+      streamAdapterMocks.transportStream.mockClear();
+      await runWithRequestContext(
+        { callType: 'chat', purpose: 'agent.turn.vision_recovery', ...(modelLane ? { modelLane } : {}) },
+        async () => collectStreamEvents(
+          await makeStreamFn(config)(resolveModel(config, makeRuntime(), 'chat'), makePiContext(), {}),
+        ),
+      );
+      return (streamAdapterMocks.transportStream.mock.calls[0]?.[0] as LLMContext).modelHint?.slotKey;
+    };
+
+    expect(await askedOn('chat')).toBe('companion-chat');
+    expect(await askedOn()).toBe('vision');
   });
 
   it('never transports a temperature for a chat card that rejects it (psfn-framework-glst7)', async () => {

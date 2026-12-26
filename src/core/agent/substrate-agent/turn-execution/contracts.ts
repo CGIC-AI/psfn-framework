@@ -43,6 +43,7 @@ import type {
   SubstrateMessage,
   TurnCustodySnapshotOutcome,
   TurnID,
+  TurnModelLane,
   TurnRecord,
   TurnUsage,
 } from '../../../../shared/contracts/runtime.js';
@@ -272,7 +273,8 @@ export interface TurnExecutionRuntime {
     continuityUserId?: string,
   ) => number | null;
   resolveChannelType: (message: SubstrateMessage) => string | undefined;
-  ensureModel: (message?: SubstrateMessage) => void;
+  /** Mounts the model of a turn, or of chat without a message, and names the lane that answers with it. */
+  ensureModel: (message?: SubstrateMessage) => TurnModelLane | undefined;
   captureTurnPromptSnapshot: (ctx: ComposeContext) => TurnPromptSnapshot;
   captureAuthoritativeSystemPrompt?: (systemPrompt: string) => void;
   buildScratchpadContextBlock: (viewer: ScratchpadViewer) => string;

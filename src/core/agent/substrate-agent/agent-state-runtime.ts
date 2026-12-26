@@ -1,4 +1,5 @@
 import type { AssistantMessage, TextContent } from '@earendil-works/pi-ai';
+import { resolveChatContextWindow } from '../../../shared/context-budget.js';
 import type { SubstrateConfig } from '../../../system/config/runtime-config-contracts.js';
 import { isLoopCheckInMessage } from '../scheduled-agent-loop.js';
 
@@ -17,7 +18,10 @@ export function resolveContextWindow(
   config: SubstrateConfig,
   runtimeModel: { contextWindow?: unknown } | undefined,
 ): number {
-  const configWindow = config.modelRoster.chat?.contextWindow ?? config.defaultContextWindow;
+  const slotKey = config.modelPurposeSelection?.chat;
+  const configWindow = slotKey
+    ? resolveChatContextWindow(config, { turn: { modelSelection: { slotKey } } })
+    : config.modelRoster.chat?.contextWindow ?? config.defaultContextWindow;
   if (configWindow > 0) return configWindow;
   const modelWindow = runtimeModel?.contextWindow;
   if (typeof modelWindow === 'number' && Number.isFinite(modelWindow) && modelWindow > 0) {

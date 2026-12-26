@@ -145,6 +145,7 @@ function createAudioIngressHarness() {
     return session;
   });
   return {
+    available: () => true,
     start,
     writePcm,
     stop,

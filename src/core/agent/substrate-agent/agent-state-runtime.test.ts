@@ -22,6 +22,13 @@ describe('resolveContextWindow', () => {
     expect(resolveContextWindow(makeConfig(), undefined)).toBe(16_384);
   });
 
+  it('is that of the model the companion chose for chat', () => {
+    expect(resolveContextWindow(makeConfig({
+      modelPurposeSelection: { chat: 'own' },
+      modelCatalog: { own: { model: 'own-model', provider: 'openrouter', defaults: { contextWindow: 64_000 } } },
+    }), undefined)).toBe(64_000);
+  });
+
   it('uses the runtime model context window when config is missing', () => {
     expect(resolveContextWindow(
       makeConfig({

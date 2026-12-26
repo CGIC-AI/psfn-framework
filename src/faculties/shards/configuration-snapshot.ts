@@ -172,6 +172,15 @@ function resolveModelTokenLimit(
   );
 }
 
+/** The model the companion answers with, which her shards inherit: her own choice for chat, else the roster's. */
+function resolveParentChatModel(config: SubstrateConfig): Pick<ShardModelSelection, 'provider' | 'model'> {
+  const chosen = config.modelRegistry?.models.find(entry => entry.id === config.modelPurposeSelection?.chat);
+  return {
+    provider: (chosen?.identity.provider ?? config.primaryProvider).trim().toLowerCase(),
+    model: (chosen?.identity.model ?? config.primaryModel).trim(),
+  };
+}
+
 export function resolveParentAllowedShardModels(config: SubstrateConfig): ShardModelSelection[] {
   const enabledProviders = config.providerRegistry
     ? new Set(
@@ -183,7 +192,7 @@ export function resolveParentAllowedShardModels(config: SubstrateConfig): ShardM
   const candidates = (config.modelRegistry?.models ?? [])
     .filter(entry => (
       entry.enabled !== false
-      && entry.purposes.some(purpose => purpose.purpose === 'chat')
+      && (entry.id === config.modelPurposeSelection?.chat || entry.purposes.some(purpose => purpose.purpose === 'chat'))
       && (!enabledProviders || enabledProviders.has(entry.identity.provider.toLowerCase()))
     ))
     .map((entry): ShardModelSelection => ({
@@ -205,14 +214,10 @@ export function resolveParentAllowedShardModels(config: SubstrateConfig): ShardM
         : {}),
     }));
 
+  const parentModel = resolveParentChatModel(config);
   const inherited: ShardModelSelection = {
-    provider: config.primaryProvider.trim().toLowerCase(),
-    model: config.primaryModel.trim(),
-    maxOutputTokens: resolveModelTokenLimit(
-      config,
-      config.primaryProvider,
-      config.primaryModel,
-    ),
+    ...parentModel,
+    maxOutputTokens: resolveModelTokenLimit(config, parentModel.provider, parentModel.model),
     ...(config.modelRoster.chat?.contextWindow !== undefined
       ? { contextWindow: config.modelRoster.chat.contextWindow }
       : {}),
@@ -347,10 +352,8 @@ export function createShardConfigurationControl(
     throw new Error('Shard configuration control requires complete parent-owned lineage');
   }
   const allowedModels = resolveParentAllowedShardModels(input.config);
-  const inheritedModel = allowedModels.find(model => (
-    model.provider === input.config.primaryProvider.trim().toLowerCase()
-    && model.model === input.config.primaryModel.trim()
-  ));
+  const parentModelKey = modelKey(resolveParentChatModel(input.config));
+  const inheritedModel = allowedModels.find(model => modelKey(model) === parentModelKey);
   if (!inheritedModel) {
     throw new Error('Parent primary model is not eligible for shard inheritance');
   }

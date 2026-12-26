@@ -169,7 +169,9 @@ flowchart TD
 `hydrateJsonBackedRuntimeConfig` (`src/system/config/runtime-config.ts`) is the
 owner-file pass that replaces the bootstrap defaults: it loads
 `settings.json` from system-data, merges the per-companion
-`settings.overlay.json` (whitelist-only, see below), applies `models.json`
+`settings.overlay.json` (whitelist-only, see below; the gateway of several
+companions leaves it out and looks up each companion's choices on its own),
+applies `models.json`
 (validating every per-companion model-purpose selection against the hydrated
 registry **at startup, never at first call**), applies `providers.json`, and
 then roots `scheduler.json`, `capability-tier.json`, and `charge-policy.json`
@@ -453,6 +455,12 @@ contracts govern config-to-runtime handoff:
   The `moa` purpose is not selectable — MoA choices are owned by
   `moaReferenceModels`/`moaAggregatorModel`. Every selection must resolve to an
   enabled registry entry or startup fails closed.
+  A turn runs on her choice for its lane, else on the lane's first model in
+  models.json: `vision` for a turn with a picture, `memory` for heartbeats and
+  reflections, the lane of the job for delegated work, `chat` for the rest. When
+  her choice fails, the other models of that lane take over. Behind the models of
+  `vision` come those of `chat`; while the request carries the picture itself,
+  only the ones that see. A model named by the message comes before every choice.
 - **Lifecycle and hooks**: `Lifecycle` is exactly `init`/`start`/`stop`;
   `RuntimeConfigHooks` exposes `refreshModels`, `refreshCapabilities`,
   `invalidatePromptPrefixCache`, and `persistPromotedExtendedTools`.

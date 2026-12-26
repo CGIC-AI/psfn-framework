@@ -786,7 +786,10 @@ companion loaded: once its own companion is back, it is silent even if the
 gateway was not restarted. So restart everything the notice names. A companion
 that is still behind says so on its own page. A value pinned in a companion's
 `settings.overlay.json` stays in use there, and changing another part of the same
-setting does not copy it into `settings.json`.
+setting does not copy it into `settings.json`. The gateway reads these files at its
+start only: after a change of what it does with them for a companion, her
+[speech](channels/voice.md#what-each-companion-of-a-gateway-chooses) and what wakes
+her on Discord, restart it too.
 
 `LIVE_SETTINGS_FIELDS` and `RESTART_REQUIRED_SETTINGS_FIELDS` in
 `src/system/config/settings-contract.ts` say which setting is which.

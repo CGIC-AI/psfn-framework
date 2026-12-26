@@ -30,7 +30,6 @@ import type { TurnSnapshot, TurnPromptResponseSnapshot } from '../../../turns/sn
 import { MESSAGE_CLASSES } from '../../message-classes.js';
 import type { SystemNoteMessage } from '../../messages.js';
 import type { ToolTurnOutcome } from '../tool-runtime-contracts.js';
-import { resolveModel } from '../../stream-adapter.js';
 import {
   cloneObservedAdaptiveToolSnapshot,
   readActiveTurnToolSchemas,
@@ -1146,16 +1145,9 @@ export async function invokeAgentForTurn(input: {
       errorMessage: assistantMessage?.errorMessage ?? null,
     });
 
-    try {
-      const recoveryModel = resolveModel(runtime.config, runtime.runtime, 'chat');
-      runtime.agent.state.model = recoveryModel;
-      responseModel = recoveryModel.id;
-    } catch (error) {
-      log.warn('Vision recovery model resolution failed; keeping current model', {
-        channelId: message.channelId,
-        error: toErrorMessage(error),
-      });
-    }
+    // The replay is the text alone, so the chat lane answers it.
+    const modelLane = runtime.ensureModel();
+    responseModel = runtime.agent.state.model.id;
     replaceAgentTranscript(runtime.agent, historyMessages);
     mutableState.turnStartMessageIndex = runtime.agent.state.messages.length;
 
@@ -1181,6 +1173,7 @@ export async function invokeAgentForTurn(input: {
         requestContext: {
           ...runtime.withCorrelationPurpose(turnCorrelationBase, originStage),
           ...viewerRequestContext,
+          modelLane,
         },
         visionToolRequestContext,
         enterActiveTurn: () => runtime.setActiveTurnCorrelation(turnCorrelationBase),

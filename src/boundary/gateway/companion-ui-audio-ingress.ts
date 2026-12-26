@@ -3,7 +3,11 @@ import type {
   SttTranscriptChunk,
 } from '../../primitives/voice/connectors/stt/types.js';
 import { assertBoundedText } from '../../primitives/voice/policy/security.js';
+import { createComponentLogger } from '../../shared/logger.js';
 import type { CompanionId } from '../../shared/routing/companion-id.js';
+import { toErrorMessage } from '../../shared/utils/errors.js';
+
+const log = createComponentLogger('CompanionUiAudioIngress');
 
 export interface CompanionUiAudioIngressCallbacks {
   readonly companionId: CompanionId;
@@ -24,11 +28,14 @@ export interface CompanionUiAudioIngressSession {
 }
 
 export interface CompanionUiAudioIngressPort {
+  /** Whether this companion can hear. */
+  available(companionId: CompanionId): boolean;
   start(callbacks: CompanionUiAudioIngressCallbacks): Promise<CompanionUiAudioIngressSession>;
 }
 
 export interface GatewayCompanionUiAudioIngressOptions {
-  readonly createConnector: (companionId: CompanionId) => StreamingSttConnector;
+  /** Null where she has hearing switched off. Throws where the provider is not configured or she may not use it. */
+  readonly createConnector: (companionId: CompanionId) => StreamingSttConnector | null;
   readonly maxFrameBytes: number;
   readonly maxPendingUtterances: number;
   readonly maxTranscriptBytes: number;
@@ -52,8 +59,18 @@ export class GatewayCompanionUiAudioIngress implements CompanionUiAudioIngressPo
     }
   }
 
+  available(companionId: CompanionId): boolean {
+    try {
+      return this.options.createConnector(companionId) !== null;
+    } catch (error) {
+      log.warn('This companion cannot hear in the Companion UI', { companionId, error: toErrorMessage(error) });
+      return false;
+    }
+  }
+
   async start(callbacks: CompanionUiAudioIngressCallbacks): Promise<CompanionUiAudioIngressSession> {
     const connector = this.options.createConnector(callbacks.companionId);
+    if (!connector) throw new Error('Companion audio transcription is unavailable');
     const controller = new AbortController();
     const stream = await connector.startStream({
       sampleRateHz: 16_000,

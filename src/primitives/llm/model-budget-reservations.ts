@@ -6,14 +6,16 @@
  * while others wait at the model-call gate or stream from the provider is
  * admitted against the same snapshot, so the limit is overshot by the sum of
  * their bookings. Each admitted call therefore holds its worst-case estimate
- * here until its usage is booked, and admission counts what is held.
+ * here until the booking of its usage has begun, and admission counts what is
+ * held. The booking goes on beside the call's answer; a spend query counts the
+ * row from its beginning.
  *
  * Booking and release are not atomic with an admission's spend query: a call
- * can commit its usage row after a concurrent admission's query has read the
- * ledger, then release before that admission counts reservations. A released
- * reservation therefore stays counted for every admission whose spend query
- * began before the release, so the call is in the snapshot, in the
- * reservations, or both; never in neither.
+ * can begin its booking after a concurrent admission's query has begun, then
+ * release before that admission counts reservations. A released reservation
+ * therefore stays counted for every admission whose spend query began before the
+ * release, so the call is in the snapshot, in the reservations, or both; never
+ * in neither.
  *
  * The ledger is process-local: it bounds calls admitted through one
  * controller, not calls admitted by another process against the same budget.

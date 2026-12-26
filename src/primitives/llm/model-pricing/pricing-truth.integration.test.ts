@@ -198,17 +198,20 @@ async function setup(options: {
         // As the gateway wires it: the provider cost is what was captured on the wire.
         providerCostResolver: consumeActiveGatewayCapturedProviderCostEvidence,
       });
-  const rows = async (): Promise<Row[]> => (await pool.query<Row>(`
-    SELECT status, input_tokens, output_tokens, cache_read_tokens,
-           estimated_cost_usd::text, provider_cost_usd::text, effective_cost_usd::text, cost_source,
-           metadata_json->>'unreportedAttemptCharge' AS charge, metadata_json->'pricing' AS pricing
-    FROM model_usage_events ORDER BY recorded_at_ms
-  `)).rows;
+  const rows = async (): Promise<Row[]> => {
+    await store.finishOpenBookings();
+    return (await pool.query<Row>(`
+      SELECT status, input_tokens, output_tokens, cache_read_tokens,
+             estimated_cost_usd::text, provider_cost_usd::text, effective_cost_usd::text, cost_source,
+             metadata_json->>'unreportedAttemptCharge' AS charge, metadata_json->'pricing' AS pricing
+      FROM model_usage_events ORDER BY recorded_at_ms
+    `)).rows;
+  };
   const spend = async () => await store.getModelBudgetSpend(Date.now(), { companionId: COMPANION_ID }, []);
   const complete = async (requestId: string, signal?: AbortSignal) => (await withGatewayLLMCostCapture(
     async () => await client.complete(context(requestId), 'background', { disableRetry: true, ...(signal ? { signal } : {}) }),
   )).result;
-  return { config, pool, priceBook, endpoint, rows, spend, complete, catalogRequests, client };
+  return { config, pool, store, priceBook, endpoint, rows, spend, complete, catalogRequests, client };
 }
 
 describe('pricing truth through the real usage store (lomm1)', () => {
@@ -298,7 +301,7 @@ describe('pricing truth through the real usage store (lomm1)', () => {
   }, INTEGRATION_TIMEOUT_MS);
 
   it('books a local decision cut by its deadline after output began at the prompt plus the observed output, at the catalogue price', async () => {
-    const { pool, priceBook, endpoint, client } = await setup({ ownerCost: STALE_OWNER_COST });
+    const { pool, store, priceBook, endpoint, client } = await setup({ ownerCost: STALE_OWNER_COST });
     await priceBook.refresh();
     const decisions = createLocalDecisionBackend({ llmProvider: client, resolveQuestionMode: () => 'combined' });
     endpoint.enqueue('partial_text_then_hang');
@@ -321,6 +324,7 @@ describe('pricing truth through the real usage store (lomm1)', () => {
     deadline.abort();
     expect(await decided).toMatchObject({ ok: false, reason: 'aborted', backend: 'local' });
 
+    await store.finishOpenBookings();
     const { rows: [row] } = await pool.query<{
       purpose: string;
       status: string;

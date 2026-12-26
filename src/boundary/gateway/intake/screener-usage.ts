@@ -17,6 +17,7 @@ import { randomUUID } from 'node:crypto';
 import { resolveModelUsageCostRates } from '../../../primitives/llm/model-budget.js';
 import { estimateConservativeModelUsageCostUsd } from '../../../shared/telemetry/model-usage-accounting.js';
 import type { ModelUsageRecorder } from '../../../shared/telemetry/model-usage.js';
+import { bookModelUsage } from '../../../shared/telemetry/model-usage-booking.js';
 import type { SubstrateConfig } from '../../../system/config/runtime-config-contracts.js';
 import { createComponentLogger } from '../../../shared/logger.js';
 import type { ScreenerAttemptUsage, ScreenerModel } from './screener-transport.js';
@@ -78,7 +79,7 @@ export function createIntakeScreenerUsageLedger(options: {
         }
         return;
       }
-      void options.recorder.recordUsageEvent({
+      bookModelUsage(options.recorder, {
         logicalCallId,
         attempt: attemptNumber,
         startedAtMs: attempt.startedAtMs,
@@ -112,12 +113,6 @@ export function createIntakeScreenerUsageLedger(options: {
         // is a known $0 with source 'none' (y3k38).
         costSource: estimatedCostUsd > 0 ? 'estimate' : 'none',
         ...(attempt.errorCode ? { errorCode: attempt.errorCode } : {}),
-      }).catch((error: unknown) => {
-        log.warn('Failed to record intake screener usage', {
-          tier,
-          model: label,
-          error: error instanceof Error ? error.message : String(error),
-        });
       });
     };
   };

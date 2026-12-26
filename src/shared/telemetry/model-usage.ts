@@ -415,6 +415,11 @@ export interface ModelUsageData {
 }
 
 export interface ModelUsageRecorder {
+  /**
+   * Resolves when the row is durable, rejects when it is lost for good. The
+   * recorder tries a failed write again itself. No result waits for either:
+   * book with `bookModelUsage`.
+   */
   recordUsageEvent(event: ModelUsageEventInput): Promise<void>;
 }
 
@@ -504,7 +509,12 @@ export interface ModelUsageBudgetScope {
   attribution?: { service: string; process: string };
 }
 
-/** Canonical budget projection over immutable PostgreSQL model attempts. */
+/**
+ * Canonical budget projection over immutable PostgreSQL model attempts. Rows are
+ * booked beside the answers they belong to, so a row counts from the moment its
+ * recorder has it, written or not: a limit must never be checked against too
+ * little spend.
+ */
 export interface ModelUsageBudgetQueryPort {
   getModelBudgetSpend(
     nowMs?: number,
@@ -610,6 +620,10 @@ export interface IcpConversationCostBreakerEvent {
 
 /** Fleet-only atomic reservation/query surface owned by canonical model accounting. */
 export interface IcpConversationCostAccountingPort {
+  /**
+   * A reserved call counts with its projected cost until its usage row settles
+   * it. Rows of the same conversation still being written get a moment for that.
+   */
   reserveIcpConversationCost(
     input: IcpConversationCostReservationInput,
   ): Promise<IcpConversationCostReservationResult>;

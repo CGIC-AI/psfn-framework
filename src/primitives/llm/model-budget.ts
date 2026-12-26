@@ -54,8 +54,9 @@ export interface BudgetPreflightResult {
 export interface BudgetAdmission extends BudgetPreflightResult {
   /**
    * The admitted call's worst-case estimate, held against later admissions
-   * until released. Release it once the call's usage is booked, or when the
-   * call ends without booking. Null when nothing was admitted or priced.
+   * until released. Release it once the booking of the call's usage has begun,
+   * or when the call ends without booking. Null when nothing was admitted or
+   * priced.
    */
   reservation: ModelBudgetReservation | null;
 }

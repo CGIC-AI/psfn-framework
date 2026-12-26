@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import {
   PGVECTOR_POSTGRES_TEST_IMAGE,
@@ -127,8 +127,10 @@ async function readOnlyDyad(
   return snapshot.dyads[0]!;
 }
 
+/** The booked provider calls, once every request that was sent has its row: rows are written beside the answers. */
 async function readProviderDispatchCounts(
   fixture: IcpCertificationFixture,
+  providerRequestCount: number,
 ): Promise<ProviderDispatchCount[]> {
   const primary = fixture.companions[0];
   const credentialFile = primary.env.POSTGRES_DATABASE_URL_FILE;
@@ -144,22 +146,26 @@ async function readProviderDispatchCounts(
     max: 1,
   });
   try {
-    const result = await pool.query<{
-      companion_id: string;
-      conversation_id: string | null;
-      dispatch_count: string;
-    }>(`
-      SELECT companion_id::text, conversation_id::text, COUNT(*)::text AS dispatch_count
-      FROM model_usage_events
-      WHERE status = 'success' AND call_kind IN ('chat', 'completion')
-      GROUP BY companion_id, conversation_id
-      ORDER BY companion_id, conversation_id NULLS FIRST
-    `);
-    return result.rows.map(row => ({
-      companionId: row.companion_id,
-      conversationId: row.conversation_id,
-      count: Number(row.dispatch_count),
-    }));
+    return await vi.waitFor(async () => {
+      const result = await pool.query<{
+        companion_id: string;
+        conversation_id: string | null;
+        dispatch_count: string;
+      }>(`
+        SELECT companion_id::text, conversation_id::text, COUNT(*)::text AS dispatch_count
+        FROM model_usage_events
+        WHERE status = 'success' AND call_kind IN ('chat', 'completion')
+        GROUP BY companion_id, conversation_id
+        ORDER BY companion_id, conversation_id NULLS FIRST
+      `);
+      const counts = result.rows.map(row => ({
+        companionId: row.companion_id,
+        conversationId: row.conversation_id,
+        count: Number(row.dispatch_count),
+      }));
+      expect(counts.reduce((sum, row) => sum + row.count, 0)).toBe(providerRequestCount);
+      return counts;
+    });
   } finally {
     await pool.end();
   }
@@ -1071,8 +1077,7 @@ describe('ICP certification real process harness', () => {
         && (decision.outcome === 'reserved' || decision.outcome === 'warning')
       ))).toBe(false);
       const providerRequestCount = await waitForModelRequestQuiescence(processes);
-      const dispatchCounts = await readProviderDispatchCounts(fixture);
-      expect(dispatchCounts.reduce((sum, row) => sum + row.count, 0)).toBe(providerRequestCount);
+      const dispatchCounts = await readProviderDispatchCounts(fixture, providerRequestCount);
       expect(dispatchCounts.some(row => row.companionId === CERTIFICATION_COMPANION_B)).toBe(false);
       expect(dispatchCounts).toEqual(expect.arrayContaining([
         expect.objectContaining({
@@ -1108,8 +1113,7 @@ describe('ICP certification real process harness', () => {
       reason: 'missing_cost_metadata',
     });
     const providerRequestCount = await waitForModelRequestQuiescence(processes);
-    const dispatchCounts = await readProviderDispatchCounts(fixture);
-    expect(dispatchCounts.reduce((sum, row) => sum + row.count, 0)).toBe(providerRequestCount);
+    const dispatchCounts = await readProviderDispatchCounts(fixture, providerRequestCount);
     expect(dispatchCounts.some(row => row.companionId === CERTIFICATION_COMPANION_B)).toBe(false);
     expect(dispatchCounts.some(row => row.conversationId === blocked.conversationId)).toBe(false);
     expect(providerRequestCount).toBe(1);

@@ -75,6 +75,7 @@ import { PersonaMutationAttemptGuard } from './persona-mutation-attempt-guard.js
 import { createPersonaOwnerPathRegistry } from './persona-owner-path-registry.js';
 import { resolveOperatorAlertSinkConfiguration } from '../../shared/contracts/operator-alerting.js';
 import { createModelCredentialHealthReporter } from './model-credential-health.js';
+import { createModelUsageLossHealthReporter } from './model-usage-loss-health.js';
 
 export interface GatewayPrivilegedCoreBuildInput {
   config: SubstrateConfig;
@@ -271,6 +272,14 @@ export async function buildGatewayPrivilegedCore(
     },
     vaultPolicyConfig: input.bootstrap.policyConfig.vault,
   });
+  privilegedServices.modelUsageStore?.onBookingLost(createModelUsageLossHealthReporter({
+    publisher: eventBus,
+    onPublishError: (error) => {
+      input.logger.error('Failed to emit lost model usage health event', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    },
+  }));
   if (input.config.persistenceBackend !== 'postgres') {
     throw new Error('Gateway privileged core requires config.persistenceBackend=postgres');
   }

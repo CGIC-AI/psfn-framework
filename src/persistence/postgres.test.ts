@@ -1,4 +1,5 @@
-import type { Pool, QueryResult } from 'pg';
+import { EventEmitter } from 'node:events';
+import type { Pool, PoolClient, QueryResult } from 'pg';
 import { describe, expect, it } from 'vitest';
 import {
   assertValidPostgresSchemaName,
@@ -103,6 +104,21 @@ describe('createPostgresPool schema pinning', () => {
   it('rejects a role without an explicit tenant schema', () => {
     expect(() => createPostgresPool(CONNECTION_STRING, { role: 'psfn_companion_a' }))
       .toThrow('requires an explicit tenant schema');
+  });
+});
+
+describe('a connection that breaks', () => {
+  const broken = new Error('Connection terminated unexpectedly');
+
+  it('is an error nobody has to handle while it is in use', () => {
+    const client = new EventEmitter() as unknown as PoolClient;
+    createPostgresPool(CONNECTION_STRING).emit('connect', client);
+    expect(() => client.emit('error', broken)).not.toThrow();
+  });
+
+  it('is an error nobody has to handle while it is idle', () => {
+    const pool = createPostgresPool(CONNECTION_STRING);
+    expect(() => pool.emit('error', broken, new EventEmitter() as unknown as PoolClient)).not.toThrow();
   });
 });
 

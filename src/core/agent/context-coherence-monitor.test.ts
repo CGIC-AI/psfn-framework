@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { EventBus, type EventMap } from '../../shared/event-bus.js';
 import type { ContextCoherenceEvent } from '../../shared/contracts/context-coherence.js';
 import { createTurnId } from '../turns/id.js';
@@ -130,9 +130,10 @@ describe('context-coherence telemetry', () => {
     const eventBus = new EventBus();
     const turnId = createTurnId();
     const events: ContextCoherenceEvent[] = [];
+    const getRecentSessionEntries = vi.fn((): SessionEntry[] => []);
     const dispose = installContextCoherenceMonitor({
       eventBus,
-      getRecentSessionEntries: () => [],
+      getRecentSessionEntries,
       now: () => 200,
     });
     eventBus.on('context.coherence.detected', event => events.push(event));
@@ -181,6 +182,8 @@ describe('context-coherence telemetry', () => {
       groundTruth: true,
       operatorLabel: 'looping',
     });
+    // All of them tell of the same stored messages.
+    expect(getRecentSessionEntries).toHaveBeenCalledOnce();
 
     dispose();
   });
@@ -189,9 +192,10 @@ describe('context-coherence telemetry', () => {
     const eventBus = new EventBus();
     const turnId = createTurnId();
     const events: ContextCoherenceEvent[] = [];
+    const getRecentSessionEntries = vi.fn((): SessionEntry[] => []);
     const dispose = installContextCoherenceMonitor({
       eventBus,
-      getRecentSessionEntries: () => [],
+      getRecentSessionEntries,
       now: () => 300,
     });
     eventBus.on('context.coherence.detected', event => events.push(event));
@@ -226,6 +230,8 @@ describe('context-coherence telemetry', () => {
     } satisfies EventMap['agent.turn.end']);
 
     expect(events).toEqual([]);
+    // The turn's end waits for this monitor, and most turns have nothing to report.
+    expect(getRecentSessionEntries).not.toHaveBeenCalled();
     dispose();
   });
 });

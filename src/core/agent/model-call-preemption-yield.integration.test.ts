@@ -255,11 +255,14 @@ async function setupRig(retryMaxAttempts: number): Promise<Rig> {
   });
   registerLLMMethods(runtime);
 
-  const ledger = async (): Promise<LedgerRow[]> => (await pool.query<LedgerRow>(`
-    SELECT status, model, origin_stage, output_tokens, error_code,
-           metadata_json->>'unreportedAttemptCharge' AS charge
-    FROM model_usage_events ORDER BY recorded_at_ms, attempt
-  `)).rows;
+  const ledger = async (): Promise<LedgerRow[]> => {
+    await store.finishOpenBookings();
+    return (await pool.query<LedgerRow>(`
+      SELECT status, model, origin_stage, output_tokens, error_code,
+             metadata_json->>'unreportedAttemptCharge' AS charge
+      FROM model_usage_events ORDER BY recorded_at_ms, attempt
+    `)).rows;
+  };
   return { config, primary, fallback, gatewayLlm, agentGateway: boundary.client, alerts: [], ledger };
 }
 

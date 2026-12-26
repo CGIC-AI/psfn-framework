@@ -22,6 +22,7 @@ import {
 } from '../../../primitives/images/fal-cost-estimate.js';
 import { resolveInlineOrEnvCredential } from '../../custody/credential-vault.js';
 import { roundModelUsageUsd } from '../../../shared/telemetry/model-usage-accounting.js';
+import { bookModelUsage } from '../../../shared/telemetry/model-usage-booking.js';
 import { OpenRouterImageError } from '../../../primitives/images/openrouter-image.js';
 import {
   admitPaidImageDispatch,
@@ -42,7 +43,7 @@ import {
 
 type ImageUsageParams = (ImageCreateParams | ImageEditParams) & GatewayCorrelationParams;
 
-async function recordImageProviderAttempt(
+function recordImageProviderAttempt(
   runtime: GatewayMethodRuntime,
   callKind: 'image_create' | 'image_edit',
   mode: ImageMode,
@@ -51,7 +52,7 @@ async function recordImageProviderAttempt(
   providerAttempt: ImageProviderAttempt,
   falCostEstimate?: FalImageCostEstimate,
   paidImagePricing?: { perImageUsd: number | undefined; worstCaseUsd: number | undefined },
-): Promise<void> {
+): void {
   const recorder = runtime.modelUsageRecorder;
   if (!recorder) return;
 
@@ -95,7 +96,7 @@ async function recordImageProviderAttempt(
     metadata.costEstimateUnitQuantity = costEstimate.unitQuantity;
   }
 
-  await recorder.recordUsageEvent({
+  bookModelUsage(recorder, {
     logicalCallId,
     attempt: providerAttempt.attempt,
     recordedAtMs: providerAttempt.completedAtMs,
@@ -277,8 +278,8 @@ async function runImageWithUsage(
     personalFilesDir: runtime.workspacePath,
     beforeProviderAttempt,
     ...(mcpInvoker ? { mcpInvoker } : {}),
-    onProviderAttempt: async providerAttempt => {
-      await recordImageProviderAttempt(
+    onProviderAttempt: providerAttempt => {
+      recordImageProviderAttempt(
         runtime,
         callKind,
         mode,

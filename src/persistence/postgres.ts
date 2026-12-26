@@ -1,4 +1,5 @@
 import { Pool, type PoolClient, type PoolConfig, type QueryResult, type QueryResultRow } from 'pg';
+import { createComponentLogger } from '../shared/logger.js';
 import { isRecord } from '../shared/utils/types.js';
 import type { PostgresConnectionOptions } from './postgres/connection-options.js';
 import { installPostgresDeadline } from './postgres/deadline.js';
@@ -17,6 +18,8 @@ export type {
   PostgresPoolOwnerTelemetry,
 } from './postgres/pool-owner.js';
 export type { PostgresConnectionOptions } from './postgres/connection-options.js';
+
+const log = createComponentLogger('Postgres');
 
 // Postgres identifiers are bounded to 63 bytes (NAMEDATALEN - 1). We deliberately
 // stay inside that limit and only admit a strict, lowercase-first identifier so a
@@ -117,7 +120,21 @@ function createRawPostgresPool(
   const pool = new Pool(config);
   installBindParameterNulStripping(pool);
   installPostgresDeadline(pool);
+  surviveBrokenConnections(pool);
   return pool;
+}
+
+/**
+ * A connection can break while no statement runs on it, and without a listener
+ * that error ends the process. There is nothing else to do about it: the pool
+ * lets go of the connection and opens another one when it needs it.
+ */
+function surviveBrokenConnections(pool: Pool): void {
+  pool.on('connect', (client) => {
+    client.on('error', error => log.warn('A PostgreSQL connection broke', { error }));
+  });
+  // For an idle connection the pool repeats what its client has just reported.
+  pool.on('error', () => undefined);
 }
 
 /** Marks a client whose `query` has already been wrapped, so re-acquiring a

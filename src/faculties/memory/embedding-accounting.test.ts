@@ -466,4 +466,24 @@ describe('withEmbeddingUsageAccounting', () => {
     expect(events).toHaveLength(1);
     expect(events[0]?.telemetryVisibility).toBe('companion_private');
   });
+
+  it.each([
+    ['is still being written', () => new Promise<void>(() => undefined)],
+    ['cannot be written', async () => { throw new Error('the ledger is away'); }],
+  ])('hands over the embedding, or its failure, while the usage row %s', async (_how, recordUsageEvent) => {
+    const recorder = { recordUsageEvent: vi.fn(recordUsageEvent) };
+    const embedBatch = vi.fn(async () => [new Float32Array([1, 2])]);
+    const accounted = withEmbeddingUsageAccounting({
+      kind: 'api', model: 'text-embedding-3-small', dims: 2, embed: vi.fn(), embedBatch,
+    }, recorder);
+
+    await expect(accounted.embed('hello')).resolves.toEqual(new Float32Array([1, 2]));
+    embedBatch.mockRejectedValueOnce(new Error('the provider is away'));
+    await expect(accounted.embed('hello')).rejects.toThrow('the provider is away');
+
+    expect(recorder.recordUsageEvent.mock.calls.map(([event]) => event)).toMatchObject([
+      { status: 'success' },
+      { status: 'failure' },
+    ]);
+  });
 });

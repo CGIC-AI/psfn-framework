@@ -624,6 +624,7 @@ describe('OpenRouter image generation budget (6da92)', () => {
   async function harness(input: {
     perImageUsd?: number;
     budget?: { enforced: boolean; allowed: boolean };
+    recordUsageEvent?: (event: ModelUsageEventInput) => Promise<void>;
   }) {
     vi.stubEnv('OPENROUTER_API_KEY', 'test-openrouter-key');
     const workspacePath = await mkdtemp(join(tmpdir(), 'image-budget-'));
@@ -679,7 +680,12 @@ describe('OpenRouter image generation budget (6da92)', () => {
           },
         },
       } : {}),
-      modelUsageRecorder: { async recordUsageEvent(event: ModelUsageEventInput) { usageEvents.push(event); } },
+      modelUsageRecorder: {
+        async recordUsageEvent(event: ModelUsageEventInput) {
+          usageEvents.push(event);
+          await input.recordUsageEvent?.(event);
+        },
+      },
     } as unknown as GatewayMethodRuntime;
     registerImageMethods(runtime);
     const handler = methods.get('image.create');
@@ -702,6 +708,18 @@ describe('OpenRouter image generation budget (6da92)', () => {
       costSource: 'provider',
       attribution: { chargeSurface: 'paidImageGeneration' },
     }]);
+  });
+
+  it.each([
+    ['is still being written', () => new Promise<void>(() => undefined)],
+    ['cannot be written', async () => { throw new Error('the ledger is away'); }],
+  ])('hands over the picture while the usage row %s', async (_how, recordUsageEvent) => {
+    const { handler, usageEvents } = await harness({ perImageUsd: 0.05, recordUsageEvent });
+
+    await expect(handler({ prompt: 'a lighthouse', provider: 'openrouter' }))
+      .resolves.toMatchObject({ images: [{ localPath: expect.stringContaining('/images/') }] });
+
+    expect(usageEvents).toMatchObject([{ status: 'success' }]);
   });
 
   it('refuses an image that does not fit the enforced budget before dispatch', async () => {

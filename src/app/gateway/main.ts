@@ -1475,6 +1475,10 @@ async function main(): Promise<void> {
         { step: 'stop channel adapters', action: () => stopGatewayChannelSurfaces(channelSurfaces) },
         { step: 'stop models.json reload watcher', action: () => modelsOwnerFileReload.close() },
         { step: 'dispose intake screening', action: () => privilegedCore.intakeScreening.dispose() },
+        {
+          step: 'finish open usage bookings',
+          action: async () => { await privilegedServices.modelUsageStore?.finishOpenBookings(); },
+        },
         { step: 'stop runtime incident alerts', action: () => detachIncidentAlerts() },
         { step: 'stop runtime health stream', action: () => detachHealthEventStream() },
         { step: 'close runtime health stream', action: async () => { await healthEventStore.close(); } },

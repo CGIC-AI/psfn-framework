@@ -657,15 +657,17 @@ export function registerGatewayMessageHandlers(
    * The decision is recorded on the audit trail and the typed event bus; a
    * `reply` here is only a request that the downstream arbiter (jp36.5) may
    * route through the full response path — nothing is sent from here.
+   * `earlierVerdicts` are recorded first; the appraisal does not wait for them.
    */
   const appraiseParticipationCandidate = async (
     candidate: ParticipationCandidate,
+    earlierVerdicts?: Promise<unknown>,
   ): Promise<ParticipationAppraisalResult | undefined> => {
     if (!participationAppraiser) {
       return undefined;
     }
     try {
-      const result = await participationAppraiser.appraise(candidate);
+      const [result] = await Promise.all([participationAppraiser.appraise(candidate), earlierVerdicts]);
       const { appraisal } = result;
       recordParticipationOutcome('participation.appraisal.completed', {
         channelId: candidate.channelId,
@@ -718,6 +720,29 @@ export function registerGatewayMessageHandlers(
       });
       return undefined;
     }
+  };
+
+  /** The newest appraisal of each room that nobody waits for. */
+  const unawaitedAppraisals = new Map<string, Promise<unknown>>();
+
+  /**
+   * Appraise a candidate whose verdict is only written down. Observing the line
+   * does not wait for the model; a room's verdicts keep the order of its lines.
+   */
+  const appraiseBesideObservation = (candidate: ParticipationCandidate): void => {
+    const { channelId, sourceMessageId } = candidate;
+    const appraisal = appraiseParticipationCandidate(candidate, unawaitedAppraisals.get(channelId))
+      .catch((error: unknown) => {
+        log.warn('Participation verdict was not recorded', {
+          channelId,
+          messageId: sourceMessageId,
+          error: toErrorMessage(error),
+        });
+      })
+      .finally(() => {
+        if (unawaitedAppraisals.get(channelId) === appraisal) unawaitedAppraisals.delete(channelId);
+      });
+    unawaitedAppraisals.set(channelId, appraisal);
   };
 
   /**
@@ -1104,8 +1129,11 @@ export function registerGatewayMessageHandlers(
         }
         if (reservationPhase) {
           await reserveAndAppraiseCandidate(candidate, reservationPhase);
-        } else if (participationAppraiser) {
+        } else if (roomParticipationLease) {
+          // The verdict moves the lease that the room's next line is judged by.
           await appraiseParticipationCandidate(candidate);
+        } else if (participationAppraiser) {
+          appraiseBesideObservation(candidate);
         }
         return;
       }

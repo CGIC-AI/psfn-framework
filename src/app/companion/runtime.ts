@@ -267,7 +267,10 @@ export interface StartCompanionRuntimeOptions {
   providerRuntime?: ProviderRuntime;
   /** Host-owned remote adapter for eligible typed decisions. */
   remoteDecisionBackend?: RemoteDecisionBackend;
-  /** Model-usage recorder required for accountable foreground/autonomous calls. */
+  /**
+   * Model-usage recorder required for accountable foreground/autonomous calls. No answer
+   * waits for it, and neither does `stop()`: the host finishes the writes it has begun.
+   */
   modelUsageRecorder: ModelUsageRecorder;
   llmOptions?: Omit<LLMClientRuntimeOptions, 'runtime'>;
   /** Embedding runtime provider. */
@@ -312,6 +315,7 @@ export interface CompanionRuntime {
   readonly sessionManager: SubstrateAgentSessionManager;
   readonly subagentFaculty: SubagentControlPort;
   readonly garden: CompanionGardenHandles;
+  /** Usage rows the host's `modelUsageRecorder` is still writing remain for the host to finish. */
   stop(): Promise<void>;
 }
 

@@ -81,6 +81,7 @@ import {
   mapFleetTokenTotals,
   mapTotals,
 } from './query-support.js';
+import { SPEND_COLUMNS, type UnwrittenModelUsage } from './unwritten.js';
 
 const DEFAULT_BREAKDOWN_LIMIT = 20;
 const MAX_EXPORT_ROWS = 50_000;
@@ -91,6 +92,7 @@ export class PostgresModelUsageQueries {
     private readonly pool: Pool,
     private readonly companionId: string | undefined,
     private readonly waitUntilReady: () => Promise<void>,
+    private readonly unwritten: UnwrittenModelUsage,
   ) {}
 
   async getUsageData(query: ModelUsageQuery = {}): Promise<ModelUsageData> {
@@ -434,6 +436,15 @@ export class PostgresModelUsageQueries {
           cache_read_per_1m_usd NUMERIC,
           cache_write_per_1m_usd NUMERIC
         )
+      ), events AS (
+        SELECT ${SPEND_COLUMNS} FROM model_usage_events
+        UNION ALL
+        -- A row can get into the ledger before this process hears of it.
+        SELECT ${SPEND_COLUMNS}
+        FROM jsonb_populate_recordset(NULL::model_usage_events, $8::jsonb) AS unwritten
+        WHERE NOT EXISTS (
+          SELECT 1 FROM model_usage_events AS written WHERE written.id = unwritten.id
+        )
       ), budget_events AS (
         SELECT
           event.recorded_at_ms,
@@ -454,7 +465,7 @@ export class PostgresModelUsageQueries {
               ) / 1000000::NUMERIC
             END
           ) AS resolved_estimated_cost_usd
-        FROM model_usage_events AS event
+        FROM events AS event
         LEFT JOIN pricing AS rate
           ON rate.slot_key = event.slot_key
           AND rate.provider = event.provider
@@ -486,6 +497,7 @@ export class PostgresModelUsageQueries {
       JSON.stringify(serializedPricing),
       attributionService ?? null,
       attributionProcess ?? null,
+      JSON.stringify(this.unwritten.rowsOf(budgetCompanionId, monthStartMs, now)),
     ]);
     return {
       dayKey: day,

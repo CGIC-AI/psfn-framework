@@ -400,16 +400,21 @@ describe('ShardManager', () => {
         chat: { model: 'test-model', provider: 'test', maxTokens: 512, contextWindow: 1_000 },
       },
     };
-    const complete = vi.fn<LLMProviderPort['complete']>(async (_context, _purpose, options) => ({
-      content: options?.correlation?.purpose === 'session.compression_guideline.update'
-        ? '{"updatedGuideline":"Preserve task lineage and the active thread explicitly."}'
-        : 'Summary of the pre-shard trajectory.',
-      toolCalls: [],
-      model: 'test-model',
-      inputTokens: 0,
-      outputTokens: 0,
-      stopReason: 'end_turn',
-    }));
+    const complete = vi.fn<LLMProviderPort['complete']>(async (_context, _purpose, options) => {
+      const reviewsGuideline = options?.correlation?.purpose === 'session.compression_guideline.update';
+      // A review takes longer than everything the shard does by itself after its turn.
+      if (reviewsGuideline) await new Promise(resolve => setTimeout(resolve, 50));
+      return {
+        content: reviewsGuideline
+          ? '{"updatedGuideline":"Preserve task lineage and the active thread explicitly."}'
+          : 'Summary of the pre-shard trajectory.',
+        toolCalls: [],
+        model: 'test-model',
+        inputTokens: 0,
+        outputTokens: 0,
+        stopReason: 'end_turn',
+      };
+    });
     const llmProvider: LLMProviderPort = {
       stream: vi.fn(async () => ({
         content: '',
@@ -427,10 +432,11 @@ describe('ShardManager', () => {
       has: token => token === 'memory.write',
     }));
     const trajectorySeeder = new SessionManager(sessionStore, shardConfig, eventBus);
-    let seeded = false;
+    let turnsStarted = 0;
     eventBus.on('agent.turn.start', ({ message }) => {
-      if (seeded || !message.channelId.startsWith('shard:')) return;
-      seeded = true;
+      if (!message.channelId.startsWith('shard:')) return;
+      turnsStarted += 1;
+      if (turnsStarted !== 1 && turnsStarted !== 3) return;
       for (let index = 0; index < 12; index += 1) {
         trajectorySeeder.recordUserMessage(
           message.channelId,
@@ -448,6 +454,7 @@ describe('ShardManager', () => {
       'Initial shard answer.',
       'Which thread are we on?',
       'Could you remind me what we were discussing?',
+      'Final shard answer.',
     ];
     const manager = createTestShardManager({
       eventBus,
@@ -466,7 +473,7 @@ describe('ShardManager', () => {
     await manager.spawn({
       name: 'trajectory-review',
       task: 'Carry a long analysis thread.',
-      maxTurns: 3,
+      maxTurns: 4,
     });
 
     const failures = readFileSync(resolveCompressionFailureLogPath(dir), 'utf8')
@@ -487,7 +494,55 @@ describe('ShardManager', () => {
     expect(complete.mock.calls.filter(
       ([, , options]) => options?.correlation?.purpose === 'session.compression_guideline.update',
     )).toHaveLength(1);
+    // A cut after the review is summarised under the reviewed guideline.
+    const lastCall = complete.mock.calls.at(-1);
+    expect(lastCall?.[2]?.correlation?.purpose).toBe('session.compaction.summary');
+    expect(JSON.stringify(lastCall?.[0])).toContain('Preserve task lineage and the active thread explicitly.');
   }, 60_000);
+
+  it('returns the result while the compression guideline is still being reviewed', async () => {
+    const captureAndReview = vi.fn(() => new Promise<void>(() => {}));
+    const manager = createTestShardManager({
+      eventBus,
+      llmProvider: mockLLM(),
+      sessionStore,
+      embeddingService: null,
+      memoryProvider: null,
+      config: TEST_CONFIG,
+      parentSystemPrompt: 'Test shard prompt',
+      compressionGuidelineEvolution: { captureAndReview },
+    });
+
+    const result = await manager.spawn({ name: 'test', task: 'Do something' });
+
+    expect(result.outcome).toBe('completed');
+    expect(captureAndReview).toHaveBeenCalledOnce();
+  });
+
+  it('writes down a failed review of the compression guideline and keeps the result', async () => {
+    const auditTrail = { append: vi.fn() };
+    const manager = createTestShardManager({
+      eventBus,
+      llmProvider: mockLLM(),
+      sessionStore,
+      embeddingService: null,
+      memoryProvider: null,
+      config: TEST_CONFIG,
+      parentSystemPrompt: 'Test shard prompt',
+      auditTrail,
+      compressionGuidelineEvolution: {
+        captureAndReview: async () => { throw new Error('guideline review unavailable'); },
+      },
+    });
+
+    const result = await manager.spawn({ name: 'test', task: 'Do something' });
+
+    expect(result.outcome).toBe('completed');
+    await vi.waitFor(() => expect(auditTrail.append).toHaveBeenCalledWith(
+      'shard.compression_guideline.review_failed',
+      expect.objectContaining({ shardId: result.shardId, error: 'guideline review unavailable' }),
+    ));
+  });
 
   it('spawns a shard and returns result', async () => {
     mockShardContent = 'Hello from shard';

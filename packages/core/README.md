@@ -22,6 +22,21 @@ A daily Jev spend ceiling requires a durable `budgetQuery`. Private decisions
 stay local, and remote failures fall back to the local background model.
 The free-time chooser and automata reviewer use the host's ordinary model.
 
+## Model usage
+
+An answer does not wait for its usage row. The runtime gives the row to the
+host's recorder when the provider call is over, and goes on. That leaves three
+duties to a host with its own ledger:
+
+- The recorder tries a failed write again itself. When it rejects, the row is
+  lost, and the runtime only logs that.
+- A budget query (`budgetQuery` of `createCompanionJevDecisionBackend`,
+  `usageBudgetQuery` in the `llmOptions` of `startCompanionRuntime`) counts a
+  row from the moment the recorder was given it, written or not. A query that
+  counts written rows only lets calls through a limit that is used up already.
+- After `stop()` the host waits for the writes its recorder has begun, and only
+  then closes its database or ends the process.
+
 ## Dependencies
 
 `@cgic/psfn-core` depends only on the 8 core runtime packages (`@earendil-works/pi-agent-core`, `@earendil-works/pi-ai`, `@huggingface/transformers`, `@sinclair/typebox`, `js-tiktoken`, `pg`, `uuid`, `winston`) and Node.js 24 built-ins. It carries zero Discord, Redis, PDF, character-card parser, or gateway-server dependencies.

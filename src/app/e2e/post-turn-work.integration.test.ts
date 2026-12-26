@@ -68,14 +68,17 @@ it('finishes the background work of each turn at once and books it to that turn 
       }, { timeout: 10_000, interval: 100 });
     }
     // The second turn is the first with enough conversation to extract from.
-    const { rows: extractionCharges } = await pool.query(`
-      SELECT job.state, usage.charge_lane
-      FROM model_usage_events usage
-      JOIN agent_background_work_jobs job
-        ON job.kind = 'memory_extraction' AND job.source_turn_id = usage.turn_id
-      WHERE usage.purpose = 'extraction'
-    `);
-    expect(extractionCharges).toEqual([{ state: 'succeeded', charge_lane: 'maintenance' }]);
+    // Its usage row is written beside the model's answer.
+    await vi.waitFor(async () => {
+      const { rows: extractionCharges } = await pool.query(`
+        SELECT job.state, usage.charge_lane
+        FROM model_usage_events usage
+        JOIN agent_background_work_jobs job
+          ON job.kind = 'memory_extraction' AND job.source_turn_id = usage.turn_id
+        WHERE usage.purpose = 'extraction'
+      `);
+      expect(extractionCharges).toEqual([{ state: 'succeeded', charge_lane: 'maintenance' }]);
+    }, { timeout: 10_000, interval: 100 });
   } finally {
     await pool.end();
     await runtime.stop();

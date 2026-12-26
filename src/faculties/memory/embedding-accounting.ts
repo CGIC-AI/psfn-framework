@@ -5,6 +5,7 @@ import type {
   EmbeddingUsageProvenance,
 } from '../../shared/contracts/embedding-provider.js';
 import type { ModelUsageRecorder } from '../../shared/telemetry/model-usage.js';
+import { bookModelUsage } from '../../shared/telemetry/model-usage-booking.js';
 import {
   reconcileModelUsageAccounting,
   type ModelUsageCostRates,
@@ -43,7 +44,7 @@ export function withEmbeddingUsageAccounting(
   recorder: ModelUsageRecorder,
   options: EmbeddingUsageAccountingOptions = {},
 ): AccountedEmbeddingRuntimeProvider {
-  const record = async (
+  const record = (
     logicalCallId: string,
     startedAtMs: number,
     status: 'success' | 'failure',
@@ -51,7 +52,7 @@ export function withEmbeddingUsageAccounting(
     usageDetails?: LLMUsageDetails,
     error?: unknown,
     usageProvenance?: EmbeddingUsageProvenance,
-  ): Promise<void> => {
+  ): void => {
     const completedAtMs = Date.now();
     const correlation = stripChargeAttribution(getRequestContext() ?? {});
     const accounting = usageDetails
@@ -67,7 +68,7 @@ export function withEmbeddingUsageAccounting(
           ...(options.estimatedRates ? { estimatedRates: options.estimatedRates } : {}),
         })
       : undefined;
-    await recorder.recordUsageEvent({
+    bookModelUsage(recorder, {
       logicalCallId,
       attempt: 1,
       recordedAtMs: completedAtMs,
@@ -169,7 +170,7 @@ export function withEmbeddingUsageAccounting(
         ? await provider.embedBatchWithUsage(texts, options)
         : { embeddings: await provider.embedBatch(texts, options) };
     } catch (error) {
-      await record(
+      record(
         logicalCallId,
         startedAtMs,
         'failure',
@@ -180,7 +181,7 @@ export function withEmbeddingUsageAccounting(
       );
       throw error;
     }
-    await record(
+    record(
       logicalCallId,
       startedAtMs,
       'success',

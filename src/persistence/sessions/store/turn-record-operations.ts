@@ -461,8 +461,9 @@ export class SessionTurnRecordOperations {
 
   /**
    * The verdicts of {@link lookupSourceTurnRecordEligibility} for all TurnIDs of
-   * one source channel, from one pass over its records. Each record is judged as
-   * the scan finds it and then dropped: a window can hold hundreds of them.
+   * one source channel, from one pass over its records and one look at the
+   * conversation. The scan keeps no record, only whether it belongs there: a
+   * window can hold hundreds of them.
    */
   private async lookupSourceTurnRecordEligibilityWindow(
     sourceChannelId: string,
@@ -476,18 +477,14 @@ export class SessionTurnRecordOperations {
     const lookups = await store.lookupTurnRecordIdentities(
       sourceChannelId,
       turnIds,
-      record => this.resolveEligibleSourceTurnRecord(
-        sourceChannelId,
-        ownerSessionId,
-        record.turnId,
-        record,
-      ) !== null,
+      record => record.channelId === sourceChannelId
+        && (record.sessionId ?? sourceChannelId) === ownerSessionId,
     );
+    const owner = this.context.ensureChannelFullyLoaded(ownerSessionId);
     return new Map([...lookups].map(([turnId, lookup]) => {
-      if (lookup.kind === 'missing') {
-        return [turnId, this.resolveMissingSourceTurnRecord(ownerSessionId, turnId).kind];
-      }
-      return [turnId, lookup.kind === 'unique' && lookup.record ? 'eligible' : 'ineligible'];
+      if (owner?.turnTombstones.has(turnId)) return [turnId, 'ineligible'];
+      if (lookup.kind === 'missing') return [turnId, 'missing'];
+      return [turnId, owner && lookup.kind === 'unique' && lookup.record ? 'eligible' : 'ineligible'];
     }));
   }
 

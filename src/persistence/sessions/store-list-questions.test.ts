@@ -2,6 +2,9 @@ import { appendFileSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmS
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { buildSessionMetadataWithTurn } from '../../core/session/turn-provenance.js';
+import type { SessionEntry } from '../../core/session/types.js';
+import { createTurnId, type TurnID } from '../../core/turns/id.js';
 import { fileCalls } from '../../test-support/recorded-file-calls.js';
 import { CHANNEL_INDEX_FILENAME, type ChannelIndexEntry } from './store-primitives.js';
 import { SessionStore } from './store.js';
@@ -50,15 +53,19 @@ function openFolder(conversations: number) {
   };
 }
 
-/** What a step opens and lists in the folder of the saved conversations. */
-function callsOf(step: () => void): { journals: number; list: number; listings: number } {
-  fileCalls.clear();
-  step();
+/** What was opened and listed in the folder of the saved conversations since the last `clear`. */
+function countCalls(): { journals: number; list: number; listings: number } {
   return {
     journals: fileCalls.opened.filter(path => path.endsWith('.jsonl')).length,
     list: fileCalls.opened.filter(path => path.endsWith(CHANNEL_INDEX_FILENAME)).length,
     listings: fileCalls.listed.length,
   };
+}
+
+function callsOf(step: () => void): ReturnType<typeof countCalls> {
+  fileCalls.clear();
+  step();
+  return countCalls();
 }
 
 const QUESTIONS: Array<[string, (store: SessionStore) => unknown]> = [
@@ -223,5 +230,81 @@ describe('a stop', () => {
     expect(marked).toHaveLength(3);
     expect(restarted.getUncleanShutdownChannels()).toEqual([]);
     expect(restarted.getRecent(room(0), 5).map(entry => entry.content)).toEqual(['hello from 0', 'one more']);
+  });
+});
+
+describe('a check of a window of turns', () => {
+  /** A conversation with one message per turn, and the check of all of them. */
+  async function openWindow(turns: number) {
+    const folder = openFolder(2);
+    const store = new SessionStore(folder.dir, {
+      turnRecordEligibilityFence: {
+        withTurnRecordEligibilityFence: async (_key, operation) => operation(),
+        withTurnRecordEligibilityFences: async (_keys, operation) => operation(),
+      },
+    });
+    const turnIds = Array.from({ length: turns }, () => createTurnId());
+    for (const turnId of turnIds) await sayInTurn(store, turnId);
+    const readWindow = (): SessionEntry[] => store.getRecent(room(0), turns);
+    return {
+      ...folder,
+      turnIds,
+      readWindow,
+      check: (read = readWindow) => (
+        store.withStableTurnRecordEligibilitySnapshot(room(0), turnIds, read, async entries => entries.length)
+      ),
+    };
+  }
+
+  async function sayInTurn(store: SessionStore, turnId: TurnID): Promise<void> {
+    const requestId = `request-${turnId}`;
+    const message = { role: 'user' as const, content: `said in ${turnId}`, timestamp: 2_000 };
+    const id = store.append({
+      ...message,
+      channelId: room(0),
+      metadata: buildSessionMetadataWithTurn(undefined, { turnId, requestId, role: 'user', actorKind: 'human' }),
+    });
+    await store.appendTurnRecord({
+      schemaVersion: 1,
+      turnId,
+      requestId,
+      channelId: room(0),
+      channelType: 'api',
+      startedAt: message.timestamp,
+      completedAt: message.timestamp + 1,
+      status: 'completed',
+      userMessage: { ...message, sessionEntryId: id },
+      toolCalls: [],
+      extractedMemoryIds: [],
+      concernDeltaRefs: [],
+      contactDeltaRefs: [],
+      versionPointers: { model: 'test-model', promptVersions: {} },
+    });
+  }
+
+  it('looks at the conversation once, however many turns there are', async () => {
+    const calls = [];
+    for (const turns of [2, 30]) {
+      const { check } = await openWindow(turns);
+      await check();
+      fileCalls.clear();
+      expect(await check()).toBe(turns);
+      calls.push(countCalls());
+    }
+    expect(calls[1]).toEqual(calls[0]);
+  });
+
+  it('refuses a turn that is withdrawn in a part somebody put there by hand', async () => {
+    const { dir, listPath, fileOf, turnIds, readWindow, check } = await openWindow(3);
+    const window = readWindow();
+    expect(await check(() => window)).toBe(3);
+    const [filePath, listBefore] = [fileOf(room(0)), readFileSync(listPath)];
+    await new SessionStore(dir).redactTurn(room(0), turnIds[1]!, { timestamp: 3_000 });
+
+    renameSync(filePath, filePath.replace(/\.jsonl$/u, '.00001.jsonl'));
+    sayWithoutTheList(filePath, room(0), 6, 'and more', 4_000);
+    writeFileSync(listPath, listBefore);
+
+    await expect(check(() => window)).rejects.toThrow('duplicated, tombstoned, or belongs to another session');
   });
 });

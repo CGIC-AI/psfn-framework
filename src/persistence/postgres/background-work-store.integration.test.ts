@@ -223,11 +223,12 @@ function makeCompactionInput(
 function makeFourJobBatch(
   logicalSessionId: string,
   turnId: string,
+  createdAtMs = 100,
 ): EnqueueBackgroundWorkInput[] {
-  const memory = makeInput(logicalSessionId, turnId);
-  const source = (memory.payload as MemoryExtractionBackgroundPayload).source;
+  const memory = makeInput(logicalSessionId, turnId).payload as MemoryExtractionBackgroundPayload;
+  const source = { ...memory.source, createdAtMs };
   const payloads: BackgroundWorkPayload[] = [
-    memory.payload,
+    { ...memory, source },
     {
       schemaVersion: 1,
       kind: 'intention_post_turn_hooks',
@@ -3770,6 +3771,45 @@ describe('PostgresBackgroundWorkStore', () => {
       expect(result.staleDiscardedJobIds).toEqual([oldest.jobId]);
       expect((await store.get(oldest.jobId))?.state).toBe('stale_discarded');
       expect((await store.get(newest.jobId))?.state).toBe('queued');
+    } finally {
+      await store.close();
+    }
+  });
+
+  it('runs the waiting extractions of a conversation after its other jobs and keeps its place among the conversations', async () => {
+    const database = await harness.createDatabase();
+    const store = await PostgresBackgroundWorkStore.connect(database.databaseUrl, { schema: 'companion_a' });
+    try {
+      for (const input of [
+        ...makeFourJobBatch('session-a', 'turn-1', 100),
+        ...makeFourJobBatch('session-b', 'turn-2', 200),
+        ...makeFourJobBatch('session-a', 'turn-3', 300),
+      ]) await store.enqueue(input);
+
+      const order: string[] = [];
+      for (;;) {
+        const claim = await store.claimNext({
+          leaseOwner: 'worker', nowMs: 1_000, leaseDurationMs: 1_000, excludedLogicalSessionIds: [],
+        });
+        if (!claim) break;
+        order.push(`${claim.logicalSessionId} ${claim.sourceTurnId} ${claim.kind}`);
+        await store.complete({
+          jobId: claim.jobId, leaseOwner: claim.leaseOwner, expectedRevision: claim.revision, nowMs: 1_000,
+        });
+      }
+      expect(order).toEqual([
+        'session-a turn-1 intention_post_turn_hooks',
+        'session-a turn-1 emotion_appraisal',
+        'session-a turn-3 intention_post_turn_hooks',
+        'session-a turn-3 emotion_appraisal',
+        'session-a turn-3 auto_compaction',
+        'session-a turn-1 memory_extraction',
+        'session-b turn-2 intention_post_turn_hooks',
+        'session-b turn-2 emotion_appraisal',
+        'session-b turn-2 auto_compaction',
+        'session-b turn-2 memory_extraction',
+        'session-a turn-3 memory_extraction',
+      ]);
     } finally {
       await store.close();
     }

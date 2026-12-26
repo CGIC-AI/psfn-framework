@@ -189,7 +189,10 @@ disk:
 The generated `companions.json` names one companion with the
 `companion_main`/`companion_main_runtime` Postgres tenancy contract and env-var
 database URL references; `providers.json` records the provider's API key as an
-env-var reference (`apiKeyRef.kind: env`), never a value.
+env-var reference (`apiKeyRef.kind: env`), never a value. If a provider other than
+OpenRouter serves several calls at once, add `capacity` and
+`reservedForegroundSlots` to its entry, so that a chat turn need not wait for
+[background work](runtime/chat-turn-lifecycle.md#7-post-turn-work-and-background-lanes).
 
 ### Coding-plan endpoints and self-directed turns
 

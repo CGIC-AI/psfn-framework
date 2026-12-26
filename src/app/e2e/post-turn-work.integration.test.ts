@@ -1,5 +1,3 @@
-import { readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 
 import { GatewayApiRuntime } from '../../channels/api/gateway-runtime.js';
@@ -90,12 +88,6 @@ it('answers the next message while a job of the last answer is still running', a
   if (!postgres) throw new Error('Postgres test harness is unavailable');
   const { databaseUrl } = await postgres.createDatabase();
   const fixture = createIcpCertificationFixture({ databaseUrl, topology: 'single_companion' });
-  // A hosted provider serves a turn and a job side by side. On a single slot
-  // the turn would take the job's place at the model, and the job would wait.
-  const providersPath = join(fixture.systemDataDir, 'providers.json');
-  const registry = JSON.parse(readFileSync(providersPath, 'utf8')) as { providers: object[] };
-  registry.providers = registry.providers.map(provider => ({ ...provider, capacity: 2 }));
-  writeFileSync(providersPath, JSON.stringify(registry));
   const extraction = Promise.withResolvers<void>();
   let extractionsStarted = 0;
   const replies: string[] = [];

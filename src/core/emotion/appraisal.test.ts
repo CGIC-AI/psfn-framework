@@ -3,7 +3,10 @@ import type { LLMProviderPort } from '../agent/contracts.js';
 import type { CompletionPurpose, LLMContext, LLMResponse } from '../../shared/contracts/runtime.js';
 import { EmotionAppraisal } from './appraisal.js';
 import { projectEmotionAppraisalState } from './appraisal-state.js';
-import { parseNarrativeAppraisalDriftDecision } from './narrative-appraisal-drift.js';
+import {
+  parseNarrativeAppraisalDriftDecision,
+  type NarrativeAppraisalDriftDecision,
+} from './narrative-appraisal-drift.js';
 import type { EmotionStateSnapshot } from './state.js';
 import { InternalStateComputer } from '../self-model/state.js';
 import {
@@ -203,11 +206,13 @@ describe('EmotionAppraisal', () => {
 
     expect(scheduler.reserveNarrativeAppraisal({
       sessionId: 'session-durable-drift',
+      turnId: 'turn-1',
       appraisalState: baseline,
       now: TEST_NOW_MS,
     })).toBeNull();
     const decision = scheduler.reserveNarrativeAppraisal({
       sessionId: 'session-durable-drift',
+      turnId: 'turn-2',
       appraisalState: target,
       now: TEST_NOW_MS + 1,
     });
@@ -220,6 +225,7 @@ describe('EmotionAppraisal', () => {
     });
     expect(scheduler.reserveNarrativeAppraisal({
       sessionId: 'session-durable-drift',
+      turnId: 'turn-3',
       appraisalState: target,
       now: TEST_NOW_MS + 2,
     })).toBeNull();
@@ -232,6 +238,7 @@ describe('EmotionAppraisal', () => {
     });
     const run = () => restartedWorker.maybeAppraise({
       sessionId: 'session-durable-drift',
+      turnId: 'turn-2',
       appraisalState: target,
       driftDecision: decision!,
       recentMessages: [{ role: 'user' as const, content: 'bounded source turn' }],
@@ -261,6 +268,7 @@ describe('EmotionAppraisal', () => {
     });
     const runQueued = () => restarted.maybeAppraise({
       sessionId: 'session-restart-queued',
+      turnId: 'turn-queued',
       appraisalState: moodAt(-0.5),
       driftDecision: queuedDecision,
       recentMessages: [{ role: 'user' as const, content: 'bounded source turn' }],
@@ -270,6 +278,7 @@ describe('EmotionAppraisal', () => {
     // The first turn after the restart only seeds a reference.
     expect(restarted.reserveNarrativeAppraisal({
       sessionId: 'session-restart-queued',
+      turnId: 'turn-first',
       appraisalState: moodAt(0.1),
       now: TEST_NOW_MS,
     })).toBeNull();
@@ -277,6 +286,7 @@ describe('EmotionAppraisal', () => {
 
     const newer = restarted.reserveNarrativeAppraisal({
       sessionId: 'session-restart-queued',
+      turnId: 'turn-newer',
       appraisalState: moodAt(0.4),
       now: TEST_NOW_MS + 2,
     });
@@ -284,6 +294,7 @@ describe('EmotionAppraisal', () => {
     expect(newer).toMatchObject({ baselineVad: queuedDecision.targetVad, vadDelta: 0.9 });
     await expect(restarted.maybeAppraise({
       sessionId: 'session-restart-queued',
+      turnId: 'turn-newer',
       appraisalState: moodAt(0.4),
       driftDecision: newer!,
       recentMessages: [{ role: 'user' as const, content: 'newer source turn' }],
@@ -293,99 +304,162 @@ describe('EmotionAppraisal', () => {
     expect(complete).toHaveBeenCalledTimes(2);
   });
 
-  it('lets a newer shift replace a decision whose model call was refused (qph02)', async () => {
-    const { provider, complete } = makeMockProvider(['Newer shift']);
-    const appraisal = new EmotionAppraisal({ llmProvider: provider, vadDeltaThreshold: 0.2 });
-    const moodAt = (valence: number) => {
-      const state = projectEmotionAppraisalState(makeInternalState());
-      state.emotional.vad = { valence, arousal: 0, dominance: 0 };
-      return state;
-    };
-    const reserve = (valence: number) => appraisal.reserveNarrativeAppraisal({
-      sessionId: 'session-refused',
-      appraisalState: moodAt(valence),
-      now: TEST_NOW_MS,
+  describe('shifts of turns that end while an earlier appraisal still waits', () => {
+    /** One session whose turns end a second apart; `run` is the job of a turn, whenever it gets there. */
+    function createSession() {
+      const complete = vi.fn(async (context: LLMContext): Promise<LLMResponse> => ({
+        content: `told ${/valence=([+-]\d\.\d)/u.exec(String(context.messages[0]?.content))![1]!}`,
+        toolCalls: [], model: 'test-model', inputTokens: 1, outputTokens: 1, stopReason: 'stop',
+      }));
+      const start = () => new EmotionAppraisal({
+        llmProvider: { ...makeMockProvider([]).provider, complete },
+        vadDeltaThreshold: 0.2,
+      });
+      let appraisal = start();
+      const turns: { id: string; mood: number; decision: NarrativeAppraisalDriftDecision | null }[] = [];
+      const moodAt = (valence: number) => {
+        const state = projectEmotionAppraisalState(makeInternalState());
+        state.emotional.vad = { valence, arousal: 0, dominance: 0 };
+        return state;
+      };
+      return {
+        complete,
+        restart: () => { appraisal = start(); },
+        /** Ends a turn in this mood and says whether it queued an appraisal. */
+        endTurn: (mood: number): boolean => {
+          const id = `turn-${String(turns.length)}`;
+          const decision = appraisal.reserveNarrativeAppraisal({
+            sessionId: 'session', turnId: id, appraisalState: moodAt(mood), now: TEST_NOW_MS,
+          });
+          turns.push({ id, mood, decision });
+          return decision !== null;
+        },
+        run: async (index: number) => (await appraisal.maybeAppraise({
+          sessionId: 'session',
+          turnId: turns[index]!.id,
+          appraisalState: moodAt(turns[index]!.mood),
+          driftDecision: turns[index]!.decision!,
+          recentMessages: [{ role: 'user' as const, content: 'bounded source turn' }],
+          turnCompletedAtMs: TEST_NOW_MS + index * 1_000,
+          now: TEST_NOW_MS + 90_000,
+        })).appraised,
+        release: (index: number) => appraisal.releaseNarrativeAppraisal({ sessionId: 'session', turnId: turns[index]!.id }),
+        told: () => appraisal.getChain('session').map(entry => [entry.turnId, entry.summary]),
+        toldAt: () => appraisal.getChain('session').map(entry => entry.timestamp - TEST_NOW_MS),
+      };
+    }
+
+    it('tells every shift, also the way back to the mood that was told last', async () => {
+      const session = createSession();
+      expect([0, -0.5, -0.4, 0, 0.1].map(session.endTurn)).toEqual([false, true, false, true, false]);
+
+      expect(await session.run(1)).toBe(true);
+      expect(await session.run(3)).toBe(true);
+      expect(session.told()).toEqual([['turn-1', 'told -0.5'], ['turn-3', 'told +0.0']]);
+      expect(session.endTurn(0.1)).toBe(false);
     });
-    const run = (decision: NonNullable<ReturnType<typeof reserve>>, turnCompletedAtMs: number) => (
-      appraisal.maybeAppraise({
-        sessionId: 'session-refused',
-        appraisalState: moodAt(decision.targetVad.valence),
-        driftDecision: decision,
-        recentMessages: [{ role: 'user' as const, content: 'bounded source turn' }],
-        turnCompletedAtMs,
-        now: TEST_NOW_MS + 90_000,
-      })
-    );
 
-    reserve(0);
-    const refused = reserve(-0.5)!;
-    // Its job has not run yet, so it keeps its place.
-    expect(reserve(0.5)).toBeNull();
-    complete.mockRejectedValueOnce(new Error('model budget exhausted'));
-    await expect(run(refused, TEST_NOW_MS)).rejects.toThrow('model budget exhausted');
-    complete.mockImplementationOnce(async () => {
-      expect(reserve(0.5)).toBeNull();
-      throw new Error('model budget still exhausted');
+    it('goes on from the mood the last waiting appraisal is about while an earlier one is told', async () => {
+      const session = createSession();
+      [0, -0.5].forEach(session.endTurn);
+      session.complete.mockImplementationOnce(async () => {
+        // A turn ends in the old mood while the model writes about the new one.
+        expect(session.endTurn(0)).toBe(true);
+        return { content: 'told -0.5', toolCalls: [], model: 'test-model', inputTokens: 1, outputTokens: 1, stopReason: 'stop' };
+      });
+
+      expect(await session.run(1)).toBe(true);
+      expect(session.endTurn(0)).toBe(false);
+      expect(await session.run(2)).toBe(true);
+      expect(session.told().at(-1)).toEqual(['turn-2', 'told +0.0']);
     });
-    await expect(run(refused, TEST_NOW_MS)).rejects.toThrow('model budget still exhausted');
 
-    // The same mood again is no newer shift, and neither is a return to the old one.
-    expect(reserve(-0.4)).toBeNull();
-    expect(reserve(0.1)).toBeNull();
-    const newer = reserve(0.5);
-    expect(newer).toMatchObject({ targetVad: { valence: 0.5 }, vadDelta: 0.5 });
+    it('lets a newer shift replace one whose model call was refused (qph02)', async () => {
+      const session = createSession();
+      [0, -0.5].forEach(session.endTurn);
+      session.complete.mockRejectedValueOnce(new Error('model budget exhausted'));
+      await expect(session.run(1)).rejects.toThrow('model budget exhausted');
 
-    await expect(run(refused, TEST_NOW_MS)).resolves.toMatchObject({ appraised: false });
-    await expect(run(newer!, TEST_NOW_MS + 1_000)).resolves.toMatchObject({ appraised: true });
-    // The entry says when she felt it, not when the budget let her write it down.
-    expect(appraisal.getChain('session-refused')).toEqual([
-      expect.objectContaining({ summary: 'Newer shift', timestamp: TEST_NOW_MS + 1_000 }),
-    ]);
-  });
+      // The same mood again is no newer shift. The return to the old one is:
+      // she is not shaken any more when the budget opens.
+      expect(session.endTurn(-0.4)).toBe(false);
+      expect(session.endTurn(0)).toBe(true);
 
-  it('releases only the matching terminally failed narrative reservation', () => {
-    const { provider, complete } = makeMockProvider(['Unexpected appraisal']);
-    const appraisal = new EmotionAppraisal({
-      llmProvider: provider,
-      vadDeltaThreshold: 0.2,
+      expect(await session.run(1)).toBe(false);
+      expect(await session.run(3)).toBe(true);
+      expect(session.told()).toEqual([['turn-3', 'told +0.0']]);
+      // The entry says when she felt it, not when the budget let her write it down.
+      expect(session.toldAt()).toEqual([3_000]);
     });
-    const baseline = projectEmotionAppraisalState(makeInternalState());
-    baseline.emotional.vad = { valence: 0, arousal: 0, dominance: 0 };
-    const target = structuredClone(baseline);
-    target.emotional.vad = { valence: 0.5, arousal: 0.1, dominance: 0 };
-    expect(appraisal.reserveNarrativeAppraisal({
-      sessionId: 'session-terminal-failure',
-      appraisalState: baseline,
-      now: TEST_NOW_MS,
-    })).toBeNull();
-    const decision = appraisal.reserveNarrativeAppraisal({
-      sessionId: 'session-terminal-failure',
-      appraisalState: target,
-      now: TEST_NOW_MS + 1,
-    })!;
 
-    expect(appraisal.releaseNarrativeAppraisal({
-      sessionId: 'session-terminal-failure',
-      driftDecision: {
-        ...decision,
-        targetVad: { ...decision.targetVad, valence: 0.6 },
-        vadDelta: 0.6,
-      },
-    })).toBe(false);
-    expect(appraisal.releaseNarrativeAppraisal({
-      sessionId: 'session-terminal-failure',
-      driftDecision: decision,
-    })).toBe(true);
-    expect(appraisal.releaseNarrativeAppraisal({
-      sessionId: 'session-terminal-failure',
-      driftDecision: decision,
-    })).toBe(false);
-    expect(appraisal.reserveNarrativeAppraisal({
-      sessionId: 'session-terminal-failure',
-      appraisalState: target,
-      now: TEST_NOW_MS + 2,
-    })).toEqual(decision);
-    expect(complete).not.toHaveBeenCalled();
+    it('does not replace a refused one while its model call is asked again (qph02)', async () => {
+      const session = createSession();
+      [0, -0.5].forEach(session.endTurn);
+      session.complete.mockRejectedValueOnce(new Error('model budget exhausted'));
+      await expect(session.run(1)).rejects.toThrow('model budget exhausted');
+      session.complete.mockImplementationOnce(async () => {
+        expect(session.endTurn(0.5)).toBe(true);
+        return { content: 'told -0.5', toolCalls: [], model: 'test-model', inputTokens: 1, outputTokens: 1, stopReason: 'stop' };
+      });
+
+      expect(await session.run(1)).toBe(true);
+      expect(await session.run(2)).toBe(true);
+      expect(session.told()).toEqual([['turn-1', 'told -0.5'], ['turn-2', 'told +0.5']]);
+    });
+
+    it('keeps shifts between the same two moods apart by their turns', async () => {
+      const session = createSession();
+      session.endTurn(0);
+      session.complete.mockRejectedValue(new Error('model budget exhausted'));
+      for (const [index, mood] of [-0.5, 0, -0.5].entries()) {
+        expect(session.endTurn(mood)).toBe(true);
+        await expect(session.run(index + 1)).rejects.toThrow('model budget exhausted');
+      }
+      session.complete.mockReset();
+      session.complete.mockResolvedValue({
+        content: 'told', toolCalls: [], model: 'test-model', inputTokens: 1, outputTokens: 1, stopReason: 'stop',
+      });
+
+      expect([await session.run(1), await session.run(2), await session.run(3)]).toEqual([false, false, true]);
+      expect(session.told()).toEqual([['turn-3', 'told']]);
+    });
+
+    it('never tells an older shift after a newer one, whichever job comes first', async () => {
+      const session = createSession();
+      [0, -0.5, 0].forEach(session.endTurn);
+
+      expect(await session.run(2)).toBe(true);
+      // The next turn is compared with what she told, not with the job that comes too late.
+      expect(session.endTurn(0)).toBe(false);
+      expect(await session.run(1)).toBe(false);
+      expect(await session.run(2)).toBe(false);
+      expect(session.told()).toEqual([['turn-2', 'told +0.0']]);
+      expect(session.complete).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      { order: [1, 2], told: ['turn-1', 'turn-2'] },
+      { order: [2, 1], told: ['turn-2'] },
+    ])('runs what was queued before a restart in the order $order', async ({ order, told }) => {
+      const session = createSession();
+      [0, -0.5, 0].forEach(session.endTurn);
+      session.restart();
+
+      for (const index of order) await session.run(index);
+      expect(session.told().map(([turnId]) => turnId)).toEqual(told);
+    });
+
+    it('forgets only the shift whose job has finally failed', async () => {
+      const session = createSession();
+      [0, -0.5, 0.5].forEach(session.endTurn);
+
+      expect(session.release(1)).toBe(true);
+      expect(session.release(1)).toBe(false);
+      expect(session.endTurn(0.5)).toBe(false);
+      expect(session.release(2)).toBe(true);
+      expect(session.endTurn(0.5)).toBe(true);
+      expect(session.complete).not.toHaveBeenCalled();
+    });
   });
 
   it('rejects unknown keys nested inside durable narrative VAD snapshots', () => {

@@ -2,7 +2,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createDmConversationScope } from '../../core/session/conversation-scope.js';
 import { fromAny, fromPartial } from '@total-typescript/shoehorn';
 import { MemoryExtractor, parseFactsXml, __test as extractionTestUtils } from './extraction.js';
+import { ModelCallPreemptedError } from '../../primitives/llm/model-call-gate.js';
 import { __test as tokenTestUtils } from '../../primitives/llm/tokens.js';
+import { clearDiagnosticLogRingBufferForTests, getRecentDiagnosticLogRecords } from '../../shared/logger.js';
 import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -3121,6 +3123,24 @@ describe('MemoryExtractor interval watermark coverage', () => {
     // The failed batch is still covered by the next interval trigger.
     await extractor.maybeExtract(channelId);
     expect(llmClient.complete).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps the error line for a preempted extraction that has no claimed job behind it', async () => {
+    const channelId = 'api:preempted-without-claim';
+    const llmClient = fromAny({
+      complete: vi.fn().mockRejectedValue(
+        new ModelCallPreemptedError('registered_model::local_endpoint', 'maintenance_reflection', 'foreground_chat'),
+      ),
+    });
+    const { extractor } = buildWatermarkHarness(channelId, { llmClient });
+
+    clearDiagnosticLogRingBufferForTests();
+    await expect(extractor.maybeExtract(channelId)).rejects.toThrow(ModelCallPreemptedError);
+    expect(getRecentDiagnosticLogRecords()).toContainEqual(expect.objectContaining({
+      level: 'error',
+      component: 'Extraction',
+      message: 'Extraction run failed',
+    }));
   });
 
   it('evaluates and advances delayed bounded snapshots without consuming live-through-J coverage', async () => {

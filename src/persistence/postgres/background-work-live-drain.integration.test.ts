@@ -333,7 +333,10 @@ describe('Postgres background-work live drain regression', () => {
         [...latestHealth.values()].reduce((total, update) => total + update.counts.terminal, 0) === 881,
       ), 40_000);
 
-      expect(executionOrder.indexOf(oscillator.jobId)).toBeGreaterThanOrEqual(880);
+      // It goes to the end of its line. Extractions come after the other kinds anyway.
+      const siblings = [...legacy, ...newlyEnqueued].filter(input => input.kind !== 'memory_extraction');
+      expect(new Set(executionOrder.slice(0, executionOrder.indexOf(oscillator.jobId))))
+        .toEqual(new Set(siblings.map(input => input.jobId)));
       expect(await restartedStore.get(oscillator.jobId)).toMatchObject({
         state: 'failed',
         reasonCode: 'source_missing',

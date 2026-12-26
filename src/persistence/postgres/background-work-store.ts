@@ -904,13 +904,19 @@ export class PostgresBackgroundWorkStore implements BackgroundWorkStorePort, Bac
           SELECT
             admissible.job_id,
             admissible.logical_session_id,
-            admissible.created_at_ms,
-            admissible.updated_at_ms,
+            MIN(admissible.created_at_ms) OVER (
+              PARTITION BY admissible.logical_session_id
+            ) AS waiting_since_ms,
             admissible.kind,
             admissible.via_welfare,
             ROW_NUMBER() OVER (
               PARTITION BY admissible.logical_session_id
               ORDER BY
+                -- An extraction takes minutes, the other kinds take seconds. In a
+                -- conversation that goes on, extractions pile up, and a
+                -- compaction or an appraisal behind all of them would come too
+                -- late for the prompts it is meant for.
+                (admissible.kind = 'memory_extraction') ASC,
                 admissible.updated_at_ms ASC,
                 admissible.created_at_ms ASC,
                 CASE admissible.kind
@@ -927,7 +933,7 @@ export class PostgresBackgroundWorkStore implements BackgroundWorkStorePort, Bac
         FROM ranked
         WHERE session_rank = 1
         ORDER BY
-          created_at_ms ASC,
+          waiting_since_ms ASC,
           CASE kind
             WHEN 'intention_post_turn_hooks' THEN 0
             WHEN 'emotion_appraisal' THEN 1

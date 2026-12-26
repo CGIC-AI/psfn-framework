@@ -21,6 +21,7 @@ import type { BiographicalDepthPolicy } from '../../system/config/biographical-d
 import type { GroupMemoryWriteCapSettings } from '../../system/config/group-memory-config.js';
 import type { TurnID } from '../../shared/contracts/runtime.js';
 import type { IcpConversationCorrelation } from '../../shared/contracts/icp-autonomy.js';
+import { isModelCallPreemptedError } from '../../primitives/llm/model-call-gate.js';
 import { createComponentLogger } from '../../shared/logger.js';
 import {
   normalizeCostTelemetryPort,
@@ -805,9 +806,11 @@ export class MemoryExtractor {
           return;
         }
         // Budget refusals are reported once per blocked window by the caller
-        // that defers them (zwwo0).
-        const logLevel = findModelBudgetRefusal(error) ? 'debug' : 'error';
-        log[logLevel]('Extraction run failed', {
+        // that defers them (zwwo0). A claimed job whose model call made room for
+        // a person's turn is put back; the model-call gate reports the yield.
+        const deferred = findModelBudgetRefusal(error) !== undefined
+          || (assertEffectAllowed !== undefined && isModelCallPreemptedError(error));
+        log[deferred ? 'debug' : 'error']('Extraction run failed', {
           channelId,
           logicalSessionId,
           triggerReason,

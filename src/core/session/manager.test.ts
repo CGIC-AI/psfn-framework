@@ -12,6 +12,7 @@ import { HISTORY_STAMP_PREFIX_RE } from './manager/context-support.js';
 import { EventBus } from '../../shared/event-bus.js';
 import { clearDiagnosticLogRingBufferForTests, getRecentDiagnosticLogRecords } from '../../shared/logger.js';
 import type { SubstrateConfig } from '../../system/config/runtime-config-contracts.js';
+import { BackgroundWorkDeferredError } from '../agent/background-work/supervisor.js';
 import type { LLMProviderPort } from '../agent/contracts.js';
 import {
   createDisabledCrossChannelContinuityPort,
@@ -29,6 +30,7 @@ import {
 import { PromptRuntimeLayoutStore, resolvePromptRuntimeLayoutPath } from '../identity/prompt-runtime.js';
 import { InMemoryMemoryStore } from '../../test-support/in-memory-memory-store.js';
 import { MemoryExtractor } from '../../faculties/memory/extraction.js';
+import { ModelCallPreemptedError } from '../../primitives/llm/model-call-gate.js';
 import { __test as tokenTestUtils } from '../../primitives/llm/tokens.js';
 import { createTurnId } from '../turns/id.js';
 import {
@@ -4530,7 +4532,10 @@ describe('SessionManager', () => {
     }));
   });
 
-  it('checks the background claim fence immediately before a compaction write', async () => {
+  it.each([
+    { refusal: 'a live turn', error: new BackgroundWorkDeferredError('foreground_active'), errors: 0 },
+    { refusal: 'a database that cannot be asked', error: new Error('timeout exceeded when trying to connect'), errors: 1 },
+  ])('checks the background claim fence immediately before a compaction write: $refusal', async ({ error, errors }) => {
     const config = makeConfig({
       sessionHistoryBudgetPct: 1,
       compactionThresholdPct: 1,
@@ -4546,9 +4551,7 @@ describe('SessionManager', () => {
     });
     const mgr = new SessionManager(store, config);
     const mockLLM = makeMockLLM();
-    const assertEffectAllowed = vi.fn(async () => {
-      throw new Error('background lease lost');
-    });
+    const assertEffectAllowed = vi.fn(async () => { throw error; });
     for (let i = 0; i < 5; i += 1) {
       mgr.recordUserMessage('ch1', `User ${String(i)} ${'A'.repeat(200)}`, 'u1', 'User');
       mgr.recordAssistantMessage('ch1', `Assistant ${String(i)} ${'B'.repeat(200)}`);
@@ -4558,11 +4561,45 @@ describe('SessionManager', () => {
     await expect(runScheduledCompaction(mgr, mockLLM, {
       throwOnFailure: true,
       assertEffectAllowed,
-    })).rejects.toThrow('background lease lost');
+    })).rejects.toThrow(error);
     expect(assertEffectAllowed).toHaveBeenCalledTimes(1);
     expect(store.getCompactionSummaries('ch1')).toHaveLength(0);
-    // The owner of the claim knows why, and yielding to a live turn is an everyday case.
-    expect(getRecentDiagnosticLogRecords().filter(record => record.component === 'CompactionService')).toEqual([]);
+    // Yielding to a live turn is an everyday case, and the owner of the claim records it.
+    expect(getRecentDiagnosticLogRecords().filter(record => record.component === 'CompactionService')).toHaveLength(errors);
+  });
+
+  it.each([
+    { outcome: 'a claimed job is put back without an error line', claim: { assertEffectAllowed: async () => undefined }, errors: 0 },
+    { outcome: 'without a claim the error line stays', claim: {}, errors: 1 },
+  ])('when a summary call keeps making room for a live turn, $outcome', async ({ claim, errors }) => {
+    const config = makeConfig({
+      sessionHistoryBudgetPct: 1,
+      compactionThresholdPct: 1,
+      modelRoster: {
+        chat: {
+          model: 'test-model',
+          provider: 'test',
+          maxTokens: 16_384,
+          contextWindow: 1_000,
+          contextBudget: { sessionHistoryMinTokens: 1 },
+        },
+      },
+    });
+    const mgr = new SessionManager(store, config);
+    const mockLLM = makeMockLLM();
+    vi.mocked(mockLLM.complete).mockRejectedValue(
+      new ModelCallPreemptedError('registered_model::local_endpoint', 'background_continuation', 'foreground_chat'),
+    );
+    for (let i = 0; i < 5; i += 1) {
+      mgr.recordUserMessage('ch1', `User ${String(i)} ${'A'.repeat(200)}`, 'u1', 'User');
+      mgr.recordAssistantMessage('ch1', `Assistant ${String(i)} ${'B'.repeat(200)}`);
+    }
+
+    clearDiagnosticLogRingBufferForTests();
+    await expect(runScheduledCompaction(mgr, mockLLM, { throwOnFailure: true, ...claim }))
+      .rejects.toThrow(ModelCallPreemptedError);
+    expect(store.getCompactionSummaries('ch1')).toHaveLength(0);
+    expect(getRecentDiagnosticLogRecords().filter(record => record.component === 'CompactionService')).toHaveLength(errors);
   });
 
   it('appendSystemNote stores an internal system entry that stays out of conversational context', async () => {

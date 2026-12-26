@@ -121,27 +121,31 @@ export class CompanionAvailabilityRuntime implements CompanionProtectedMessageQu
     const token = Symbol(state);
     await this.serializeTransition(async () => {
       this.activities.set(token, state);
+      const next = this.deriveTransition();
+      if (!next) return;
       try {
-        await this.publishDerivedState();
+        await this.options.store.writeState(next);
       } catch (error) {
         this.activities.delete(token);
+        // It may be stored and only the answer lost, so the next one has to be newer.
+        this.current = { ...this.current, revision: next.revision };
         throw error;
       }
+      await this.enter(next);
     });
-    let released = false;
+    let released: Promise<void> | undefined;
     return {
       release: async () => {
-        if (released) return;
-        await this.serializeTransition(async () => {
+        released ??= this.serializeTransition(async () => {
           this.activities.delete(token);
-          try {
-            await this.publishDerivedState();
-            released = true;
-          } catch (error) {
-            this.activities.set(token, state);
-            throw error;
-          }
+          const next = this.deriveTransition();
+          if (!next) return;
+          // Not only once it is stored: nobody repeats a write that failed, so every
+          // message would wait for a restart. The next change stores what is true then.
+          await this.enter(next);
+          await this.options.store.writeState(next);
         });
+        await released;
       },
     };
   }
@@ -205,22 +209,18 @@ export class CompanionAvailabilityRuntime implements CompanionProtectedMessageQu
     return resolved ?? 'available';
   }
 
-  private async publishDerivedState(): Promise<void> {
+  /** The state the activities add up to, or null when it is the current one. */
+  private deriveTransition(): CompanionAvailabilitySnapshot | null {
     const state = this.deriveState();
-    if (state === this.current.state) return;
-    const transitionedAtMs = this.now();
-    if (this.current.state === 'available' && state !== 'available') {
-      this.lastUnavailableSinceMs = transitionedAtMs;
-    }
-    const next: CompanionAvailabilitySnapshot = {
-      state,
-      sinceMs: transitionedAtMs,
-      revision: this.current.revision + 1,
-    };
-    await this.options.store.writeState(next);
+    if (state === this.current.state) return null;
+    return { state, sinceMs: this.now(), revision: this.current.revision + 1 };
+  }
+
+  private async enter(next: CompanionAvailabilitySnapshot): Promise<void> {
+    if (this.current.state === 'available') this.lastUnavailableSinceMs = next.sinceMs;
     this.current = next;
     await this.project(next);
-    if (state === 'available') this.scheduleDrain();
+    if (next.state === 'available') this.scheduleDrain();
   }
 
   private async project(snapshot: CompanionAvailabilitySnapshot): Promise<void> {
@@ -341,23 +341,25 @@ export function attachToolAvailability(input: {
   isLongRunningTool(toolName: string): boolean;
   onError?: (error: unknown) => void;
 }): () => Promise<void> {
-  const leases = new Map<string, CompanionAvailabilityLease>();
+  // Noted before it is granted: a call that is refused at once ends while its
+  // beginning is still being stored.
+  const leases = new Map<string, Promise<CompanionAvailabilityLease | null>>();
   const unregisterStart = input.eventBus.on('agent.tool.start', async ({ toolCallId, toolName }) => {
     if (!input.isLongRunningTool(toolName) || leases.has(toolCallId)) return;
-    try {
-      leases.set(toolCallId, await input.runtime.begin('idle'));
-    } catch (error) {
+    const lease = input.runtime.begin('idle').catch((error: unknown) => {
       input.onError?.(error);
-    }
+      return null;
+    });
+    leases.set(toolCallId, lease);
+    await lease;
   });
   const unregisterEnd = input.eventBus.on('agent.tool.end', async ({ toolCallId }) => {
-    const lease = leases.get(toolCallId);
-    if (!lease) return;
     try {
-      await lease.release();
-      leases.delete(toolCallId);
+      await (await leases.get(toolCallId))?.release();
     } catch (error) {
       input.onError?.(error);
+    } finally {
+      leases.delete(toolCallId);
     }
   });
   return async () => {
@@ -365,6 +367,6 @@ export function attachToolAvailability(input: {
     unregisterEnd();
     const active = [...leases.values()];
     leases.clear();
-    await Promise.all(active.map(lease => lease.release()));
+    await Promise.all(active.map(async lease => await (await lease)?.release()));
   };
 }

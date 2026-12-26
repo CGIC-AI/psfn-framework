@@ -247,6 +247,17 @@ describe('a stop', () => {
     expect([1, 10].map(changed => stopAfter(10, changed).calls.list)).toEqual([1, 1]);
   });
 
+  it('leaves the conversation in its newer file when the older one never got a mark', () => {
+    const { dir, store } = openFolder(1);
+    sayWithoutTheList(join(dir, '19691231_api-room-0_unknown_000001.jsonl'), room(0), 1, 'in the older file', 500);
+
+    store.markGracefulShutdownForActiveChannels(9_000);
+
+    const restarted = new SessionStore(dir);
+    expect(restarted.getRecent(room(0), 5).map(entry => entry.content)).toEqual(['hello from 0']);
+    expect(restarted.getUncleanShutdownChannels()).toEqual([]);
+  });
+
   it('is complete for the next start when the process ends before the list is written', () => {
     const { dir, listPath, listBefore, marked } = stopAfter(5, 3);
     writeFileSync(listPath, listBefore);

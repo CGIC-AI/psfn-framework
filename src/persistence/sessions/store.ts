@@ -1524,7 +1524,11 @@ export class SessionStore implements TranscriptSearchPort {
 
         const id = currentCache.nextId;
         currentCache.nextId = id + 1;
-        const journal = buildGracefulShutdownMarkerJournalEntry(id, currentCache.channelId, timestamp);
+        // The file with the latest line is the live one of a conversation. An
+        // older one that was open must not become it by being marked.
+        const isLive = resolvePrimarySessionId(currentCache.channelId, this.channelIndex) === channelId;
+        const markedAt = isLive ? timestamp : currentCache.lastTimestamp;
+        const journal = buildGracefulShutdownMarkerJournalEntry(id, currentCache.channelId, markedAt);
 
         try {
           if (this.appendJournalEntry(currentCache, journal)) {

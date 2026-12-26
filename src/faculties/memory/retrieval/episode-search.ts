@@ -165,7 +165,6 @@ export function createHybridEpisodeSearch(
         const chain = await buildEpisodicChainFromRoot(reads, {
           episodeId: candidate.episodeId,
           rootScore: clampSimilarity(candidate.similarity),
-          contextText: input.query,
           channelId: input.channelId,
           audienceChannelId: input.audienceChannelId,
           trustLevel: input.trustLevel,

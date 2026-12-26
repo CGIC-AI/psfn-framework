@@ -247,9 +247,10 @@ write through the same pipeline:
 flowchart TD
     A["MemoryWriter.write options"] --> B["Testing-session exclusion, companion provenance, CogSec candidacy"]
     B --> C["embed text via configured embeddingProvider"]
-    C --> D["dedup scan at type-specific DEDUP_THRESHOLD"]
+    C --> S["one vector search at DEDUP_THRESHOLD minus 0.15"]
+    S --> D["dedup check: neighbors at or above the type-specific DEDUP_THRESHOLD"]
     D -->|"byte-identical normalized text"| E["bump accessCount and salience, merge tags, provenance, consent"]
-    D -->|"no exact duplicate"| F["contradiction scan at threshold minus 0.15"]
+    D -->|"no exact duplicate"| F["contradiction check: every neighbor found"]
     F --> G["sensitivity write policy, intimate and confidential gates"]
     G -->|"below threshold"| H["throw MemoryWritePolicyError"]
     G -->|"accepted"| I["evolution reconciliation on same-contact neighbors"]
@@ -258,7 +259,7 @@ flowchart TD
     J --> L["queue near-duplicate and high-impact maintenance review"]
 ```
 
-*The L2 write pipeline: dedup and contradiction scans run in Postgres/pgvector, policy gates fail closed, and the insert plus supersede commits atomically.*
+*The L2 write pipeline: one Postgres/pgvector search feeds the dedup and contradiction checks, policy gates fail closed, and the insert plus supersede commits atomically.*
 
 Details that matter:
 

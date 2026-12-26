@@ -23,9 +23,10 @@ import {
   ANN_MAX_CANDIDATES,
   annCandidatePool,
   annEfSearch,
-  embeddingAnnOrderExpression,
+  nearestMemoriesSql,
   runAnnTunedQuery,
 } from './embedding-index.js';
+import { MEMORY_SUBJECT_METADATA_SELECT_COLUMNS } from './subject-queries.js';
 import type { PostgresMemoryStoreCollaboratorContext } from './collaborator-context.js';
 
 function appendMemoryScopeSqlPredicate(
@@ -98,43 +99,31 @@ export class PostgresL2BoundedReads {
     }
     const boundedLimit = clampLimit(limit, ANN_MAX_CANDIDATES, 1, ANN_MAX_CANDIDATES);
     const normalizedScopeQuery = normalizeMemoryScopeQuery(scopeQuery);
-    // Bounded ANN retrieval: order by the fixed-dimension cast distance with a
-    // candidate-pool LIMIT so the HNSW index serves a top-N scan instead of a
-    // sequential scan over the whole corpus. Scope predicates are part of the
-    // indexed query, before LIMIT, so other scopes cannot crowd matching rows out
-    // of the candidate horizon. ef_search and iterative scans make that filtered
-    // top-k exact when pgvector supports them.
-    // The similarity column and threshold keep the unbounded `<=>` form (the same
-    // distance) so scoring is unchanged from the pre-ANN query.
+    // Bounded ANN retrieval: a candidate-pool LIMIT lets the HNSW index serve a
+    // top-N scan instead of a sequential scan over the whole corpus. Scope
+    // predicates are part of the indexed query, before LIMIT, so other scopes
+    // cannot crowd matching rows out of the candidate horizon. ef_search and
+    // iterative scans make that filtered top-k exact when pgvector supports them.
     const candidatePool = annCandidatePool(boundedLimit);
-    const orderExpression = embeddingAnnOrderExpression('embedding', '$1', this.ctx.embeddingDims);
     const values: unknown[] = [encodeEmbeddingLiteral(embedding), threshold];
+    const thresholdParameter = `$${values.length}`;
     const scopePredicate = appendMemoryScopeSqlPredicate(normalizedScopeQuery, values);
     values.push(candidatePool);
-    const candidateLimitParameter = `$${values.length}`;
     const rows = await runAnnTunedQuery<MemoryEmbeddingSearchRow>(
       this.ctx.pool,
       { efSearch: annEfSearch(candidatePool), iterativeScan: this.annIterativeScanAvailable },
-      `
-      SELECT
-        id, text, type, importance, confidence, emotional_valence, formation_vad, emotional_texture,
-        salience, salience_decay_anchor_at, source_ref, source_type, provenance_json, extracted_at, last_accessed,
-        access_count, superseded_by,
-        tags, scope_ref_kind, scope_ref_id, scope_ref_label, scope_tags, provenance_refs,
-        retention_class, sensitivity, consent_flags, contact_id, deleted_at, deleted_by,
-        delete_reason, NULL::text AS embedding,
-        1 - (embedding <=> $1::vector) AS similarity
-      FROM l2_memories
-      WHERE embedding IS NOT NULL
-        AND vector_dims(embedding) = ${this.ctx.embeddingDims}
-        AND superseded_by IS NULL
-        AND deleted_at IS NULL
-        AND CASE WHEN vector_dims(embedding) = ${this.ctx.embeddingDims}
-          THEN 1 - (embedding <=> $1::vector) END >= $2
-        ${scopePredicate ? `AND ${scopePredicate}` : ''}
-      ORDER BY ${orderExpression} ASC
-      LIMIT ${candidateLimitParameter}
-    `,
+      nearestMemoriesSql({
+        columns: MEMORY_SUBJECT_METADATA_SELECT_COLUMNS,
+        where: [
+          'memory.superseded_by IS NULL',
+          'memory.deleted_at IS NULL',
+          ...(scopePredicate ? [scopePredicate] : []),
+        ].join(' AND '),
+        embeddingDims: this.ctx.embeddingDims,
+        embeddingParameter: '$1',
+        thresholdParameter,
+        candidatePoolParameter: `$${values.length}`,
+      }),
       values,
     );
 

@@ -33,6 +33,7 @@ import {
   type MemorySubjectAuthorizedQuery,
   type MemorySubjectAuthorizedRestore,
   type MemorySubjectAuthorizedWrite,
+  type RoomScopedMemoryQuery,
   type ScratchpadAddResult,
   type ScratchpadEntry,
   type ScratchpadEntryCreateOptions,
@@ -503,6 +504,8 @@ export class InMemoryMemoryStore {
     return new Map(classifications.flatMap(found => found ? [[found.memoryId, found] as const] : []));
   }
 
+  ping(): void {}
+
   getStats(): MemoryStoreStats {
     const memories = this.getAllActiveMemories();
     const byType: Record<string, number> = {};
@@ -651,6 +654,19 @@ export class InMemoryMemoryStore {
         memory.provenance?.channelId === channelId
         || memory.sourceRef.startsWith(`${channelId}:`)
       ))
+      .slice(0, limit);
+  }
+
+  listRoomScopedMemoriesSince(query: RoomScopedMemoryQuery): PurrMemory[] {
+    const { roomChannelIds, addressModes, sinceMs, sinceId, limit } = query;
+    return this.getAllActiveMemories()
+      .filter(({ id, extractedAt, sourceRef, provenance }) => (
+        (extractedAt > sinceMs || (extractedAt === sinceMs && sinceId !== undefined && id > sinceId))
+        && provenance?.channelId
+        && provenance.addressMode && addressModes.includes(provenance.addressMode)
+        && roomChannelIds.some(channelId => sourceRef.startsWith(`${channelId}:`))
+      ))
+      .sort((left, right) => left.extractedAt - right.extractedAt || (left.id < right.id ? -1 : 1))
       .slice(0, limit);
   }
 

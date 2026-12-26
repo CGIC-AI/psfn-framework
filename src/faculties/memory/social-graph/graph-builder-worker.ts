@@ -31,7 +31,8 @@ import type {
 import type { SensitivityLevel } from '../../../system/trust/types.js';
 import { SENSITIVITY_LEVELS, sensitivityOrd } from '../../../system/trust/types.js';
 import { createComponentLogger } from '../../../shared/logger.js';
-import type { PurrMemory } from '../types.js';
+import type { MemoryStorePort } from '../memory-store-port.js';
+import type { GroupMemoryAddressMode, PurrMemory } from '../types.js';
 import { resolveCanonicalMemorySubjectContactId } from '../subject-evidence.js';
 import type { ExtractedFact } from '../types.js';
 import { inferRelationshipTypeFromFact } from '../extraction/mention-only-contacts.js';
@@ -57,12 +58,12 @@ const NAMED_RELATIONSHIP_CONFIDENCE = 0.7;
 const MAX_EVIDENCE_MEMORY_IDS = 24;
 
 // Group address modes that indicate room-context (excludes 'system_api').
-const ROOM_ADDRESS_MODES = new Set([
+const ROOM_ADDRESS_MODES: readonly GroupMemoryAddressMode[] = [
   'direct_to_companion',
   'mention_of_companion',
   'reply_to_user',
   'overheard_room_context',
-]);
+];
 
 export interface SocialGraphBuilderConfig {
   /** Distinct co-presence windows required before an acquaintance is proposed. */
@@ -506,12 +507,12 @@ export class SocialGraphBuilderWorker {
 
 /**
  * Adapter: room-scoped memory reader over the runtime contact + memory stores.
- * Pulls the latest memories per known room and filters to group room-context
- * memories newer than the watermark. Wired by composition (agent/main.ts).
+ * Oldest first, so successive runs move the cursor forward through history and
+ * leave no unprocessed memory behind it. Wired by the scheduler composition.
  */
 export function createSocialGraphBuilderMemoryReader(deps: {
   listRoomChannelIds: () => Promise<string[]>;
-  getMemoriesByChannel: (channelId: string, limit: number) => Promise<PurrMemory[]>;
+  memoryStore: Pick<MemoryStorePort, 'listRoomScopedMemoriesSince'>;
 }): SocialGraphBuilderMemoryReader {
   return {
     async listRoomScopedMemoriesSince(
@@ -519,80 +520,13 @@ export function createSocialGraphBuilderMemoryReader(deps: {
       sinceId: string | undefined,
       limit: number,
     ): Promise<PurrMemory[]> {
-      const channelIds = await deps.listRoomChannelIds();
-      const collected: PurrMemory[] = [];
-      for (const channelId of channelIds) {
-        const roomMemories = await readRoomChannelMemoriesSince(
-          deps.getMemoriesByChannel,
-          channelId,
-          sinceMs,
-          sinceId,
-        );
-        collected.push(...roomMemories);
-      }
-      // Oldest-first: successive runs advance the cursor forward through history
-      // instead of only ever seeing the newest window and stranding older
-      // unprocessed memories behind the watermark. Id is the deterministic
-      // tie-break that also keeps same-timestamp rows on a stable boundary.
-      return collected
-        .sort(compareByExtractedAtThenId)
-        .slice(0, limit);
+      return await deps.memoryStore.listRoomScopedMemoriesSince({
+        roomChannelIds: await deps.listRoomChannelIds(),
+        addressModes: ROOM_ADDRESS_MODES,
+        sinceMs,
+        ...(sinceId !== undefined ? { sinceId } : {}),
+        limit,
+      });
     },
   };
 }
-
-function compareByExtractedAtThenId(left: PurrMemory, right: PurrMemory): number {
-  if (left.extractedAt !== right.extractedAt) return left.extractedAt - right.extractedAt;
-  return left.id < right.id ? -1 : left.id > right.id ? 1 : 0;
-}
-
-/**
- * True when a memory sorts strictly after the composite cursor (extractedAt, id):
- * a newer timestamp, or the same timestamp with a larger id. `sinceId` undefined
- * means the cursor has no id boundary, so only a strictly newer timestamp counts.
- */
-function isAfterCursor(memory: PurrMemory, sinceMs: number, sinceId: string | undefined): boolean {
-  if (memory.extractedAt > sinceMs) return true;
-  if (memory.extractedAt < sinceMs) return false;
-  return sinceId !== undefined && memory.id > sinceId;
-}
-
-/**
- * Fetch every room-context memory for one channel after the composite cursor.
- *
- * `getMemoriesByChannel` returns the newest `limit` memories (extractedAt
- * descending) with no since/offset, so a single capped call can miss older
- * unprocessed memories when a channel has more than `limit` rows after the
- * cursor. Grow the fetch window (doubling) until it reaches past the cursor —
- * the returned batch is smaller than the requested window (channel exhausted) or
- * its oldest row is already at/behind the cursor — so no unprocessed room memory
- * after the cursor is stranded.
- */
-async function readRoomChannelMemoriesSince(
-  getMemoriesByChannel: (channelId: string, limit: number) => Promise<PurrMemory[]>,
-  channelId: string,
-  sinceMs: number,
-  sinceId: string | undefined,
-): Promise<PurrMemory[]> {
-  let fetchLimit = ROOM_CHANNEL_FETCH_PAGE;
-  let batch: PurrMemory[] = [];
-  for (;;) {
-    batch = await getMemoriesByChannel(channelId, fetchLimit);
-    const oldest = batch.at(-1);
-    const reachedCursor = batch.length < fetchLimit
-      || (oldest !== undefined && !isAfterCursor(oldest, sinceMs, sinceId));
-    if (reachedCursor) break;
-    fetchLimit *= 2;
-  }
-  const roomMemories: PurrMemory[] = [];
-  for (const memory of batch) {
-    if (!isAfterCursor(memory, sinceMs, sinceId)) continue;
-    const addressMode = memory.provenance?.addressMode;
-    if (!addressMode || !ROOM_ADDRESS_MODES.has(addressMode)) continue;
-    if (!memory.provenance?.channelId) continue;
-    roomMemories.push(memory);
-  }
-  return roomMemories;
-}
-
-const ROOM_CHANNEL_FETCH_PAGE = 500;

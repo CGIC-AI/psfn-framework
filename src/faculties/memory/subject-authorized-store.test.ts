@@ -630,6 +630,21 @@ describe('subject-authorized memory store', () => {
     expect(recordPatchEvent).toHaveBeenCalledTimes(1);
   });
 
+  it('refuses the reads that only background work of the companion may make', async () => {
+    const read = vi.fn(async () => []);
+    const authorized = createSubjectAuthorizedMemoryStore(
+      { listActiveMemoriesInWindow: read, listRoomScopedMemoriesSince: read } as unknown as MemoryStorePort,
+      { viewerContactId: 'contact-a' },
+    );
+    await expect(authorized.listActiveMemoriesInWindow!({
+      fromMs: 0, toMs: 1, limit: 1, scope: { kind: 'companion' },
+    })).rejects.toThrow('listActiveMemoriesInWindow is companion-internal only');
+    await expect(authorized.listRoomScopedMemoriesSince({
+      roomChannelIds: ['room-1'], addressModes: ['reply_to_user'], sinceMs: 0, limit: 1,
+    })).rejects.toThrow('listRoomScopedMemoriesSince is companion-internal only');
+    expect(read).not.toHaveBeenCalled();
+  });
+
   it('exhaustiveness map classifies every method as authorized or pass-through-safe', () => {
     // A new MemoryStorePort member fails to compile until added here; at runtime
     // no member is left unclassified.

@@ -4,8 +4,8 @@ import {
   L2_EMBEDDING_ANN_INDEX_BASE_NAME,
   buildL2EmbeddingAnnIndexConcurrently,
   buildL2EmbeddingAnnIndexCreateStatement,
-  embeddingAnnOrderExpression,
   l2EmbeddingAnnIndexName,
+  nearestMemoriesSql,
 } from './embedding-index.js';
 
 describe('L2 embedding ANN index naming (a27w.2 remediation)', () => {
@@ -125,10 +125,21 @@ describe('L2 embedding ANN index background build', () => {
   });
 });
 
-describe('embeddingAnnOrderExpression', () => {
-  it('casts both operands to the runtime dimension so the plan matches the index', () => {
-    expect(embeddingAnnOrderExpression('embedding', '$1', 4)).toBe(
-      'embedding::vector(4) <=> $1::vector(4)',
-    );
+describe('nearestMemoriesSql', () => {
+  it('orders by the indexed expression and keeps only the threshold out of the indexed scan', () => {
+    const [scan, outside] = nearestMemoriesSql({
+      columns: 'memory.id',
+      where: 'memory.deleted_at IS NULL OR memory.contact_id = $4',
+      embeddingDims: 4,
+      embeddingParameter: '$1',
+      thresholdParameter: '$2',
+      candidatePoolParameter: '$3',
+    }).split(') nearest');
+
+    expect(scan).toContain('AND (memory.deleted_at IS NULL OR memory.contact_id = $4)');
+    expect(scan).toContain('ORDER BY memory.embedding::vector(4) <=> $1::vector(4) ASC');
+    expect(scan).toContain('LIMIT $3');
+    expect(scan).not.toContain('$2');
+    expect(outside).toContain('similarity >= $2');
   });
 });

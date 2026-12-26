@@ -13,6 +13,7 @@ import type {
   CoreMemorySnapshot,
 } from '../core-memory/store.js';
 import type {
+  GroupMemoryAddressMode,
   MemoryProvenance,
   MemoryScopeQuery,
   MemorySourceType,
@@ -429,6 +430,15 @@ export interface ActiveMemoryWindowResult {
   saturated: boolean;
 }
 
+export interface RoomScopedMemoryQuery {
+  roomChannelIds: readonly string[];
+  addressModes: readonly GroupMemoryAddressMode[];
+  /** The last memory already read, by (extractedAt, id). Without an id its whole millisecond counts as read. */
+  sinceMs: number;
+  sinceId?: string;
+  limit: number;
+}
+
 export interface MemoryAdminListOptions extends MemoryListOptions {
   type?: PurrMemory['type'];
   sensitivity?: PurrMemory['sensitivity'];
@@ -618,8 +628,15 @@ interface MemoryStorePortBackend extends ScratchpadProvider {
     targetMemoryId: string,
     relation?: MemoryEvolutionRelation,
   ): Awaitable<MemoryEvolutionLink[]>;
+  /** Asks the database behind the store for an answer, without reading a table. Rejects when none comes. */
+  ping(): Awaitable<void>;
   getStats(): Awaitable<MemoryStoreStats>;
   getMemoriesByChannel(channelId: string, limit: number): Awaitable<PurrMemory[]>;
+  /**
+   * Active memories from any of the rooms, after the cursor and oldest first.
+   * Ids of one millisecond are ordered by code point, as `<` orders them.
+   */
+  listRoomScopedMemoriesSince(query: RoomScopedMemoryQuery): Awaitable<PurrMemory[]>;
   getMemoriesByContact(contactId: string, limit: number): Awaitable<PurrMemory[]>;
   /**
    * The `limit` most recently accessed active memories, excluding internal
@@ -750,8 +767,10 @@ export interface MemoryStorePort extends ScratchpadProvider {
     targetMemoryId: string,
     relation?: MemoryEvolutionRelation,
   ): Promise<MemoryEvolutionLink[]>;
+  ping(): Promise<void>;
   getStats(): Promise<MemoryStoreStats>;
   getMemoriesByChannel(channelId: string, limit: number): Promise<PurrMemory[]>;
+  listRoomScopedMemoriesSince(query: RoomScopedMemoryQuery): Promise<PurrMemory[]>;
   getMemoriesByContact(contactId: string, limit: number): Promise<PurrMemory[]>;
   getRecentlyAccessedMemories(limit: number): Promise<PurrMemory[]>;
   linkMemories(id1: string, id2: string, linkType?: string): Promise<MemoryLink | null>;
@@ -879,8 +898,12 @@ export function createMemoryStorePort(store: MemoryStorePortBackend): MemoryStor
     getEvolutionLinksForTargetMemory: async (targetMemoryId, relation) => (
       await store.getEvolutionLinksForTargetMemory(targetMemoryId, relation)
     ),
+    ping: async () => {
+      await store.ping();
+    },
     getStats: async () => await store.getStats(),
     getMemoriesByChannel: async (channelId, limit) => await store.getMemoriesByChannel(channelId, limit),
+    listRoomScopedMemoriesSince: async (query) => await store.listRoomScopedMemoriesSince(query),
     getMemoriesByContact: async (contactId, limit) => await store.getMemoriesByContact(contactId, limit),
     getRecentlyAccessedMemories: async limit => await store.getRecentlyAccessedMemories(limit),
     linkMemories: async (id1, id2, linkType) => await store.linkMemories(id1, id2, linkType),

@@ -548,6 +548,18 @@ export class MemoryWriter {
     const normalizedScopeTags = normalizeMemoryScopeTags(scopeTags);
     const targetSalience = clampUnit(salience ?? importance, importance);
 
+    // One search serves both checks below: nearest first, the candidates of the
+    // higher duplicate threshold are the beginning of the contradiction list.
+    const similar = await this.memoryStore.searchByEmbedding(
+      embedding,
+      DEDUP_THRESHOLD[type] - MEMORY_CONFIG.contradictionThresholdOffset,
+      5,
+      undefined,
+      // Memory formation runs process-locally and must compare against the
+      // unscoped corpus; explicit, auditable system-internal opt-out.
+      { authorization: 'bypass-system-internal' },
+    );
+
     // 1. Check for exact duplicates (high threshold per type)
     //
     // ── htm9.15 dedup-gap finding (second-arrow rumination incident) ──
@@ -570,15 +582,7 @@ export class MemoryWriter {
     // (src/core/cogsec/drift/second-arrow-signals.ts) now detects the
     // rumination shape and routes an operator-reviewed consolidation proposal
     // through Garden instead of auto-tightening dedup.
-    const duplicates = await this.memoryStore.searchByEmbedding(
-      embedding,
-      DEDUP_THRESHOLD[type],
-      3,
-      undefined,
-      // Memory formation dedup runs process-locally and must compare against the
-      // unscoped corpus; explicit, auditable system-internal opt-out.
-      { authorization: 'bypass-system-internal' },
-    );
+    const duplicates = similar.filter(s => s.similarity >= DEDUP_THRESHOLD[type]).slice(0, 3);
 
     const sameTypeDups = duplicates.filter(d => (
       d.type === type && (
@@ -703,16 +707,7 @@ export class MemoryWriter {
     }
 
     // 2. Check for contradictions (lower threshold)
-    const broader = await this.memoryStore.searchByEmbedding(
-      embedding,
-      DEDUP_THRESHOLD[type] - MEMORY_CONFIG.contradictionThresholdOffset,
-      5,
-      undefined,
-      // Memory formation contradiction scan: process-local system-internal read.
-      { authorization: 'bypass-system-internal' },
-    );
-
-    const sameTypeBroader = broader.filter(b => (
+    const sameTypeBroader = similar.filter(b => (
       b.type === type
       && shouldConsiderDuplicateForScope(b, normalizedScopeRef)
     ));

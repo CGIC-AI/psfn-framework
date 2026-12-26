@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { Contact, SocialGraphEntity, SocialRelationshipEdge, SocialRelationshipEdgeQuery } from '../../../core/contacts/types.js';
+import { InMemoryMemoryStore } from '../../../test-support/in-memory-memory-store.js';
 import type { PurrMemory } from '../types.js';
 import {
   SocialGraphBuilderWorker,
@@ -575,53 +576,6 @@ describe('SocialGraphBuilderWorker', () => {
     expect(await proposalStore.list()).toHaveLength(0);
   });
 
-  it('reader scans oldest unprocessed room memories when a channel exceeds the scan limit', async () => {
-    // A channel with more room memories than the scan limit. getMemoriesByChannel
-    // returns the NEWEST `limit` (extractedAt DESC) — a single capped call would
-    // only ever see the newest window, and advancing the watermark to that batch
-    // max would strand the older unprocessed memories forever.
-    const total = 620;
-    const scanLimit = 500;
-    const roomMemories: PurrMemory[] = [];
-    for (let i = 1; i <= total; i += 1) {
-      roomMemories.push(makeMemory({
-        id: `m-${String(i).padStart(4, '0')}`,
-        extractedAt: i,
-        provenance: { channelId: 'room-1', addressMode: 'reply_to_user', sourceContactId: ALICE },
-      }));
-    }
-    const getMemoriesByChannel = async (channelId: string, limit: number): Promise<PurrMemory[]> => (
-      channelId === 'room-1'
-        ? [...roomMemories].sort((a, b) => b.extractedAt - a.extractedAt).slice(0, limit)
-        : []
-    );
-    const reader = createSocialGraphBuilderMemoryReader({
-      listRoomChannelIds: async () => ['room-1'],
-      getMemoriesByChannel,
-    });
-
-    // First run: the oldest unprocessed memories are returned (ascending), not
-    // the newest window.
-    const firstBatch = await reader.listRoomScopedMemoriesSince(0, undefined, scanLimit);
-    expect(firstBatch).toHaveLength(scanLimit);
-    expect(firstBatch[0].extractedAt).toBe(1);
-    expect(firstBatch.at(-1)?.extractedAt).toBe(scanLimit);
-    // The newest memory must NOT be in the first batch (it is not stranded — it
-    // is simply processed later, oldest-first).
-    expect(firstBatch.some(memory => memory.extractedAt === total)).toBe(false);
-
-    // Second run after advancing the watermark to the first batch's max: the
-    // remaining (newer) memories are picked up. No memory is stranded.
-    const watermark = firstBatch.reduce((max, memory) => Math.max(max, memory.extractedAt), 0);
-    const secondBatch = await reader.listRoomScopedMemoriesSince(watermark, undefined, scanLimit);
-    expect(secondBatch).toHaveLength(total - scanLimit);
-    expect(secondBatch[0].extractedAt).toBe(scanLimit + 1);
-    expect(secondBatch.at(-1)?.extractedAt).toBe(total);
-
-    const covered = new Set([...firstBatch, ...secondBatch].map(memory => memory.extractedAt));
-    expect(covered.size).toBe(total);
-  });
-
   it('proposes a single-direction edge for an asymmetric named relationship (my mom)', async () => {
     const named = makeMemory({
       id: 'named-mom',
@@ -662,32 +616,33 @@ describe('SocialGraphBuilderWorker', () => {
     // watermark would strand the third row (extractedAt === boundary); the
     // composite (extractedAt, id) cursor drains it on the next run.
     const sharedExtractedAt = 9_000;
-    const roomMemories: PurrMemory[] = [
+    const memories = new InMemoryMemoryStore();
+    for (const memory of [
       makeMemory({
         id: 'n-1',
         text: 'my sister Bob',
+        sourceRef: 'room-1:turn-1',
         extractedAt: sharedExtractedAt,
         provenance: { channelId: 'room-1', addressMode: 'reply_to_user', sourceContactId: ALICE, subjectContactId: BOB },
       }),
       makeMemory({
         id: 'n-2',
         text: 'my sister Carl',
+        sourceRef: 'room-1:turn-2',
         extractedAt: sharedExtractedAt,
         provenance: { channelId: 'room-1', addressMode: 'reply_to_user', sourceContactId: ALICE, subjectContactId: CARL },
       }),
       makeMemory({
         id: 'n-3',
         text: 'my sister Carl',
+        sourceRef: 'room-1:turn-3',
         extractedAt: sharedExtractedAt,
         provenance: { channelId: 'room-1', addressMode: 'reply_to_user', sourceContactId: BOB, subjectContactId: CARL },
       }),
-    ];
-    const getMemoriesByChannel = async (channelId: string, limit: number): Promise<PurrMemory[]> => (
-      channelId === 'room-1' ? roomMemories.slice(0, limit) : []
-    );
+    ]) memories.insertMemory(memory);
     const memoryReader = createSocialGraphBuilderMemoryReader({
       listRoomChannelIds: async () => ['room-1'],
-      getMemoriesByChannel,
+      memoryStore: { listRoomScopedMemoriesSince: async query => memories.listRoomScopedMemoriesSince(query) },
     });
     const watermarkStore = createFileSocialGraphBuilderWatermarkStore(watermarkPath);
     const makeWorker = () => new SocialGraphBuilderWorker({

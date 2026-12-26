@@ -137,7 +137,7 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
   let floorTap: PointerEvent | null = null;
   const live = new LiveRoom(canvas, next => {
     view.enabled = next.phase !== 'active';
-    floorTap = null;
+    if (next.phase !== 'active') floorTap = null;
     stale = true;
     if (next.phase === 'ready') picture.refresh();
     options.onLiveRoom?.(next);
@@ -201,6 +201,7 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
       current.advance(elapsed, room.camera.position, calm, stride);
       studio.ground(companion?.feet() ?? [], current.figure.floor);
       picture.drawPassthrough(room.camera);
+      live.afterDraw();
       return;
     }
     const expressing = (): boolean => companion?.expressing ?? false;

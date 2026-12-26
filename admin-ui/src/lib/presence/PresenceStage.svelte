@@ -3,6 +3,7 @@
   import { AvatarSource, showAvatar } from '$companion/embodiment/avatar-source.js';
   import type { TurnState } from '$companion/embodiment/director.js';
   import { AR_ICON, type QuickLookState } from '$companion/embodiment/quick-look.js';
+  import '$companion/embodiment/room-photos.css';
   import type { LiveRoomState } from '$companion/embodiment/live-room.js';
   import { TOUCH_REACTIONS } from '$companion/touch-reactions.js';
   import type { PassthroughState } from '$companion/embodiment/passthrough.js';
@@ -183,6 +184,7 @@
       <button type="button" class="garden-action" onclick={() => { attempt += 1; }}>Try again</button>
     </div>
   {:else if live && live.phase !== 'ready'}
+    {@const photos = live.photos}
     <div class="presence-place presence-live" role="group" aria-label="Live AR">
       <button type="button" class="presence-xr" onclick={() => { stage?.toggleLiveRoom(); }}>{live.phase === 'active' ? 'Exit AR' : 'Cancel'}</button>
       {#if live.phase === 'active'}
@@ -194,13 +196,47 @@
           </button>
         {/if}
       {/if}
-      <p class="presence-xr" class:hint={live.phase === 'active' && !live.problem} role="status">{live.problem ?? (live.phase === 'active' ? 'Tap the floor to walk. Touch her to interact.' : 'Opening camera…')}</p>
+      {#if photos?.selected}
+        <div class="room-photos" role="group" aria-label="Live AR photos">
+          {#key photos.shots.length}
+            <div class="room-thumbnails" aria-live="polite">
+              {#each photos.shots as shot, i (shot.href)}
+                <button type="button" aria-label="Photo {photos.shots.length - i}" aria-pressed={photos.selected === shot}
+                  disabled={photos.busy} onclick={() => { photos.select(shot); }}>
+                  <img src={shot.href} alt="" />
+                </button>
+              {/each}
+            </div>
+          {/key}
+          {#if photos.share}
+            <button type="button" onclick={photos.share} disabled={photos.busy}>Save or share</button>
+          {:else}
+            <a href={photos.selected.href} download={photos.selected.file.name}>Download</a>
+          {/if}
+          <button type="button" aria-label="Remove photo" disabled={photos.busy} onclick={photos.remove}>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6" /></svg>
+          </button>
+        </div>
+      {/if}
+      {#if photos?.problem || live.problem || !photos?.selected}
+        <p class="presence-xr" class:hint={live.phase === 'active' && !live.problem && !photos?.problem} role="status">
+          {photos?.problem ?? live.problem ?? (live.phase === 'active' ? 'Tap the floor to walk. Touch her to interact.' : 'Opening camera…')}
+        </p>
+      {/if}
     </div>
     {#if live.phase === 'active'}
       <div class="presence-turn" role="group" aria-label="Turn avatar">
         <button type="button" class="presence-xr" aria-label="Turn left" onclick={() => { stage?.turnInRoom(-1); }}>↶ Left</button>
         <button type="button" class="presence-xr" onclick={() => { stage?.turnInRoom(0); }}>Face me</button>
         <button type="button" class="presence-xr" aria-label="Turn right" onclick={() => { stage?.turnInRoom(1); }}>Right ↷</button>
+        {#if photos}
+          <button type="button" class="room-shutter" aria-label="Take photo" title="Take photo" disabled={photos.busy} onclick={photos.take}>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true">
+              <path d="M3 6h4l2-3h6l2 3h4a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1Z" />
+              <circle cx="12" cy="13" r="4" />
+            </svg>
+          </button>
+        {/if}
       </div>
     {/if}
   {:else}
@@ -289,7 +325,7 @@
     gap: 0.35rem;
   }
   .presence-live, .presence-turn { font-size: 0.875rem; pointer-events: none; }
-  .presence-live button, .presence-turn button { padding-inline: 0.7rem; touch-action: manipulation; pointer-events: auto; }
+  .presence-live > button, .presence-turn > .presence-xr { padding-inline: 0.7rem; touch-action: manipulation; pointer-events: auto; }
   .presence-live .hint { animation: room-hint 5s forwards; }
   @keyframes room-hint {
     0%, 85% { opacity: 1; }

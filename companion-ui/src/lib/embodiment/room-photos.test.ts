@@ -1,0 +1,142 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { RoomPhotos } from './room-photos.js';
+
+function setup() {
+  const video = document.createElement('video');
+  const avatar = document.createElement('canvas');
+  Object.defineProperties(video, { readyState: { value: 4, configurable: true }, videoWidth: { value: 1920 }, videoHeight: { value: 1080 } });
+  Object.defineProperties(avatar, { clientWidth: { value: 360 }, clientHeight: { value: 720 } });
+  avatar.width = 720;
+  avatar.height = 1440;
+  const drawImage = vi.fn();
+  const getContext = () => ({ drawImage });
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(getContext as unknown as HTMLCanvasElement['getContext']);
+  const encode = vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation(() => {});
+  let number = 0;
+  const urls = { createObjectURL: vi.fn(() => 'blob:' + ++number), revokeObjectURL: vi.fn() };
+  vi.stubGlobal('URL', urls);
+  const share = vi.fn(async (_data: ShareData) => {});
+  const canShare = vi.fn(() => true);
+  vi.stubGlobal('navigator', { share, canShare });
+  const session = new AbortController();
+  const changed = vi.fn();
+  const photos = new RoomPhotos(video, avatar, session.signal, changed);
+  const finish = async (result: Blob | null = new Blob(['picture'], { type: 'image/jpeg' })) => {
+    encode.mock.lastCall![0](result);
+    await Promise.resolve();
+  };
+  const shoot = async () => {
+    photos.controls.take();
+    photos.afterDraw();
+    await finish();
+    return photos.controls.selected!;
+  };
+  return { video, avatar, drawImage, encode, urls, share, canShare, session, changed, photos, finish, shoot };
+}
+
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+
+describe('local Live AR photos', () => {
+  it('copies one freshly rendered frame with the visible camera crop and no other layers', async () => {
+    const { video, avatar, drawImage, encode, share, photos, finish } = setup();
+    photos.afterDraw();
+    photos.controls.take();
+    photos.controls.take();
+    expect(drawImage).not.toHaveBeenCalled();
+    photos.afterDraw();
+    photos.afterDraw();
+    expect(drawImage.mock.calls).toEqual([
+      [video, 690, 0, 540, 1080, 0, 0, 720, 1440],
+      [avatar, 0, 0, 720, 1440],
+    ]);
+    expect(encode).toHaveBeenCalledExactlyOnceWith(expect.any(Function), 'image/jpeg', expect.any(Number));
+    expect(photos.controls.busy).toBe(true);
+    await finish();
+    expect(photos.controls.busy).toBe(false);
+    expect(photos.controls.selected?.file).toMatchObject({ name: expect.stringMatching(/\.jpg$/u), type: 'image/jpeg', size: 7 });
+    expect(share).not.toHaveBeenCalled();
+  });
+
+  it('shares only the selected shot on a separate tap and keeps it after cancellation', async () => {
+    const { photos, shoot, share, urls, session } = setup();
+    const first = await shoot();
+    const second = await shoot();
+    expect(photos.controls.selected).toBe(second);
+    photos.controls.select(first);
+    share.mockRejectedValueOnce(new DOMException('Canceled', 'AbortError'));
+    await photos.controls.share!();
+    expect(share).toHaveBeenCalledExactlyOnceWith({ files: [first.file] });
+    expect(photos.controls.selected).toBe(first);
+    expect(photos.controls.problem).toBeUndefined();
+    expect(urls.revokeObjectURL).not.toHaveBeenCalled();
+    await photos.controls.share!();
+    expect(share).toHaveBeenCalledTimes(2);
+    photos.controls.remove();
+    expect(urls.revokeObjectURL).toHaveBeenCalledExactlyOnceWith(first.href);
+    expect(photos.controls.selected).toBe(second);
+    session.abort();
+    expect(urls.revokeObjectURL).toHaveBeenLastCalledWith(second.href);
+    expect(photos.controls.shots).toEqual([]);
+  });
+
+  it('keeps downloads available if the browser cannot share files or the system sheet fails', async () => {
+    const { canShare, photos, share, shoot } = setup();
+    canShare.mockReturnValueOnce(false);
+    const first = await shoot();
+    expect(photos.controls.share).toBeUndefined();
+    expect(photos.controls.selected?.href).toBe(first.href);
+    const second = await shoot();
+    share.mockRejectedValueOnce(new DOMException('Denied', 'NotAllowedError'));
+    await photos.controls.share!();
+    expect(photos.controls.share).toBeUndefined();
+    expect(photos.controls.selected).toBe(second);
+    expect(photos.controls.problem).toMatch(/download/i);
+  });
+
+  it('allows retry after missing camera pixels or failed encoding without losing the earlier photo', async () => {
+    const { photos, shoot, video, encode, finish } = setup();
+    const shot = await shoot();
+    photos.controls.take();
+    photos.afterDraw();
+    await finish(null);
+    expect(photos.controls.problem).toMatch(/try again/i);
+    expect(photos.controls.selected).toBe(shot);
+    Object.defineProperty(video, 'readyState', { value: 0 });
+    photos.controls.take();
+    photos.afterDraw();
+    expect(encode).toHaveBeenCalledTimes(2);
+    expect(photos.controls.selected).toBe(shot);
+    expect(photos.controls.busy).toBe(false);
+    Object.defineProperty(video, 'readyState', { value: 4 });
+    await shoot();
+    expect(photos.controls.problem).toBeUndefined();
+    expect(photos.controls.shots).toHaveLength(2);
+  });
+
+  it('never publishes a late photo after closing the room', async () => {
+    const { photos, session, urls, finish, changed } = setup();
+    const old = photos.controls;
+    old.take();
+    photos.afterDraw();
+    session.abort();
+    changed.mockClear();
+    await finish();
+    old.take();
+    expect(changed).not.toHaveBeenCalled();
+    expect(urls.createObjectURL).not.toHaveBeenCalled();
+  });
+
+  it('bounds memory without silently removing unsaved photos', async () => {
+    const { photos, shoot, urls, encode } = setup();
+    for (let i = 0; i < 8; i++) await shoot();
+    photos.controls.take();
+    photos.afterDraw();
+    expect(photos.controls.problem).toMatch(/remove a photo/i);
+    expect(encode).toHaveBeenCalledTimes(8);
+    expect(urls.revokeObjectURL).not.toHaveBeenCalled();
+    photos.controls.remove();
+    await shoot();
+    expect(photos.controls.shots).toHaveLength(8);
+    expect(encode).toHaveBeenCalledTimes(9);
+  });
+});

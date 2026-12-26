@@ -1,6 +1,7 @@
 import { Camera, Glasses, ImagePlus, LampFloor, Moon, RotateCcw, RotateCw, Sofa, Sparkles, Spotlight, Sun, Sunset, X, type LucideIcon } from 'lucide-react';
 import { useId, useRef, useState, type ReactNode } from 'react';
 import { AR_ICON, type QuickLookState } from '../lib/embodiment/quick-look.js';
+import '../lib/embodiment/room-photos.css';
 import type { LiveRoomState } from '../lib/embodiment/live-room.js';
 import type { PassthroughState } from '../lib/embodiment/passthrough.js';
 import { STAGE_SHOTS, type StageShot } from '../lib/embodiment/framing.js';
@@ -140,6 +141,7 @@ export function StageControls({ scene, onShot, onCenter, onTracking, onTurn, ...
   const { live } = place;
   if (live && live.phase !== 'ready') {
     const active = live.phase === 'active';
+    const { photos } = live;
     return <>
       <div className="stage-live" role="group" aria-label="Live AR">
         <button type="button" onClick={() => { setOpen(null); place.onLive(); }}>{active ? 'Exit AR' : 'Cancel'}</button>
@@ -147,12 +149,33 @@ export function StageControls({ scene, onShot, onCenter, onTracking, onTurn, ...
         {live.tracking && <button type="button" aria-pressed={live.tracking === 'on'} disabled={live.tracking === 'waiting'} onClick={onTracking}>
           {live.tracking === 'waiting' ? 'Waiting…' : live.tracking === 'on' ? 'Stop tracking' : 'Follow phone'}
         </button>}
-        <p role="status" key={live.phase} data-hint={active && !live.problem || undefined}>{live.problem ?? (active ? 'Tap the floor to walk. Touch her to interact.' : 'Opening camera…')}</p>
+        {photos?.selected && (
+          <div className="room-photos" role="group" aria-label="Live AR photos">
+            <div className="room-thumbnails" key={photos.shots.length} aria-live="polite">
+              {photos.shots.map((shot, i) => (
+                <button type="button" key={shot.href} aria-label={`Photo ${photos.shots.length - i}`} aria-pressed={photos.selected === shot}
+                  disabled={photos.busy} onClick={() => { photos.select(shot); }}>
+                  <img src={shot.href} alt="" />
+                </button>
+              ))}
+            </div>
+            {photos.share
+              ? <button type="button" onClick={photos.share} disabled={photos.busy}>Save or share</button>
+              : <a href={photos.selected.href} download={photos.selected.file.name}>Download</a>}
+            <button type="button" aria-label="Remove photo" disabled={photos.busy} onClick={photos.remove}><X aria-hidden /></button>
+          </div>
+        )}
+        {(photos?.problem || live.problem || !photos?.selected) &&
+          <p role="status" key={live.phase} data-hint={active && !live.problem && !photos?.problem || undefined}>
+            {photos?.problem ?? live.problem ?? (active ? 'Tap the floor to walk. Touch her to interact.' : 'Opening camera…')}
+          </p>}
       </div>
       {active && <div className="stage-turn" role="group" aria-label="Turn avatar">
         <button type="button" aria-label="Turn left" onClick={() => { onTurn(-1); }}><RotateCcw aria-hidden /> Left</button>
         <button type="button" onClick={() => { onTurn(0); }}>Face me</button>
         <button type="button" aria-label="Turn right" onClick={() => { onTurn(1); }}>Right <RotateCw aria-hidden /></button>
+        {photos && <button type="button" className="room-shutter" aria-label="Take photo" title="Take photo"
+          disabled={photos.busy} onClick={photos.take}><Camera aria-hidden /></button>}
       </div>}
     </>;
   }

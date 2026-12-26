@@ -160,7 +160,8 @@ export function finalizeRetrievalPromptBlock(
   input: FinalizeRetrievalPromptBlockInput,
   deps: ActiveMemoryContextRefreshDeps,
 ): string {
-  const block = renderPromptBlock(input.recentContactShape, input.selectedForPrompt ?? [], {
+  const selectedForPrompt = (input.selectedForPrompt ?? []).map(item => cloneScoredPromptMemory(item, deps));
+  const block = renderPromptBlock(input.recentContactShape, selectedForPrompt, {
     emotionalSnapshot: input.emotionalSnapshot,
     emotionalContinuityMemories: input.emotionalContinuityMemories,
     withheldSummary: input.withheldSummary,
@@ -178,7 +179,7 @@ export function finalizeRetrievalPromptBlock(
     target: input.activeContextTarget,
     recentContactShape: input.recentContactShape,
     recentContactShapeSourceMemories: input.recentContactShapeSourceMemories ?? [],
-    selectedForPrompt: input.selectedForPrompt ?? [],
+    selectedForPrompt,
     emotionalSnapshot: input.emotionalSnapshot,
     emotionalContinuityMemories: input.emotionalContinuityMemories ?? [],
     withheldSummary: input.withheldSummary,
@@ -189,17 +190,23 @@ export function finalizeRetrievalPromptBlock(
   }, deps).contextBlock;
 }
 
-function cloneScoredPromptMemory(input: ScoredMemory): ScoredMemory {
+/** A copy for the prompt, without linked memories that may not be shown any more. */
+function cloneScoredPromptMemory(
+  input: ScoredMemory,
+  deps: Pick<ActiveMemoryContextRefreshDeps, 'isMemoryQuarantined'>,
+): ScoredMemory {
   return {
     ...input,
     memory: cloneMemory(input.memory),
     privacyBreakdown: { ...input.privacyBreakdown },
     ...(input.evolutionChain
       ? {
-        evolutionChain: input.evolutionChain.map(link => ({
-          ...link,
-          memory: cloneMemory(link.memory),
-        })),
+        evolutionChain: input.evolutionChain
+          .filter(link => !deps.isMemoryQuarantined(link.memory))
+          .map(link => ({
+            ...link,
+            memory: cloneMemory(link.memory),
+          })),
       }
       : {}),
   };
@@ -290,7 +297,7 @@ function applyActiveMemoryContextRefresh(
     const retainedScore = entry.retainedScore * ACTIVE_MEMORY_MISS_DECAY;
     nextEntries.set(id, {
       ...entry,
-      scored: cloneScoredPromptMemory(entry.scored),
+      scored: cloneScoredPromptMemory(entry.scored, deps),
       retainedScore,
       missCount,
     });
@@ -300,7 +307,7 @@ function applyActiveMemoryContextRefresh(
     const id = scored.memory.id;
     const previous = previousEntries.get(id);
     nextEntries.set(id, {
-      scored: cloneScoredPromptMemory(scored),
+      scored: cloneScoredPromptMemory(scored, deps),
       retainedScore: Math.max(scored.score, previous?.retainedScore ?? 0),
       firstSelectedAt: previous?.firstSelectedAt ?? now,
       lastSelectedAt: now,
@@ -331,7 +338,7 @@ function applyActiveMemoryContextRefresh(
   }
   const cappedEntries = new Map(selectedEntries);
   const selectedForActivePrompt = selectedEntries
-    .map(([, entry]) => cloneScoredPromptMemory(entry.scored));
+    .map(([, entry]) => cloneScoredPromptMemory(entry.scored, deps));
   const recentContactShape = input.recentContactShape;
   const recentContactShapeSourceMemories = recentContactShape
     ? input.recentContactShapeSourceMemories.map(cloneMemory)

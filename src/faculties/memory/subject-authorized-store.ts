@@ -18,6 +18,7 @@ import type {
   MemoryStorePort,
   MemorySubjectAdminQuery,
   MemorySubjectAdminResult,
+  RecentMemoryText,
 } from './memory-store-port.js';
 import type { PurrMemory } from './types.js';
 import {
@@ -276,6 +277,8 @@ function emptyAdminResult(
     case 'admin_stats':
     case 'stats':
       return { kind: 'stats', stats: emptyStats() };
+    case 'recent_texts':
+      return { kind: 'recent_texts', texts: [] };
     default:
       return { kind: 'memories', memories: [], total: 0 };
   }
@@ -331,6 +334,7 @@ export const MEMORY_STORE_METHOD_POLICY: Record<keyof MemoryStorePort, SubjectPr
   getAllActiveMemories: 'authorized',
   listMemories: 'authorized',
   listActiveMemories: 'authorized',
+  listRecentMemoryTexts: 'authorized',
   listActiveMemoriesInWindow: 'authorized',
   listAdminMemories: 'authorized',
   getAdminMemoryPrivacySummary: 'authorized',
@@ -585,6 +589,20 @@ export function createSubjectAuthorizedMemoryStore(
             authorization: auth,
             selector: { kind: 'list', limit: options.limit, offset: options.offset, before: options.before },
           })).memories;
+        };
+      }
+      if (property === 'listRecentMemoryTexts') {
+        return async (limit: number): Promise<RecentMemoryText[]> => {
+          const auth = authorization(currentContext(), 'list');
+          if (!auth) return [];
+          const result = await target.aggregateAuthorizedMemorySubjects({
+            authorization: auth,
+            selector: { kind: 'recent_texts', limit },
+          });
+          if (result.kind !== 'recent_texts') {
+            throw new Error('Unexpected subject admin aggregate result shape');
+          }
+          return result.texts;
         };
       }
       if (property === 'listActiveMemoriesInWindow' || property === 'listRoomScopedMemoriesSince') {

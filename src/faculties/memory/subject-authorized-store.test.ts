@@ -206,6 +206,28 @@ describe('subject-authorized memory store', () => {
     expect(rawList).not.toHaveBeenCalled();
   });
 
+  it('reads the recent texts as an authorized slice and refuses any other answer', async () => {
+    const text = { id: 'visible', text: 'visible body', tags: [], sourceRef: 'test:1', salience: 1, importance: 1, extractedAt: 1 };
+    const aggregateAuthorizedMemorySubjects = vi.fn(
+      async (_input: MemorySubjectAdminQuery): Promise<MemorySubjectAdminResult> => ({ kind: 'recent_texts', texts: [text] }),
+    );
+    const authorized = createSubjectAuthorizedMemoryStore({
+      aggregateAuthorizedMemorySubjects,
+      listRecentMemoryTexts: () => {
+        throw new Error('raw read of the recent texts must not run');
+      },
+    } as unknown as MemoryStorePort, { viewerContactId: 'contact-a' });
+
+    expect(await authorized.listRecentMemoryTexts(2_048)).toEqual([text]);
+    expect(aggregateAuthorizedMemorySubjects).toHaveBeenCalledExactlyOnceWith({
+      authorization: expect.objectContaining({ action: 'list', viewerContactIds: ['contact-a'] }),
+      selector: { kind: 'recent_texts', limit: 2_048 },
+    });
+
+    aggregateAuthorizedMemorySubjects.mockResolvedValue({ kind: 'memories', memories: [], total: 0 });
+    await expect(authorized.listRecentMemoryTexts(2_048)).rejects.toThrow('result shape');
+  });
+
   it('fails closed on admin aggregates without a trusted subject and never probes the aggregate primitive', async () => {
     const aggregate = vi.fn(() => {
       throw new Error('aggregate must not run without a trusted subject');
@@ -223,6 +245,7 @@ describe('subject-authorized memory store', () => {
     expect(await denied.listAdminMemories()).toMatchObject({ memories: [], total: 0 });
     expect(await denied.getMemoriesByChannel('discord', 5)).toEqual([]);
     expect(await denied.getMemoriesByContact('contact-a', 5)).toEqual([]);
+    expect(await denied.listRecentMemoryTexts(2_048)).toEqual([]);
     // Direct aggregate call with an attacker-chosen authorization is enforced closed.
     expect(await denied.aggregateAuthorizedMemorySubjects({
       authorization: {

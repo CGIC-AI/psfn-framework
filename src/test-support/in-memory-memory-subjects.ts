@@ -30,6 +30,7 @@ import {
 import { classifyMemorySubject } from '../faculties/memory/subject-classification.js';
 import { isInternalMemoryArtifact } from '../faculties/memory/internal-artifacts.js';
 import type { MemoryScopeQuery, PurrMemory } from '../faculties/memory/types.js';
+import { toRecentMemoryText } from './active-memory-pages.js';
 
 type Awaitable<T> = T | Promise<T>;
 
@@ -388,6 +389,8 @@ export async function queryInMemoryAuthorizedAdmin(
         .map(memory => ({ ...memory, similarity: 1 }));
       return { kind: 'memories', memories, total: memories.length };
     }
+    case 'recent_texts':
+      return { kind: 'recent_texts', texts: authorized.slice(0, selector.limit).map(toRecentMemoryText) };
     case 'contact_filter': {
       const memories = authorized
         .filter(memory => memory.contactId === selector.contactId)

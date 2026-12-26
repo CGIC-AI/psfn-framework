@@ -11,6 +11,7 @@ import {
   type MemoryEmotionalTexture,
   type PurrMemory,
 } from '../types.js';
+import type { RecentMemoryText } from '../memory-store-port.js';
 
 type PgNumeric = number | string;
 
@@ -47,6 +48,18 @@ export interface MemoryRow {
   delete_reason: string | null;
   embedding: string | null;
 }
+
+export type RecentMemoryTextRow = Pick<
+  MemoryRow,
+  | 'id' | 'text' | 'tags' | 'source_ref' | 'scope_ref_kind' | 'scope_ref_id' | 'scope_ref_label' | 'scope_tags'
+  | 'salience' | 'importance' | 'extracted_at'
+>;
+
+/** The columns of a {@link RecentMemoryTextRow}. */
+export const RECENT_MEMORY_TEXT_COLUMNS = `
+  memory.id, memory.text, memory.tags, memory.source_ref,
+  memory.scope_ref_kind, memory.scope_ref_id, memory.scope_ref_label, memory.scope_tags,
+  memory.salience, memory.importance, memory.extracted_at`;
 
 export interface MemorySchemaTableRow {
   table_name: string;
@@ -290,17 +303,38 @@ export function toMemoryRow(memory: PurrMemory, embedding?: Float32Array): Memor
   };
 }
 
-export function tryFromMemoryRow(row: MemoryRow): PurrMemory | null {
-  const resolution = resolvePersistedMemoryType(row.type);
-  if (resolution.disposition === 'quarantine') return null;
-  const type = resolution.type;
-  const scopeRef = row.scope_ref_kind && row.scope_ref_id
+function decodeScopeRef(
+  row: Pick<MemoryRow, 'scope_ref_kind' | 'scope_ref_id' | 'scope_ref_label'>,
+): PurrMemory['scopeRef'] {
+  return row.scope_ref_kind && row.scope_ref_id
     ? normalizeMemoryScopeRef({
       kind: row.scope_ref_kind,
       id: row.scope_ref_id,
       ...(row.scope_ref_label ? { label: row.scope_ref_label } : {}),
     })
     : undefined;
+}
+
+export function fromRecentMemoryTextRow(row: RecentMemoryTextRow): RecentMemoryText {
+  const scopeRef = decodeScopeRef(row);
+  return {
+    id: row.id,
+    text: row.text,
+    tags: decodeStringArray(row.tags),
+    sourceRef: row.source_ref,
+    ...(scopeRef ? { scopeRef } : {}),
+    ...(Array.isArray(row.scope_tags) ? { scopeTags: decodeStringArray(row.scope_tags) } : {}),
+    salience: parsePgNumber(row.salience, 'salience'),
+    importance: parsePgNumber(row.importance, 'importance'),
+    extractedAt: parsePgNumber(row.extracted_at, 'extracted_at'),
+  };
+}
+
+export function tryFromMemoryRow(row: MemoryRow): PurrMemory | null {
+  const resolution = resolvePersistedMemoryType(row.type);
+  if (resolution.disposition === 'quarantine') return null;
+  const type = resolution.type;
+  const scopeRef = decodeScopeRef(row);
   const deletedAt = parseOptionalPgNumber(row.deleted_at, 'deleted_at');
   const provenance = normalizeMemoryProvenance(decodeJsonRecord(row.provenance_json));
   return {

@@ -4,15 +4,22 @@ import type {
   MemorySubjectAdminQuery,
   MemorySubjectAdminResult,
 } from '../memory-store-port.js';
+import { READABLE_PERSISTED_MEMORY_TYPES } from '../types.js';
 import {
+  RECENT_MEMORY_TEXT_COLUMNS,
   type AdminMemoryPrivacyAggregateRow,
   type MemoryRow,
+  type RecentMemoryTextRow,
   type SensitivityCountRow,
+  fromRecentMemoryTextRow,
   tryFromMemoryRow,
   parsePgNumber,
 } from './rows.js';
 import { clampLimit } from './utils.js';
-import { buildMemorySubjectAuthorizationPredicate } from './subject-policy.js';
+import {
+  buildMemorySubjectAuthorizationPredicate,
+  type MemorySubjectAuthorizationPredicateOptions,
+} from './subject-policy.js';
 import { MEMORY_SUBJECT_METADATA_SELECT_COLUMNS } from './subject-queries.js';
 import {
   ADMIN_DURABLE_MEMORY_TAGS,
@@ -111,8 +118,10 @@ function appendAuthorizationPredicate(
   input: MemorySubjectAdminQuery,
   filterValues: unknown[],
   filterClauses: string[],
+  options: Pick<MemorySubjectAuthorizationPredicateOptions, 'checkInScanOrder'> = {},
 ): { where: string; values: unknown[] } {
   const predicate = buildMemorySubjectAuthorizationPredicate(input.authorization, {
+    ...options,
     memoryAlias: 'memory',
     firstParameter: filterValues.length + 1,
   });
@@ -128,6 +137,7 @@ function assertAdminActionMatchesSelector(input: MemorySubjectAdminQuery): void 
       case 'channel_prefix':
       case 'contact_filter':
       case 'recently_accessed':
+      case 'recent_texts':
         return ['list'] as const;
       case 'privacy_summary':
       case 'admin_stats':
@@ -230,9 +240,10 @@ async function queryAuthorizedSlice(
   clause: string,
   filterValues: unknown[],
   limit: number,
-  orderBy = 'memory.extracted_at DESC, memory.id DESC',
+  options: { orderBy?: string; checkInScanOrder?: boolean } = {},
 ): Promise<MemorySubjectAdminResult> {
-  const { where, values } = appendAuthorizationPredicate(input, filterValues, [clause]);
+  const { orderBy = 'memory.extracted_at DESC, memory.id DESC', ...predicateOptions } = options;
+  const { where, values } = appendAuthorizationPredicate(input, filterValues, [clause], predicateOptions);
   const safeLimit = clampLimit(limit, 50, 1, 500);
   const rows = await pool.query<MemoryRow>(
     `
@@ -284,6 +295,8 @@ async function queryContactFilter(
     `memory.contact_id = ${contactParam}`,
     filterValues,
     limit,
+    // idx_l2_memories_contact_newest delivers the memories of one contact in this order.
+    { checkInScanOrder: true },
   );
 }
 
@@ -298,8 +311,31 @@ async function queryRecentlyAccessed(
     INTERNAL_ARTIFACT_EXCLUSION_SQL,
     [],
     limit,
-    'memory.last_accessed DESC, memory.extracted_at DESC, memory.id DESC',
+    { orderBy: 'memory.last_accessed DESC, memory.extracted_at DESC, memory.id DESC' },
   );
+}
+
+async function queryRecentTexts(
+  pool: Pool,
+  input: MemorySubjectAdminQuery,
+  limit: number,
+): Promise<MemorySubjectAdminResult> {
+  const { where, values } = appendAuthorizationPredicate(
+    input,
+    [READABLE_PERSISTED_MEMORY_TYPES],
+    ['memory.type = ANY($1::text[])'],
+  );
+  const { rows } = await pool.query<RecentMemoryTextRow>(
+    `
+    SELECT ${RECENT_MEMORY_TEXT_COLUMNS}
+    FROM l2_memories memory
+    WHERE ${where}
+    ORDER BY memory.extracted_at DESC, memory.id DESC
+    LIMIT $${values.length + 1}
+  `,
+    [...values, clampLimit(limit, 50, 1, 100_000)],
+  );
+  return { kind: 'recent_texts', texts: rows.map(fromRecentMemoryTextRow) };
 }
 
 async function queryPrivacySummary(
@@ -407,6 +443,8 @@ export async function queryAuthorizedMemorySubjectAdmin(
       return await queryContactFilter(pool, input, input.selector.contactId, input.selector.limit);
     case 'recently_accessed':
       return await queryRecentlyAccessed(pool, input, input.selector.limit);
+    case 'recent_texts':
+      return await queryRecentTexts(pool, input, input.selector.limit);
     case 'privacy_summary':
       return await queryPrivacySummary(pool, input);
     case 'admin_stats':

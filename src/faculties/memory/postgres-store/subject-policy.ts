@@ -12,6 +12,12 @@ export interface MemorySubjectAuthorizationPredicate {
 export interface MemorySubjectAuthorizationPredicateOptions {
   memoryAlias?: string;
   firstParameter?: number;
+  /**
+   * Check each memory when the scan reaches it, instead of joining the
+   * classifications of all of them first. For a short list that an index
+   * delivers in its final order: the scan then ends with the list.
+   */
+  checkInScanOrder?: boolean;
 }
 
 const SQL_ALIAS_PATTERN = /^[a-z][a-z0-9_]*$/u;
@@ -40,6 +46,8 @@ export function buildMemorySubjectAuthorizationPredicate(
   const viewerRelationsParameter = `$${firstParameter + 3}`;
   const grantBindingsParameter = `$${firstParameter + 4}`;
   const excludeHighSensitivityOtherParameter = `$${firstParameter + 5}`;
+  // PostgreSQL turns an EXISTS into a join unless its subquery has an OFFSET.
+  const joinFence = options.checkInScanOrder ? 'OFFSET 0' : '';
 
   return {
     sql: `EXISTS (
@@ -135,6 +143,7 @@ export function buildMemorySubjectAuthorizationPredicate(
               AND grant_binding."evidenceDigest" = classification.evidence_digest
           )
         )
+      ${joinFence}
     )`,
     values: [
       authorization.classifierVersion,

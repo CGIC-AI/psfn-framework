@@ -8,6 +8,7 @@ import type {
 import type { RecentContactShapeArtifact } from '../memory-store-port.js';
 import type { PurrMemory } from '../types.js';
 import type { MemoryWithheldSummary } from '../withheld-summary.js';
+import type { askQueryIntent } from './decision-routing.js';
 import type { EpisodicRetrievalChain } from './episodic.js';
 import type { RetrievalRoomVisibilityContext } from './access.js';
 import type {
@@ -58,6 +59,9 @@ export interface ActiveMemoryRefreshTarget {
   fingerprint?: ActiveMemoryRefreshFingerprint;
   accessPolicyHash?: string;
   roomVisibility?: RetrievalRoomVisibilityContext;
+  loadingMs: number;
+  /** How deep to search, asked while the memories were loading. */
+  queryIntent?: ReturnType<typeof askQueryIntent>;
 }
 
 export interface ActiveMemoryRefreshLoop {

@@ -33,6 +33,7 @@ import {
   type MemorySubjectAuthorizedQuery,
   type MemorySubjectAuthorizedRestore,
   type MemorySubjectAuthorizedWrite,
+  type RecentMemoryText,
   type RoomScopedMemoryQuery,
   type ScratchpadAddResult,
   type ScratchpadEntry,
@@ -49,6 +50,7 @@ import {
   type MemoryScopeQuery,
   type PurrMemory,
 } from '../faculties/memory/types.js';
+import { toRecentMemoryText } from './active-memory-pages.js';
 import {
   classifyInMemorySubject,
   mayNameScopeKind,
@@ -318,6 +320,10 @@ export class InMemoryMemoryStore {
         || (memory.extractedAt === before.extractedAt && memory.id.localeCompare(before.memoryId) < 0))
       .sort((left, right) => right.extractedAt - left.extractedAt || right.id.localeCompare(left.id))
       .slice(offset, offset + limit);
+  }
+
+  listRecentMemoryTexts(limit: number): RecentMemoryText[] {
+    return this.listActiveMemories({ limit }).map(toRecentMemoryText);
   }
 
   listActiveMemoriesInWindow(options: import('../faculties/memory/memory-store-port.js').ActiveMemoryWindowOptions): {

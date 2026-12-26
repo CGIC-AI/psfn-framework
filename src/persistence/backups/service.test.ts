@@ -10,6 +10,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { EventBus } from '../../shared/event-bus.js';
+import {
+  buildRuntimeDiagnosticsSnapshot,
+  resetRuntimeDiagnosticsForTests,
+  wireRuntimeDiagnosticsEventCapture,
+} from '../../shared/diagnostics/runtime-diagnostics.js';
 import { Scheduler } from '../../core/scheduler/scheduler.js';
 import { describeStartupOwnerFileChecks } from '../../system/config/startup-owner-files.js';
 import {
@@ -38,6 +43,7 @@ import {
   registerScheduledBackupTask,
   runBackupCycle,
   SCHEDULED_BACKUP_TASK_ID,
+  SCHEDULED_BACKUP_TASK_NAME,
 } from './service.js';
 
 const TEST_BACKUP_ENCRYPTION: BackupEncryptionRuntimeConfig = {
@@ -950,5 +956,37 @@ describe('registerScheduledBackupTask', () => {
     await scheduler.tick();
     expect(onBackupFailure).toHaveBeenCalledTimes(1);
     expect(String(onBackupFailure.mock.calls[0]?.[0])).toContain('pg_dump failed');
+  });
+
+  it('counts a failed backup once, although the failure is announced as an event as well', async () => {
+    const root = join(tmpdir(), `psfn-backup-scheduler-count-${Date.now()}`);
+    roots.push(root);
+    mkdirSync(root, { recursive: true });
+    resetRuntimeDiagnosticsForTests();
+    const eventBus = new EventBus();
+    wireRuntimeDiagnosticsEventCapture(eventBus);
+    const scheduler = new Scheduler(eventBus);
+    registerScheduledBackupTask({
+      scheduler,
+      postgres: {
+        databaseUrl: 'postgresql://psfn:secret@127.0.0.1:5432/psfn',
+        pgDumpBinary: writeFailingStubPgDump(root),
+      },
+      sessionsDir: join(root, 'sessions'),
+      config: makeBackupRuntimeConfig(join(root, 'backups')),
+      skipFirstRun: false,
+      onBackupFailure: async (error) => {
+        await eventBus.emit('backup.failed', {
+          taskId: SCHEDULED_BACKUP_TASK_ID,
+          taskName: SCHEDULED_BACKUP_TASK_NAME,
+          error: String(error),
+          timestamp: Date.now(),
+        });
+      },
+    });
+
+    await scheduler.tick();
+    expect(buildRuntimeDiagnosticsSnapshot({ includeFileLogs: false }).backup.counts)
+      .toEqual({ success: 0, failure: 1, total: 1 });
   });
 });

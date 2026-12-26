@@ -6,6 +6,7 @@ import {
   type DecisionSiteId,
 } from '../../../system/config/decision-backend-config.js';
 import { logger } from '../../../shared/logger.js';
+import { runWithRequestContext } from '../request-context.js';
 import { countTokens } from '../tokens.js';
 import { buildLLMWorkSpec } from '../work-spec.js';
 import { createDecisionRuntime, type RemoteDecisionBackend } from './decide.js';
@@ -265,9 +266,8 @@ describe('createDecisionRuntime', () => {
   });
 
   describe('private calls and the setting for the memory search', () => {
-    const PRIVATE_SPEC = buildLLMWorkSpec({
-      purpose: 'decision', durable: false, correlation: { telemetryVisibility: 'companion_private' },
-    });
+    const PRIVATE = { telemetryVisibility: 'companion_private' } as const;
+    const PRIVATE_SPEC = buildLLMWorkSpec({ purpose: 'decision', durable: false, correlation: PRIVATE });
     const configured = (mode: DecisionBackendSettings['mode']): DecisionBackendSettings => (
       { ...settingsWith(mode), privateMemorySearch: 'configured' }
     );
@@ -277,6 +277,17 @@ describe('createDecisionRuntime', () => {
       const isSearch = siteId === 'memory.query_intent' || siteId === 'memory.rerank';
       await runtime.decide(makeRequest({ siteId, workSpec: PRIVATE_SPEC }));
       expect(jev.decide).toHaveBeenCalledTimes(isSearch ? 1 : 0);
+    });
+
+    it.each(DECISION_SITE_IDS)('takes a call of %s for private when the request around it is', async (siteId) => {
+      const written = vi.spyOn(logger, 'write');
+      const { runtime, jev } = rig(configured('jev'), async () => { throw new Error('network down'); });
+      const isSearch = siteId === 'memory.query_intent' || siteId === 'memory.rerank';
+      await runWithRequestContext(PRIVATE, async () => await runtime.decide(makeRequest({ siteId })));
+      const lines = JSON.stringify(written.mock.calls);
+      written.mockRestore();
+      expect(jev.decide).toHaveBeenCalledTimes(isSearch ? 1 : 0);
+      expect(lines).not.toContain(siteId);
     });
 
     it('tells a caller beforehand where a private call would go', () => {

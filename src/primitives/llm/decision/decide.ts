@@ -14,8 +14,9 @@
 //   ready, and a content-free comparison record is written once both settle.
 //
 // Privacy is enforced here, not at call sites: a `companion_private` site, or a
-// call whose correlation is companion-private, never reaches the remote backend.
-// The owner can release one kind of call from that, see sites.ts.
+// call that it or its request context marks as companion-private, never reaches
+// the remote backend. The owner can release one kind of call from that, see
+// sites.ts.
 //
 // A site that already had a model call before this primitive existed passes
 // that exact call as its `localStrategy`, so its local path is byte-identical
@@ -30,6 +31,7 @@ import {
   type DecisionSiteId,
   type DecisionSiteSettings,
 } from '../../../system/config/decision-backend-config.js';
+import { getRequestContext } from '../request-context.js';
 import type { LocalDecisionBackend } from './local-backend.js';
 import { fitRemoteContent } from './request-size.js';
 import { buildDecisionShadowRecord, type DecisionShadowSink } from './shadow-record.js';
@@ -96,6 +98,12 @@ export interface DecisionRuntimeOptions {
   now?: () => number;
 }
 
+/** A nested call cannot downgrade the visibility of the request it belongs to. */
+function callVisibility(request: DecisionRequest): TelemetryVisibility | undefined {
+  return [getRequestContext(), request.workSpec.correlation]
+    .find(source => source?.telemetryVisibility === 'companion_private')?.telemetryVisibility;
+}
+
 export function createDecisionRuntime(options: DecisionRuntimeOptions): DecisionRuntime {
   const now = options.now ?? Date.now;
 
@@ -110,9 +118,7 @@ export function createDecisionRuntime(options: DecisionRuntimeOptions): Decision
     const jev = options.jev;
     const whatFollows = decideOptions?.localFallback === false ? 'going on without an answer' : 'answering locally';
     // The operator reads these lines: of a private call they do not say which step it was.
-    const subject = request.workSpec.correlation?.telemetryVisibility === 'companion_private'
-      ? {}
-      : { siteId: request.siteId };
+    const subject = callVisibility(request) === 'companion_private' ? {} : { siteId: request.siteId };
     if (!jev || !settings) {
       log.warn(`Remote decision backend is not configured; ${whatFollows}`, {
         ...subject,
@@ -192,11 +198,7 @@ export function createDecisionRuntime(options: DecisionRuntimeOptions): Decision
     siteSettings: (siteId) => options.resolveSettings()?.sites[siteId],
     async decide(request, decideOptions) {
       const settings = options.resolveSettings();
-      const mode = resolveDecisionCallMode(
-        settings,
-        request.siteId,
-        request.workSpec.correlation?.telemetryVisibility,
-      );
+      const mode = resolveDecisionCallMode(settings, request.siteId, callVisibility(request));
       const mayFallBack = decideOptions?.localFallback !== false;
       if (mode === 'local') {
         // Jev was chosen and may not see this call: that is no answer either.

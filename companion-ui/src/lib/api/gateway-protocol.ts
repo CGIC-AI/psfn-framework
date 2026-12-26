@@ -55,9 +55,18 @@ export interface AttachmentReady {
 
 /**
  * `denied`: an authority/protocol refusal; `internal_error`: a server fault;
- * `cancelled`: an interrupted turn's terminal (the socket stays open).
+ * `cancelled`: an interrupted turn's terminal; `contact_unlinked`: the account
+ * is linked to no contact here. The socket stays open for the last two.
  */
-export type GatewayFailureCode = 'denied' | 'internal_error' | 'cancelled';
+export type GatewayFailureCode = 'denied' | 'internal_error' | 'cancelled' | 'contact_unlinked';
+
+const FAILURE_CODES: ReadonlySet<unknown> = new Set<GatewayFailureCode>([
+  'denied', 'internal_error', 'cancelled', 'contact_unlinked',
+]);
+
+function isFailureCode(value: unknown): value is GatewayFailureCode {
+  return FAILURE_CODES.has(value);
+}
 
 /** One correlated reply chunk; the terminal `result` carries the authoritative text. */
 export interface GatewayReplyDelta {
@@ -161,8 +170,7 @@ export function parseGatewayResult(value: unknown): GatewayResult | undefined {
     || typeof value.requestId !== 'string'
     || (value.requestId !== '' && !REQUEST_ID.test(value.requestId))
     || !isRecord(value.error) || !hasExactKeys(value.error, ['code'])
-    || (value.error.code !== 'denied' && value.error.code !== 'internal_error'
-      && value.error.code !== 'cancelled')) return undefined;
+    || !isFailureCode(value.error.code)) return undefined;
   return { requestId: value.requestId, ok: false, failure: value.error.code };
 }
 

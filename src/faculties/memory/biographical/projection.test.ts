@@ -155,6 +155,25 @@ describe('reviewed companion self roles and preferences', () => {
     }));
   });
 
+  it('counts the person\'s own channels as the room an origin_only claim came from', async () => {
+    const h = harness();
+    const claimFrom = (target: string, sourceChannelIds: readonly string[]) => selfClaim(h, {
+      value: { kind: 'stable-preference', schemaVersion: 1, domain: 'food', target, polarity: 'likes' },
+      sources: sourceChannelIds.map((sourceChannelId, index) => source(`memory:${target}-${index}`, { sourceChannelId })),
+      portabilityScope: 'origin_only',
+    });
+    const fromBoth = await claimFrom('tea', ['messages:session:today', 'app']);
+    await claimFrom('soup', ['messages']);
+    await claimFrom('bread', ['messages:session:today', 'group:other']);
+    const ownConversation = [
+      { channelId: 'app', sessionIds: ['app'] },
+      { channelId: 'messages', sessionIds: ['messages:session:today'] },
+    ];
+
+    expect((await project(h, dmWithV('app'), { ownConversation })).admittedClaimIds).toEqual([fromBoth.id]);
+    expect((await project(h, dmWithV('app'))).admittedClaimIds).toEqual([]);
+  });
+
   it('gives a companion DM only claims whose sources all lie outside human DMs, or that were published (2dkv1)', async () => {
     const COMPANION_DM = 'companion-dm:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
     const h = harness();

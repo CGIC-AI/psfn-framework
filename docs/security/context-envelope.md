@@ -216,6 +216,26 @@ and frozen into the turn variable namespace from the scope envelope; **internal
 turns blank all four** so channel-family sections prune
 (`repo://src/core/agent/substrate-agent/runtime-context.ts#L372-L382`).
 
+### One audience in several channels
+
+What was said in another channel reaches a turn only when trust, sensitivity and the
+privacy of both channels allow it. There is one exception, because there the audience
+is exactly the same person: the private one-to-one channels of a contact whose
+identities the owner has marked as `bonded`. They count as the channel of the turn on
+every surface that reads across channels (timeline, transcripts, episodes, facts,
+scratchpad), whatever the trust of that person. The five conditions are in
+[Channel bonding](../runtime/session.md#6-channel-bonding).
+
+- The runtime works the set out once per turn, from the contact's record and from
+  what is stored. It travels as `ownConversation` in the request context, beside
+  `viewerTrustLevel`, and is not among the correlation keys that are persisted.
+  Nothing a model, a browser or a header says can add a channel to it.
+- It opens content, never privacy: a line of higher privacy does not appear in a
+  channel of lower privacy, and groups, rooms with a presence window and companion
+  DMs are never part of it.
+- A subagent gets it only when it answers the conversation of that very turn. A shard
+  never does.
+
 ## 3. Intake screening: content envelopes at the boundary
 
 Every untrusted inbound item (web fetch, document, image OCR, chat body, tool
@@ -500,6 +520,8 @@ masked counts are what the leak audit asserts.
   four channel-family macros.
 - **Derivation fails closed.** Unboundable rosters → `unbounded`; empty/unknown
   speaker windows → `anonymous`; unresolved DM partners are never `all_known`.
+- **A channel is an own channel by proof.** Missing labels, one user line by somebody
+  else, or an index that may lack lines leave it a conversation of its own.
 - **Quarantined is invisible.** Only released/sanitized/human-released states are
   sink-consumable, structurally, at every sink.
 - **Taint never launders.** Derived envelopes keep the parent's provenance chain

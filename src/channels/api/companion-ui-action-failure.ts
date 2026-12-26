@@ -10,9 +10,11 @@ import { CompanionUiProtocolError } from '../../boundary/fleet-auth/companion-ui
  * the socket; only the code differs, and neither carries error text.
  * `cancelled` (psfn-framework-mg891) is the terminal of an admitted turn that
  * an interrupt stopped: it is an expected outcome, so the socket stays open
- * and the next request on it proceeds normally.
+ * and the next request on it proceeds normally. `contact_unlinked` is the refusal
+ * of a sign-in that is linked to no contact here. Only the operator can repair
+ * that, and a new connection changes nothing, so the socket stays open too.
  */
-export type CompanionUiActionFailureCode = 'denied' | 'internal_error' | 'cancelled';
+export type CompanionUiActionFailureCode = 'denied' | 'internal_error' | 'cancelled' | 'contact_unlinked';
 
 /** A socket-local authority or protocol refusal (duplicate request id, closed session, ...). */
 export class CompanionUiSocketDeniedError extends Error {
@@ -29,6 +31,14 @@ export class CompanionUiSocketDeniedError extends Error {
 export class CompanionUiInteractionCancelledError extends Error {
   constructor(readonly reachedHer = true) {
     super('Companion UI interaction was cancelled');
+    this.name = new.target.name;
+  }
+}
+
+/** The agent does not know whose words these are, and took none of them. */
+export class CompanionUiContactUnlinkedError extends Error {
+  constructor(reason: string) {
+    super(reason);
     this.name = new.target.name;
   }
 }
@@ -52,6 +62,7 @@ export function classifyCompanionUiActionFailure(
 ): CompanionUiActionFailureCode {
   if (!dispatching) return 'denied';
   if (error instanceof CompanionUiInteractionCancelledError) return 'cancelled';
+  if (error instanceof CompanionUiContactUnlinkedError) return 'contact_unlinked';
   return isDenial(error) ? 'denied' : 'internal_error';
 }
 

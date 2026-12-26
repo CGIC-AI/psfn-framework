@@ -6,11 +6,14 @@ import { PostgresEpisodicStore } from '../episodic/postgres-store.js';
 import {
   type EpisodeCreateInput,
 } from '../episodic/store-port.js';
+import type { OwnConversation } from '../../../shared/contracts/own-conversation.js';
 import { classifyChannelDisclosure } from '../../../system/trust/policy.js';
 import {
   buildEpisodicChainFromRoot,
+  type EpisodicTimelineInput,
   listEpisodeArcMemberships,
   retrieveEpisodicChains,
+  retrieveEpisodicTimeline,
   searchEpisodicEpisodesLexically,
 } from './episodic.js';
 
@@ -581,6 +584,88 @@ describe('retrieveEpisodicChains rolled-out session breadcrumbs', () => {
     expect(chains).toHaveLength(3);
     expect(chains.flatMap(chain => chain.episodes.map(episode => episode.id)))
       .toContain('referenced-violin');
+  });
+});
+
+describe('episodes of a person\'s own channels', () => {
+  const APP = 'companion-ui-thread:of-robin';
+  const MESSAGES = '900100200300400500';
+  const TODAY = `${MESSAGES}:session:20260601T090000Z-aaaaaaaa`;
+  const ROOM = '900100200300400600';
+  const COMPANION_DM = 'companion-dm:aaaaaaaa-0000-4000-8000-00000000000a:bbbbbbbb-0000-4000-8000-00000000000b';
+  const OWN: OwnConversation = [
+    { channelId: APP, sessionIds: [APP] },
+    { channelId: MESSAGES, sessionIds: [TODAY] },
+  ];
+  /** Where each was lived; none of them names a person, like most of the older ones. */
+  const LIVED_IN: Record<string, string[]> = {
+    'in the app': [APP],
+    'in private messages': [TODAY],
+    'in both': [TODAY, APP],
+    'in private messages and a room': [TODAY, ROOM],
+    'in private messages before the reset': [MESSAGES],
+    'with somebody else': ['900100200300400700'],
+    'in a room': [ROOM],
+    'between companions': [COMPANION_DM],
+  };
+  const inTheApp = {
+    channelId: APP,
+    audienceChannelId: undefined,
+    trustLevel: 'trusted' as const,
+    channelDisclosure: classifyChannelDisclosure(APP, { isDirectMessage: true }),
+    canonicalContactId: 'contact:robin',
+    ownConversation: OWN,
+  };
+
+  async function recall(overrides: Partial<EpisodicTimelineInput>): Promise<Record<string, string[]>> {
+    let sequence = 0;
+    const store = new PostgresEpisodicStore(new FakeEpisodicPool() as unknown as Pool, {
+      now: () => NOW,
+      idFactory: () => `own-${++sequence}`,
+    });
+    for (const [id, channelIds] of Object.entries(LIVED_IN)) {
+      await store.createCompanionAuthoredEpisode({
+        id,
+        title: 'The lighthouse',
+        landmark: 'We talked about the lighthouse.',
+        startedAt: '2026-06-08T18:00:00.000Z',
+        endedAt: '2026-06-08T20:00:00.000Z',
+        threadId: `thread-${id}`,
+        channelId: channelIds[0]!,
+        participantContactIds: [],
+        salience: { score: 0.6 },
+        affect: { labels: ['warm'] },
+        themes: ['shared-life'],
+        spanRefs: channelIds.map(channelId => ({ spanId: `span-${id}-${channelId}`, channelId, sessionId: channelId })),
+        artifactRefs: [],
+        provenanceRefs: [{ kind: 'l0_span', refId: `span-${id}` }],
+      });
+    }
+    const input = { ...inTheApp, ...overrides };
+    const chains = await retrieveEpisodicChains(store, { ...input, contextText: 'lighthouse', maxChains: 10 });
+    const found = await searchEpisodicEpisodesLexically(store, { ...input, query: 'lighthouse', limit: 10 });
+    const timeline = await retrieveEpisodicTimeline(store, { ...input, limit: 10 });
+    return {
+      remembered: chains.map(chain => chain.rootEpisodeId).sort(),
+      found: found.map(result => result.episode.id).sort(),
+      timeline: timeline.map(entry => entry.episode.id).sort(),
+    };
+  }
+
+  const everywhere = (...ids: string[]): Record<string, string[]> => ({
+    remembered: [...ids].sort(), found: [...ids].sort(), timeline: [...ids].sort(),
+  });
+
+  it.each(['trusted', 'regular'] as const)('are recalled in each of them by a %s person, and nothing else is', async (trustLevel) => {
+    expect(await recall({ trustLevel })).toEqual(everywhere('in the app', 'in private messages', 'in both'));
+  });
+
+  it('stay with the channel they were lived in when the channels are not one conversation', async () => {
+    expect(await recall({ ownConversation: undefined })).toEqual(everywhere('in the app'));
+  });
+
+  it('never reach a companion DM', async () => {
+    expect(await recall({ audienceChannelId: COMPANION_DM })).toEqual(everywhere());
   });
 });
 

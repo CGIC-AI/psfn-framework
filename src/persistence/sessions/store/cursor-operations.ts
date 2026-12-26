@@ -13,6 +13,7 @@ import {
 } from '../store-primitives.js';
 import type { ResolvedIndexedSession } from './channel-index.js';
 import type { SessionJournalRuntime } from './journal-runtime.js';
+import { foldStoredChannelPrivacy } from './session-cache-metadata.js';
 import {
   indexedChannelId,
   resolveJournalSessionGroup,
@@ -84,6 +85,15 @@ export interface SessionActivitySummary {
 export interface SessionStoredPrivacy {
   channelId: string;
   storedChannelPrivacy: ChannelPrivacy | null;
+}
+/** What the index alone tells about one conversation, without opening a journal. */
+export interface StoredConversation {
+  /** Canonical channel id first, then every indexed journal session of it. */
+  sessionIds: string[];
+  /** Most private stamp over all of them; null when no line carries one. */
+  storedChannelPrivacy: ChannelPrivacy | null;
+  /** When somebody last spoke in it; 0 when nobody has. */
+  lastMessageAt: number;
 }
 type EntriesBeforeReadPlan =
   | { kind: 'complete'; entries: SessionEntry[] }
@@ -615,6 +625,19 @@ export class SessionCursorOperations {
   getJournalSessionGroup(sessionId: string): JournalSessionGroup {
     this.context.refreshChannelIndexFromDisk();
     return resolveJournalSessionGroup(sessionId, new Map(this.context.getChannelIndexEntries()));
+  }
+  getStoredConversation(sessionId: string): StoredConversation {
+    this.context.refreshChannelIndexFromDisk();
+    const channelIndex = new Map(this.context.getChannelIndexEntries());
+    const { sessionIds } = resolveJournalSessionGroup(sessionId, channelIndex);
+    return {
+      sessionIds,
+      storedChannelPrivacy: foldStoredChannelPrivacy(
+        null,
+        sessionIds.map(id => channelIndex.get(id)?.storedChannelPrivacy),
+      ),
+      lastMessageAt: Math.max(0, ...sessionIds.map(id => channelIndex.get(id)?.lastMessageTimestamp ?? 0)),
+    };
   }
   listChannels(): Array<{ sessionId: string; channelId: string; messageCount: number }> {
     this.context.primeChannelIndexFromDisk();

@@ -3611,6 +3611,36 @@ describe('SessionStore', () => {
     });
   });
 
+  it('tells the sessions, the stored privacy and the last message time of a conversation without opening a journal', () => {
+    const channelId = '200000000000000002';
+    const journal = (filename: string, line: Record<string, unknown>) => {
+      writeFileSync(join(dir, filename), `${JSON.stringify({
+        type: 'message', id: 1, channelId, role: 'user', content: 'hello', timestamp: 1_731_994_680_409, ...line,
+      })}\n`);
+    };
+    journal('20241119_200000000000000002_robin_111111.jsonl', { channelVisibility: 'private' });
+    journal('20241225_200000000000000002_robin_222222.jsonl', { timestamp: 1_735_138_451_488 });
+    journal('20241226_200000000000000003_robin_333333.jsonl', { channelId: '200000000000000003' });
+    const archivePort = createFilesystemSessionArchivePort();
+    const reloaded = new SessionStore(dir, { sessionArchivePort: archivePort });
+    const reads = (['readJournalFile', 'readJournalTailEntries', 'readJournalMatchingEntriesBackward'] as const)
+      .map(read => vi.spyOn(archivePort, read));
+
+    const conversation = reloaded.getStoredConversation(channelId);
+    expect(conversation.sessionIds).toEqual(reloaded.getJournalSessionGroup(channelId).sessionIds);
+    expect(conversation.sessionIds.length).toBeGreaterThan(1);
+    expect(conversation.lastMessageAt).toBe(1_735_138_451_488);
+    // One archive says how private it was; a channel that never said it is not guessed about.
+    expect(conversation.storedChannelPrivacy).toBe('private');
+    expect(reloaded.getStoredConversation('200000000000000003')).toEqual({
+      sessionIds: ['200000000000000003'], storedChannelPrivacy: null, lastMessageAt: 1_731_994_680_409,
+    });
+    expect(reloaded.getStoredConversation('unknown')).toEqual({
+      sessionIds: ['unknown'], storedChannelPrivacy: null, lastMessageAt: 0,
+    });
+    for (const read of reads) expect(read).not.toHaveBeenCalled();
+  });
+
   it('resolves latest session by last message timestamp across channels', () => {
     store.append({
       channelId: 'api:older',

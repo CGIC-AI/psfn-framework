@@ -3,7 +3,10 @@ import type {
   ApiRuntimeChatRequest,
   ApiServerRuntime,
 } from '../../channels/api/types.js';
-import { CompanionUiInteractionCancelledError } from '../../channels/api/companion-ui-action-failure.js';
+import {
+  CompanionUiContactUnlinkedError,
+  CompanionUiInteractionCancelledError,
+} from '../../channels/api/companion-ui-action-failure.js';
 import type { CompanionUiSocketHooks } from './companion-ui-action-broker.js';
 
 /** Who the agent is told is speaking; each admission derives its own. */
@@ -11,6 +14,9 @@ export type CompanionUiTurnAuthority = Omit<
   ApiRuntimeChatRequest,
   'request' | 'signal' | 'onDelta' | 'mayFinish' | 'companionId' | 'companionUiPage'
 >;
+
+/** How the agent refuses a sign-in whose contact does not exist, or whose app identity is another contact's. */
+const CONTACT_UNLINKED: ReadonlySet<string> = new Set(['identity_claim_contact_not_found', 'identity_claim_conflict']);
 
 /**
  * One main-conversation Companion UI turn, shared by the operator-key and fleet
@@ -48,6 +54,7 @@ export async function runCompanionUiConversationTurn(input: Readonly<{
     // An interrupted turn may end as a cancellation or as the error its
     // aborted run produced; either way the browser asked for it to stop.
     if (signal?.aborted) throw new CompanionUiInteractionCancelledError(result.error.type !== 'request_cancelled');
+    if (CONTACT_UNLINKED.has(result.error.type)) throw new CompanionUiContactUnlinkedError(result.error.type);
     throw new Error(result.error.type);
   }
   // Routing provenance stays at the gateway; the browser receives only its

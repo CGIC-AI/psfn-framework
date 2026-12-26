@@ -85,7 +85,8 @@ export interface HubStreamFailure {
   recoverable: boolean;
   at: string;
   cause?: unknown;
-  scope?: 'speech';
+  /** The connection is as good as before: she cannot be heard, or the account is linked to no contact here. */
+  scope?: 'speech' | 'contact';
 }
 
 export type ApprovalEntryStatus = 'pending' | ApprovalResolvedStatus;
@@ -351,6 +352,7 @@ export function reduceHubStreamState(
           message: event.event.message,
           recoverable: event.event.recoverable,
           cause: event.event.cause,
+          ...(event.event.scope ? { scope: event.event.scope } : {}),
           at: event.at,
         },
         updatedAt: event.at,
@@ -994,7 +996,9 @@ function applyConversationMessage(
   sequence: number,
 ): HubStreamState {
   // Keep the speech notice through the final text frame; clear it on the next turn.
-  if (message.data.role === 'user' && state.failure?.scope === 'speech') {
+  // Whoever gets an answer has a contact.
+  const scope = state.failure?.scope;
+  if (scope && (message.data.role === 'user' || (scope === 'contact' && message.data.content))) {
     state = { ...state, failure: null };
   }
   const streamMessage: HubStreamMessage = {

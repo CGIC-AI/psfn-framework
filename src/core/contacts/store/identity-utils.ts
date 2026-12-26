@@ -15,6 +15,7 @@ export const MAX_LINK_VERIFICATION_TTL_MS = 60 * 60_000;
 
 const CONTACT_IDENTITY_LINK_OPTION_KEYS = new Set([
   'privacyLevel',
+  'bonded',
   'introducedAtPlaceId',
   'introducedAtWorld',
   'introducedVia',
@@ -51,6 +52,9 @@ export function normalizeContactIdentityLinkOptions(
   }
 
   const record = candidate as Record<string, unknown>;
+  if (record.bonded !== undefined && typeof record.bonded !== 'boolean') {
+    throw new Error('Contact identity bonded must be a boolean');
+  }
   const introducedAtPlaceId = normalizeIntroductionField(
     record.introducedAtPlaceId,
     'introducedAtPlaceId',
@@ -62,6 +66,7 @@ export function normalizeContactIdentityLinkOptions(
   const introducedVia = normalizeIntroductionField(record.introducedVia, 'introducedVia');
   return {
     ...(options.privacyLevel !== undefined ? { privacyLevel: options.privacyLevel } : {}),
+    ...(options.bonded !== undefined ? { bonded: options.bonded } : {}),
     ...(introducedAtPlaceId ? { introducedAtPlaceId } : {}),
     ...(introducedAtWorld ? { introducedAtWorld } : {}),
     ...(introducedVia ? { introducedVia } : {}),

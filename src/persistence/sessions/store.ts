@@ -34,6 +34,7 @@ import {
   supportsKeywordSearch,
   type TranscriptProjectionPort,
   type TranscriptSearchOptions,
+  type UserLineSpeakers,
 } from './transcript-projection-port.js';
 import { createFilesystemSessionArchivePort } from '../journals/journal/port.js';
 import { createFilesystemTurnRecordStorePort } from './turn-records.js';
@@ -121,6 +122,7 @@ import type {
   LatestSessionSummary,
   SessionActivitySummary,
   SessionStoredPrivacy,
+  StoredConversation,
 } from './store/cursor-operations.js';
 import type {
   CorruptTurnRecordRecoveryEvidenceSkip,
@@ -396,6 +398,13 @@ export class SessionStore implements TranscriptSearchPort {
   /** Every journal session of the conversation `sessionId` belongs to (d5e0p.8). */
   getJournalSessionGroup(sessionId: string): JournalSessionGroup {
     return this.cursorOperations.getJournalSessionGroup(sessionId);
+  }
+  getStoredConversation(sessionId: string): StoredConversation {
+    return this.cursorOperations.getStoredConversation(sessionId);
+  }
+  /** Who wrote the user lines of these sessions; undefined when the search index cannot prove it. */
+  async readUserLineSpeakers(sessionIds: readonly string[]): Promise<UserLineSpeakers | undefined> {
+    return this.transcriptProjection?.readUserLineSpeakers?.(sessionIds);
   }
   getRecentDiscordMessageIds(channelId: string, limit: number): Set<string> {
     return this.cursorOperations.getRecentDiscordMessageIds(channelId, limit);

@@ -301,10 +301,12 @@ export class PresenceSession {
     // A line that closes empties its stream, and lose() still has to know what was going on.
     if (stream.connection !== 'ready') return;
     const asked = this.stream.phase === 'responding';
+    // A notice about one answer goes with the failure it tells of.
+    if (this.stream.failure?.scope) this.notice = null;
     this.stream = stream;
     const answered = stream.messages.at(-1)?.role === 'assistant' || (stream.phase === 'listening' && !stream.liveUser);
     if (stream.liveAssistant || (asked && answered)) this.refused = false;
-    if (stream.failure?.scope === 'speech') this.notice = stream.failure.message;
+    if (stream.failure?.scope) this.notice = stream.failure.message;
     if (stream.voicePlayback.resetGeneration !== this.playbackGeneration) {
       this.playbackGeneration = stream.voicePlayback.resetGeneration;
       this.player.stop();

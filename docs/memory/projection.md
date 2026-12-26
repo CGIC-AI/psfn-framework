@@ -138,8 +138,10 @@ otherwise it ranks episodes and expands arcs:
   shares query themes, shares a root theme with a confident arc, or is a
   `continuation` / `causal` / `resolution` arc at sufficient confidence. The
   scan is bounded by `arcScanLimit` (8) and `scanLimit` (1,000).
-- **Visibility gate** — `isEpisodeVisibleForTurn` admits same-channel episodes
-  outright; a cross-channel episode requires the canonical contact among its
+- **Visibility gate** — `isEpisodeVisibleForTurn` admits episodes of the same
+  channel outright, and those lived entirely in the person's [own
+  channels](../runtime/session.md#6-channel-bonding); any other episode requires the
+  canonical contact among its
   participants **and** a non-broadcast channel **and** at least `trusted` trust
   (the retired broadcast check is now the envelope flag, E3.3). A
   `companion_self_reflection` access scope bypasses the channel/contact checks

@@ -291,4 +291,39 @@ describe('retrieveEpisodeDrilldown', () => {
     expect(formatted).not.toContain('Secret turn from the protected room.');
     expect(formatted).not.toContain('Secret reply from the protected room.');
   });
+
+  it.each([
+    { lived: 'in the person\'s other own channel', inSession: 'today', turns: ['A turn there.', 'And its answer.'] },
+    { lived: 'there before the owner reset it', inSession: 'earlier', turns: [] },
+  ])('expands the turns said $lived: $turns', async ({ inSession, turns }) => {
+    const store = new PostgresEpisodicStore(
+      new FakeEpisodicPool() as unknown as Pool,
+      { now: () => NOW },
+    );
+    const messages = '900100200300400500';
+    const today = `${messages}:session:20260701T090000Z-aaaaaaaa`;
+    const channelId = inSession === 'today' ? today : messages;
+    await store.createCompanionAuthoredEpisode(episode('elsewhere', '2026-07-18T10:00:00.000Z', { channelId }));
+
+    const result = await retrieveEpisodeDrilldown(store, {
+      getRecent: () => [
+        { ...entry(2, 'user', 'A turn there.', turnId(2)), channelId },
+        { ...entry(3, 'assistant', 'And its answer.', turnId(3)), channelId },
+      ],
+    }, {
+      episodeId: 'elsewhere',
+      channelId: CURRENT_CHANNEL,
+      audienceChannelId: undefined,
+      ownConversation: [
+        { channelId: CURRENT_CHANNEL, sessionIds: [CURRENT_CHANNEL] },
+        { channelId: messages, sessionIds: [today] },
+      ],
+      trustLevel: 'trusted',
+      channelDisclosure: { channelPrivacy: 'private', broadcast: false },
+      canonicalContactId: 'contact:current',
+      siblingLimit: 10,
+    });
+
+    expect(result?.spans.flatMap(span => span.turns.map(turn => turn.content))).toEqual(turns);
+  });
 });

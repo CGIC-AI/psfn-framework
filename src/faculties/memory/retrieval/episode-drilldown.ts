@@ -5,6 +5,7 @@ import {
   type EpisodeArc,
   type EpisodeSpanRef,
 } from '../../../shared/contracts/episodic-memory.js';
+import { isOwnSession, type OwnConversation } from '../../../shared/contracts/own-conversation.js';
 import type { ChannelDisclosureContext } from '../../../system/trust/policy.js';
 import type { TrustLevel } from '../../../system/trust/types.js';
 import type { EpisodicStorePort } from '../episodic/store-port.js';
@@ -36,6 +37,8 @@ export interface EpisodeDrilldownInput {
   episodeId: string;
   channelId: string;
   audienceChannelId: string | undefined;
+  /** The private channels that are one conversation with this turn. */
+  ownConversation?: OwnConversation;
   trustLevel: TrustLevel;
   channelDisclosure: ChannelDisclosureContext;
   canonicalContactId?: string;
@@ -192,6 +195,7 @@ export async function retrieveEpisodeDrilldown(
     contextText: '',
     channelId: input.channelId,
     audienceChannelId: input.audienceChannelId,
+    ownConversation: input.ownConversation,
     trustLevel: input.trustLevel,
     channelDisclosure: input.channelDisclosure,
     ...(input.canonicalContactId ? { canonicalContactId: input.canonicalContactId } : {}),
@@ -233,7 +237,7 @@ export async function retrieveEpisodeDrilldown(
     spans: expandEpisodeSpans(
       sessionReader,
       episode.spanRefs,
-      input.channelId,
+      channelId => channelId === input.channelId || isOwnSession(input.ownConversation, channelId),
       input.accessScope === 'companion_self_reflection'
         || input.accessScope === 'companion_self_creation',
     ),
@@ -256,18 +260,20 @@ function unavailableSpan(
  *     structurally incomplete/inverted, degrades to metadata-only (no throw) so
  *     one unavailable span never errors the whole drill-down (old episodes are
  *     the primary target and routinely have compacted sources);
- *   - verbatim turns are only expanded for spans that belong to the viewer's
- *     authorized channel. An episode can be visible cross-channel via a trusted
+ *   - verbatim turns are only expanded for spans that belong to a channel the
+ *     viewer is authorized for: the one of the turn, and the person's other
+ *     private channels where they are one conversation with it.
+ *     An episode can be visible cross-channel via a trusted
  *     contact-match yet carry spans/sessions the viewer was never present in —
  *     including consolidated, multi-participant episodes that union foreign
  *     turns. Those restore the prior cross-channel disclosure ceiling
  *     (title/landmark/meaning only). When a span's channel cannot be pinned to
- *     the authorized channel, it is NOT expanded.
+ *     an authorized channel, it is NOT expanded.
  */
 function expandEpisodeSpans(
   sessionReader: EpisodeDrilldownSessionReader,
   spanRefs: readonly EpisodeSpanRef[],
-  authorizedChannelId: string,
+  isAuthorizedChannel: (channelId: string) => boolean,
   allowCrossChannel: boolean,
 ): ExpandedEpisodeSpan[] {
   const entriesBySession = new Map<string, SessionEntry[]>();
@@ -306,13 +312,12 @@ function expandEpisodeSpans(
         entry: SessionEntry & { role: 'user' | 'assistant' };
       } => candidate.entry.role === 'user' || candidate.entry.role === 'assistant');
 
-    // Per-span re-authorization: only the viewer's own authorized channel may
+    // Per-span re-authorization: only the viewer's own authorized channels may
     // disclose raw turns. Any turn sourced from a different channel (or a span
     // whose channel cannot be determined) means the viewer was not a participant
     // of this specific span/session — withhold verbatim, keep metadata only.
     const spanChannels = new Set(roleEntries.map(({ entry }) => entry.channelId));
-    const belongsToAuthorizedChannel = [...spanChannels]
-      .every(channel => channel === authorizedChannelId);
+    const belongsToAuthorizedChannel = [...spanChannels].every(isAuthorizedChannel);
     if (!allowCrossChannel && !belongsToAuthorizedChannel) {
       return unavailableSpan(spanRef, 'cross_channel');
     }

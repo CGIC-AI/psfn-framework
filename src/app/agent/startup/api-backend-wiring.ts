@@ -250,6 +250,7 @@ export async function wireAgentApiBackend(
         }
       : {}),
     onStreamDelta: (requestId, text) => gateway.notifyApiStreamDelta(requestId, text),
+    notifyOperator: notice => gateway.notifyOperator(notice),
     documentIngest: {
       personalFilesDir: workspaceRoot,
       intakeScreening,

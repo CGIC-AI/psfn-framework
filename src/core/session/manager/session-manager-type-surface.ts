@@ -5,6 +5,7 @@ import type {
   ContextBudgetTurnCharacteristics,
 } from '../../../shared/context-budget.js';
 import type { IcpConversationCorrelation } from '../../../shared/contracts/icp-autonomy.js';
+import type { OwnConversation } from '../../../shared/contracts/own-conversation.js';
 import type { ChannelMeta } from '../../../system/trust/policy.js';
 import type { LLMProviderPort } from '../../agent/contracts.js';
 import type { TurnSessionContextSnapshot } from '../../turns/snapshot.js';
@@ -62,6 +63,8 @@ export interface TurnSessionContextCaptureParams {
   excludeSessionEntryId?: number;
   /** Channel bonding opt-in for the turn. */
   channelBond?: TurnChannelBondInput;
+  /** The private channels that opt-in was proven to join (own-conversation.ts). */
+  ownConversation?: OwnConversation;
 }
 
 export interface SessionManagerTypeSurface {
@@ -78,7 +81,6 @@ export interface SessionManagerTypeSurface {
     turnBudgetCharacteristics?: ContextBudgetTurnCharacteristics,
     conversationScope?: ConversationScope,
     excludeSessionEntryId?: number,
-    channelBond?: TurnChannelBondInput,
   ): Promise<LLMContext>;
 
   captureTurnSessionContext(

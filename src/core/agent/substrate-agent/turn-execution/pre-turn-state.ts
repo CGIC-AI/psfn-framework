@@ -19,6 +19,7 @@ import type {
   ActiveMemoryContextSnapshot,
 } from '../../../../faculties/memory/active-context.js';
 import { isCompanionDmChannel } from '../../../../shared/contracts/companion-channels.js';
+import type { OwnConversation } from '../../../../shared/contracts/own-conversation.js';
 import type { WikiContextSnapshot } from '../../../../shared/contracts/wiki-context.js';
 import type { MemoryProvider, WikiRetrievalRequest } from '../../contracts.js';
 import type { ContextManifestMemorySeed } from '../../../session/context-manifest.js';
@@ -545,7 +546,8 @@ export async function prepareTurnIdentityState(input: {
     if (reflectionScopeHint) {
       throw new Error('Authenticated chat ConversationScope conflicts with reflection scope');
     }
-    if (input.conversationScope.channelId !== message.channelId) {
+    // The session of the turn can be one that somebody else has started for all API channels.
+    if (input.conversationScope.channelId !== sessionReads.getRoutedSessionId()) {
       throw new Error('Authenticated chat ConversationScope channel does not match the turn');
     }
     if (input.conversationScope.kind !== 'dm'
@@ -602,6 +604,17 @@ export async function prepareTurnIdentityState(input: {
     conversationScope = capConversationScopeToCeiling(conversationScope, viewerCeiling);
   }
 
+  let ownConversation: OwnConversation | undefined;
+  if (viewerCeiling) {
+    ownConversation = viewerCeiling.ownConversation
+      && sessionReads.recheckOwnConversation(viewerCeiling.ownConversation);
+  } else if (authorContext.channelBond) {
+    ownConversation = await sessionReads.resolveOwnConversation({
+      scope: conversationScope,
+      bond: authorContext.channelBond,
+    });
+  }
+
   const requesterProvenance = resolveRequesterProvenance(authorContext, message);
   let requestAudience: RequestAudience | undefined;
   if (
@@ -626,6 +639,7 @@ export async function prepareTurnIdentityState(input: {
 
   const viewerRequestContext: Partial<CorrelationMetadata> = {
     viewerTrustLevel: authorContext.trustLevel,
+    ...(ownConversation ? { ownConversation } : {}),
     // Requester provenance is orthogonal to trust level: self-directed/system
     // turns carry trustLevel 'primary' for scoping but have no human in the loop.
     // Human-in-the-loop effector gates (world.control Gate 2) read THIS, not trust.
@@ -809,6 +823,7 @@ export async function computePreTurnState(input: {
     observability,
   } = input;
   const perceptionCue = input.perceptionCue ?? null;
+  const { ownConversation } = input.viewerRequestContext;
 
   const memoryProvider = runtime.memoryProvider;
   const activeMemorySurface = requireTurnActiveMemorySurface(memoryProvider);
@@ -843,8 +858,9 @@ export async function computePreTurnState(input: {
       ...(currentSessionEntryId !== null ? { excludeSessionEntryId: currentSessionEntryId } : {}),
       // Channel bonding is a 1:1 continuity surface:
       // a group room never joins a bond, so a group scope drops the opt-in.
-      ...(authorContext.channelBond && conversationScope.kind !== 'group'
-        ? { channelBond: authorContext.channelBond }
+      // A worker looks things up; its own timeline is its task.
+      ...(authorContext.channelBond && conversationScope.kind !== 'group' && !conversationScope.audienceChannelId
+        ? { channelBond: authorContext.channelBond, ...(ownConversation ? { ownConversation } : {}) }
         : {}),
     })
   );
@@ -905,6 +921,7 @@ export async function computePreTurnState(input: {
     trustLevel,
     channelMeta,
     conversationScope,
+    ...(ownConversation ? { ownConversation } : {}),
     turnBudgetCharacteristics,
     ...(retrievalQueryEmbedding && companionId
       ? { turnId, requestId, companionId, retrievalQueryEmbedding }
@@ -1172,6 +1189,7 @@ export async function computePreTurnState(input: {
       ...(message.routing?.addressing
         ? { messageAddressing: message.routing.addressing }
         : {}),
+      ...(ownConversation ? { ownConversation } : {}),
     })
     : {
       promptSection: '',
@@ -1295,6 +1313,7 @@ export async function computePreTurnState(input: {
   const scratchpadBlock = runtime.buildScratchpadContextBlock({
     channelId: companionChatAudience ?? message.channelId,
     trustLevel,
+    ...(ownConversation ? { ownConversation } : {}),
   });
   observability.emitObservedTurnStage('memory', {
     durationMs: Date.now() - memoryStageStart,

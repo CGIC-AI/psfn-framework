@@ -1186,6 +1186,9 @@ describe('runtime subject identity', () => {
         trustLevel: 'primary',
         relationshipType: 'partner',
         channels,
+        conversationChannels: ['discord:dm:alex', 'telegram:777'].map(channelId => ({
+          channelId, privacyLevel: 'private', firstSeen: '2026-03-17T12:00:00Z', lastSeen: '2026-03-17T12:00:00Z',
+        })),
         firstSeen: '2026-03-17T12:00:00Z',
         lastSeen: '2026-03-17T12:00:00Z',
       }),
@@ -1220,6 +1223,7 @@ describe('runtime subject identity', () => {
         { channel: 'discord', userId: 'discord-user-1' },
         { channel: 'telegram', userId: 'tg-777' },
       ],
+      conversationChannelIds: ['discord:dm:alex', 'telegram:777'],
       trustLevel: 'primary',
     });
 

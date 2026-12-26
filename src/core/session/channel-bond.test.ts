@@ -1,18 +1,28 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { companionUiThreadChannelId } from '../../shared/contracts/browser-session-attachment.js';
+import { createCompanionId } from '../../shared/routing/companion-id.js';
 import {
-  CHANNEL_BOND_METADATA_KEY,
-  parseChannelBondEntryMarker,
+  describeBondedChannel,
+  placeEarlierSummaries,
+  readOwnChannelLines,
   resolveBondedSessionTimeline,
   resolveChannelPlatformKey,
-  resolveEffectiveBondDisclosure,
   sortBondedTimelineEntries,
+  type TurnChannelBond,
+  type TurnChannelBondInput,
 } from './channel-bond.js';
+import { CHANNEL_BOND_METADATA_KEY, parseChannelBondEntryMarker } from './channel-bond-entry.js';
 import type { CrossChannelContinuityPort } from './cross-channel-continuity-port.js';
-import type { ActiveContinuityChannel } from './continuity.js';
-import type { SessionEntry } from './types.js';
+import type { CompactionSummary, SessionEntry } from './types.js';
 
 const NOW = 1_700_000_600_000;
 const SPAN_MS = 24 * 60 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+const MESSAGES = 'discord:100';
+const APP = companionUiThreadChannelId(
+  createCompanionId('11111111-1111-4111-8111-111111111111'),
+  'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+);
 
 function makeEntry(overrides: Partial<SessionEntry> & Pick<SessionEntry, 'id' | 'channelId'>): SessionEntry {
   return {
@@ -26,51 +36,81 @@ function makeEntry(overrides: Partial<SessionEntry> & Pick<SessionEntry, 'id' | 
   };
 }
 
-function makeStore(byChannel: Record<string, SessionEntry[]>): { getRecent(channelId: string, limit: number): SessionEntry[] } {
+function readsOf(channelLines: Record<string, SessionEntry[]>) {
   return {
-    getRecent(channelId: string, limit: number): SessionEntry[] {
-      const entries = byChannel[channelId] ?? [];
-      return entries.slice(-Math.max(0, limit));
-    },
+    getRecent: vi.fn((channelId: string, limit: number) => (
+      (channelLines[channelId] ?? []).slice(-Math.max(0, limit))
+    )),
   };
 }
 
-function makePort(activeChannels: ActiveContinuityChannel[]): CrossChannelContinuityPort {
+function bondOf(...identities: Array<[channel: string, userId: string]>): TurnChannelBondInput {
+  const bondedIdentities = identities.map(([channel, userId]) => ({ channel, userId }));
   return {
+    currentIdentity: bondedIdentities[0]!, bondedIdentities, conversationChannelIds: [], trustLevel: 'primary',
+  };
+}
+
+const MORGAN = bondOf(
+  ['discord', 'morgan-test-user'],
+  ['telegram', 'morgan-test-user'],
+  ['api', 'morgan-test-user'],
+);
+
+/** The timeline of `current`, given the lines of the person's own channels and of the other channels they were active in. */
+function resolveTimeline(options: {
+  current?: string;
+  channelMeta?: Parameters<typeof resolveBondedSessionTimeline>[0]['channelMeta'];
+  bond?: TurnChannelBondInput;
+  continuityUserId?: string;
+  ownEntries?: SessionEntry[];
+  ownChannels?: Record<string, SessionEntry[]>;
+  rooms?: Record<string, SessionEntry[]>;
+  summaries?: CompactionSummary[];
+} = {}) {
+  const current = options.current ?? MESSAGES;
+  const ownChannelLines = options.ownChannels ?? {};
+  const rooms = options.rooms ?? {};
+  const bond: TurnChannelBond = {
+    input: options.bond ?? MORGAN,
+    ...(options.ownChannels
+      ? {
+        ownConversation: [current, ...Object.keys(ownChannelLines)]
+          .map(channelId => ({ channelId, sessionIds: [channelId] })),
+      }
+      : {}),
+    reads: {
+      ownChannels: { ...readsOf(ownChannelLines), getCompactionSummaries: () => options.summaries ?? [] },
+      rooms: readsOf(rooms),
+      resolveCurrentSessionId: channelId => channelId,
+    },
+  };
+  const crossChannelContinuity: CrossChannelContinuityPort = {
     append: () => null,
     getMerged: () => [],
-    getActiveChannels: () => activeChannels,
+    getActiveChannels: () => Object.entries(rooms).map(([channelId, entries]) => ({
+      channelId, channelVisibility: 'invite_only', lastTimestamp: entries.at(-1)?.timestamp ?? 0,
+    })),
     parseProvenance: () => null,
     getHealth: () => ({ status: 'wired', detail: 'test' }),
   };
-}
-
-function activeChannel(channelId: string, channelVisibility: ActiveContinuityChannel['channelVisibility'] = 'private'): ActiveContinuityChannel {
-  return { channelId, channelVisibility, lastTimestamp: NOW - 30_000 };
-}
-
-function resolveTimeline(overrides: Partial<Parameters<typeof resolveBondedSessionTimeline>[0]> = {}) {
   return resolveBondedSessionTimeline({
-    bond: {
-      currentIdentity: { channel: 'discord', userId: 'morgan-test-user' },
-      bondedIdentities: [
-        { channel: 'discord', userId: 'morgan-test-user' },
-        { channel: 'telegram', userId: 'morgan-test-user' },
-        { channel: 'api', userId: 'morgan-test-user' },
-      ],
-      trustLevel: 'primary',
-    },
-    continuityUserId: 'contact-1',
-    channelId: 'discord:100',
-    sourceChannelId: 'discord:100',
-    channelMeta: { isDirectMessage: true },
-    ownEntries: [],
-    crossChannelContinuity: makePort([]),
-    store: makeStore({}),
+    bond,
+    continuityUserId: 'continuityUserId' in options ? options.continuityUserId : 'contact-1',
+    sourceChannelId: current,
+    channelMeta: options.channelMeta ?? { isDirectMessage: true },
+    ownEntries: options.ownEntries ?? [],
+    ownChannelLines: readOwnChannelLines({
+      bond, sourceChannelId: current, estimatedCount: 50, tokenBudget: 10_000, maxHistorySpanMs: SPAN_MS, nowMs: NOW,
+    }),
+    crossChannelContinuity,
     maxHistorySpanMs: SPAN_MS,
     nowMs: NOW,
-    ...overrides,
   });
+}
+
+function contentsOf(result: ReturnType<typeof resolveTimeline>): string[] {
+  return (result?.entries ?? []).map(entry => entry.content);
 }
 
 describe('resolveChannelPlatformKey', () => {
@@ -85,33 +125,23 @@ describe('resolveChannelPlatformKey', () => {
     expect(resolveChannelPlatformKey('')).toBeNull();
     expect(resolveChannelPlatformKey('   ')).toBeNull();
   });
+
+  it('gives the thread of a signed-in person the identity of the app, and a device of a room its own', () => {
+    expect(resolveChannelPlatformKey(APP)).toBe('companion-ui');
+    expect(resolveChannelPlatformKey('companion-ui')).toBe('companion-ui');
+    expect(resolveChannelPlatformKey(`hub-device:${'a'.repeat(64)}`)).toBe('hub-device');
+  });
 });
 
-describe('resolveEffectiveBondDisclosure', () => {
-  it('resolves an all-private set to private', () => {
-    expect(resolveEffectiveBondDisclosure([
-      { channelPrivacy: 'private', broadcast: false },
-      { channelPrivacy: 'private', broadcast: false },
-    ])).toEqual({ channelPrivacy: 'private', broadcast: false });
-  });
-
-  it('resolves all-private-except-one-invite-only to invite_only (bead example)', () => {
-    expect(resolveEffectiveBondDisclosure([
-      { channelPrivacy: 'private', broadcast: false },
-      { channelPrivacy: 'private', broadcast: false },
-      { channelPrivacy: 'invite_only', broadcast: false },
-    ])).toEqual({ channelPrivacy: 'invite_only', broadcast: false });
-  });
-
-  it('resolves a set containing a public member to public', () => {
-    expect(resolveEffectiveBondDisclosure([
-      { channelPrivacy: 'private', broadcast: false },
-      { channelPrivacy: 'public', broadcast: false },
-    ])).toEqual({ channelPrivacy: 'public', broadcast: false });
-  });
-
-  it('returns null for an empty set', () => {
-    expect(resolveEffectiveBondDisclosure([])).toBeNull();
+describe('describeBondedChannel', () => {
+  it.each([
+    ['200000000000000002', 'Discord'],
+    ['discord-voice:55', 'Discord'],
+    [APP, 'the app'],
+    ['telegram:777', 'telegram'],
+    [' ', 'another channel'],
+  ])('names %s in words a reader understands', (channelId, name) => {
+    expect(describeBondedChannel(channelId)).toBe(name);
   });
 });
 
@@ -143,18 +173,13 @@ describe('parseChannelBondEntryMarker', () => {
 });
 
 describe('resolveBondedSessionTimeline', () => {
-  it('interleaves a bonded three-channel conversation by timestamp with source markers', () => {
-    const ownEntries = [
-      makeEntry({ id: 1, channelId: 'discord:100', timestamp: NOW - 500_000, content: 'phone text' }),
-      makeEntry({ id: 2, channelId: 'discord:100', role: 'assistant', timestamp: NOW - 490_000, content: 'phone reply' }),
-    ];
+  it('interleaves the own channels of a person by timestamp with source markers', () => {
     const result = resolveTimeline({
-      ownEntries,
-      crossChannelContinuity: makePort([
-        activeChannel('telegram:777'),
-        activeChannel('api:mobile:sess'),
-      ]),
-      store: makeStore({
+      ownEntries: [
+        makeEntry({ id: 1, channelId: MESSAGES, timestamp: NOW - 500_000, content: 'phone text' }),
+        makeEntry({ id: 2, channelId: MESSAGES, role: 'assistant', timestamp: NOW - 490_000, content: 'phone reply' }),
+      ],
+      ownChannels: {
         'telegram:777': [
           makeEntry({ id: 7, channelId: 'telegram:777', timestamp: NOW - 400_000, content: 'bedroom voice' }),
         ],
@@ -162,14 +187,12 @@ describe('resolveBondedSessionTimeline', () => {
           makeEntry({ id: 3, channelId: 'api:mobile:sess', timestamp: NOW - 450_000, content: 'kitchen satellite' }),
           makeEntry({ id: 4, channelId: 'api:mobile:sess', role: 'assistant', timestamp: NOW - 440_000, content: 'kitchen reply' }),
         ],
-      }),
+      },
     });
 
-    expect(result).not.toBeNull();
-    expect(result?.effectivePrivacy).toBe('private');
     expect(result?.bondedEntryCount).toBe(3);
     expect(result?.memberChannelIds).toEqual(['api:mobile:sess', 'telegram:777']);
-    expect(result?.entries.map(entry => entry.content)).toEqual([
+    expect(contentsOf(result)).toEqual([
       'phone text',
       'phone reply',
       'kitchen satellite',
@@ -190,154 +213,143 @@ describe('resolveBondedSessionTimeline', () => {
 
   it('namespaces a source id of 0 to a strictly-negative foreign id (id contract holds for ids >= 0)', () => {
     const result = resolveTimeline({
-      ownEntries: [makeEntry({ id: 1, channelId: 'discord:100' })],
-      crossChannelContinuity: makePort([activeChannel('telegram:777')]),
-      store: makeStore({
-        'telegram:777': [makeEntry({ id: 0, channelId: 'telegram:777', content: 'zero-id message' })],
-      }),
+      ownChannels: { 'telegram:777': [makeEntry({ id: 0, channelId: 'telegram:777', content: 'zero-id message' })] },
     });
     const foreign = result?.entries.filter(entry => parseChannelBondEntryMarker(entry.metadata)) ?? [];
     expect(foreign).toHaveLength(1);
     // `-0 < 0` is false in JS; the -1 offset keeps the id strictly negative.
-    expect(foreign[0].id).toBeLessThan(0);
-    expect(Object.is(foreign[0].id, -0)).toBe(false);
+    expect(foreign[0]?.id).toBeLessThan(0);
+    expect(Object.is(foreign[0]?.id, -0)).toBe(false);
   });
 
-  it('returns null when the current channel platform is not part of the bonded set', () => {
-    const result = resolveTimeline({
-      bond: {
-        currentIdentity: { channel: 'discord', userId: 'morgan-test-user' },
-        bondedIdentities: [{ channel: 'telegram', userId: 'morgan-test-user' }],
-        trustLevel: 'primary',
-      },
-      crossChannelContinuity: makePort([activeChannel('telegram:777')]),
-      store: makeStore({
-        'telegram:777': [makeEntry({ id: 7, channelId: 'telegram:777' })],
-      }),
-    });
-    expect(result).toBeNull();
+  it('returns null when the turn does not come from a bonded identity on the platform of its channel', () => {
+    const ownChannels = { 'telegram:777': [makeEntry({ id: 7, channelId: 'telegram:777' })] };
+    expect(resolveTimeline({ ownChannels })).not.toBeNull();
+    expect(resolveTimeline({
+      ownChannels,
+      bond: { ...MORGAN, bondedIdentities: MORGAN.bondedIdentities.slice(1) },
+    })).toBeNull();
+    // Another account of the same platform does not activate the bond.
+    expect(resolveTimeline({
+      ownChannels,
+      bond: { ...MORGAN, currentIdentity: { channel: 'discord', userId: 'somebody-else' } },
+    })).toBeNull();
+    expect(resolveTimeline({ ownChannels, current: 'wyoming:kitchen' })).toBeNull();
   });
 
   it('returns null without a continuity identity', () => {
-    expect(resolveTimeline({ continuityUserId: undefined })).toBeNull();
-    expect(resolveTimeline({ continuityUserId: '  ' })).toBeNull();
+    const ownChannels = { 'telegram:777': [makeEntry({ id: 7, channelId: 'telegram:777' })] };
+    expect(resolveTimeline({ ownChannels, continuityUserId: undefined })).toBeNull();
+    expect(resolveTimeline({ ownChannels, continuityUserId: '  ' })).toBeNull();
   });
 
-  it('returns null when no bonded member channels are active', () => {
+  it('returns null when no other channel has anything to add', () => {
+    expect(resolveTimeline()).toBeNull();
+    expect(resolveTimeline({ ownChannels: { 'telegram:777': [] } })).toBeNull();
+    // A platform without a bonded identity.
     expect(resolveTimeline({
-      crossChannelContinuity: makePort([activeChannel('wyoming:kitchen')]),
-      store: makeStore({
-        'wyoming:kitchen': [makeEntry({ id: 5, channelId: 'wyoming:kitchen' })],
-      }),
+      rooms: { 'wyoming:kitchen': [makeEntry({ id: 5, channelId: 'wyoming:kitchen', channelVisibility: 'invite_only' })] },
     })).toBeNull();
   });
 
-  it('excludes a same-platform group log containing an unbonded participant', () => {
-    const result = resolveTimeline({
-      crossChannelContinuity: makePort([activeChannel('telegram:group:777')]),
-      store: makeStore({
-        'telegram:group:777': [
-          makeEntry({
-            id: 7,
-            channelId: 'telegram:group:777',
-            authorId: 'morgan-test-user',
-            content: 'bonded partner message',
-          }),
-          makeEntry({
-            id: 8,
-            channelId: 'telegram:group:777',
-            authorId: 'unbonded-third-party',
-            content: 'private group participant message',
-          }),
-        ],
-      }),
-    });
+  it('excludes a room in which somebody else wrote', () => {
+    const line = { channelId: 'telegram:group:777', channelVisibility: 'invite_only' };
+    const byMorgan = makeEntry({ id: 7, ...line, content: 'by the bonded person' });
+    const byAnother = makeEntry({ id: 8, ...line, authorId: 'unbonded-third-party', content: 'by somebody else' });
 
-    expect(result).toBeNull();
+    expect(contentsOf(resolveTimeline({ rooms: { 'telegram:group:777': [byMorgan] } }))).toEqual(['by the bonded person']);
+    expect(resolveTimeline({ rooms: { 'telegram:group:777': [byMorgan, byAnother] } })).toBeNull();
   });
 
-  it('fails closed when a member channel privacy cannot be determined', () => {
+  it('leaves out just the channel whose privacy cannot be read', () => {
     const result = resolveTimeline({
-      crossChannelContinuity: makePort([
-        activeChannel('telegram:777'),
-        activeChannel('api:mobile:sess'),
-      ]),
-      store: makeStore({
-        'telegram:777': [makeEntry({ id: 7, channelId: 'telegram:777' })],
-        // No parseable persisted visibility on ANY entry: the whole bond must
-        // stay down — including the otherwise-admissible telegram member.
+      ownChannels: {
+        'telegram:777': [makeEntry({ id: 7, channelId: 'telegram:777', content: 'labelled' })],
         'api:mobile:sess': [
           makeEntry({ id: 3, channelId: 'api:mobile:sess', channelVisibility: undefined }),
           makeEntry({ id: 4, channelId: 'api:mobile:sess', channelVisibility: 'garbage-label' }),
         ],
-      }),
+      },
     });
-    expect(result).toBeNull();
+    expect(result?.memberChannelIds).toEqual(['telegram:777']);
+    expect(contentsOf(result)).toEqual(['labelled']);
   });
 
-  it('enforces lowest-common privacy: higher-privacy sources never cross a mixed bond', () => {
-    const result = resolveTimeline({
-      ownEntries: [makeEntry({ id: 1, channelId: 'discord:100', timestamp: NOW - 500_000 })],
-      crossChannelContinuity: makePort([
-        activeChannel('telegram:777', 'private'),
-        activeChannel('api:mobile:sess', 'invite_only'),
-      ]),
-      store: makeStore({
-        'telegram:777': [
-          makeEntry({ id: 7, channelId: 'telegram:777', channelVisibility: 'private', content: 'private-only detail' }),
-        ],
-        'api:mobile:sess': [
-          makeEntry({ id: 3, channelId: 'api:mobile:sess', channelVisibility: 'invite_only', content: 'invite-only chatter' }),
-        ],
-      }),
+  it('judges every line on its own: a bonded room does not take the private messages out', () => {
+    const rooms = {
+      'api:mobile:sess': [
+        makeEntry({ id: 3, channelId: 'api:mobile:sess', channelVisibility: 'invite_only', content: 'said in a room', timestamp: NOW - 90_000 }),
+      ],
+    };
+    const ownChannels = {
+      'telegram:777': [makeEntry({ id: 7, channelId: 'telegram:777', content: 'said in private' })],
+    };
+
+    const inPrivate = resolveTimeline({ ownChannels, rooms });
+    expect(contentsOf(inPrivate)).toEqual(['said in a room', 'said in private']);
+    expect(inPrivate?.memberChannelIds).toEqual(['api:mobile:sess', 'telegram:777']);
+    // The same in a room: nothing private is rendered there.
+    expect(contentsOf(resolveTimeline({
+      ownChannels, rooms, channelMeta: { privacyLevel: 'invite_only' },
+    }))).toEqual(['said in a room']);
+  });
+
+  describe('with one marked identity, which joins no channels', () => {
+    const oneIdentity = bondOf(['discord', 'morgan-test-user']);
+    const said = (...lines: Array<Partial<SessionEntry>>) => Object.fromEntries(lines.map((line, index) => {
+      const channelId = `discord:20${index}`;
+      return [channelId, [makeEntry({ id: 7, channelId, content: `${line.channelVisibility}`, ...line })]];
+    }));
+
+    it.each([
+      [['invite_only', 'private'], ['invite_only']],
+      [['invite_only', 'public'], ['public']],
+      [['invite_only', 'garbage-label'], []],
+    ])('lets the least private of its rooms decide for all: %j', (labels, shown) => {
+      const rooms = said(...labels.map(channelVisibility => ({ channelVisibility })));
+      expect(contentsOf(resolveTimeline({ bond: oneIdentity, rooms }))).toEqual(shown);
     });
 
-    // Effective privacy is invite_only (most restrictive of the set): the
-    // private member's content must not circulate, the invite_only member's may.
-    expect(result).not.toBeNull();
-    expect(result?.effectivePrivacy).toBe('invite_only');
-    expect(result?.memberChannelIds).toEqual(['api:mobile:sess']);
-    const contents = result?.entries.map(entry => entry.content) ?? [];
-    expect(contents).toContain('invite-only chatter');
-    expect(contents).not.toContain('private-only detail');
+    it('goes by the last line of a room to tell whether it is in use', () => {
+      const line = { channelId: 'discord:200', channelVisibility: 'invite_only' };
+      const rooms = {
+        'discord:200': [
+          makeEntry({ ...line, id: 6, content: 'eight days ago', timestamp: NOW - 8 * DAY_MS }),
+          makeEntry({ ...line, id: 7, content: 'just now' }),
+        ],
+      };
+      expect(contentsOf(resolveTimeline({ bond: oneIdentity, rooms }))).toEqual(['eight days ago', 'just now']);
+    });
   });
 
   it('never renders higher-privacy content into a lower-privacy current channel', () => {
-    const result = resolveTimeline({
-      // Current channel is PUBLIC; the bonded member's log is private.
+    expect(resolveTimeline({
       channelMeta: { privacyLevel: 'public' },
-      ownEntries: [makeEntry({ id: 1, channelId: 'discord:100', channelVisibility: 'public' })],
-      crossChannelContinuity: makePort([activeChannel('telegram:777', 'private')]),
-      store: makeStore({
-        'telegram:777': [
-          makeEntry({ id: 7, channelId: 'telegram:777', channelVisibility: 'private', content: 'private confession' }),
-        ],
-      }),
-    });
-    // No admissible foreign entries -> the bond resolves nothing at all.
-    expect(result).toBeNull();
+      ownEntries: [makeEntry({ id: 1, channelId: MESSAGES, channelVisibility: 'public' })],
+      ownChannels: { 'telegram:777': [makeEntry({ id: 7, channelId: 'telegram:777', content: 'private confession' })] },
+    })).toBeNull();
   });
 
-  it('applies the trust ceiling through the memory policy gate', () => {
-    // A 'regular' trust contact cannot carry confidential-ceiling (private
-    // source) content across channels; the same shape passes at 'primary'.
-    const build = (trustLevel: 'primary' | 'regular') => resolveTimeline({
-      bond: {
-        currentIdentity: { channel: 'discord', userId: 'morgan-test-user' },
-        bondedIdentities: [
-          { channel: 'discord', userId: 'morgan-test-user' },
-          { channel: 'telegram', userId: 'morgan-test-user' },
-        ],
-        trustLevel,
-      },
-      ownEntries: [makeEntry({ id: 1, channelId: 'discord:100' })],
-      crossChannelContinuity: makePort([activeChannel('telegram:777')]),
-      store: makeStore({
-        'telegram:777': [makeEntry({ id: 7, channelId: 'telegram:777' })],
-      }),
+  it('asks no trust between the own channels of a person, and the trust policy for everything else', () => {
+    const lineOf = (channelId: string, channelVisibility: string) => ({
+      [channelId]: [makeEntry({ id: 7, channelId, channelVisibility })],
     });
-    expect(build('primary')).not.toBeNull();
-    expect(build('regular')).toBeNull();
+    const regular = { ...MORGAN, trustLevel: 'regular' as const };
+    expect(resolveTimeline({ bond: regular, ownChannels: lineOf('telegram:777', 'private') })).not.toBeNull();
+
+    // One bonded identity joins its own sessions as far as the trust reaches.
+    const oneIdentity = bondOf(['api', 'morgan-test-user']);
+    const otherSession = { current: 'api:desk:one', rooms: lineOf('api:mobile:sess', 'private') };
+    expect(resolveTimeline({ ...otherSession, bond: oneIdentity })).not.toBeNull();
+    expect(resolveTimeline({ ...otherSession, bond: { ...oneIdentity, trustLevel: 'regular' } })).toBeNull();
+  });
+
+  it('shows no private line of a channel that is not proven to be an own one', () => {
+    const line = { id: 7, channelId: 'telegram:777' };
+    expect(resolveTimeline({ rooms: { 'telegram:777': [makeEntry(line)] } })).toBeNull();
+    expect(resolveTimeline({
+      rooms: { 'telegram:777': [makeEntry({ ...line, channelVisibility: 'invite_only' })] },
+    })).not.toBeNull();
   });
 
   it('drops own-log mirror notes whose source conversation is interleaved', () => {
@@ -352,87 +364,171 @@ describe('resolveBondedSessionTimeline', () => {
     });
     const result = resolveTimeline({
       ownEntries: [
-        makeEntry({ id: 1, channelId: 'discord:100', timestamp: NOW - 500_000 }),
+        makeEntry({ id: 1, channelId: MESSAGES, timestamp: NOW - 500_000 }),
         makeEntry({
           id: 2,
-          channelId: 'discord:100',
+          channelId: MESSAGES,
           role: 'system',
           timestamp: NOW - 400_000,
           content: 'Partner [from telegram:777]: bedroom voice',
           metadata: mirrorMetadata,
         }),
       ],
-      crossChannelContinuity: makePort([activeChannel('telegram:777')]),
-      store: makeStore({
+      ownChannels: {
         'telegram:777': [
           makeEntry({ id: 7, channelId: 'telegram:777', timestamp: NOW - 400_000, content: 'bedroom voice' }),
         ],
-      }),
+      },
     });
 
-    expect(result).not.toBeNull();
     expect(result?.suppressedMirrorEntryCount).toBe(1);
     expect(result?.entries.some(entry => entry.role === 'system')).toBe(false);
     expect(result?.entries.filter(entry => entry.content === 'bedroom voice')).toHaveLength(1);
   });
 
   it('excludes member entries whose metadata envelope cannot be preserved', () => {
-    const result = resolveTimeline({
-      ownEntries: [makeEntry({ id: 1, channelId: 'discord:100' })],
-      crossChannelContinuity: makePort([activeChannel('telegram:777')]),
-      store: makeStore({
+    expect(contentsOf(resolveTimeline({
+      ownChannels: {
         'telegram:777': [
           makeEntry({ id: 7, channelId: 'telegram:777', content: 'clean', timestamp: NOW - 200_000 }),
           makeEntry({ id: 8, channelId: 'telegram:777', content: 'broken metadata', metadata: '{{{not json', timestamp: NOW - 100_000 }),
         ],
-      }),
-    });
-    const contents = result?.entries.map(entry => entry.content) ?? [];
-    expect(contents).toContain('clean');
-    expect(contents).not.toContain('broken metadata');
+      },
+    }))).toEqual(['clean']);
   });
 
   it('preserves existing metadata (intake taint) alongside the bond marker', () => {
-    const taintedMetadata = JSON.stringify({
-      intakeScreening: { schemaVersion: 1, mode: 'enforce', withheld: false, envelopes: [{ ref: 'x' }] },
-    });
+    const intakeScreening = { schemaVersion: 1, mode: 'enforce', withheld: false, envelopes: [{ ref: 'x' }] };
     const result = resolveTimeline({
-      ownEntries: [makeEntry({ id: 1, channelId: 'discord:100' })],
-      crossChannelContinuity: makePort([activeChannel('telegram:777')]),
-      store: makeStore({
-        'telegram:777': [
-          makeEntry({ id: 7, channelId: 'telegram:777', metadata: taintedMetadata }),
-        ],
-      }),
+      ownChannels: {
+        'telegram:777': [makeEntry({ id: 7, channelId: 'telegram:777', metadata: JSON.stringify({ intakeScreening }) })],
+      },
     });
-    const foreign = result?.entries.find(entry => parseChannelBondEntryMarker(entry.metadata));
-    expect(foreign).toBeDefined();
-    const parsed = JSON.parse(foreign?.metadata ?? '{}') as Record<string, unknown>;
-    expect(parsed.intakeScreening).toEqual({
-      schemaVersion: 1,
-      mode: 'enforce',
-      withheld: false,
-      envelopes: [{ ref: 'x' }],
-    });
+    const parsed = JSON.parse(result?.entries[0]?.metadata ?? '{}') as Record<string, unknown>;
+    expect(parsed.intakeScreening).toEqual(intakeScreening);
     expect(parsed[CHANNEL_BOND_METADATA_KEY]).toMatchObject({ kind: 'channel_bond' });
   });
 
   it('only merges conversational entries from members', () => {
-    const result = resolveTimeline({
-      ownEntries: [makeEntry({ id: 1, channelId: 'discord:100' })],
-      crossChannelContinuity: makePort([activeChannel('telegram:777')]),
-      store: makeStore({
+    expect(contentsOf(resolveTimeline({
+      ownChannels: {
         'telegram:777': [
           makeEntry({ id: 6, channelId: 'telegram:777', role: 'system', content: 'system note', timestamp: NOW - 300_000 }),
           makeEntry({ id: 7, channelId: 'telegram:777', role: 'tool', content: 'tool output', timestamp: NOW - 250_000 }),
           makeEntry({ id: 8, channelId: 'telegram:777', content: 'actual message', timestamp: NOW - 200_000 }),
         ],
-      }),
+      },
+    }))).toEqual(['actual message']);
+  });
+
+  it('shows nothing older than a week', () => {
+    // Outside the history span the newest five lines still count as recent.
+    const linesFrom = (timestamp: number) => ({
+      'telegram:777': [makeEntry({ id: 7, channelId: 'telegram:777', timestamp })],
     });
-    const contents = result?.entries.map(entry => entry.content) ?? [];
-    expect(contents).toContain('actual message');
-    expect(contents).not.toContain('system note');
-    expect(contents).not.toContain('tool output');
+    expect(resolveTimeline({ ownChannels: linesFrom(NOW - 6 * DAY_MS) })).not.toBeNull();
+    expect(resolveTimeline({ ownChannels: linesFrom(NOW - 8 * DAY_MS) })).toBeNull();
+  });
+});
+
+describe('readOwnChannelLines', () => {
+  const OTHER = 'telegram:777';
+  const summaryOf = (coveredUpTo: number): CompactionSummary => ({
+    id: coveredUpTo + 1, channelId: OTHER, summary: `up to ${coveredUpTo}`, coveredUpTo, createdAt: NOW,
+  });
+
+  function readLines(options: {
+    lineCount: number; tokenBudget: number; summaries?: CompactionSummary[];
+    /** Long results of what she looked up after the last line. */
+    toolResults?: number;
+  }) {
+    const { lineCount, toolResults = 0 } = options;
+    const lines = Array.from({ length: lineCount + toolResults }, (_, index) => makeEntry({
+      id: index + 1, channelId: OTHER, timestamp: NOW - (lineCount + toolResults - index) * 1_000,
+      ...(index < lineCount ? {} : { role: 'tool' as const, content: 'found it '.repeat(400) }),
+    }));
+    const { getRecent } = readsOf({ [OTHER]: lines });
+    const [read] = readOwnChannelLines({
+      bond: {
+        input: MORGAN,
+        ownConversation: [{ channelId: MESSAGES, sessionIds: [MESSAGES] }, { channelId: OTHER, sessionIds: [OTHER] }],
+        reads: {
+          ownChannels: { getRecent, getCompactionSummaries: () => options.summaries ?? [] },
+          rooms: readsOf({}),
+          resolveCurrentSessionId: channelId => channelId,
+        },
+      },
+      sourceChannelId: MESSAGES,
+      estimatedCount: 30,
+      tokenBudget: options.tokenBudget,
+      maxHistorySpanMs: SPAN_MS,
+      nowMs: NOW,
+    });
+    return { read, askedFor: getRecent.mock.calls.map(([, limit]) => limit) };
+  }
+
+  it('reads as far back as the history of the current channel does', () => {
+    const { read } = readLines({ lineCount: 200, tokenBudget: 1_000_000 });
+    expect(read?.entries).toHaveLength(200);
+  });
+
+  it('stops as soon as it has more lines than the budget holds', () => {
+    const { read, askedFor } = readLines({ lineCount: 5_000, tokenBudget: 1_000 });
+    expect(askedFor.length).toBeGreaterThan(1);
+    expect(askedFor.at(-1)).toBeLessThan(500);
+    expect(read?.entries.at(-1)?.content).toBe('message 5000');
+  });
+
+  it('counts only lines that are shown against the budget', () => {
+    const { read } = readLines({ lineCount: 40, toolResults: 30, tokenBudget: 7_000 });
+    expect(read?.entries.map(entry => entry.content)).toEqual(
+      Array.from({ length: 40 }, (_, index) => `message ${index + 1}`),
+    );
+  });
+
+  it('leaves out what the latest summary covers, and hands the summary in', () => {
+    const { read, askedFor } = readLines({
+      lineCount: 5_000, tokenBudget: 1_000_000, summaries: [summaryOf(2_000), summaryOf(4_990)],
+    });
+    expect(read?.entries.map(entry => entry.content)).toEqual(
+      Array.from({ length: 10 }, (_, index) => `message ${4_991 + index}`),
+    );
+    expect(read?.summary).toEqual(summaryOf(4_990));
+    expect(askedFor).toEqual([30]);
+  });
+});
+
+describe('placeEarlierSummaries', () => {
+  const summary: CompactionSummary = {
+    id: 40, channelId: 'telegram:777', summary: 'They planned a trip.', coveredUpTo: 39, createdAt: NOW,
+  };
+  const own = makeEntry({ id: 1, channelId: MESSAGES, timestamp: NOW - 5_000, content: 'own line' });
+  const [first, second] = resolveTimeline({
+    ownChannels: {
+      'telegram:777': [
+        makeEntry({ id: 41, channelId: 'telegram:777', timestamp: NOW - 4_000 }),
+        makeEntry({ id: 42, channelId: 'telegram:777', timestamp: NOW - 3_000 }),
+      ],
+    },
+  })?.entries ?? [];
+
+  it('puts what was said before in front of the first line that is shown', () => {
+    const lines = [{ channelId: 'telegram:777', entries: [first!, second!], summary }];
+
+    const placed = placeEarlierSummaries([own, second!], lines);
+    expect(placed.map(entry => entry.id)).toEqual([1, -41, second!.id]);
+    expect(placed[1]).toMatchObject({
+      role: 'system',
+      channelVisibility: 'private',
+      timestamp: second!.timestamp - 1,
+      content: expect.stringContaining('They planned a trip.'),
+    });
+    expect(parseChannelBondEntryMarker(placed[1]?.metadata)?.sourceChannelId).toBe('telegram:777');
+  });
+
+  it('adds nothing for a channel of which no line is shown, or that has no summary', () => {
+    expect(placeEarlierSummaries([own], [{ channelId: 'telegram:777', entries: [], summary }])).toEqual([own]);
+    expect(placeEarlierSummaries([own, first!], [{ channelId: 'telegram:777', entries: [first!] }])).toEqual([own, first]);
   });
 });
 
@@ -446,7 +542,7 @@ describe('sortBondedTimelineEntries', () => {
       },
     });
     const foreign = makeEntry({ id: -7, channelId: 'telegram:777', timestamp: NOW, metadata: marker, content: 'foreign' });
-    const own = makeEntry({ id: 9, channelId: 'discord:100', timestamp: NOW, content: 'own' });
+    const own = makeEntry({ id: 9, channelId: MESSAGES, timestamp: NOW, content: 'own' });
     expect(sortBondedTimelineEntries([foreign, own]).map(entry => entry.content)).toEqual(['own', 'foreign']);
   });
 });

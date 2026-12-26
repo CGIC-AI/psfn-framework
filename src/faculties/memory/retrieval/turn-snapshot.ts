@@ -277,6 +277,7 @@ export async function captureTurnMemorySnapshot(
     contextText,
     channelId,
     audienceChannelId: access.audienceChannelId,
+    ownConversation: roomVisibility.ownConversation,
     ...(rolledOutSessionBoundary ? { rolledOutSessionBoundary } : {}),
     trustLevel: effectiveTrust,
     channelDisclosure,

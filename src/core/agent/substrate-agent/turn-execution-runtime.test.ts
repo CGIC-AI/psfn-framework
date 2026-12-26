@@ -736,6 +736,10 @@ function createRuntime(params: {
       sessionManager.getRecentConversationSpeakers(owner.logicalSessionId)
     ),
     getPrivateRelationshipActivity: () => null,
+    getLatestMessageAt: () => 0,
+    getRoutedSessionId: () => owner.sourceChannelId,
+    resolveOwnConversation: async () => undefined,
+    recheckOwnConversation: () => undefined,
     resolveConversationScope: (input) => sessionManager.resolveConversationScope({
       ...input,
       channelId: owner.logicalSessionId,

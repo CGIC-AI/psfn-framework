@@ -511,9 +511,12 @@ export class FakePostgresPool {
         introduced_via: values[6] == null ? null : String(values[6]),
         first_seen: String(values[7] ?? ''),
         last_seen: String(values[8] ?? ''),
+        bonded: values[9] === true,
       };
-      this.contactChannelIds.set(this.contactKey(row.channel, row.channel_user_id), row);
-      return result();
+      const key = this.contactKey(row.channel, row.channel_user_id);
+      if (this.contactChannelIds.has(key)) return { ...result(), rowCount: 0 };
+      this.contactChannelIds.set(key, row);
+      return { ...result(), rowCount: 1 };
     }
 
     if (normalized.startsWith('update contact_channel_ids set last_seen = $1, privacy_level = coalesce($2, privacy_level) where contact_id = $3 and channel = $4 and channel_user_id = $5')) {

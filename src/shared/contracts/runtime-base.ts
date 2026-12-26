@@ -37,6 +37,7 @@ import type {
   CompanionTouchStimulusKind,
 } from './companion-relay.js';
 import type { ObservabilityCallType } from './observability-call-types.js';
+import type { OwnConversation } from './own-conversation.js';
 export type { ObservabilityCallType } from './observability-call-types.js';
 export type {
   MessageAddressingMetadata,
@@ -391,6 +392,13 @@ export interface CorrelationMetadata extends LLMRequestMetadata {
   /** The turn's reply is delivered only on completion (see MessageRoutingMetadata). */
   bufferedTextDelivery?: boolean;
   viewerTrustLevel?: TrustLevel;
+  /**
+   * The person's private channels that are one conversation with this turn.
+   * Proven anew for every turn (core/session/own-conversation.ts), never model
+   * supplied, and left out of the persisted keys below: a stored one would
+   * outlive the reset of a conversation.
+   */
+  ownConversation?: OwnConversation;
   /**
    * Origin of the requester driving this turn, independent of `viewerTrustLevel`.
    * Human-in-the-loop effector gates require `'human'`; self-directed/system turns

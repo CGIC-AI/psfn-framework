@@ -31,7 +31,8 @@ import {
 import {
   filterSupersededTemporalWakeupRefreshers,
 } from '../session-lane-metadata.js';
-import { parseChannelBondEntryMarker } from '../channel-bond.js';
+import { describeBondedChannel } from '../channel-bond.js';
+import { parseChannelBondEntryMarker } from '../channel-bond-entry.js';
 import { INTAKE_FIREWALL_NOTICE_TEMPLATES } from '../../cogsec/intake-firewall-notice-templates.js';
 import { formatActiveDateTimeCompact, formatActiveWeekdayShort } from '../../../shared/time/active-timezone.js';
 import {
@@ -454,8 +455,8 @@ export function entriesToMessages(
         channelId: entry.originChannelId ?? entry.channelId,
       });
     }
-    // Channel bonding: interleaved foreign entries are
-    // annotated with their source channel. The companion's own turns stay
+    // Channel bonding: interleaved foreign entries say in plain words where
+    // they were said. The companion's own turns stay
     // unannotated — a model that reads its past speech prefixed with source
     // tags mimics the prefix into new replies (same live-leak class as the
     // temporal stamps, psfn-framework-2x37.10); the source channels of its
@@ -467,7 +468,7 @@ export function entriesToMessages(
     const bondMarker = parseChannelBondEntryMarker(entry.metadata);
     const contentWithheldByIntakeGate = entry.content === INTAKE_FIREWALL_NOTICE_TEMPLATES.withheldContent;
     if (bondMarker && role !== 'assistant' && !contentWithheldByIntakeGate) {
-      content = `[via ${bondMarker.sourceChannelId}] ${content}`;
+      content = `[via ${describeBondedChannel(bondMarker.sourceChannelId)}] ${content}`;
     }
     // Public context is structurally untrusted. `_includeTrustTags` remains as
     // a compatibility argument for private-history callers, but it must never

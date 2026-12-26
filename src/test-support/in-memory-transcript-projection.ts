@@ -7,7 +7,9 @@ import {
   type TranscriptProjectionDrift,
   type TranscriptProjectionDriftKind,
   type TranscriptSearchOptions,
+  type UserLineSpeakers,
 } from '../persistence/sessions/transcript-projection-port.js';
+import { isRecord } from '../shared/utils/types.js';
 import { classifyChannelDisclosure } from '../system/trust/policy.js';
 import { decodeStoredChannelVisibility } from '../system/trust/types.js';
 
@@ -36,6 +38,13 @@ function countOccurrences(haystack: string, needle: string): number {
   return count;
 }
 
+function wasSaidInGroup(entry: SessionEntry): boolean {
+  const metadata: unknown = entry.metadata ? JSON.parse(entry.metadata) : undefined;
+  return isRecord(metadata)
+    && isRecord(metadata.conversationOrigin)
+    && metadata.conversationOrigin.kind === 'group_conversation';
+}
+
 /**
  * Deterministic test implementation of the active transcript projection port.
  * JSONL remains authoritative; this helper only models the replace/upsert,
@@ -45,6 +54,7 @@ function countOccurrences(haystack: string, needle: string): number {
 export class InMemoryTranscriptProjection implements KeywordSearchableTranscriptProjection {
   private readonly entriesByChannel = new Map<string, Map<number, ProjectedEntry>>();
   private readonly driftByChannel = new Map<string, TranscriptProjectionDrift>();
+  private readonly unreadableChannels = new Set<string>();
 
   upsertSessionEntry(entry: SessionEntry, options: { channelId?: string } = {}): void {
     const channelId = options.channelId ?? entry.channelId;
@@ -76,10 +86,22 @@ export class InMemoryTranscriptProjection implements KeywordSearchableTranscript
     this.entriesByChannel.set(channelId, projected);
     // A full successful replacement matches canon: clears drift of any kind.
     this.driftByChannel.delete(channelId);
+    this.unreadableChannels.delete(channelId);
   }
 
   countProjectedMessages(channelId: string): number {
     return this.entriesByChannel.get(channelId)?.size ?? 0;
+  }
+
+  async readUserLineSpeakers(channelIds: readonly string[]): Promise<UserLineSpeakers | undefined> {
+    if (channelIds.some(channelId => this.unreadableChannels.has(channelId))) return undefined;
+    const lines = channelIds
+      .flatMap(channelId => [...this.entriesByChannel.get(channelId)?.values() ?? []])
+      .filter(entry => entry.role === 'user');
+    return {
+      authorIds: new Set(lines.map(entry => entry.authorId || null)),
+      saidInGroup: lines.some(wasSaidInGroup),
+    };
   }
 
   markProjectionDrift(
@@ -88,6 +110,9 @@ export class InMemoryTranscriptProjection implements KeywordSearchableTranscript
     kind: TranscriptProjectionDriftKind = 'sync',
   ): void {
     const existing = this.driftByChannel.get(channelId);
+    // Mirrors production: a later ordinary write does not bring back lines
+    // that could not be projected.
+    this.unreadableChannels.add(channelId);
     this.driftByChannel.set(channelId, {
       channelId,
       kind: existing?.kind === 'redaction' ? 'redaction' : kind,
@@ -104,6 +129,7 @@ export class InMemoryTranscriptProjection implements KeywordSearchableTranscript
 
   clearProjectionDrift(channelId: string): void {
     this.driftByChannel.delete(channelId);
+    this.unreadableChannels.delete(channelId);
   }
 
   listProjectionDrift(): TranscriptProjectionDrift[] {

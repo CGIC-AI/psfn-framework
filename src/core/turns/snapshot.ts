@@ -110,8 +110,6 @@ export interface TurnSessionContextSnapshot {
   bondedEntryCount?: number;
   /** Bonded member channels that contributed interleaved entries. */
   bondedMemberChannelIds?: string[];
-  /** Lowest-common privacy the active bond resolved to. */
-  bondedEffectivePrivacy?: string;
   compactionSummaryTexts: string[];
   focusKnowledgeTexts: string[];
   continuityEntries: SessionEntry[];

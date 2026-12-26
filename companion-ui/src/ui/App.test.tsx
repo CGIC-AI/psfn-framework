@@ -202,6 +202,24 @@ describe('speaking with her', () => {
   });
 });
 
+describe('an account that is linked to no contact here', () => {
+  it('is told who can repair that, and may write again', async () => {
+    const gateway = await openPage();
+    const write = async (words: string) => {
+      await act(async () => { fireEvent.change(screen.getByLabelText('Message your companion'), { target: { value: words } }); });
+      await press('Send message');
+      return gateway.sent('conversation.interact').at(-1)!.requestId;
+    };
+    const requestId = await write('Hello');
+    await act(async () => { gateway.receive({ type: 'result', requestId, ok: false, error: { code: 'contact_unlinked' } }); });
+    const notice = () => screen.queryByText(/not linked to a contact here.*The owner of this installation can repair that/u);
+    expect(notice()).toBeTruthy();
+    expect(sockets).toHaveLength(1);
+    await write('Hello again');
+    expect(notice()).toBeNull();
+  });
+});
+
 describe('what the person lets her see', () => {
   async function sharing(): Promise<void> {
     await openPage();

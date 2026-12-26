@@ -170,6 +170,12 @@ describe('registerFreeTimeLane production composition', () => {
           firstSeen: '2026-01-01T00:00:00.000Z',
           lastSeen: '2026-08-30T00:00:00.000Z',
           conversationChannels: [{
+            channel: 'discord',
+            channelId: '200000000000000002',
+            privacyLevel: 'private' as const,
+            firstSeen: '2026-01-01T00:00:00.000Z',
+            lastSeen: '2026-08-29T00:00:00.000Z',
+          }, {
             channel: 'api',
             channelId: CONTACT_DM_CHANNEL,
             privacyLevel: 'private' as const,

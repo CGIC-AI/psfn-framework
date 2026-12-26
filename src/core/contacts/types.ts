@@ -62,10 +62,10 @@ export interface ContactChannelLink extends ContactChannelIdentity, ContactIdent
    */
   privacyLevel: ChannelPrivacyLevel;
   /**
-   * Channel bonding opt-in: when true, this channel
-   * identity participates in the contact's bonded set — bonded channels
-   * operate as one logical conversation at the lowest-common privacy of the
-   * set. Explicit operator configuration only (Garden contacts page); never
+   * Channel bonding opt-in: the private one-to-one channels of a contact's
+   * bonded identities are one conversation (docs/runtime/session.md, section 6).
+   * It takes two bonded identities to join anything. Set by the operator in the
+   * Garden, or once when a signed-in person first speaks through the app; never
    * inferred. Absent/false = unbonded (default).
    */
   bonded?: boolean;
@@ -92,6 +92,8 @@ export interface ContactIdentityLinkOptions extends ContactIdentityIntroductionP
    * only; never consulted by channel classification (docs/context-envelope.md).
    */
   privacyLevel?: ChannelPrivacyLevel;
+  /** Bonds a new link from the start. A link that exists keeps what the operator made of it. */
+  bonded?: boolean;
 }
 
 export type ContactIdentityLinkResult =

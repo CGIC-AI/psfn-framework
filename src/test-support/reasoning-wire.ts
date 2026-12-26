@@ -90,6 +90,8 @@ export interface WireReply {
   reasoningTokens?: number;
   /** Streamed as `reasoning_content` deltas before the answer (z.ai's thinking field). */
   reasoningContent?: string;
+  /** Asked for after the answer; the turn runs the tool and requests again with what it returned. */
+  toolCall?: { name: string; arguments: Record<string, unknown> };
 }
 
 async function* sseFrames(reply: WireReply): AsyncGenerator<string> {
@@ -100,8 +102,18 @@ async function* sseFrames(reply: WireReply): AsyncGenerator<string> {
   for await (const content of typeof reply.content === 'string' ? [reply.content] : reply.content) {
     yield frame({ choices: [{ index: 0, delta: { content }, finish_reason: null }] });
   }
+  if (reply.toolCall) {
+    const { name, arguments: parameters } = reply.toolCall;
+    yield frame({
+      choices: [{
+        index: 0,
+        delta: { tool_calls: [{ index: 0, id: 'call-1', type: 'function', function: { name, arguments: JSON.stringify(parameters) } }] },
+        finish_reason: null,
+      }],
+    });
+  }
   yield frame({
-    choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+    choices: [{ index: 0, delta: {}, finish_reason: reply.toolCall ? 'tool_calls' : 'stop' }],
     usage: {
       prompt_tokens: reply.promptTokens,
       completion_tokens: reply.completionTokens,
@@ -114,12 +126,16 @@ async function* sseFrames(reply: WireReply): AsyncGenerator<string> {
   yield 'data: [DONE]\n\n';
 }
 
-function sseBody(reply: WireReply): ReadableStream<Uint8Array> {
+function sseBody(reply: WireReply, signal: AbortSignal | undefined): ReadableStream<Uint8Array> {
   const frames = sseFrames(reply);
   const encoder = new TextEncoder();
   return new ReadableStream({
+    start(controller) {
+      signal?.addEventListener('abort', () => controller.error(signal.reason), { once: true });
+    },
     async pull(controller) {
       const next = await frames.next();
+      if (signal?.aborted) return;
       if (next.done) controller.close();
       else controller.enqueue(encoder.encode(next.value));
     },
@@ -130,7 +146,8 @@ function sseBody(reply: WireReply): ReadableStream<Uint8Array> {
  * Stub only the network: every provider request body is captured as sent.
  * `reply` shapes each response (default: a one-token "ok"); `onRequest` runs
  * before it is answered, e.g. to advance a fake clock by the call's duration;
- * `latencyMs` holds the answer back on a timer, as a slow provider would.
+ * `latencyMs` holds the answer back on a timer, as a slow provider would. An
+ * answer ends with the request that is called off.
  */
 export function captureWire(options: {
   reply?: (index: number, body: Record<string, unknown>) => WireReply;
@@ -138,7 +155,7 @@ export function captureWire(options: {
   latencyMs?: number;
 } = {}): Array<Record<string, unknown>> {
   const bodies: Array<Record<string, unknown>> = [];
-  vi.stubGlobal('fetch', vi.fn(async (_url: unknown, init?: { body?: unknown }) => {
+  vi.stubGlobal('fetch', vi.fn(async (_url: unknown, init?: { body?: unknown; signal?: AbortSignal }) => {
     const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
     const index = bodies.length;
     bodies.push(body);
@@ -147,7 +164,7 @@ export function captureWire(options: {
       await new Promise(resolve => setTimeout(resolve, options.latencyMs));
     }
     const reply = options.reply?.(index, body) ?? { content: 'ok', promptTokens: 3, completionTokens: 1 };
-    return new Response(sseBody(reply), { status: 200, headers: { 'content-type': 'text/event-stream' } });
+    return new Response(sseBody(reply, init?.signal), { status: 200, headers: { 'content-type': 'text/event-stream' } });
   }));
   return bodies;
 }

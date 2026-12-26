@@ -220,7 +220,7 @@ test('fake OAuth, enrolled Hub, and shared-display lifecycle remain separated an
         expect(decoded).toEqual({
           schemaVersion: 1,
           type: 'session.configure',
-          eventCapabilities: ['approvals.v2', 'reply.deltas.v1', 'thread.history.v1'],
+          eventCapabilities: ['approvals.v2', 'reply.deltas.v1', 'thread.history.v1', 'contact.unlinked.v1'],
         });
         configured = true;
         configureFrames.push(frame);

@@ -559,4 +559,40 @@ describe('transcript projection redaction drift (real Postgres)', () => {
       await basePool.end();
     }
   }, INTEGRATION_TIMEOUT_MS);
+
+  it('tells from the stored rows who wrote the user lines of a conversation', async () => {
+    if (!harness) throw new Error('Postgres test harness is unavailable');
+    const database = await harness.createDatabase();
+    const pool = createPostgresPool(database.databaseUrl, {
+      applicationName: 'psfn-user-line-speakers-test',
+      allowExitOnIdle: true,
+      max: 4,
+    });
+    const openProjection = async () => (await createDefaultPostgresSessionAdapters(database.databaseUrl, {
+      sessionsDir: newSessionsDir('psfn-user-line-speakers-pg-'),
+      pool,
+    })).transcriptProjection;
+    const line = { role: 'user', content: 'hello', timestamp: 1_000 } as const;
+
+    try {
+      const written = await openProjection();
+      written.upsertSessionEntry({ ...line, id: 1, channelId: 'dm', authorId: 'robin' });
+      written.upsertSessionEntry({ ...line, id: 2, channelId: 'dm', authorId: 'nova', role: 'assistant' });
+      written.upsertSessionEntry({ ...line, id: 1, channelId: 'dm#archive' });
+      written.upsertSessionEntry({
+        ...line, id: 1, channelId: 'room', authorId: 'sam',
+        metadata: JSON.stringify({ conversationOrigin: { kind: 'group_conversation' } }),
+      });
+      await written.flushPendingWrites?.();
+
+      // After a restart nothing is remembered, so the answer comes from the table.
+      const restarted = await openProjection();
+      await expect(restarted.readUserLineSpeakers?.(['dm', 'dm#archive'])).resolves
+        .toEqual({ authorIds: new Set(['robin', null]), saidInGroup: false });
+      await expect(restarted.readUserLineSpeakers?.(['room'])).resolves
+        .toEqual({ authorIds: new Set(['sam']), saidInGroup: true });
+    } finally {
+      await pool.end();
+    }
+  }, INTEGRATION_TIMEOUT_MS);
 });

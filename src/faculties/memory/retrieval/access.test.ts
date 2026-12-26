@@ -226,6 +226,38 @@ describe('evaluateRetrievalAccessDecision participant-aware DM access', () => {
     },
   );
 
+  it.each([
+    { madeIn: 'today\'s session of their other own channel', roomId: 'messages:session:today', allowed: true },
+    { madeIn: 'a session of it the owner has reset', roomId: 'messages:session:earlier', allowed: false },
+    { madeIn: 'a room', roomId: 'discord:guild:shared-room', allowed: false },
+  ])('lets a person recall in one own channel what was learned in $madeIn: $allowed', ({ roomId, allowed }) => {
+    const roomVisibility = {
+      currentChannelId: 'app',
+      conversationScope: createDmConversationScope({ channelId: 'app', contact: { contactId: 'contact-friend' } }),
+      canonicalContactRoomIds: new Set(['app', 'messages']),
+    };
+    const learned = memory({ contactId: 'contact-friend', provenance: { channelId: roomId } });
+    const options = {
+      audienceChannelId: 'app',
+      trustLevel: 'trusted' as const,
+      channelPrivacy: 'private' as const,
+      broadcast: false,
+      canonicalContactId: 'contact-friend',
+    };
+
+    expect(evaluateRetrievalAccessDecision(learned, { ...options, roomVisibility }).allowed).toBe(false);
+    expect(evaluateRetrievalAccessDecision(learned, {
+      ...options,
+      roomVisibility: {
+        ...roomVisibility,
+        ownConversation: [
+          { channelId: 'app', sessionIds: ['app'] },
+          { channelId: 'messages', sessionIds: ['messages:session:today'] },
+        ],
+      },
+    }).allowed).toBe(allowed);
+  });
+
   it('blocks a third-party co-subject memory with missing room provenance in a group room', () => {
     const decision = evaluateRetrievalAccessDecision(
       memory({

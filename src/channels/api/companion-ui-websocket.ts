@@ -30,6 +30,7 @@ import {
 import {
   COMPANION_APPROVALS_V2_CAPABILITY,
   COMPANION_EMBODIMENT_CAPABILITY,
+  COMPANION_UI_CONTACT_UNLINKED_CAPABILITY,
   COMPANION_UI_REPLY_DELTAS_CAPABILITY,
   COMPANION_UI_SPEECH_CAPABILITY,
   COMPANION_UI_THREAD_HISTORY_CAPABILITY,
@@ -56,6 +57,7 @@ import { CompanionUiInteractions } from './companion-ui-interactions.js';
 import {
   classifyCompanionUiActionFailure,
   companionUiActionFailureFrame,
+  CompanionUiContactUnlinkedError,
   CompanionUiSocketDeniedError,
 } from './companion-ui-action-failure.js';
 import {
@@ -211,18 +213,22 @@ interface ActionFailureContext {
 /**
  * Report one failed action frame. A denial or internal failure closes the
  * socket; a cancelled turn is the expected terminal of an interrupt, so the
- * socket stays open for the next request (psfn-framework-mg891).
+ * socket stays open for the next request (psfn-framework-mg891), and so it does
+ * where the page can say that nobody here is linked to the account.
  */
 function reportActionFailure(
   target: Readonly<{
     output: BoundedWebSocketOutput;
     companionId: CompanionId;
+    /** The page knows the code `contact_unlinked`. */
+    contactUnlinked: boolean;
     close: (code: number, reason: string) => void;
   }>,
   error: unknown,
   failure: ActionFailureContext,
 ): void {
-  const code = classifyCompanionUiActionFailure(error, failure.dispatching);
+  const reason = classifyCompanionUiActionFailure(error, failure.dispatching);
+  const code = reason === 'contact_unlinked' && !target.contactUnlinked ? 'internal_error' : reason;
   const details = {
     companionId: target.companionId,
     requestId: failure.requestId,
@@ -236,6 +242,7 @@ function reportActionFailure(
   }
   if (code === 'denied') log.warn('Companion UI action denied', details);
   else log.error('Companion UI action failed', details);
+  if (code === 'contact_unlinked') return;
   target.close(CLOSE.denied, code === 'denied' ? 'action denied' : 'action failed');
 }
 
@@ -250,6 +257,7 @@ function readyEventCapabilities(input: Readonly<{
   threadHistory: boolean;
   embodiment: boolean;
   speech: boolean;
+  contactUnlinked: boolean;
 }>): readonly string[] {
   return [
     ...(input.approvals ? [COMPANION_APPROVALS_V2_CAPABILITY] : []),
@@ -257,6 +265,7 @@ function readyEventCapabilities(input: Readonly<{
     ...(input.threadHistory ? [COMPANION_UI_THREAD_HISTORY_CAPABILITY] : []),
     ...(input.embodiment ? [COMPANION_EMBODIMENT_CAPABILITY] : []),
     ...(input.speech ? [COMPANION_UI_SPEECH_CAPABILITY] : []),
+    ...(input.contactUnlinked ? [COMPANION_UI_CONTACT_UNLINKED_CAPABILITY] : []),
   ];
 }
 
@@ -584,6 +593,9 @@ export class CompanionUiWebSocketAdapter {
     });
     this.activeSockets.set(socket, output);
     socket.on('ping', data => output.pong(data));
+    const reportFailure = (error: unknown, failure: ActionFailureContext): void => {
+      reportActionFailure({ output, companionId, contactUnlinked: configured?.contactUnlinked ?? false, close }, error, failure);
+    };
     const reserveRequestId = (requestId: string): void => {
       if (seenRequestIds.has(requestId)
         || seenRequestIds.size >= RUNTIME_LIMITS.maxRequestIdsPerSocket) {
@@ -664,6 +676,12 @@ export class CompanionUiWebSocketAdapter {
         screenTranscript: this.config.screenAudioTranscript!,
         interactions,
         ...(speech ? { speech } : {}),
+        reportTurnFailure: error => {
+          if (!(error instanceof CompanionUiContactUnlinkedError) || !configured?.contactUnlinked) return false;
+          // No request of the page has this turn.
+          reportFailure(error, { requestId: '', dispatching: true });
+          return true;
+        },
         terminateSocket: reason => close(CLOSE.denied, reason),
       });
     }
@@ -749,6 +767,7 @@ export class CompanionUiWebSocketAdapter {
         threadHistory: wanted.threadHistory,
         embodiment: allowedKinds.includes('embodiment.action'),
         speech: wanted.speech && physicalCeiling.capabilities.includes('audio_output'),
+        contactUnlinked: wanted.contactUnlinked,
       });
       sendReady();
       speech?.setWanted(readyCapabilities.includes(COMPANION_UI_SPEECH_CAPABILITY));
@@ -822,7 +841,7 @@ export class CompanionUiWebSocketAdapter {
       })().catch((error: unknown) => {
         failure.deltas?.close();
         failure.aloud?.end();
-        reportActionFailure({ output, companionId, close }, error, failure);
+        reportFailure(error, failure);
       });
     });
     socket.once('close', () => {

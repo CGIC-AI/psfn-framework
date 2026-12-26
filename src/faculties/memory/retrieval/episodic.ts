@@ -8,6 +8,7 @@ import {
   type EpisodeProvenanceRef,
   type EpisodeSpanRef,
 } from '../../../shared/contracts/episodic-memory.js';
+import { isOwnSession, type OwnConversation } from '../../../shared/contracts/own-conversation.js';
 import { trustAtLeast, type TrustLevel } from '../../../system/trust/types.js';
 import {
   isWithheldFromCompanionDm,
@@ -84,6 +85,8 @@ export interface EpisodicRetrievalInput {
   channelId: string;
   /** The conversation that receives the result; see RetrievalAccessOptions. */
   audienceChannelId: string | undefined;
+  /** The private channels that are one conversation with this turn. */
+  ownConversation?: OwnConversation;
   rolledOutSessionBoundary?: RolledOutSessionBoundary;
   trustLevel: TrustLevel;
   channelDisclosure: ChannelDisclosureContext;
@@ -139,6 +142,7 @@ export interface EpisodicTimelineInput {
   to?: string;
   channelId: string;
   audienceChannelId: string | undefined;
+  ownConversation?: OwnConversation;
   trustLevel: TrustLevel;
   channelDisclosure: ChannelDisclosureContext;
   canonicalContactId?: string;
@@ -408,6 +412,7 @@ export async function retrieveEpisodicTimeline(
     contextText: '',
     channelId: input.channelId,
     audienceChannelId: input.audienceChannelId,
+    ownConversation: input.ownConversation,
     trustLevel: input.trustLevel,
     channelDisclosure: input.channelDisclosure,
     ...(input.canonicalContactId ? { canonicalContactId: input.canonicalContactId } : {}),
@@ -721,6 +726,14 @@ function isRelatedEpisodeUseful(
   );
 }
 
+/** Lived in the person's own channels, all of it: a merged episode can hold turns of another conversation. */
+function isOwnEpisode(episode: Episode, ownConversation: OwnConversation | undefined): boolean {
+  const isOwn = (channelId: string | undefined): boolean => (
+    channelId !== undefined && isOwnSession(ownConversation, channelId)
+  );
+  return isOwn(episode.channelId) && episode.spanRefs.every(span => isOwn(span.channelId ?? episode.channelId));
+}
+
 export function isEpisodeVisibleForTurn(episode: Episode, input: EpisodicRetrievalInput): boolean {
   // A merged episode can hold turns of another conversation, so every span counts.
   const isWithheldSource = (channelId: string | undefined): boolean => (
@@ -734,7 +747,7 @@ export function isEpisodeVisibleForTurn(episode: Episode, input: EpisodicRetriev
     return input.scopeQuery?.mode !== 'only'
       || episodeMatchesScopeQuery(episode, input.scopeQuery);
   }
-  if (episode.channelId === input.channelId) {
+  if (episode.channelId === input.channelId || isOwnEpisode(episode, input.ownConversation)) {
     return true;
   }
   if (input.scopeQuery?.mode === 'only' && !episodeMatchesScopeQuery(episode, input.scopeQuery)) {

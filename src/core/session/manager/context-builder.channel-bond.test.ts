@@ -5,14 +5,15 @@ import type { SubstrateConfig } from '../../../system/config/runtime-config-cont
 import { buildSessionContext, captureTurnSessionContext } from './context-builder.js';
 import type { CrossChannelContinuityPort } from '../cross-channel-continuity-port.js';
 import type { ActiveContinuityChannel } from '../continuity.js';
-import { CHANNEL_BOND_METADATA_KEY, parseChannelBondEntryMarker } from '../channel-bond.js';
+import type { TurnChannelBond } from '../channel-bond.js';
+import { CHANNEL_BOND_METADATA_KEY, parseChannelBondEntryMarker } from '../channel-bond-entry.js';
 import { createIntakeSinkGate } from '../../cogsec/intake/sink-gates.js';
 import { validateIntakePolicy } from '../../../system/config/intake-policy-config.js';
 import { INTAKE_FIREWALL_NOTICE_TEMPLATES } from '../../cogsec/intake-firewall-notice-templates.js';
 import { buildSessionMetadataWithIntakeScreening } from '../intake-screening-metadata.js';
 import type { IntakeEnvelopeSnapshot } from '../../../shared/contracts/intake-envelope.js';
 import type { TurnSessionContextSnapshot } from '../../turns/snapshot.js';
-import type { SessionEntry } from '../types.js';
+import type { CompactionSummary, SessionEntry } from '../types.js';
 import { INTAKE_DATAMARK_MARKER } from '../../cogsec/intake/scanners/datamark.js';
 import { countTokens } from '../../../primitives/llm/tokens.js';
 
@@ -59,13 +60,16 @@ function makeEntry(overrides: Partial<SessionEntry> & Pick<SessionEntry, 'id' | 
   };
 }
 
-function makeStore(byChannel: Record<string, SessionEntry[]>): never {
+function makeStore(
+  byChannel: Record<string, SessionEntry[]>,
+  summaries: readonly CompactionSummary[] = [],
+): never {
   return {
     getRecent(channelId: string, limit: number): SessionEntry[] {
       const entries = byChannel[channelId] ?? [];
       return entries.slice(-Math.max(0, limit));
     },
-    getCompactionSummaries: () => [],
+    getCompactionSummaries: (channelId: string) => summaries.filter(summary => summary.channelId === channelId),
   } as never;
 }
 
@@ -96,35 +100,50 @@ function memberEntries(): SessionEntry[] {
   ];
 }
 
+/** The private messages of the partner on two platforms, proven to be one conversation. */
+function bondOver(store: TurnChannelBond['reads']['ownChannels']): TurnChannelBond {
+  return {
+    input: {
+      currentIdentity: { channel: 'discord', userId: 'partner-user' },
+      bondedIdentities: [
+        { channel: 'discord', userId: 'partner-user' },
+        { channel: 'telegram', userId: 'partner-user' },
+      ],
+      conversationChannelIds: [DM_CHANNEL, TELEGRAM_CHANNEL],
+      trustLevel: 'primary',
+    },
+    ownConversation: [
+      { channelId: DM_CHANNEL, sessionIds: [DM_CHANNEL] },
+      { channelId: TELEGRAM_CHANNEL, sessionIds: [TELEGRAM_CHANNEL] },
+    ],
+    reads: { ownChannels: store, rooms: store, resolveCurrentSessionId: channelId => channelId },
+  };
+}
+
 async function capture(options: {
   bonded?: boolean;
-  memberVisibility?: string | undefined;
+  own?: SessionEntry[];
+  members?: SessionEntry[];
+  summaries?: readonly CompactionSummary[];
+  config?: Partial<SubstrateConfig>;
   port?: CrossChannelContinuityPort;
   excludeSessionEntryId?: number;
 } = {}) {
   const store = makeStore({
-    [DM_CHANNEL]: ownEntries(),
-    [TELEGRAM_CHANNEL]: memberEntries().map(entry => ({
-      ...entry,
-      ...(options.memberVisibility === undefined && 'memberVisibility' in options
-        ? { channelVisibility: undefined }
-        : options.memberVisibility !== undefined
-          ? { channelVisibility: options.memberVisibility }
-          : {}),
-    })),
-  });
+    [DM_CHANNEL]: options.own ?? ownEntries(),
+    [TELEGRAM_CHANNEL]: options.members ?? memberEntries(),
+  }, options.summaries);
   return await captureTurnSessionContext({
     channelId: DM_CHANNEL,
     sourceChannelId: DM_CHANNEL,
     userId: 'contact-1',
     channelMeta: { isDirectMessage: true },
     continuityFallbackUserIds: [],
-    config: makeConfig(),
+    config: makeConfig(options.config),
     store,
     activityStore: store,
-    crossChannelContinuity: options.port ?? makePort([
-      { channelId: TELEGRAM_CHANNEL, channelVisibility: 'private', lastTimestamp: NOW - 300_000 },
-    ]),
+    crossChannelContinuity: options.port ?? makePort([]),
+    activeTemporalFrame: { enabled: true, minIdleMs: 60 * 60_000 },
     focusCompactionRanges: [],
     focusKnowledgeTexts: [],
     wakeReturnArtifacts: [],
@@ -133,18 +152,7 @@ async function capture(options: {
     ...(options.excludeSessionEntryId !== undefined
       ? { excludeSessionEntryId: options.excludeSessionEntryId }
       : {}),
-    ...(options.bonded === false
-      ? {}
-      : {
-          channelBond: {
-            currentIdentity: { channel: 'discord', userId: 'partner-user' },
-            bondedIdentities: [
-              { channel: 'discord', userId: 'partner-user' },
-              { channel: 'telegram', userId: 'partner-user' },
-            ],
-            trustLevel: 'primary',
-          },
-        }),
+    ...(options.bonded === false ? {} : { channelBond: bondOver(store) }),
   });
 }
 
@@ -153,7 +161,6 @@ describe('captureTurnSessionContext channel bonding', () => {
     const snapshot = await capture();
     expect(snapshot.bondedEntryCount).toBe(2);
     expect(snapshot.bondedMemberChannelIds).toEqual([TELEGRAM_CHANNEL]);
-    expect(snapshot.bondedEffectivePrivacy).toBe('private');
     expect(snapshot.recentEntries.map(entry => entry.content)).toEqual([
       'phone text',
       'phone reply',
@@ -183,10 +190,40 @@ describe('captureTurnSessionContext channel bonding', () => {
     expect(snapshot.recentEntries.every(entry => parseChannelBondEntryMarker(entry.metadata) === null)).toBe(true);
   });
 
-  it('fails closed when a bonded member has no determinable privacy', async () => {
-    const snapshot = await capture({ memberVisibility: undefined });
+  it('leaves out a member without a determinable privacy', async () => {
+    const snapshot = await capture({
+      members: memberEntries().map(entry => ({ ...entry, channelVisibility: undefined })),
+    });
     expect(snapshot.bondedEntryCount).toBeUndefined();
     expect(snapshot.recentEntries.map(entry => entry.content)).toEqual(['phone text', 'phone reply']);
+  });
+
+  it('knows that the person was there a minute ago, on the other channel', async () => {
+    const own = ownEntries().map(entry => ({ ...entry, timestamp: entry.timestamp - 3 * 24 * 60 * 60_000 }));
+
+    expect((await capture({ own, bonded: false })).orientation).toMatchObject({ fired: true });
+    expect((await capture({ own })).orientation).toBeUndefined();
+  });
+
+  it('tells what came before the first line that is shown when the budget cuts older ones', async () => {
+    const members = Array.from({ length: 200 }, (_, index) => makeEntry({
+      id: index + 1,
+      channelId: TELEGRAM_CHANNEL,
+      timestamp: NOW - (200 - index) * 1_000,
+      content: `bedroom line ${index + 1}, long enough to fill the small window of this model`,
+    }));
+    const snapshot = await capture({
+      members,
+      summaries: [{
+        id: 5, channelId: TELEGRAM_CHANNEL, summary: 'They planned a trip.', coveredUpTo: 4, createdAt: NOW,
+      }],
+    });
+
+    const [first, second] = snapshot.recentEntries;
+    expect(first?.content).toContain('They planned a trip.');
+    expect(second?.content).toMatch(/^bedroom line/u);
+    expect(snapshot.recentEntries.length).toBeLessThan(100);
+    expect(snapshot.recentEntries.at(-1)?.content).toMatch(/^bedroom line 200,/u);
   });
 
   it('never widens a lower-privacy channel with higher-privacy bonded content', async () => {
@@ -212,14 +249,7 @@ describe('captureTurnSessionContext channel bonding', () => {
       wakeReturnArtifacts: [],
       compactionPromptText: 'Summarize history.',
       promptRegistry: null,
-      channelBond: {
-        currentIdentity: { channel: 'discord', userId: 'partner-user' },
-        bondedIdentities: [
-          { channel: 'discord', userId: 'partner-user' },
-          { channel: 'telegram', userId: 'partner-user' },
-        ],
-        trustLevel: 'primary',
-      },
+      channelBond: bondOver(store),
     });
     expect(snapshot.bondedEntryCount).toBeUndefined();
     expect(JSON.stringify(snapshot.recentEntries)).not.toContain('bedroom voice');
@@ -257,7 +287,7 @@ describe('buildSessionContext channel bonding', () => {
   it('renders foreign user turns with a source-channel annotation and assistant turns without one', async () => {
     const context = await buildFromSnapshot();
     const allContent = context.messages.map(message => message.content).join('\n');
-    expect(allContent).toContain(`[via ${TELEGRAM_CHANNEL}] bedroom voice`);
+    expect(allContent).toContain('[via telegram] bedroom voice');
     // Assistant history is never source-prefixed (stamp-mimicry guard).
     const assistantContent = context.messages
       .filter(message => message.role === 'assistant')
@@ -500,7 +530,7 @@ describe('buildSessionContext channel bonding + intake sink gate', () => {
     // Content is withheld and its source channel is NOT disclosed.
     expect(allContent).toContain(INTAKE_FIREWALL_NOTICE_TEMPLATES.withheldContent);
     expect(allContent).not.toContain('private confession');
-    expect(allContent).not.toContain(`[via ${TELEGRAM_CHANNEL}]`);
+    expect(allContent).not.toContain('[via');
   });
 
   it('still annotates a non-withheld foreign entry with its source channel', async () => {
@@ -527,6 +557,6 @@ describe('buildSessionContext channel bonding + intake sink gate', () => {
       intakeSinkGate: makeEnforceGate(),
     });
     const allContent = context.messages.map(message => message.content).join('\n');
-    expect(allContent).toContain(`[via ${TELEGRAM_CHANNEL}] ordinary bonded message`);
+    expect(allContent).toContain('[via telegram] ordinary bonded message');
   });
 });

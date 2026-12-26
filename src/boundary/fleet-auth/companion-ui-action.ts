@@ -11,6 +11,7 @@ import { parseCompanionViews, type CompanionView } from '../../shared/contracts/
 import {
   COMPANION_APPROVALS_V2_CAPABILITY,
   COMPANION_EMBODIMENT_CAPABILITY,
+  COMPANION_UI_CONTACT_UNLINKED_CAPABILITY,
   COMPANION_UI_OPTIONAL_EVENT_CAPABILITIES,
   COMPANION_UI_REPLY_DELTAS_CAPABILITY,
   COMPANION_UI_SPEECH_CAPABILITY,
@@ -139,6 +140,8 @@ export interface CompanionUiSessionConfigureFrame {
   readonly embodiment: boolean;
   /** The page wants to hear her replies (granted only where the gateway can speak). */
   readonly speech: boolean;
+  /** The page has words for a sign-in that is linked to no contact here. */
+  readonly contactUnlinked: boolean;
   /** How the page shows her, if it says so. */
   readonly screen?: CompanionScreen;
 }
@@ -337,6 +340,7 @@ export function parseCompanionUiSessionConfigureFrame(
     threadHistory: optional.includes(COMPANION_UI_THREAD_HISTORY_CAPABILITY),
     embodiment,
     speech: optional.includes(COMPANION_UI_SPEECH_CAPABILITY),
+    contactUnlinked: optional.includes(COMPANION_UI_CONTACT_UNLINKED_CAPABILITY),
     ...(value.screen !== undefined ? { screen: embodiment ? describedScreen(value.screen) : deny() } : {}),
   });
 }

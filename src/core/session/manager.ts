@@ -646,7 +646,7 @@ export class SessionManager implements SessionManagerTypeSurface {
       getRecentConversationSpeakers: () => (
         this.scanRecentConversationSpeakers(logicalSessionId)
       ),
-      getPrivateRelationshipActivity: (continuityUserId, privateChannelIds) => {
+      getPrivateRelationshipActivity: (continuityUserId) => {
         const normalizedContinuityUserId = continuityUserId.trim();
         if (!normalizedContinuityUserId) return null;
         const latestPrivateActivity = this.crossChannelContinuity
@@ -659,14 +659,13 @@ export class SessionManager implements SessionManagerTypeSurface {
             && Number.isSafeInteger(activity.lastTimestamp)
             && activity.lastTimestamp >= 0
           ));
-        // The list holds the person's last lines anywhere: a long talk in rooms pushes the private ones out.
-        const lastDirectInteractionAtMs = latestPrivateActivity?.lastTimestamp
-          ?? this.getLatestMessageAt(privateChannelIds
-            .filter(channelId => channelId !== sourceChannelId)
-            .map(channelId => this.resolveStoredSessionId(channelId)));
-        return lastDirectInteractionAtMs > 0 ? { lastDirectInteractionAtMs } : null;
+        return latestPrivateActivity
+          ? { lastDirectInteractionAtMs: latestPrivateActivity.lastTimestamp }
+          : null;
       },
-      getLatestMessageAt: (sessionIds) => this.getLatestMessageAt(sessionIds),
+      getLatestMessageAt: (sessionIds) => (
+        Math.max(0, ...sessionIds.map(id => this.store.getStoredConversation(id).lastMessageAt))
+      ),
       getRoutedSessionId: () => this.sessionRouteStore.resolve(sourceChannelId) ?? sourceChannelId,
       resolveConversationScope: (input) => (
         this.resolveConversationScopeForResolvedChannel(logicalSessionId, input)
@@ -677,10 +676,6 @@ export class SessionManager implements SessionManagerTypeSurface {
         await this.store.reloadChannelFromDisk(logicalSessionId)
       ),
     };
-  }
-
-  private getLatestMessageAt(sessionIds: readonly string[]): number {
-    return Math.max(0, ...sessionIds.map(id => this.store.getStoredConversation(id).lastMessageAt));
   }
 
   listSessionRoutes(): SourceChannelSessionRoute[] {

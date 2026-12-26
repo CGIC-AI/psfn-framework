@@ -112,7 +112,6 @@ export interface CapturedSessionReadOperations {
   getRecentConversationSpeakers: () => ConversationScopeSpeaker[];
   getPrivateRelationshipActivity: (
     continuityUserId: string,
-    privateChannelIds: readonly string[],
   ) => PrivateRelationshipActivitySummary | null;
   getLatestMessageAt: (sessionIds: readonly string[]) => number;
   getRoutedSessionId: () => string;
@@ -349,10 +348,9 @@ export class CapturedSessionReads {
 
   getPrivateRelationshipActivity(
     continuityUserId: string,
-    privateChannelIds: readonly string[],
   ): PrivateRelationshipActivitySummary | null {
     this.assertScope('CapturedSessionReads.getPrivateRelationshipActivity');
-    return this.operations.getPrivateRelationshipActivity(continuityUserId, privateChannelIds);
+    return this.operations.getPrivateRelationshipActivity(continuityUserId);
   }
 
   /** When somebody last said something in one of these sessions; 0 when nobody did. */

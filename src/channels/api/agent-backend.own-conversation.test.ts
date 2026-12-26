@@ -7,6 +7,10 @@ import type { SessionEntry } from '../../core/session/types.js';
 import { resolveCogSecEventsPath, resolveCogSecForensicArchiveDir } from '../../persistence/layout.js';
 import type { ChannelPrivacy } from '../../system/trust/context-envelope.js';
 import {
+  resetRuntimeChannelEnvelopeLabels,
+  setRuntimeChannelEnvelopeLabels,
+} from '../../system/trust/runtime-channel-labels.js';
+import {
   conversationOf,
   createTwoChannelWorld,
   type DiscordMessageOptions,
@@ -36,6 +40,7 @@ let world: TwoChannelWorld;
 
 afterEach(() => {
   vi.useRealTimers();
+  resetRuntimeChannelEnvelopeLabels();
   world.dispose();
 });
 
@@ -258,6 +263,17 @@ describe('the app and the private messages of one person', () => {
     ]);
     await world.onDiscord('and the other one', MIXED_ROOM);
     expect(JSON.stringify(world.wire.at(-1))).not.toMatch(/kettle|in the app now|alone in the room/);
+  });
+
+  it('add nothing to what a room is told about private talks', async () => {
+    const privateRoom = { ...ROOM, channelId: '210000000000000007' };
+    setRuntimeChannelEnvelopeLabels({ [privateRoom.channelId!]: { privacy: 'private' } });
+    world = await createTwoChannelWorld();
+    await world.onDiscord('hello Sam', privateRoom);
+    await world.onDiscord('Robin has left', { ...privateRoom, ...SAM });
+    for (let line = 1; line <= 21; line += 1) await world.onDiscord(`line ${line}`, ROOM);
+    // Nobody but Sam spoke in private since, and nothing of Robin's is marked.
+    expect(JSON.stringify(world.wire.at(-1))).not.toContain('last_direct_interaction_at');
   });
 
   it('show nothing of what the owner has reset', async () => {

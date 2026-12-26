@@ -3,6 +3,7 @@ import {
   existsSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
@@ -16,10 +17,12 @@ import {
   buildGracefulShutdownMarkerJournalEntry,
   buildMessageJournalEntry,
   buildTurnTombstoneJournalEntry,
+  fingerprintJournalArchive,
   journalToCompactionSummary,
   journalToMarkerEntry,
   journalToSessionEntry,
   journalToTurnTombstoneEntry,
+  listJournalFolder,
   quarantineSidecarPath,
   parseJournalText,
   parseLegacyChatSource,
@@ -609,5 +612,31 @@ describe('journal utils', () => {
       content: 'line two',
       timestamp: 1_704_067_201_000,
     });
+  });
+
+  it('finds the parts of every journal in one look into the folder, as it does file by file', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'psfn-journal-folder-'));
+    dirs.push(dir);
+    const names = [
+      'plain.jsonl',
+      'parts.jsonl', 'parts.00002.jsonl', 'parts.00010.jsonl', 'parts.100000.jsonl', 'parts.00001.txt', 'parts.0003.jsonl',
+      'parts.00002.00001.jsonl',
+      'only-parts.00001.jsonl',
+      'dotted.name.jsonl', 'dotted.name.00001.jsonl',
+      'rolled.segment-0002.jsonl', 'rolled.segment-0002.00001.jsonl',
+    ];
+    for (const name of names) writeFileSync(join(dir, name), name);
+    const { filenames, archivePathsOf } = listJournalFolder(dir);
+
+    expect(filenames).toEqual(readdirSync(dir));
+    for (const name of [...names, 'only-parts.jsonl', 'absent.jsonl']) {
+      const filePath = join(dir, name);
+      expect(fingerprintJournalArchive(filePath, archivePathsOf), name).toEqual(fingerprintJournalArchive(filePath));
+    }
+    expect(archivePathsOf(join(dir, 'parts.jsonl'))).toEqual(
+      ['parts.00002.jsonl', 'parts.00010.jsonl', 'parts.100000.jsonl', 'parts.jsonl'].map(name => join(dir, name)),
+    );
+    rmSync(join(dir, 'parts.00010.jsonl'));
+    expect(fingerprintJournalArchive(join(dir, 'parts.jsonl'), archivePathsOf)).toBeNull();
   });
 });

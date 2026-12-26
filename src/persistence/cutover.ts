@@ -602,12 +602,9 @@ function buildSpecs(options: PersistenceCutoverOptions): PersistenceCutoverSpec[
   return specs;
 }
 
-function selectSourcePath(spec: PersistenceCutoverSpec): {
-  sourcePath?: string;
-  sourceSignature?: ArtifactSignature;
-  conflictReason?: string;
-} {
-  const existingSources = spec.sourceCandidates
+/** Where the artifact still lies in an old folder. Looks for names only and reads no file. */
+function findLegacySources(spec: PersistenceCutoverSpec): string[] {
+  return spec.sourceCandidates
     .filter(candidate => resolve(candidate) !== resolve(spec.targetPath))
     .filter(candidate => existsSync(candidate))
     // In split mode, runtime startup can defensively recreate the historical
@@ -618,7 +615,15 @@ function selectSourcePath(spec: PersistenceCutoverSpec): {
       && spec.kind === 'dir'
       && statSync(candidate).isDirectory()
       && readdirSync(candidate).length === 0
-    ))
+    ));
+}
+
+function selectSourcePath(spec: PersistenceCutoverSpec): {
+  sourcePath?: string;
+  sourceSignature?: ArtifactSignature;
+  conflictReason?: string;
+} {
+  const existingSources = findLegacySources(spec)
     .map((candidate) => ({
       candidate,
       signature: summarizePath(candidate),
@@ -640,20 +645,20 @@ function selectSourcePath(spec: PersistenceCutoverSpec): {
   };
 }
 
-export function buildPersistenceCutoverPlan(options: PersistenceCutoverOptions): PersistenceCutoverPlan {
-  const systemDataDir = resolve(options.systemDataDir);
-  const companionDataDir = resolve(options.companionDataDir);
-  const legacySharedDataDir = resolve(options.legacySharedDataDir ?? DEFAULT_LEGACY_SHARED_DATA_DIR);
-  const legacyCompanionDir = resolve(options.legacyCompanionDir ?? DEFAULT_LEGACY_COMPANION_DIR);
-  const splitRoots = systemDataDir !== companionDataDir;
+function resolveCutoverRoots(options: PersistenceCutoverOptions) {
+  return {
+    systemDataDir: resolve(options.systemDataDir),
+    companionDataDir: resolve(options.companionDataDir),
+    legacySharedDataDir: resolve(options.legacySharedDataDir ?? DEFAULT_LEGACY_SHARED_DATA_DIR),
+    legacyCompanionDir: resolve(options.legacyCompanionDir ?? DEFAULT_LEGACY_COMPANION_DIR),
+  };
+}
 
-  const entries = buildSpecs({
-    ...options,
-    systemDataDir,
-    companionDataDir,
-    legacySharedDataDir,
-    legacyCompanionDir,
-  }).map((spec): PersistenceCutoverEntry => {
+export function buildPersistenceCutoverPlan(options: PersistenceCutoverOptions): PersistenceCutoverPlan {
+  const roots = resolveCutoverRoots(options);
+  const splitRoots = roots.systemDataDir !== roots.companionDataDir;
+
+  const entries = buildSpecs({ ...options, ...roots }).map((spec): PersistenceCutoverEntry => {
     const targetSignature = existsSync(spec.targetPath) ? summarizePath(spec.targetPath) : undefined;
     const selected = selectSourcePath(spec);
     if (selected.conflictReason) {
@@ -733,10 +738,7 @@ export function buildPersistenceCutoverPlan(options: PersistenceCutoverOptions):
 
   return {
     splitRoots,
-    systemDataDir,
-    companionDataDir,
-    legacySharedDataDir,
-    legacyCompanionDir,
+    ...roots,
     entries,
     pendingMigrationCount,
     cleanupLegacyCount,
@@ -749,26 +751,33 @@ export function buildPersistenceCutoverPlan(options: PersistenceCutoverOptions):
 export function assertPersistenceCutoverReady(
   options: PersistenceCutoverOptions,
 ): void {
-  const plan = buildPersistenceCutoverPlan(options);
-  if (!plan.splitRoots) {
+  const roots = resolveCutoverRoots(options);
+  if (roots.systemDataDir === roots.companionDataDir) {
     return;
   }
 
   const characterCardPath = normalizeNonEmpty(options.characterCardPath);
   if (characterCardPath) {
-    ensurePathWithinRoot(characterCardPath, plan.companionDataDir);
+    ensurePathWithinRoot(characterCardPath, roots.companionDataDir);
   }
 
   const databasePath = normalizeNonEmpty(options.databasePath);
   if (databasePath) {
-    ensurePathWithinRoot(databasePath, plan.companionDataDir);
+    ensurePathWithinRoot(databasePath, roots.companionDataDir);
   }
 
   const auditDbPath = normalizeNonEmpty(options.auditDbPath);
   if (auditDbPath) {
-    ensurePathWithinRoot(auditDbPath, plan.systemDataDir);
+    ensurePathWithinRoot(auditDbPath, roots.systemDataDir);
   }
 
+  // The plan reads everything the companion has saved to compare it with the
+  // old copies. Without an old copy there is nothing to compare.
+  if (buildSpecs({ ...options, ...roots }).every(spec => findLegacySources(spec).length === 0)) {
+    return;
+  }
+
+  const plan = buildPersistenceCutoverPlan(options);
   if (plan.actionableCount === 0) {
     return;
   }

@@ -121,12 +121,13 @@ A physical source channel maps to exactly one active logical session id through
 versioned atomic JSON snapshot (`SESSION_ROUTE_STATE_VERSION = 1`).
 
 - **Refresh-on-read.** Gateway, agent, and Garden are separate processes over the
-  same owner file, so every route read reloads the atomic snapshot instead of
-  trusting the constructor-time copy; otherwise Garden could append released
-  intake to a session the agent already retired (`session-routes.ts#L260-L268`).
+  same owner file, so every route read asks whether the atomic snapshot has
+  changed and loads it again if so, instead of trusting the constructor-time
+  copy; otherwise Garden could append released intake to a session the agent
+  already retired (`session-routes.ts#L263-L275`).
 - **Strict parse.** Route state with unknown fields, key mismatches, invalid
   versions, or malformed retired entries throws; the store fails closed on any
-  shape it does not understand (`session-routes.ts#L191-L211`).
+  shape it does not understand (`session-routes.ts#L192-L212`).
 - **Reset.** `resetSourceChannel` retires the current logical session and creates
   a fresh id (`<sourceChannelId>:session:<compact-time>-<uuid8>`), increments the
   route generation, and records a `RetiredSessionRoute` with the reason, actor,
@@ -134,7 +135,7 @@ versioned atomic JSON snapshot (`SESSION_ROUTE_STATE_VERSION = 1`).
   `break_glass_quarantine`), and the fixed `SESSION_QUARANTINE_EXCLUDED_CONTEXT_CLASSES`
   list (recent entries, compaction summaries, focus knowledge, cross-channel
   continuity, session mirrors, memory retrieval, and others) — the classes a
-  quarantined session may no longer contribute to context (`session-routes.ts#L329-L384`).
+  quarantined session may no longer contribute to context (`session-routes.ts#L336-L391`).
 - **Manager-side effect.** `SessionManager.resetSourceChannelSession` clears focus
   session state and pending auto-compactions for both old and new ids and emits a
   `session.route.reset` event on the event bus (`manager.ts#L586-L605`).

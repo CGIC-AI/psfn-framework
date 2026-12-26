@@ -1376,6 +1376,7 @@ async function main(): Promise<void> {
     adminHost,
     adminPort,
     config,
+    ...(configForCompanion ? { configForCompanion } : {}),
     env: process.env,
     eligibilityGate,
     gateway,

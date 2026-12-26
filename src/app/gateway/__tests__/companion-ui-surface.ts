@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { connect, createServer, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fromAny } from '@total-typescript/shoehorn';
+import { fromAny, fromPartial } from '@total-typescript/shoehorn';
 import WebSocket from 'ws';
 import {
   createGatewayRequestCapabilitySigner,
@@ -39,8 +39,11 @@ import { EventBus } from '../../../shared/event-bus.js';
 import { createCompanionId, type CompanionId } from '../../../shared/routing/companion-id.js';
 import { markBrokenOff } from '../../../shared/utils/broken-off.js';
 import type { FleetAuthAction, FleetAuthConfig, FleetAuthRole } from '../../../system/config/fleet-auth-config.js';
+import type { SubstrateConfig } from '../../../system/config/runtime-config-contracts.js';
+import type { EditableSettings } from '../../../system/settings.js';
 import { testShadowIntakeScreening } from '../../../test-support/intake-screening.js';
 import { startOptionalGatewayApiServer } from '../api-surface.js';
+import { createGatewayCompanionConfigResolver } from '../companion-config-resolver.js';
 import { createGatewayFleetIcpPosture } from '../fleet-portal-composition.js';
 
 /**
@@ -470,8 +473,16 @@ export interface CompanionUiSurfaceOptions {
   readonly disabledActionsByRole?: DisabledActionsByRole;
   readonly shardDirectory?: (companionId: CompanionId) => ShardDirectoryPort;
   readonly confirmations?: readonly unknown[];
+  /** The settings.overlay.json of a companion; text is written as it is. */
+  readonly overlays?: Readonly<Record<string, EditableSettings | string>>;
+  /** The companion of the `api` channel. A Hub's is the first one. */
+  readonly apiCompanion?: CompanionId;
+  /** Satellites other than the Hub's display. */
+  readonly satellites?: readonly unknown[];
   /** Refuses the companions that may not use a speech provider. */
   readonly mayUseProviders?: (companionId: string | undefined) => boolean;
+  /** Calls of the gateway that only this test needs. */
+  readonly gateway?: Record<string, unknown>;
 }
 
 export async function startCompanionUiSurface(options: CompanionUiSurfaceOptions = {}) {
@@ -504,8 +515,8 @@ export async function startCompanionUiSurface(options: CompanionUiSurfaceOptions
     },
   });
   const satelliteRegistry = parseSatelliteRegistryConfig({
-    schemaVersion: 1, enabled: options.hub === true,
-    satellites: !options.hub ? [] : [{
+    schemaVersion: 1, enabled: options.hub === true || options.satellites !== undefined,
+    satellites: options.satellites ?? (!options.hub ? [] : [{
       satelliteId: 'office', displayName: 'Office', mobility: 'static', placeId: PLACE_ID,
       endpoints: [{
         endpointId: 'display', displayName: 'Display', claimTypes: ['hub-device'], promptChannelType: 'satellite_hub',
@@ -520,7 +531,7 @@ export async function startCompanionUiSurface(options: CompanionUiSurfaceOptions
         telemetryScopes: ['status'],
         hubDeviceEnrollment: { deviceId: 'display', enrollmentVersion: 1, enrollmentStatus: 'active' },
       }],
-    }],
+    }]),
   });
 
   const streams = new Map<string, (text: string) => void>();
@@ -569,6 +580,15 @@ export async function startCompanionUiSurface(options: CompanionUiSurfaceOptions
     personalWorkspacePath: join(dataDir, `workspace-${index}`),
     postgresSchema: `companion_${index}`,
   }));
+  for (const { companionId, companionDataDir } of companions) {
+    const overlay = options.overlays?.[companionId];
+    if (overlay === undefined) continue;
+    mkdirSync(companionDataDir);
+    writeFileSync(
+      join(companionDataDir, 'settings.overlay.json'),
+      typeof overlay === 'string' ? overlay : JSON.stringify(overlay),
+    );
+  }
   const broker = {
     resolveAuthorizationContext: (input: unknown) => authority.resolveAuthorizationContext(input),
     displayStateBinding: (context: FleetAuthorizationContext) => createHash('sha256')
@@ -584,26 +604,31 @@ export async function startCompanionUiSurface(options: CompanionUiSurfaceOptions
     } : {}),
     ...options.env,
   };
+  const config = fromPartial<SubstrateConfig>({
+    characterName: 'Synthetic Companion',
+    sttProvider: 'disabled',
+    ttsProvider: 'disabled',
+    voiceReplySegmenter: { minSegmentLength: 24, maxBufferLength: 240 },
+    fleetAuth: {
+      canonicalOrigin: SURFACE_ORIGIN,
+      callbackPath: '/fleet/callback',
+      provider: { kind: 'discord' },
+      rolePolicy: { disabledActionsByRole },
+    },
+    companionFleet: {
+      persistenceRoot: dataDir, workspacesRoot: dataDir, sharedWorkspacePath: dataDir, companions,
+    },
+    ...options.config,
+  });
+  const apiCompanion = options.apiCompanion ?? (options.hub ? COMPANION_ONE : undefined);
   const server = await startOptionalGatewayApiServer(fromAny({
     apiPort: port,
     apiHost: '127.0.0.1',
     adminPort: 19_199,
     env,
-    config: {
-      characterName: 'Synthetic Companion',
-      sttProvider: 'disabled',
-      ttsProvider: 'disabled',
-      fleetAuth: {
-        canonicalOrigin: SURFACE_ORIGIN,
-        callbackPath: '/fleet/callback',
-        provider: { kind: 'discord' },
-        rolePolicy: { disabledActionsByRole },
-      },
-      companionFleet: {
-        persistenceRoot: dataDir, workspacesRoot: dataDir, sharedWorkspacePath: dataDir, companions,
-      },
-      ...options.config,
-    },
+    config,
+    // The speech settings have the same names in both, except for the voice of ElevenLabs.
+    configForCompanion: createGatewayCompanionConfigResolver({ config, sharedSettings: fromAny(config), companions }),
     eligibilityGate: {
       requireAllowed: (_operation: unknown, _requirements: unknown, companionId?: string) => {
         if (options.mayUseProviders?.(companionId) === false) throw new Error('not eligible');
@@ -614,8 +639,8 @@ export async function startCompanionUiSurface(options: CompanionUiSurfaceOptions
     intakeScreeningForCompanion: () => testShadowIntakeScreening(),
     satelliteRegistryProvider: () => satelliteRegistry,
     // Devices speak to one companion, whoever else the fleet has.
-    ...(options.hub ? {
-      channelsConfig: { ...loadRuntimeChannelsConfig(dataDir, {}), api: { companionId: COMPANION_ONE } },
+    ...(apiCompanion ? {
+      channelsConfig: { ...loadRuntimeChannelsConfig(dataDir, {}), api: { companionId: apiCompanion } },
     } : {}),
     companionRelay: { relay },
     gateway: {
@@ -637,6 +662,7 @@ export async function startCompanionUiSurface(options: CompanionUiSurfaceOptions
       listCompanionUiConfirmations: () => options.confirmations ?? [],
       ownerOfConfirmation: () => COMPANION_ONE,
       recordSharedSatelliteObservationAudit: async () => undefined,
+      ...options.gateway,
     },
     fleetAuthBroker: broker,
     fleetAuthEscalation: {},

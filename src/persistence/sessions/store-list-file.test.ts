@@ -32,6 +32,18 @@ function say(store: SessionStore, channelId: string, content: string, timestamp:
   store.append({ channelId, role: 'user', content, timestamp });
 }
 
+async function sayAndTakeBack(store: SessionStore, channelId: string, timestamp: number): Promise<void> {
+  const turnId = createTurnId();
+  store.append({
+    channelId,
+    role: 'user',
+    content: 'taken back',
+    timestamp,
+    metadata: JSON.stringify({ turn: { schemaVersion: 1, turnId, requestId: 'request-1', role: 'user' } }),
+  });
+  await store.redactTurn(channelId, turnId, { timestamp: timestamp + 1 });
+}
+
 /** A folder with some conversations and two processes that have it open. */
 function openFolder(conversations = 2) {
   const dir = mkdtempSync(join(tmpdir(), 'psfn-list-file-'));
@@ -228,20 +240,26 @@ describe('a list that cannot be read', () => {
 describe('an entry made again from the files', () => {
   it('shows the last message that nobody withdrew', async () => {
     const { dir, store, listPath } = openFolder(1);
-    const turnId = createTurnId();
-    store.append({
-      channelId: room(0),
-      role: 'user',
-      content: 'taken back',
-      timestamp: 2_000,
-      metadata: JSON.stringify({ turn: { schemaVersion: 1, turnId, requestId: 'request-1', role: 'user' } }),
-    });
-    await store.redactTurn(room(0), turnId, { timestamp: 3_000 });
+    await sayAndTakeBack(store, room(0), 2_000);
     const answer = store.getSessionActivity(room(0));
     expect(answer).toMatchObject({ messageCount: 1, lastActivityAt: 1_000, lastMessagePreview: 'first' });
 
     rmSync(listPath);
     expect(new SessionStore(dir).getSessionActivity(room(0))).toEqual(answer);
+  });
+
+  it('shows none when all that was said is withdrawn', async () => {
+    const { dir, store } = openFolder(0);
+    store.append({ channelId: room(0), role: 'system', content: 'a note', timestamp: 1_000 });
+    await sayAndTakeBack(store, room(0), 2_000);
+    const restarted = new SessionStore(dir);
+    expect(restarted.count(room(0))).toBe(1);
+
+    // Reads everything, and puts what it read into the list.
+    await restarted.reloadChannelFromDisk(room(0));
+
+    expect(restarted.getSessionActivity(room(0))).toBeNull();
+    expect(restarted.listSessionsByRecentActivity()).toEqual([]);
   });
 
   it('is complete when the last message has no text', () => {

@@ -14,11 +14,11 @@ import type {
 } from '../../journals/journal/port.js';
 import type { SessionIntegrityFailureEvent } from '../../../shared/contracts/session-integrity.js';
 import {
-  findLastPreviewableEntry,
   type ChannelCache,
   type SessionIntegrityProvider,
 } from '../store-primitives.js';
 import { applyJournalState } from './crash-recovery.js';
+import { syncLastMessageMetadataFromEntries } from './session-cache-metadata.js';
 
 interface NormalizedJournalEntry {
   entry: JournalEntry;
@@ -266,16 +266,9 @@ function loadJournalArchiveChainAttempt(
   cache.lastHmac = previousHmacCandidates[0] ?? null;
   cache.entries = applyTurnTombstones(cache.entries, cache.turnTombstones);
   cache.messageCount = cache.entries.length;
-  // Preview metadata must reflect the last conversational (user/assistant)
-  // message; system/tool scaffold entries never surface in session-list rows.
-  const lastMessage = findLastPreviewableEntry(cache.entries);
-  if (lastMessage) {
-    cache.lastMessageTimestamp = lastMessage.timestamp;
-    cache.lastMessageRole = lastMessage.role;
-    cache.lastMessageAuthorName = lastMessage.authorName;
-    const preview = lastMessage.content.replace(/\s+/g, ' ').trim();
-    cache.lastMessagePreview = preview.length > 120 ? `${preview.slice(0, 117)}...` : preview;
-  }
+  // Also when nothing that was said is left: the state gathered line by line
+  // still names a message that a later line withdrew.
+  syncLastMessageMetadataFromEntries(cache);
   cache.activeTurnTombstoneCount = cache.turnTombstones.size;
 
   // Durable-incident seam (bead g59z): one content-free event per stable load

@@ -360,15 +360,15 @@ describe('talking with her', () => {
     const page = setup();
     await page.openLine();
     expect(page.session.send('How are you?')).toBe(true);
-    expect(page.view()).toMatchObject({ phase: 'thinking', heard: 'How are you?', canStop: true });
+    expect(page.view()).toMatchObject({ phase: 'thinking', heard: 'How are you?', canStop: true, said: 1 });
     const { requestId } = page.sockets[0]!.frames('conversation.interact')[0]!;
     page.sockets[0]!.message({ type: 'delta', requestId, sequence: 0, text: 'Very ' });
     await page.flush();
-    expect(page.view()).toMatchObject({ phase: 'speaking', subtitle: 'Very ' });
+    expect(page.view()).toMatchObject({ phase: 'speaking', subtitle: 'Very ', said: 2 });
     expect(turnOf(page.view().phase)).toBe('talking');
     reply(page.sockets[0]!, 'Very well.');
     await page.flush();
-    expect(page.view()).toMatchObject({ phase: 'here', subtitle: 'Very well.', canStop: false });
+    expect(page.view()).toMatchObject({ phase: 'here', subtitle: 'Very well.', canStop: false, said: 2 });
     await vi.advanceTimersByTimeAsync(3_700);
     expect(page.view().subtitle).toBeNull();
   });

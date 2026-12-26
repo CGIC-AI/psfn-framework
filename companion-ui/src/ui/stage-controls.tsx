@@ -95,7 +95,11 @@ export function StageControls({ scene, onShot, ...place }: {
   const [open, setOpen] = useState<'shots' | 'place' | null>(null);
   const toggle = (part: 'shots' | 'place'): void => { setOpen(open === part ? null : part); };
   return (
-    <div className="stage-controls" data-open={open ?? 'nothing'} onKeyDown={(event) => { if (event.key === 'Escape') setOpen(null); }}>
+    <div className="stage-controls fades" data-open={open ?? 'nothing'} onKeyDown={(event) => {
+      if (event.key !== 'Escape' || !open) return;
+      event.preventDefault();
+      setOpen(null);
+    }}>
       <button type="button" className="stage-place-toggle" aria-label="Room and light" title="Room and light" aria-expanded={open === 'place'}
         onClick={() => { toggle('place'); }}>
         {open === 'place' ? <X aria-hidden /> : <LampFloor aria-hidden />}

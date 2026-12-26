@@ -1,9 +1,11 @@
 import { CircleStop, Keyboard, LogIn, Mic, Send } from 'lucide-react';
 import { type FormEvent, type KeyboardEvent, useEffect, useState } from 'react';
 import type { TurnState } from '../lib/embodiment/director.js';
+import { fullScreen } from '../lib/full-screen.js';
 import type { HubStreamState } from '../lib/stream/hub-stream.js';
 import type { AccessState } from './companion-access.js';
 import type { ComposerController } from './composer-controller.js';
+import { FullScreenHint } from './full-screen.js';
 import { MessageContent } from './message-content.js';
 import { ReadAloudButton } from './read-aloud-button.js';
 import { SightButton } from './sight-view.js';
@@ -96,6 +98,9 @@ export function PresencePanel({
   const subtitles = useSubtitles(stream, speaking);
   const last = stream.messages.at(-1);
   const heard = stream.liveUser?.content ?? (presence === 'thinking' && last?.role === 'user' ? last.content : null);
+  // A reply counts from its first word on.
+  const saidSoFar = stream.messages.length + (stream.liveAssistant ? 1 : 0);
+  useEffect(() => { fullScreen.wake(); }, [saidSoFar]);
   const connected = !['signed_out', 'apart', 'connecting'].includes(presence);
   const hearing = microphone.phase === 'active';
   // That she listens is said already. This is left for what somebody has to know or do.
@@ -114,7 +119,10 @@ export function PresencePanel({
   }
 
   function handleKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
-    if (event.key === 'Escape') setWriting(false);
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      setWriting(false);
+    }
     if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing) return;
     event.preventDefault();
     submit();
@@ -122,7 +130,7 @@ export function PresencePanel({
 
   return (
     <div className="presence-panel" data-presence={presence}>
-      {STATE_COPY[presence] && <p className="presence-state" role="status">{STATE_COPY[presence]}</p>}
+      {STATE_COPY[presence] && <p className={`presence-state ${connected ? 'fades' : ''}`} role="status">{STATE_COPY[presence]}</p>}
       {heard && <p className="presence-heard">{heard}</p>}
       {subtitles && (
         <div className="presence-subtitles" aria-live="polite" aria-busy={stream.liveAssistant !== null} aria-label={`${label} says`} role="region" tabIndex={0}>
@@ -144,19 +152,20 @@ export function PresencePanel({
         </form>
       )}
       {microphoneDetail && <p className="presence-detail" role="status">{microphoneDetail}</p>}
+      <FullScreenHint />
       {presence === 'signed_out' ? (
         <button type="button" className="presence-sign-in" onClick={onSignIn}><LogIn aria-hidden /> Sign in</button>
       ) : (
         <div className="presence-controls">
-          <div className="presence-showing">
+          <div className="presence-showing fades">
             {sight && <SightButton sight={sight} disabled={!connected} />}
             <button type="button" className="presence-write" aria-expanded={writing} aria-label="Write a message" disabled={!connected && !writing}
               onClick={() => { setWriting(!writing); }}><Keyboard aria-hidden /></button>
           </div>
-          <button type="button" className={`presence-voice ${hearing ? 'active' : ''}`} aria-pressed={hearing}
+          <button type="button" className={`presence-voice fades ${hearing ? 'active' : ''}`} aria-pressed={hearing} data-in-use={hearing || undefined}
             aria-label={hearing ? 'Stop hands-free voice' : 'Start hands-free voice'}
             disabled={!voiceAvailable && !hearing} onClick={onToggleVoice}><Mic aria-hidden /></button>
-          <div className="presence-hearing">
+          <div className="presence-hearing fades">
             {onToggleReadAloud && <ReadAloudButton className="read-aloud" on={readAloud} onToggle={onToggleReadAloud} />}
             {onStop && (
               <button type="button" className="presence-stop" onClick={onStop}

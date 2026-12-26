@@ -14,7 +14,7 @@
   justify-content: flex-end;
   gap: 0.7rem;
   /* Her face is in the upper half. The padding above the words is only a gradient. */
-  max-height: calc(50dvh + 4.5rem);
+  max-height: calc(var(--shown-height, 100dvh) / 2 + 4.5rem);
   padding: 4.5rem max(1rem, env(safe-area-inset-right)) calc(1.1rem + env(safe-area-inset-bottom)) max(1rem, env(safe-area-inset-left));
   color: var(--presence-ink);
   /* She can be touched wherever there is no control. */
@@ -74,7 +74,7 @@
   flex: 0 1 auto;
   flex-direction: column-reverse;
   max-width: min(100%, 42rem);
-  max-height: min(30dvh, 17rem);
+  max-height: min(var(--shown-height, 100dvh) * 0.3, 17rem);
   padding: 0.6rem 1rem;
   border: 1px solid var(--presence-line);
   border-radius: 18px;
@@ -110,7 +110,7 @@
 
 .presence-composer textarea {
   min-height: 46px;
-  max-height: 30dvh;
+  max-height: calc(var(--shown-height, 100dvh) * 0.3);
   padding: 0.68rem 0;
   border: 0;
   background: transparent;
@@ -214,7 +214,21 @@
   --presence-quiet: var(--stage-quiet);
   --presence-glass: var(--stage-glass);
   --presence-line: var(--stage-line);
+}
+
+/* Something that can fade, unlike a background. */
+.on-stage .presence-panel::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
   background: linear-gradient(var(--stage-veil));
+  transition: opacity 700ms ease;
+}
+
+/* Without words and controls there is nothing to keep readable. */
+[data-full-screen="quiet"] .presence-panel:not(:has(> :not(.presence-controls, .fades)))::before {
+  opacity: 0;
 }
 
 .avatar-view:has(.presence-subtitles) .avatar-gesture-hint {
@@ -244,12 +258,12 @@
     padding-left: 0;
   }
 
-  .on-stage .presence-panel {
+  .on-stage .presence-panel::before {
     background: linear-gradient(90deg, var(--stage-veil));
   }
 
   .presence-subtitles {
-    max-height: 40dvh;
+    max-height: calc(var(--shown-height, 100dvh) * 0.4);
     font-size: 1rem;
   }
 
@@ -265,6 +279,15 @@
   .presence-controls .presence-voice {
     width: 62px;
     height: 62px;
+  }
+}
+
+/* With its keyboard open as well, the words go beside the button in the corner. */
+@container (max-height: 15rem) {
+  .presence-panel {
+    width: calc(38% + 3.2rem);
+    padding-top: 0;
+    padding-right: calc(max(1rem, env(safe-area-inset-right)) + 3.2rem);
   }
 }
 

@@ -10,7 +10,7 @@ rejection, concurrency, atomicity, and failure recovery.
 | Command | Boundary and evidence |
 | --- | --- |
 | `npm run smoke:docker` | Disposable gateway, agent, operator, PostgreSQL, Hub, and Companion UI. Drives production entrypoints with an authenticated HTTP model double; checks delivered and persisted outcomes. |
-| `npm run verify:companion-browser` | Built/development Companion UI in Chromium. Includes real service-worker lifecycle and controlled fleet/Hub protocol fixtures. These fixtures do not certify a deployed OAuth provider. |
+| `npm run verify:companion-browser` | Built/development Companion UI in Chromium, and the Garden's Presence page, which shows her with the same code. Includes real service-worker lifecycle and controlled fleet/Hub protocol fixtures. These fixtures do not certify a deployed OAuth provider. |
 | `npm run test:integration` | PostgreSQL and other integration contracts selected by `vitest.config.ts`. Tests with a real database preserve invalid-write, tenant, concurrency, and restart proof. |
 | `npm run test:unit` | Focused source contracts. Passing this suite alone does not establish a working application. |
 | `npm run test:shakedown-harness` | Harness regression checks, including subprocess ownership, stream verdicts, evidence collection, and browser-sweep failure handling. This does not run a live shakedown. |

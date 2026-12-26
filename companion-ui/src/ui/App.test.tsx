@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { HER_VIEW_LINK } from '../lib/start-view.js';
 import { App } from './App.js';
 
 /** A microphone that is always allowed, and hears nothing by itself. */
@@ -235,5 +236,105 @@ describe('what the person lets her see', () => {
     await sharing();
     for (const step of steps) await press(step);
     expect(track.stop).toHaveBeenCalled();
+  });
+});
+
+describe('the view the app opens with', () => {
+  const herView = () => screen.getByRole('button', { name: 'Avatar' }).getAttribute('aria-pressed') === 'true';
+  const openAgain = async (address = '/companion-ui/') => {
+    cleanup();
+    window.history.replaceState(null, '', address);
+    await openPage();
+  };
+
+  it('is the one that was used last on this device', async () => {
+    await openPage();
+    expect(herView()).toBe(false);
+    await press('Avatar');
+    await openAgain();
+    expect(herView()).toBe(true);
+    await press('Thread');
+    await openAgain();
+    expect(herView()).toBe(false);
+  });
+
+  it('is hers when a link asks for it, once', async () => {
+    await openAgain(HER_VIEW_LINK);
+    expect(herView()).toBe(true);
+    expect(window.location.pathname + window.location.hash).toBe('/companion-ui/');
+    await openAgain();
+    expect(herView()).toBe(true);
+  });
+
+  it('is still known when somebody signs in again', async () => {
+    await openAgain(HER_VIEW_LINK);
+    await press('Open settings');
+    await press('Log out');
+    expect(herView()).toBe(false);
+    await openAgain();
+    expect(herView()).toBe(true);
+  });
+});
+
+describe('full screen', () => {
+  const full = () => document.querySelector('main')!.dataset.fullScreen;
+  async function filled(): Promise<GatewaySocket> {
+    const gateway = await openPage();
+    await press('Avatar');
+    await press('Full screen');
+    expect(full()).toBe('on');
+    return gateway;
+  }
+
+  it('belongs to her view, whether or not she has a body, and leads back', async () => {
+    await openPage();
+    expect(screen.queryByRole('button', { name: 'Full screen' })).toBeNull();
+    await press('Avatar');
+    await press('Full screen');
+    expect(full()).toBe('on');
+    await press('Leave full screen');
+    expect(full()).toBeUndefined();
+    expect(sockets).toHaveLength(1);
+  });
+
+  it.each([['her view is closed', 'Thread'], ['settings open', 'Choose an appearance']])('ends when %s', async (_, step) => {
+    await filled();
+    await press(step);
+    expect(full()).toBeUndefined();
+  });
+
+  it('gives Escape to the text field first', async () => {
+    await filled();
+    await press('Write a message');
+    await act(async () => { fireEvent.keyDown(screen.getByLabelText('Write to Canopy'), { key: 'Escape' }); });
+    expect(screen.queryByLabelText('Write to Canopy')).toBeNull();
+    expect(full()).toBe('on');
+    await act(async () => { fireEvent.keyDown(document.body, { key: 'Escape' }); });
+    expect(full()).toBeUndefined();
+  });
+
+  it('shows the controls again when a message comes, not with every word of it', async () => {
+    const gateway = await openPage();
+    await press('Avatar');
+    vi.useFakeTimers();
+    try {
+      await press('Full screen');
+      const later = async (ms: number) => { await act(async () => { vi.advanceTimersByTime(ms); }); };
+      const says = async (content: string, live: boolean) => { await gateway.events({ type: 'message', data: { role: 'assistant', content, live, final: !live } }); };
+      await later(4_000);
+      expect(full()).toBe('quiet');
+      await says('There', true);
+      expect(full()).toBe('on');
+      await later(3_000);
+      await says('There you', true);
+      await later(1_000);
+      expect(full()).toBe('quiet');
+      await says('There you are.', false);
+      expect(full()).toBe('quiet');
+      await gateway.events(said('Here I am.'));
+      expect(full()).toBe('on');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

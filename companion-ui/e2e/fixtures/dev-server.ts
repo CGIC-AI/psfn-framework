@@ -1,18 +1,23 @@
 import { createServer as createHttpServer } from 'node:http';
-import { resolve } from 'node:path';
-import { createServer } from 'vite';
+import { createRequire } from 'node:module';
+import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 /**
- * Serves the application sources on a free port. Vite takes port 0 for its own
+ * Serves the sources of a front end on a free port. Vite takes port 0 for its own
  * default port, so the listener is ours, and Vite answers its requests and its
  * live-reload socket.
  */
-export async function startDevServer(): Promise<{ origin: string; close(): Promise<void> }> {
+export async function startDevServer(frontEnd: 'companion-ui' | 'admin-ui' = 'companion-ui'): Promise<{ origin: string; close(): Promise<void> }> {
+  const repository = resolve(import.meta.dirname, '../../..');
+  const root = join(repository, frontEnd);
+  // Each front end has its own version of Vite, and plugins that work with no other.
+  const { createServer } = await import(pathToFileURL(createRequire(join(root, 'package.json')).resolve('vite')).href) as typeof import('vite');
   const listener = createHttpServer();
   const vite = await createServer({
-    root: resolve(import.meta.dirname, '../..'),
+    root,
     logLevel: 'error',
-    server: { middlewareMode: true, hmr: { server: listener } },
+    server: { middlewareMode: true, hmr: { server: listener }, fs: { allow: [repository] } },
   });
   listener.on('request', vite.middlewares);
   await new Promise<void>(listening => listener.listen(0, '127.0.0.1', listening));

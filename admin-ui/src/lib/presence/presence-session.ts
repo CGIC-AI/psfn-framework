@@ -41,6 +41,8 @@ export interface PresenceView {
   readonly picks: ScenePicks;
   readonly heard: string | null;
   readonly subtitle: string | null;
+  /** How many messages there are. Hers counts from its first word on. */
+  readonly said: number;
   readonly microphone: 'off' | 'asking' | 'on' | 'unavailable';
   /** Whether she is read aloud here. `unavailable`: she has no voice on this gateway, or this browser cannot play it. */
   readonly speech: 'off' | 'asking' | 'on' | 'unavailable';
@@ -432,6 +434,7 @@ export class PresenceSession {
       picks: { backdrop: this.stream.chosenBackdrop, light: this.stream.chosenLight },
       heard: heardOf(this.stream, phase),
       subtitle: subtitle?.text ?? null,
+      said: this.stream.messages.length + (this.stream.liveAssistant ? 1 : 0),
       microphone: this.link === 'open' && !this.mayListen() ? 'unavailable' : this.microphone,
       speech: this.speech,
       voice: this.player.analyser,

@@ -190,6 +190,16 @@ double-tap a cheek, or hold the body for a hug; drag to look around her, pinch o
 scroll to come closer. The arrow, plus and minus keys do the same, and the
 gestures are buttons for a keyboard or a screen reader.
 
+**Full screen** leaves only her, her words and what one needs to talk. The controls
+fade when nobody does anything for a few seconds and come back with a touch, a key
+or a new message; an open text field and a running microphone stay. The same
+button, Escape, or the browser's own gesture leads back. Safari on an iPhone gives
+real full screen to videos only. There she fills the page, and a line says once how
+to lose Safari's bars too: Share, then Add to Home Screen.
+
+The app starts in the view that was used last on the device. The address
+`/companion-ui/#avatar` opens it with her in sight.
+
 Two buttons lie over the picture. **Framing** shows her from the shoulders up, as a
 bust, down to the hips, down to the knees, or whole. **Room and light** has three
 choices:
@@ -380,6 +390,9 @@ uncontrolled, and cache keys, bodies, browser stores, URLs, and protocol frames
 contain no authority secrets. It also verifies install, update, rollback, and
 offline reloads. Install the pinned Playwright Chromium runtime once with
 `npx playwright install chromium` when preparing a fresh test machine.
+
+The full-app suite opens the Garden's Presence page as well, which shows her with
+the same code. It is served from `../admin-ui`, whose packages have to be installed.
 
 The full-app suite also runs in WebKit with `npm run test:browser -- --browser
 webkit companion-application.spec.ts`. This is browser-engine validation; physical

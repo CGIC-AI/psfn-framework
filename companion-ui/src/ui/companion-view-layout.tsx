@@ -1,3 +1,4 @@
+import { MessageCircle, UserRound } from 'lucide-react';
 import type { ReactNode } from 'react';
 
 export type CompanionView = 'thread' | 'avatar';
@@ -22,7 +23,7 @@ export function CompanionViewLayout({
           aria-pressed={activeView === 'thread'}
           onClick={() => onViewChange('thread')}
         >
-          Thread
+          <MessageCircle aria-hidden />Thread
         </button>
         <button
           type="button"
@@ -30,7 +31,7 @@ export function CompanionViewLayout({
           aria-pressed={activeView === 'avatar'}
           onClick={() => onViewChange('avatar')}
         >
-          Avatar
+          <UserRound aria-hidden />Avatar
         </button>
       </nav>
       <div

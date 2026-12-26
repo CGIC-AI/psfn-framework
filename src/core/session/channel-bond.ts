@@ -1,4 +1,5 @@
 import { COMPANION_UI_THREAD_CHANNEL_PREFIX } from '../../shared/contracts/browser-session-attachment.js';
+import type { ContextBudgetTurnCharacteristics } from '../../shared/context-budget.js';
 import type { OwnConversation } from '../../shared/contracts/own-conversation.js';
 import {
   classifyChannelDisclosure,
@@ -14,6 +15,7 @@ import { wrapCompactionSummaryAsUntrustedContext } from '../identity/prompt-comp
 import { isBondedForeignEntry, parseChannelBondEntryMarker, toForeignEntry } from './channel-bond-entry.js';
 import type { CrossChannelContinuityPort } from './cross-channel-continuity-contract.js';
 import {
+  applyTemporalSessionHistoryWindow,
   collectRecentEntriesWithinHistorySpan,
   isNonConversationalSessionEntry,
   parseChannelVisibility,
@@ -177,7 +179,8 @@ export function sortBondedTimelineEntries(entries: SessionEntry[]): SessionEntry
     const bForeign = isBondedForeignEntry(b);
     // Own entries sort before foreign entries at the same instant.
     if (aForeign !== bForeign) return aForeign ? 1 : -1;
-    if (a.id !== b.id) return a.id - b.id;
+    // Foreign ids are negated: of two such lines the later one has the smaller id.
+    if (a.id !== b.id) return aForeign ? b.id - a.id : a.id - b.id;
     return a.channelId.localeCompare(b.channelId);
   });
 }
@@ -374,6 +377,7 @@ export function resolveBondedSessionTimeline(params: {
   ownChannelLines: readonly OwnChannelLines[];
   crossChannelContinuity: CrossChannelContinuityPort;
   maxHistorySpanMs: number;
+  turnBudgetCharacteristics?: ContextBudgetTurnCharacteristics;
   nowMs?: number;
 }): ResolvedBondedTimeline | null {
   const { input: bond, reads } = params.bond;
@@ -406,7 +410,19 @@ export function resolveBondedSessionTimeline(params: {
     nowMs,
   });
   const roomLines = selectRoomLines(bond, currentDisclosure, rooms);
-  const shown = new Map([...ownLines, ...roomLines].flatMap(({ channelId, entries }) => {
+  // Words of time ("today", "just now") narrow the own conversation as a whole.
+  // Channel by channel, the talk would break off here and go on in the others.
+  const conversation = new Set(ownLines.length === 0 ? params.ownEntries : applyTemporalSessionHistoryWindow(
+    sortBondedTimelineEntries([...params.ownEntries, ...ownLines.flatMap(({ entries }) => entries)]),
+    params.turnBudgetCharacteristics,
+    new Date(nowMs),
+  ));
+  const shown = new Map([
+    ...ownLines.map(({ channelId, entries }) => ({
+      channelId, entries: entries.filter(entry => conversation.has(entry)),
+    })),
+    ...roomLines,
+  ].flatMap(({ channelId, entries }) => {
     const shownEntries = entries.filter(mayShow);
     return shownEntries.length > 0 ? [[channelId, shownEntries] as const] : [];
   }));
@@ -415,7 +431,8 @@ export function resolveBondedSessionTimeline(params: {
 
   // Drop own-log mirror notes whose source conversation is now interleaved
   // directly — the originals supersede the truncated mirror copies.
-  const dedupedOwn = params.ownEntries.filter((entry) => {
+  const ownEntries = params.ownEntries.filter(entry => conversation.has(entry));
+  const dedupedOwn = ownEntries.filter((entry) => {
     if (entry.role !== 'system') return true;
     const mirror = parseMirrorMetadata(entry.metadata);
     return !mirror || !shown.has(mirror.sourceChannelId);
@@ -425,6 +442,6 @@ export function resolveBondedSessionTimeline(params: {
     entries: sortBondedTimelineEntries([...dedupedOwn, ...foreignEntries]),
     bondedEntryCount: foreignEntries.length,
     memberChannelIds: [...shown.keys()].sort((a, b) => a.localeCompare(b)),
-    suppressedMirrorEntryCount: params.ownEntries.length - dedupedOwn.length,
+    suppressedMirrorEntryCount: ownEntries.length - dedupedOwn.length,
   };
 }

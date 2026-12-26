@@ -11,7 +11,7 @@ import {
   type TurnChannelBond,
   type TurnChannelBondInput,
 } from './channel-bond.js';
-import { CHANNEL_BOND_METADATA_KEY, parseChannelBondEntryMarker } from './channel-bond-entry.js';
+import { CHANNEL_BOND_METADATA_KEY, parseChannelBondEntryMarker, toForeignEntry } from './channel-bond-entry.js';
 import type { CrossChannelContinuityPort } from './cross-channel-continuity-port.js';
 import type { CompactionSummary, SessionEntry } from './types.js';
 
@@ -67,6 +67,8 @@ function resolveTimeline(options: {
   ownChannels?: Record<string, SessionEntry[]>;
   rooms?: Record<string, SessionEntry[]>;
   summaries?: CompactionSummary[];
+  /** What the person says in this turn. */
+  messageText?: string;
 } = {}) {
   const current = options.current ?? MESSAGES;
   const ownChannelLines = options.ownChannels ?? {};
@@ -105,6 +107,7 @@ function resolveTimeline(options: {
     }),
     crossChannelContinuity,
     maxHistorySpanMs: SPAN_MS,
+    turnBudgetCharacteristics: { messageText: options.messageText },
     nowMs: NOW,
   });
 }
@@ -352,6 +355,34 @@ describe('resolveBondedSessionTimeline', () => {
     })).not.toBeNull();
   });
 
+  it('goes back equally far in the channels of a person when the message names a time', () => {
+    const HOUR_MS = 60 * 60 * 1000;
+    const talk = (channelId: string, firstLine: number, start: number) => Array.from({ length: 10 }, (_, index) => (
+      makeEntry({
+        id: index + 1, channelId, channelVisibility: channelId.startsWith('api') ? 'invite_only' : 'private',
+        content: `line ${firstLine + 2 * index}`, timestamp: start + (firstLine + 2 * index) * 60_000,
+      })
+    ));
+    const lines = {
+      ownEntries: talk(MESSAGES, 1, NOW - 9 * HOUR_MS),
+      ownChannels: { 'telegram:777': talk('telegram:777', 2, NOW - 9 * HOUR_MS) },
+    };
+    const linesFrom = (first: number, last: number) => (
+      Array.from({ length: last - first + 1 }, (_, index) => `line ${first + index}`)
+    );
+    expect(contentsOf(resolveTimeline({ ...lines, messageText: 'I am hungry.' }))).toEqual(linesFrom(1, 20));
+
+    const messageText = 'I ate five minutes ago.';
+    const result = resolveTimeline({ ...lines, messageText });
+    expect(contentsOf(result)).toEqual(linesFrom(9, 20));
+    expect(result?.bondedEntryCount).toBe(6);
+    // A room is not this conversation: it is not cut, and its newer lines do not take the place of these.
+    const rooms = { 'api:mobile:sess': talk('api:mobile:sess', 101, NOW - 9 * HOUR_MS) };
+    expect(contentsOf(resolveTimeline({ ...lines, rooms, messageText }))).toEqual([
+      ...linesFrom(9, 20), ...rooms['api:mobile:sess'].map(entry => entry.content),
+    ]);
+  });
+
   it('drops own-log mirror notes whose source conversation is interleaved', () => {
     const mirrorMetadata = JSON.stringify({
       type: 'mirror',
@@ -533,16 +564,14 @@ describe('placeEarlierSummaries', () => {
 });
 
 describe('sortBondedTimelineEntries', () => {
-  it('orders by timestamp with own entries before foreign at the same instant', () => {
-    const marker = JSON.stringify({
-      [CHANNEL_BOND_METADATA_KEY]: {
-        kind: 'channel_bond',
-        sourceChannelId: 'telegram:777',
-        sourceVisibility: 'private',
-      },
-    });
-    const foreign = makeEntry({ id: -7, channelId: 'telegram:777', timestamp: NOW, metadata: marker, content: 'foreign' });
-    const own = makeEntry({ id: 9, channelId: MESSAGES, timestamp: NOW, content: 'own' });
-    expect(sortBondedTimelineEntries([foreign, own]).map(entry => entry.content)).toEqual(['own', 'foreign']);
+  it('orders by timestamp, and at the same instant own entries first and each channel as it was said', () => {
+    const said = (channelId: string, contents: string[]) => contents.map((content, index) => (
+      makeEntry({ id: index + 7, channelId, timestamp: NOW, content })
+    ));
+    const foreign = said('telegram:777', ['question', 'answer']).map(entry => toForeignEntry(entry, 'telegram:777')!);
+    const own = said(MESSAGES, ['own question', 'own answer']);
+    const contents = ['own question', 'own answer', 'question', 'answer'];
+    expect(sortBondedTimelineEntries([...foreign, ...own]).map(entry => entry.content)).toEqual(contents);
+    expect(sortBondedTimelineEntries([...own, ...foreign].reverse()).map(entry => entry.content)).toEqual(contents);
   });
 });

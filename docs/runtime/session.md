@@ -401,7 +401,9 @@ each time that subagent runs. A shard has a chat of its own and gets none.
   contributes at most 40 lines. Both reach back as far as the history of the current
   channel does: 36 hours by default, or the newest five lines if fewer are that
   young. Of an own channel nothing older than 7 days is shown even then. Search and
-  episodes have no such limit.
+  episodes have no such limit. A word of time in the message (§5, step 3) narrows the
+  own conversation as a whole: all of its channels begin at the same point, and the
+  floor of 12 entries counts the entries of all of them.
 - **Privacy.** Every line is judged on its own, by its persisted label against the
   current channel. A line of higher privacy never renders in a channel of lower
   privacy, and a line without a readable label never crosses. One room or one

@@ -239,6 +239,31 @@ describe('the app and the private messages of one person', () => {
     expect(conversationOf(world.wire.at(-1))[0]).toEqual(['user', '[via Discord] the kettle is on']);
   });
 
+  it('go back equally far when the message names a time', async () => {
+    const morning = Date.parse('2026-12-01T06:00:00Z');
+    vi.useFakeTimers({ toFake: ['Date'], now: morning });
+    world = await createTwoChannelWorld();
+    await bondDiscord();
+    for (let line = 1; line <= 16; line += 1) {
+      vi.setSystemTime(morning + line * 60_000);
+      if (line % 2 === 0) await world.inTheApp('conversation.interact', { content: `line ${line}` });
+      else await world.onDiscord(`line ${line}`);
+    }
+    const saidBefore = (): string[] => conversationOf(world.wire.at(-1))
+      .flatMap(([role, text]) => (role === 'user' ? [text] : [])).slice(0, -1);
+
+    vi.setSystemTime(morning + 9 * 60 * 60_000);
+    await world.inTheApp('conversation.interact', { content: 'I ate five minutes ago.' });
+    expect(saidBefore()).toEqual([
+      '[via Discord] line 11', 'line 12', '[via Discord] line 13', 'line 14', '[via Discord] line 15', 'line 16',
+    ]);
+    await world.onDiscord('Or was it ten minutes ago?');
+    expect(saidBefore()).toEqual([
+      '[via the app] line 12', 'line 13', '[via the app] line 14', 'line 15', '[via the app] line 16',
+      '[via the app] I ate five minutes ago.',
+    ]);
+  });
+
   it('stay one conversation beside her rooms, and no private line reaches one', async () => {
     world = await createTwoChannelWorld({ config: MIRROR_NOTES });
     await bondDiscord();
@@ -427,7 +452,7 @@ describe('the app and the private messages of one person', () => {
     await withLineOnTelegram(yesterday, TELEGRAM.privateChat, privacy);
     await bondDiscord();
     await world.onDiscord('the kettle is on');
-    await world.inTheApp('conversation.interact', { content: 'I am in the app now' });
+    await world.inTheApp('conversation.interact', { content: 'I am in the app' });
 
     const prompt = JSON.stringify(world.wire.at(-1)!.messages);
     expect(prompt).toContain('[via Discord] the kettle is on');

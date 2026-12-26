@@ -1450,6 +1450,7 @@ export class SessionStore implements TranscriptSearchPort {
         authorName: options.actor,
       },
       (cache) => {
+        const sessionId = this.resolveCacheSessionKey(cache);
         const id = cache.nextId;
         const previousNextId = cache.nextId;
         cache.nextId = id + 1;
@@ -1472,13 +1473,13 @@ export class SessionStore implements TranscriptSearchPort {
 
         // The cache has dropped the lines of the turn; only the files bring them back.
         if (action === 'restore') cache.fullyLoaded = false;
-        const full = cache.fullyLoaded ? cache : this.ensureChannelFullyLoaded(channelId);
+        const full = cache.fullyLoaded ? cache : this.ensureChannelFullyLoaded(sessionId);
         if (full) {
           full.entries = this.applyTurnTombstonesToEntries(full.entries, full.turnTombstones);
           full.messageCount = full.entries.length;
           full.activeTurnTombstoneCount = full.turnTombstones.size;
           syncLastMessageMetadataFromEntries(full);
-          this.upsertChannelIndex(channelId, snapshotIndexEntry(full));
+          this.upsertChannelIndex(sessionId, snapshotIndexEntry(full));
           // Turn redaction removes entries from the projected set, so a failed
           // sync may leave redacted content searchable — fail closed (bead
           // 6oott). A restore failure only over-hides, which is safe as

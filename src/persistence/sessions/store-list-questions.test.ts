@@ -181,6 +181,30 @@ describe('the answers about all conversations', () => {
     expect(store.getLatestSessionByTimestamp()?.timestamp).toBe(9_000);
   });
 
+  it('show what is left after a turn was withdrawn, also when the conversation has two files', async () => {
+    const { dir, store } = openFolder(1);
+    sayWithoutTheList(join(dir, '20260101_api-room-0_unknown_000001.jsonl'), room(0), 1, 'in the older file', 500);
+    expect(store.listChannels()).toHaveLength(2);
+    const turnId = createTurnId();
+    store.append({
+      channelId: room(0),
+      role: 'user',
+      content: 'taken back',
+      timestamp: 2_000,
+      metadata: buildSessionMetadataWithTurn(undefined, {
+        turnId, requestId: 'request-1', role: 'user', actorKind: 'human',
+      }),
+    });
+    // From here on this process has all of the conversation in memory.
+    await store.reloadChannelFromDisk(room(0));
+    await store.redactTurn(room(0), turnId, { timestamp: 3_000 });
+
+    for (const asked of [store, new SessionStore(dir)]) {
+      expect(asked.listSessionsByRecentActivity().map(session => [session.messageCount, session.lastMessagePreview]))
+        .toEqual([[1, 'hello from 0'], [1, 'in the older file']]);
+    }
+  });
+
   it('leave out a conversation whose files are gone, and keep the others when the list is gone too', () => {
     const { dir, store, listPath, fileOf, readList } = openFolder(3);
     rmSync(fileOf(room(1)));

@@ -56,7 +56,7 @@ const STANDALONE_INCIDENT_CODES = [
   // enforced budget refuses it until the owner prices it; keyed per slot.
   'model_price_unknown',
   // psfn-framework-2xt9c: a row that a store refused is gone, and what is read
-  // from that store is wrong from then on; stated once per process.
+  // from that store is wrong from then on.
   'shared_store_write_failed',
 ] as const satisfies readonly HealthEventCode[];
 

@@ -234,6 +234,22 @@ describe('model usage rows that are still being written', () => {
     expect(lost).toHaveBeenCalledOnce();
   });
 
+  it('are reported once more when the ledger takes rows again: the first report can be lost with the database', async () => {
+    database.insert = async () => { throw refused('42501'); };
+    const usage = store();
+    const lost = vi.fn();
+    usage.onBookingLost(lost);
+    await expect(usage.recordUsageEvent(row('lost'))).rejects.toThrow('refused');
+    await expect(usage.recordUsageEvent(row('lost-as-well'))).rejects.toThrow('refused');
+    expect(lost).toHaveBeenCalledTimes(2);
+
+    database.insert = async () => undefined;
+    await usage.recordUsageEvent(row('written'));
+    expect(lost).toHaveBeenCalledTimes(3);
+    await usage.recordUsageEvent(row('written-too'));
+    expect(lost).toHaveBeenCalledTimes(3);
+  });
+
   it('are finished before the database closes, the ones waiting for their next try included', async () => {
     const written = Promise.withResolvers<void>();
     const answers = [() => written.promise, async () => { throw connectionLost(); }, async () => undefined];

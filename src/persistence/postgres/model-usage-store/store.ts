@@ -117,6 +117,7 @@ export class PostgresModelUsageStore implements ModelUsageRecorder, ModelUsageQu
    */
   private readonly openBookings = new Map<Promise<void>, string | undefined>();
   private reportLostBooking: (() => void) | undefined;
+  private lostSinceLastWritten = false;
 
   constructor(
     private readonly pool: Pool,
@@ -200,15 +201,24 @@ export class PostgresModelUsageStore implements ModelUsageRecorder, ModelUsageQu
     try {
       await this.capture.recordUsageEvent(input);
     } catch (error) {
+      this.lostSinceLastWritten = true;
       this.reportLostBooking?.();
       throw error;
     } finally {
       this.openBookings.delete(ended.promise);
       ended.resolve();
     }
+    if (this.lostSinceLastWritten) {
+      this.lostSinceLastWritten = false;
+      this.reportLostBooking?.();
+    }
   }
 
-  /** Raises the alert about a lost row; the log line that names it is the caller's. */
+  /**
+   * Raises the alert about a lost row, and once more when the ledger takes rows
+   * again: the database that lost the row can have lost the alert with it. The
+   * log line that names the row is the caller's.
+   */
   onBookingLost(report: () => void): void {
     this.reportLostBooking = report;
   }

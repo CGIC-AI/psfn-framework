@@ -193,9 +193,10 @@ const HEALTH_EVENT_CODES = [
    * A durable store the runtime writes its own observability into refused a
    * write (bead psfn-framework-2xt9c). Grouped by a digest of the RELATION, so
    * a store that is unwritable is one condition rather than one event per lost
-   * observation, and reported at most once per relation per process: the
-   * failing store is often the one this event would be persisted into, so the
-   * report has to be self-limiting rather than trusting the write it just lost.
+   * observation. Its reporters limit themselves (the health stream speaks once
+   * per process, the model usage ledger at most once a minute): the failing
+   * store is often the one this event would be persisted into, so the report
+   * cannot trust the write it just lost.
    * Evidence-free — the digest is the whole subject.
    */
   'shared_store_write_failed', // psfn-framework-2xt9c

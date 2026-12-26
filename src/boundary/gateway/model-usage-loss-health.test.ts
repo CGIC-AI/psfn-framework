@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   hashHealthEventSubject,
   validateHealthEvent,
@@ -9,7 +9,10 @@ import { classifyIncidentStatement } from '../../shared/observability/incident-a
 import { createModelUsageLossHealthReporter } from './model-usage-loss-health.js';
 
 describe('lost model usage row on the health plane', () => {
-  it('raises one critical incident of its own, however many rows are lost', async () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('states one critical incident, again while it lasts and never more than once a minute', async () => {
     const events: HealthEvent[] = [];
     const publisher: HealthEventPublisher = {
       async emit(_name, data) {
@@ -19,10 +22,16 @@ describe('lost model usage row on the health plane', () => {
     const onPublishError = vi.fn();
     const reportLostRow = createModelUsageLossHealthReporter({ publisher, onPublishError });
 
+    for (let row = 0; row < 100; row += 1) reportLostRow();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(events).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(3_600_000);
+    expect(events).toHaveLength(2);
     reportLostRow();
-    reportLostRow();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(events).toHaveLength(3);
 
-    await vi.waitFor(() => expect(events).toHaveLength(1));
+    expect(new Set(events.map(event => event.correlationId)).size).toBe(1);
     expect(events[0]).toMatchObject({
       owner: { kind: 'system' },
       severity: 'critical',

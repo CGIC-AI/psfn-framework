@@ -230,10 +230,7 @@ async function runBdCommand(
       fn();
     };
 
-    const append = (target: 'stdout' | 'stderr', chunk: Buffer | string): void => {
-      const text = typeof chunk === 'string' ? chunk : chunk.toString('utf8');
-      if (!text) return;
-
+    const append = (target: 'stdout' | 'stderr', text: string): void => {
       const remaining = MAX_BD_OUTPUT_CHARS - totalChars;
       if (remaining <= 0) {
         truncated = true;
@@ -255,8 +252,8 @@ async function runBdCommand(
       setTimeout(() => child.kill('SIGKILL'), PROCESS_TERMINATION_GRACE_TIMEOUT_MS).unref();
     }, DEFAULT_BD_TIMEOUT_MS);
 
-    child.stdout.on('data', (chunk) => append('stdout', chunk));
-    child.stderr.on('data', (chunk) => append('stderr', chunk));
+    child.stdout.setEncoding('utf8').on('data', (text: string) => append('stdout', text));
+    child.stderr.setEncoding('utf8').on('data', (text: string) => append('stderr', text));
 
     child.once('error', (error) => {
       finalize(() => {

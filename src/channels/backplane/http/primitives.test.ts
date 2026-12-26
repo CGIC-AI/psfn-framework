@@ -1,8 +1,10 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { Readable } from 'node:stream';
 import { brotliDecompressSync, gunzipSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import {
   bindRequestForResponse,
+  readBodyWithLimit,
   sendCompressedJson,
   sendJson,
 } from './primitives.js';
@@ -185,5 +187,31 @@ describe('sendCompressedJson', () => {
     sendCompressedJson(secondReq, secondRes as unknown as ServerResponse, 200, body);
     expect(secondRes.statusCode).toBe(304);
     expect(secondRes.rawBody.length).toBe(0);
+  });
+});
+
+describe('readBodyWithLimit', () => {
+  // Letters of two, three and four bytes.
+  const text = 'größer – 5 € 🌿';
+  const bytes = Buffer.from(text);
+
+  async function read(pieces: Buffer[], maxBytes = bytes.length): Promise<string | null> {
+    const req = Object.assign(Readable.from(pieces, { objectMode: false }), { headers: {} });
+    return await readBodyWithLimit(
+      req as unknown as IncomingMessage,
+      new CapturingResponse() as unknown as ServerResponse,
+      { maxBytes },
+    );
+  }
+
+  it('keeps every letter whole, wherever the body is cut', async () => {
+    for (let cut = 0; cut <= bytes.length; cut += 1) {
+      await expect(read([bytes.subarray(0, cut), bytes.subarray(cut)])).resolves.toBe(text);
+    }
+    await expect(read(Array.from(bytes, byte => Buffer.of(byte)))).resolves.toBe(text);
+  });
+
+  it('refuses a body that is one byte over the limit', async () => {
+    await expect(read([bytes], bytes.length - 1)).resolves.toBeNull();
   });
 });

@@ -67,7 +67,7 @@ export async function readBodyWithLimit(
   options: ReadBodyWithLimitOptions,
 ): Promise<string | null> {
   return new Promise<string | null>((resolve, reject) => {
-    let body = '';
+    const chunks: Buffer[] = [];
     let bodySize = 0;
     let settled = false;
 
@@ -98,7 +98,7 @@ export async function readBodyWithLimit(
         finish(null);
         return;
       }
-      body += chunk.toString();
+      chunks.push(chunk);
     };
 
     const onEnd = (): void => {
@@ -106,7 +106,8 @@ export async function readBodyWithLimit(
         finish(null);
         return;
       }
-      finish(body);
+      // Decoded in one go: a chunk may end in the middle of a letter.
+      finish(Buffer.concat(chunks).toString('utf8'));
     };
 
     const onError = (err: Error): void => fail(err);

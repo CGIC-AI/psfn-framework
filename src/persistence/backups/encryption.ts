@@ -130,8 +130,8 @@ function describeProcessError(binary: string, code: number | null, signal: NodeJ
 
 function waitForProcess(child: TarProcess, binary: string): Promise<void> {
   let stderr = '';
-  child.stderr.on('data', (chunk: Buffer) => {
-    stderr += chunk.toString('utf-8');
+  child.stderr.setEncoding('utf8').on('data', (text: string) => {
+    stderr += text;
   });
   return new Promise((resolve, reject) => {
     child.once('error', reject);

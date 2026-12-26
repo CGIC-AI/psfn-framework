@@ -75,6 +75,17 @@ describe('SessionStore stale fullyLoaded window (psfn-framework-hgw3.1)', () => 
     expect(recent.at(-1)?.content).toBe('second reply');
   });
 
+  it('findLatestEntries finds entries appended by another store instance to a conversation held in memory', () => {
+    // The instance that began the conversation holds all of it.
+    appendMessage(writerStore, 'ch-latest', 'user', 'first message', 1_000);
+    appendMessage(writerStore, 'ch-latest', 'assistant', 'first reply', 2_000);
+    const otherStore = new SessionStore(dir);
+    const externalId = appendMessage(otherStore, 'ch-latest', 'user', 'second message', 3_000);
+
+    expect(writerStore.findLatestEntries('ch-latest', entry => entry.role === 'user', 1).map(entry => entry.id))
+      .toEqual([externalId]);
+  });
+
   it('compaction-boundary getRecent window includes the previous turn recorded by another instance', () => {
     // Live failure shape: a channel WITH compaction summaries reads through
     // getEntriesInRange(coveredUpTo + 1, MAX) and served a window frozen at

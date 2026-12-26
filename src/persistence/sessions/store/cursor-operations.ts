@@ -268,7 +268,9 @@ export class SessionCursorOperations {
     const sessionId = this.context.resolveSessionId(channelId) ?? channelId;
     const cached = this.context.getLoadedCache(sessionId) ?? this.context.loadExistingChannelCache(channelId);
     if (cached?.fullyLoaded || (cached?.activeTurnTombstoneCount ?? 0) > 0) {
-      const full = cached?.fullyLoaded ? cached : this.context.ensureChannelFullyLoaded(channelId);
+      const full = cached?.fullyLoaded && this.context.fullyLoadedCacheIsCurrent(cached)
+        ? cached
+        : this.context.ensureChannelFullyLoaded(channelId);
       return full ? full.entries.filter(matchesWindow).slice(-normalizedLimit).reverse() : [];
     }
     const resolved = cached

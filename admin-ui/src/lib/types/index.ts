@@ -148,7 +148,6 @@ export type {
   AdminEpisodicRelatedArcView,
   AdminEpisodicThreadDetailData,
   AdminEpisodicThreadListData,
-  AdminEpisodicThreadSummary,
 } from '../../../../src/operator/garden/services/types.js';
 export type {
   AdminIntakeQuarantineFirewallStatus,

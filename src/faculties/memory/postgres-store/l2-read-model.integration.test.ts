@@ -132,6 +132,7 @@ describe('L2 read selectors project metadata only', () => {
         authorization: authorization('list'), selector: { kind: 'channel_prefix', channelId: 'channel-a', limit: 10 },
       });
       const rawAdmin = await store.listAdminMemories({ limit: 10 });
+      const rawSummary = await store.getAdminMemoryPrivacySummary();
       const rawSemantic = await store.searchByEmbedding(
         EMBEDDING, 0.5, 5, undefined, { authorization: 'bypass-system-internal' },
       );
@@ -144,6 +145,7 @@ describe('L2 read selectors project metadata only', () => {
       expect(adminPage.kind === 'memories' ? adminPage.total : -1).toBe(3);
       expect(channelSlice.kind === 'memories' ? channelSlice.memories.length : -1).toBe(3);
       expect(rawAdmin.total).toBe(3);
+      expect(rawSummary.activeMemoryCount).toBe(3);
       expect(rawSemantic).toHaveLength(3);
       const l2Reads = statements.filter(sql => /from l2_memories/i.test(sql));
       expect(l2Reads.length).toBeGreaterThanOrEqual(9);

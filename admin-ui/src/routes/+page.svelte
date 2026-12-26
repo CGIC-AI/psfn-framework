@@ -15,6 +15,7 @@
   } from '$lib/dashboard/cost-window';
   import { resolveSessionContextPressureView } from '$lib/dashboard/session-context-pressure';
   import { scopeGardenPath } from '$lib/fleet/companion-scope';
+  import { createVisibilityAwarePoller } from '$lib/polling/visibility-aware-poller';
   import type { AdminDashboardData, DashboardCostWindow } from '$lib/types';
   import Sparkline from '$lib/components/accounting/charts/Sparkline.svelte';
   import IntentionFollowUpRoutingCard from '$lib/components/dashboard/IntentionFollowUpRoutingCard.svelte';
@@ -101,20 +102,22 @@
     void loadDashboard(window, 'refresh');
   }
 
+  const poller = createVisibilityAwarePoller({
+    refresh: () => costWindowLoading
+      ? undefined
+      : loadDashboard(costWindowSelection.committed, loading ? 'initial' : 'poll'),
+    intervalMs: DASHBOARD_MODEL_USAGE_POLL_INTERVAL_MS,
+  });
+
   onMount(() => {
     const captureDashboardHash = () => {
       pendingDashboardHash = window.location.hash || null;
     };
     captureDashboardHash();
     window.addEventListener('hashchange', captureDashboardHash);
-    void loadDashboard(costWindowSelection.committed, 'initial');
-    const refreshTimer = window.setInterval(() => {
-      if (!loading && !costWindowLoading && !backgroundRefreshLoading) {
-        void loadDashboard(costWindowSelection.committed, 'poll');
-      }
-    }, DASHBOARD_MODEL_USAGE_POLL_INTERVAL_MS);
+    poller.start();
     return () => {
-      window.clearInterval(refreshTimer);
+      poller.stop();
       window.removeEventListener('hashchange', captureDashboardHash);
     };
   });

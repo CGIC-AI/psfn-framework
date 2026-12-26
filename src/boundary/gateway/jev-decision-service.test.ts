@@ -276,7 +276,7 @@ describe('Jev daily decision ceiling fail-closed paths (na1r9)', () => {
     },
   );
 
-  it('scopes the spend read to the companion and the Jev attribution', async () => {
+  it('scopes the spend read to the companion, the Jev attribution and the day of its ceiling', async () => {
     const getModelBudgetSpend = vi.fn<ModelUsageBudgetQueryPort['getModelBudgetSpend']>(async () => spend());
     const svc = createGatewayJevDecisionService({
       config: ceilingConfig(),
@@ -285,9 +285,11 @@ describe('Jev daily decision ceiling fail-closed paths (na1r9)', () => {
       budgetQuery: { getModelBudgetSpend },
     });
     await expect(svc.decide(INPUT)).resolves.toMatchObject({ ok: true });
-    expect(getModelBudgetSpend).toHaveBeenCalledWith(expect.any(Number), {
+    const [[nowMs = NaN, scope] = []] = getModelBudgetSpend.mock.calls;
+    expect(scope).toEqual({
       companionId: 'companion-test',
       attribution: { service: 'decision', process: 'jev' },
+      accountingStartMs: Date.parse(new Date(nowMs).toISOString().slice(0, 10)),
     });
   });
 });

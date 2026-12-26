@@ -420,7 +420,7 @@ async function resolveModelRouting(deps: SelfDiagnosisDeps): Promise<DiagnosisSe
   );
   let data;
   try {
-    data = await query.getUsageData({ callKind: 'chat', limit });
+    data = await query.getUsageData({ callKind: 'chat', limit }, ['recentEvents']);
   } catch (error) {
     return errored(`model-usage query failed: ${firstLine(describeError(error))}`);
   }

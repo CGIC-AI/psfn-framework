@@ -130,7 +130,10 @@ describe('AdminAttentionDigestDataService', () => {
     expect(digest.incidents.state === 'ok' && digest.incidents.open).toHaveLength(1);
     expect(JSON.stringify(digest)).not.toContain('provider said something private');
     // Scoped to this companion so a fleet-shared ledger cannot leak other companions' failures.
-    expect(getModelUsageData).toHaveBeenCalledWith(expect.objectContaining({ companionId: COMPANION_ID, status: 'failure' }));
+    expect(getModelUsageData).toHaveBeenCalledWith(
+      expect.objectContaining({ companionId: COMPANION_ID, status: 'failure' }),
+      ['groups'],
+    );
   });
 
   it('reports each failing or unwired backend as unavailable without hiding the others', async () => {

@@ -1,10 +1,11 @@
+import { fromPartial } from '@total-typescript/shoehorn';
 import { describe, expect, it, vi } from 'vitest';
 import { createCompanionId } from '../../../shared/routing/companion-id.js';
-import {
-  MODEL_USAGE_GROUP_DIMENSIONS,
-  type ModelUsageAggregateCost,
-  type ModelUsageData,
-  type ModelUsageTotals,
+import { FLEET_MODEL_USAGE_PARTS } from '../../../shared/telemetry/fleet-model-usage-request.js';
+import type {
+  ModelUsageAggregateCost,
+  ModelUsageData,
+  ModelUsageTotals,
 } from '../../../shared/telemetry/model-usage.js';
 import { FleetGardenTargetRegistry } from '../fleet-garden-target-registry.js';
 import type {
@@ -71,7 +72,9 @@ function totals(input: {
   };
 }
 
-function usageResponse(companionTotals: ModelUsageTotals, modelKey: string): ModelUsageData {
+type UsageResponse = ModelUsageData<typeof FLEET_MODEL_USAGE_PARTS[number]>;
+
+function usageResponse(companionTotals: ModelUsageTotals, modelKey: string): UsageResponse {
   return {
     query: {
       range: 'custom', timezone: 'UTC', sinceMs: 0, untilMs: 3_600_000,
@@ -89,27 +92,7 @@ function usageResponse(companionTotals: ModelUsageTotals, modelKey: string): Mod
     totals: companionTotals,
     timeSeries: [{ startMs: 0, endMs: 3_600_000, ...companionTotals }],
     groups: [{ dimensions: { model: modelKey }, isOther: false, metrics: companionTotals }],
-    eventPage: { order: 'recent', items: [], nextCursor: null, hasMore: false },
     byModel: [{ key: modelKey, ...companionTotals }],
-    byPurpose: [],
-    byTool: [],
-    byCallKind: [],
-    groupedBy: { model: [{ key: modelKey, ...companionTotals }] },
-    attributionCoverage: {
-      totalCalls: companionTotals.calls,
-      byDimension: Object.fromEntries(MODEL_USAGE_GROUP_DIMENSIONS.map(dimension => [
-        dimension,
-        { knownCalls: 0, unknownCalls: companionTotals.calls, coveragePercent: 0 },
-      ])) as ModelUsageData['attributionCoverage']['byDimension'],
-    },
-    attributionAnomalies: {
-      unknownChargeLaneCalls: companionTotals.calls,
-      unknownChargeLaneRatePercent: companionTotals.calls > 0 ? 100 : 0,
-      unknownSessionCalls: companionTotals.calls,
-      unknownSessionRatePercent: companionTotals.calls > 0 ? 100 : 0,
-    },
-    recentEvents: [],
-    expensiveEvents: [],
   };
 }
 
@@ -333,7 +316,7 @@ describe('FleetModelUsageService', () => {
   it.each([
     {
       name: 'non-canonical time buckets',
-      mutate(response: ModelUsageData): void {
+      mutate(response: UsageResponse): void {
         response.timeSeries = [
           ...response.timeSeries,
           { ...response.timeSeries[0]!, startMs: 1, endMs: 3_600_000 },
@@ -342,7 +325,7 @@ describe('FleetModelUsageService', () => {
     },
     {
       name: 'inconsistent aggregate totals',
-      mutate(response: ModelUsageData): void {
+      mutate(response: UsageResponse): void {
         response.totals = { ...response.totals, successfulCalls: 0 };
       },
     },
@@ -397,7 +380,7 @@ describe('FleetModelUsageService', () => {
     ));
     const service = new SingleCompanionFleetModelUsageService({
       companionId: COMPANION_A,
-      modelUsage: { getModelUsageData },
+      modelUsage: fromPartial({ getModelUsageData }),
     });
 
     const result = await service.getFleetModelUsage({
@@ -418,7 +401,7 @@ describe('FleetModelUsageService', () => {
       groupBy: ['model'],
       topN: 100,
       limit: 1,
-    }));
+    }), FLEET_MODEL_USAGE_PARTS);
   });
 
   it('rejects all-time single-companion fleet projections', async () => {

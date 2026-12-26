@@ -358,16 +358,6 @@ export interface ModelUsageEventPage {
   hasMore: boolean;
 }
 
-/** Complete aggregate slice used to hydrate missing costs without reading display-limited events. */
-export interface ModelUsageCostHydrationBreakdown extends ModelUsageBreakdown {
-  modelKey: string;
-  costSource: ModelUsageCostSource;
-}
-
-export interface ModelUsageCostHydrationData {
-  byDimension: Partial<Record<ModelUsageGroupDimension, ModelUsageCostHydrationBreakdown[]>>;
-}
-
 export interface ModelUsageDimensionCoverage {
   knownCalls: number;
   unknownCalls: number;
@@ -379,40 +369,56 @@ export interface ModelUsageAttributionCoverage {
   byDimension: Record<ModelUsageGroupDimension, ModelUsageDimensionCoverage>;
 }
 
-export interface ModelUsageAttributionAnomalies {
-  unknownChargeLaneCalls: number;
-  unknownChargeLaneRatePercent: number;
-  unknownSessionCalls: number;
-  unknownSessionRatePercent: number;
-}
-
 export interface ModelUsagePeriodComparison {
   sinceMs: number;
   untilMs: number;
   totals: ModelUsageTotals;
 }
 
-export interface ModelUsageData {
-  query: ModelUsageQuery;
+/** What the ledger can answer about a query. Every part costs its own read, so a reader names the ones it shows. */
+export interface ModelUsageParts {
   resolvedRange: ModelUsageResolvedRange;
   totals: ModelUsageTotals;
-  previousPeriod?: ModelUsagePeriodComparison;
   timeSeries: ModelUsageTimeBucket[];
-  /** Sparse series for the chart's provider:model key and the query's primary group dimension. */
-  seriesByDimension?: Partial<Record<ModelUsageGroupDimension, ModelUsageDimensionTimeBucket[]>>;
+  /** Totals and buckets from a single pass over the ledger. */
+  totalsAndTimeSeries: Pick<ModelUsageParts, 'totals' | 'timeSeries'>;
+  /** Absent for the range `all`, which nothing precedes. */
+  previousPeriod?: ModelUsagePeriodComparison;
+  /** Sparse series for the chart's provider:model key. */
+  seriesByModel: ModelUsageDimensionTimeBucket[];
   groups: ModelUsageGroup[];
   eventPage: ModelUsageEventPage;
   byModel: ModelUsageBreakdown[];
   byPurpose: ModelUsageBreakdown[];
   byTool: ModelUsageBreakdown[];
+  byChannel: ModelUsageBreakdown[];
   byCallKind: ModelUsageBreakdown[];
-  groupedBy: Partial<Record<ModelUsageGroupDimension, ModelUsageBreakdown[]>>;
   attributionCoverage: ModelUsageAttributionCoverage;
-  /** Loud durable counters for attribution gaps that must not disappear into `unknown`. */
-  attributionAnomalies: ModelUsageAttributionAnomalies;
   recentEvents: ModelUsageEvent[];
-  expensiveEvents: ModelUsageEvent[];
 }
+
+export type ModelUsagePart = keyof ModelUsageParts;
+
+/** The query as the ledger understood it, and exactly the parts that were asked for. */
+export type ModelUsageData<P extends ModelUsagePart = ModelUsagePart> =
+  { query: ModelUsageQuery } & Pick<ModelUsageParts, P>;
+
+/** The accounting page shows these, and `GET /api/admin/model-usage` answers them. */
+export const ACCOUNTING_PAGE_MODEL_USAGE_PARTS = [
+  'resolvedRange',
+  'totals',
+  'timeSeries',
+  'previousPeriod',
+  'seriesByModel',
+  'groups',
+  'eventPage',
+  'byModel',
+  'byPurpose',
+  'byTool',
+  'byChannel',
+  'byCallKind',
+  'attributionCoverage',
+] as const satisfies readonly ModelUsagePart[];
 
 export interface ModelUsageRecorder {
   /**
@@ -424,7 +430,10 @@ export interface ModelUsageRecorder {
 }
 
 export interface ModelUsageQueryPort {
-  getUsageData(query?: ModelUsageQuery): Promise<ModelUsageData>;
+  getUsageData<P extends ModelUsagePart>(
+    query: ModelUsageQuery,
+    parts: readonly P[],
+  ): Promise<ModelUsageData<P>>;
 }
 
 export interface ModelUsageExportRow {
@@ -465,16 +474,14 @@ export interface ModelUsageExportPort {
 
 export type ModelUsageReconciliationQuery = Omit<ModelUsageQuery, 'limit' | 'groupBy'>;
 
-/** Internal complete event read for reconciling the immutable usage and charge ledgers. */
-export interface ModelUsageReconciliationQueryPort {
-  getUsageEventsForReconciliation(query?: ModelUsageReconciliationQuery): Promise<ModelUsageEvent[]>;
+/** The usage side of a charge reconciliation: every call a charge can match, and the sum of all others. */
+export interface ModelUsageForReconciliation {
+  chargeable: ModelUsageEvent[];
+  others: ModelUsageTotals;
 }
 
-export interface ModelUsageCostHydrationQueryPort extends ModelUsageQueryPort {
-  getUsageCostHydrationData(
-    query: ModelUsageQuery | undefined,
-    dimensions: readonly ModelUsageGroupDimension[],
-  ): Promise<ModelUsageCostHydrationData>;
+export interface ModelUsageReconciliationQueryPort {
+  getUsageForReconciliation(query: ModelUsageReconciliationQuery): Promise<ModelUsageForReconciliation>;
 }
 
 export interface ModelUsageBudgetSpendSnapshot {

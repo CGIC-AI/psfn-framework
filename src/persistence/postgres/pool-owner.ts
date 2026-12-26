@@ -64,9 +64,11 @@ const physicalPoolByLease = new WeakMap<Pool, Pool>();
  * named lane, never on the shared one. Named lanes sit on top of that ceiling
  * and idle out when unused. Per companion these are the TurnRecord eligibility
  * fence (8), ICP fatigue leases (2), ICP policy holds (2) and the fleet
- * maintenance preemption signal (1). All pools together let a companion agent
- * open 25 connections and the gateway 18, so three companions (93) still fit a
- * server with the default limit of 100. Count again before adding a lane.
+ * maintenance preemption signal (1); the process that books model calls has one
+ * more for budget alerts while they are sent (2). All pools together let a
+ * companion agent open 25 connections and the gateway 20, so three companions
+ * (95) still fit a server with the default limit of 100. Count again before
+ * adding a lane.
  */
 const RUNTIME_POSTGRES_AUTHORITY_POOL_CAPACITY = 3;
 

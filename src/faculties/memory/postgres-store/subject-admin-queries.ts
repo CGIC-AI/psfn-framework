@@ -18,6 +18,7 @@ import {
   ADMIN_DURABLE_MEMORY_TAGS,
   ADMIN_PREFERENCE_MEMORY_TAGS,
   mapPostgresAdminPrivacySummary,
+  scopeKindCandidateCondition,
 } from './admin.js';
 import { INTERNAL_ARTIFACT_EXCLUSION_SQL } from './internal-artifact-sql.js';
 
@@ -166,6 +167,9 @@ async function queryAdminPage(
   }
   if (options.endDate !== undefined) {
     filterClauses.push(`memory.extracted_at <= ${pushValue(filterValues, options.endDate)}`);
+  }
+  if (options.scopeKindCandidates) {
+    filterClauses.push(scopeKindCandidateCondition(filterValues, options.scopeKindCandidates));
   }
   filterClauses.push(INTERNAL_ARTIFACT_EXCLUSION_SQL);
   const { where, values } = appendAuthorizationPredicate(input, filterValues, filterClauses);

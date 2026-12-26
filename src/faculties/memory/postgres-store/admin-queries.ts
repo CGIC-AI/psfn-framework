@@ -71,7 +71,6 @@ export async function listPostgresAdminMemories(
       return memory ? [memory] : [];
     }),
     total: totalRows[0] ? parsePgNumber(totalRows[0].count, 'count') : 0,
-    privacySummary: await queryPostgresAdminMemoryPrivacySummary(pool),
   };
 }
 

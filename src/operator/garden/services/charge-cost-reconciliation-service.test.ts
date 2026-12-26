@@ -1,7 +1,8 @@
+import { fromPartial } from '@total-typescript/shoehorn';
 import { describe, expect, it, vi } from 'vitest';
 import type { RunChargeEvent } from '../../../shared/contracts/runtime.js';
 import type { RunChargeLedgerEntry } from '../../../shared/telemetry/charge-ledger.js';
-import type { ModelUsageEvent } from '../../../shared/telemetry/model-usage.js';
+import type { ModelUsageEvent, ModelUsageTotals } from '../../../shared/telemetry/model-usage.js';
 import { normalizeModelUsageAttribution } from '../../../shared/telemetry/model-usage-attribution.js';
 import { AdminChargeCostReconciliationDataService } from './charge-cost-reconciliation-service.js';
 
@@ -71,10 +72,13 @@ function usageEvent(): ModelUsageEvent {
 describe('AdminChargeCostReconciliationDataService', () => {
   it('reconciles the complete original ledgers under the Garden tenant', async () => {
     const listReconciliationEntries = vi.fn(() => [chargeEntry()]);
-    const getUsageEventsForReconciliation = vi.fn(async () => [usageEvent()]);
+    const getUsageForReconciliation = vi.fn(async () => ({
+      chargeable: [usageEvent()],
+      others: fromPartial<ModelUsageTotals>({ calls: 39, totalTokens: 500, totalCostUsd: 1.5 }),
+    }));
     const service = new AdminChargeCostReconciliationDataService(
       { listReconciliationEntries },
-      { getUsageEventsForReconciliation },
+      { getUsageForReconciliation },
       'companion-a',
     );
 
@@ -89,7 +93,7 @@ describe('AdminChargeCostReconciliationDataService', () => {
     });
 
     expect(listReconciliationEntries).toHaveBeenCalledWith({ sinceMs: 100, untilMs: 200 });
-    expect(getUsageEventsForReconciliation).toHaveBeenCalledWith({
+    expect(getUsageForReconciliation).toHaveBeenCalledWith({
       sinceMs: 100,
       untilMs: 200,
       companionId: 'companion-a',
@@ -105,12 +109,17 @@ describe('AdminChargeCostReconciliationDataService', () => {
       effectiveCostUsd: 0.5,
       dollarsPerChargeUnit: 0.25,
     });
+    expect(data.buckets.usageWithoutCharge).toMatchObject({ calls: 39, effectiveCostUsd: 1.5 });
+    expect(data.sourceTotals).toMatchObject({ calls: 40, totalTokens: 515, effectiveCostUsd: 2 });
+    expect(data.coverage.usage).toEqual({ totalCalls: 40, attributableCalls: 1, coveragePercent: 2.5 });
+    expect(data.ledgerReconciliation.usage.reconciled).toBe(true);
+    expect(data).not.toHaveProperty('groups');
   });
 
   it('fails closed when a query asks for another companion tenant', async () => {
     const service = new AdminChargeCostReconciliationDataService(
       { listReconciliationEntries: vi.fn(() => []) },
-      { getUsageEventsForReconciliation: vi.fn(async () => []) },
+      { getUsageForReconciliation: vi.fn() },
       'companion-a',
     );
 

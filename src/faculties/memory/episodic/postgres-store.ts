@@ -63,7 +63,11 @@ import type {
   EpisodicMaintenanceDiagnostics,
   EpisodicMaintenanceDiagnosticsOptions,
   EpisodeListOptions,
+  EpisodePage,
+  EpisodePageOptions,
   EpisodeSubjectFilterOptions,
+  EpisodeThreadListOptions,
+  EpisodeThreadOverview,
   EpisodeTimeSearchOptions,
   EpisodeUpdateInput,
   FirstPersonPreservingEpisodeCreateInput,
@@ -116,6 +120,7 @@ import {
 import { THREAD_FORMING_ARC_KINDS } from './thread-assignment.js';
 import { PostgresEpisodeFirstPersonWriter } from './postgres-store/first-person-writer.js';
 import { PostgresEpisodeEmbeddingIndex } from './postgres-store/embedding-index.js';
+import { queryEpisodePage, queryEpisodeThreads } from './postgres-store/pages.js';
 import {
   arcEndpointsSubjectPredicate,
   episodeSubjectPredicate,
@@ -354,6 +359,14 @@ export class PostgresEpisodicStore implements
       LIMIT $${limitIndex} OFFSET $${offsetIndex}
     `, params);
     return rows.map(mapEpisodeRow);
+  }
+
+  async listEpisodePage(options: EpisodePageOptions = {}): Promise<EpisodePage> {
+    return await queryEpisodePage(this.pool, options);
+  }
+
+  async listEpisodeThreads(options: EpisodeThreadListOptions = {}): Promise<EpisodeThreadOverview[]> {
+    return await queryEpisodeThreads(this.pool, options);
   }
 
   async listEpisodeEmbeddingTargets(

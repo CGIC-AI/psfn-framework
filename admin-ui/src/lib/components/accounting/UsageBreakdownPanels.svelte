@@ -19,8 +19,6 @@
     byTool: ModelUsageBreakdown[];
     byChannel: ModelUsageBreakdown[];
     detailByCallKind: ModelUsageBreakdown[];
-    channelLoading: boolean;
-    channelError: string;
     onDrilldown: (dimension: ModelUsageGroupDimension, value: string) => void;
   }
 
@@ -39,8 +37,6 @@
     byTool,
     byChannel,
     detailByCallKind,
-    channelLoading,
-    channelError,
     onDrilldown,
   }: Props = $props();
 
@@ -132,14 +128,7 @@
               </button>
             </div>
           </div>
-          {#if panel.dimension === 'channelId' && channelLoading}
-            <p class="mt-2 text-xs text-shadow-500" role="status">Refreshing channel attribution…</p>
-          {/if}
         </div>
-
-        {#if panel.dimension === 'channelId' && channelError}
-          <p class="border-b border-wilt-300 bg-wilt-50 px-4 py-2 text-xs text-wilt-700" role="alert">{channelError}</p>
-        {/if}
 
         <div class="space-y-2 p-3">
           {#each rows as row, index (row.key)}
@@ -166,11 +155,7 @@
               {/if}
             </div>
           {:else}
-            <p class="px-2 py-7 text-center text-sm text-shadow-600">
-              {panel.dimension === 'channelId' && channelLoading
-                ? 'Loading channel attribution…'
-                : 'No attributed usage matches this view.'}
-            </p>
+            <p class="px-2 py-7 text-center text-sm text-shadow-600">No attributed usage matches this view.</p>
           {/each}
         </div>
       </article>

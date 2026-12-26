@@ -1,6 +1,7 @@
 import { apiDownload, apiGet, type ApiDownload } from '$lib/api/client';
 import { withQuery } from '$lib/api/query';
 import type {
+  ACCOUNTING_PAGE_MODEL_USAGE_PARTS,
   ModelUsageData,
   ModelUsageEvent,
   ModelUsageQuery,
@@ -8,7 +9,7 @@ import type {
   ModelUsageBreakdown,
   ModelUsageDimensionTimeBucket,
 } from '../../../../../src/shared/telemetry/model-usage.js';
-export type AdminModelUsageData = ModelUsageData;
+export type AdminModelUsageData = ModelUsageData<typeof ACCOUNTING_PAGE_MODEL_USAGE_PARTS[number]>;
 export type AdminModelUsageQuery = ModelUsageQuery;
 export type {
   ModelUsageEvent,

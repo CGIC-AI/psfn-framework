@@ -1,6 +1,7 @@
 import {
   MODEL_USAGE_BUCKETS,
   MODEL_USAGE_RANGES,
+  type ModelUsagePart,
   type ModelUsageQuery,
   type ModelUsageResolvedRange,
 } from './model-usage.js';
@@ -9,6 +10,15 @@ import { resolveModelUsageRange } from './model-usage-range.js';
 const FLEET_QUERY_FIELDS = new Set(['range', 'timezone', 'sinceMs', 'untilMs', 'bucket']);
 const MODEL_USAGE_RANGE_VALUES = new Set<string>(MODEL_USAGE_RANGES);
 const MODEL_USAGE_BUCKET_VALUES = new Set<string>(MODEL_USAGE_BUCKETS);
+
+/** What the cluster page shows of one companion. */
+export const FLEET_MODEL_USAGE_PARTS = [
+  'resolvedRange',
+  'totals',
+  'timeSeries',
+  'groups',
+  'byModel',
+] as const satisfies readonly ModelUsagePart[];
 
 export const FLEET_MODEL_USAGE_ALL_TIME_ERROR =
   'Fleet model usage does not support all-time queries';

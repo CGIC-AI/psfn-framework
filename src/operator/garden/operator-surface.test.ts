@@ -21,8 +21,6 @@ import { createIcpTestInitiationTrigger } from '../../app/agent/icp-test-initiat
 import { GardenOperatorSurface } from './operator-surface.js';
 import type { GardenAdminDomainServices } from './admin-contract.js';
 import type { AdminIcpAutonomyService } from './services/types.js';
-import type { ModelUsageAttributionCoverage } from '../../shared/telemetry/model-usage.js';
-import { MODEL_USAGE_GROUP_DIMENSIONS } from '../../shared/telemetry/model-usage-attribution.js';
 import type {
   GardenAdminTransportClientEndpoint,
   GardenAdminTransportServerEndpoint,
@@ -38,6 +36,7 @@ import { compileGatewayGardenRequestTarget } from '../../boundary/fleet-auth/req
 import { buildGardenCapabilityHeaders } from './garden-admission.js';
 import { createCompanionId } from '../../shared/routing/companion-id.js';
 import {
+  FLEET_MODEL_USAGE_PARTS,
   parseFleetModelUsageResourceQuery,
   resolveFleetModelUsageInternalRequestTarget,
 } from '../../shared/telemetry/fleet-model-usage-request.js';
@@ -729,23 +728,6 @@ function createTestServices(): GardenAdminDomainServices {
         byPurpose: [],
         byTool: [],
         byCallKind: [],
-        groupedBy: {},
-        attributionCoverage: {
-          totalCalls: 1,
-          byDimension: Object.fromEntries(MODEL_USAGE_GROUP_DIMENSIONS.map(dimension => [dimension, {
-            knownCalls: 0,
-            unknownCalls: 1,
-            coveragePercent: 0,
-          }])) as ModelUsageAttributionCoverage['byDimension'],
-        },
-        attributionAnomalies: {
-          unknownChargeLaneCalls: 1,
-          unknownChargeLaneRatePercent: 100,
-          unknownSessionCalls: 1,
-          unknownSessionRatePercent: 100,
-        },
-        recentEvents: [],
-        expensiveEvents: [],
       })),
       exportModelUsageData: vi.fn(async (_query, format) => ({
         body: format === 'csv' ? '"id"\r\n"event-1"\r\n' : '{"rows":[]}',
@@ -1921,7 +1903,8 @@ describe('fleet-principal Garden split transport', () => {
         },
       );
       expect(signedFleetRead.status).toBe(200);
-      expect(fleetHarness.services.modelUsage?.getModelUsageData).toHaveBeenCalledOnce();
+      expect(fleetHarness.services.modelUsage?.getModelUsageData)
+        .toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ range: 'custom' }), FLEET_MODEL_USAGE_PARTS);
 
       const parentAtAgent = await requestTransportPort(
         transportPort,

@@ -4,6 +4,7 @@ import { MODEL_USAGE_UNKNOWN_DIMENSION } from './model-usage-attribution.js';
 import {
   addChargeCostMetrics,
   chargeCostMetricsFor,
+  chargeCostMetricsOfUsageTotals,
   createChargeCostBreakdowns,
   emptyChargeCostMetrics,
   finalizeChargeCostMetrics,
@@ -450,6 +451,11 @@ export function reconcileChargeCosts(input: ReconcileChargeCostsInput): ChargeCo
     ambiguous: bucketMetrics(groups, 'ambiguous'),
     nonModelCharges: bucketMetrics(groups, 'non_model_charge'),
   };
+  if (input.otherUsage) {
+    const others = chargeCostMetricsOfUsageTotals(input.otherUsage);
+    addChargeCostMetrics(sourceTotals, others);
+    addChargeCostMetrics(buckets.usageWithoutCharge, others);
+  }
   const ledgerReconciliation = createLedgerReconciliation(sourceTotals, Object.values(buckets));
   return {
     query,

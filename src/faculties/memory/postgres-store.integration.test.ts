@@ -1262,13 +1262,14 @@ describe('postgres memory store integration', () => {
       const fixture: PurrMemory[] = [
         makeMemory({
           id: 'a1', type: 'semantic', sensitivity: 'low', extractedAt: base + 50,
-          sourceRef: 'discord:general', tags: ['project'], salience: 0.2,
+          sourceRef: 'discord:general', tags: ['project'], scopeTags: ['PROJECT:Beta'], salience: 0.2,
           provenance: { subjectContactId: 'contact-a' },
         }),
         makeMemory({
           id: 'a2', type: 'episodic', sensitivity: 'intimate', extractedAt: base + 40,
           sourceRef: 'api:x', tags: ['preference', 'durable'], retentionClass: 'durable',
           contactId: 'contact-c', salience: 0.4, consentFlags: { allowRecall: false },
+          scopeRef: { kind: 'conversation', id: 'gamma' },
           provenance: { subjectContactId: 'contact-a' },
         }),
         makeMemory({
@@ -1287,13 +1288,14 @@ describe('postgres memory store integration', () => {
         }),
         makeMemory({
           id: 'a5', type: 'semantic', sensitivity: 'personal', extractedAt: base + 10,
-          sourceRef: 'discord:general', tags: ['preference:color'], retentionClass: 'standard',
+          sourceRef: 'discord:general', tags: ['preference:color'], scopeTags: ['project'], retentionClass: 'standard',
           salience: 0.5, provenance: { subjectContactId: 'contact-a' },
         }),
         // Unauthorized (subject contact-b) — must never appear or be counted.
         makeMemory({
           id: 'b1', type: 'semantic', sensitivity: 'intimate', extractedAt: base + 45,
           sourceRef: 'discord:general', tags: ['preference'], contactId: 'contact-d', salience: 0.9,
+          scopeTags: ['north_star:alpha'],
           provenance: { subjectContactId: 'contact-b' },
         }),
         // Unauthorized but contactId==contact-a: proves authorization is applied
@@ -1359,6 +1361,8 @@ describe('postgres memory store integration', () => {
         { retentionClass: 'durable' },
         { startDate: base + 25, endDate: base + 55 },
         { limit: 2, offset: 1 },
+        { scopeKindCandidates: ['project', 'north_star'] },
+        { scopeKindCandidates: ['conversation'] },
       ];
       for (const options of optionSets) {
         const result = await authorized.listAdminMemories(options);
@@ -1374,7 +1378,6 @@ describe('postgres memory store integration', () => {
         expect(result.total, JSON.stringify(options)).toBe(expectedFiltered.length);
         expect(result.withheldBySubjectAuthorizationCount, JSON.stringify(options))
           .toBe(expectedAllFiltered.length - expectedFiltered.length);
-        expect(result.privacySummary).toEqual(expectedPrivacy);
         assertNoLeak(result.memories.map(memory => memory.id), `listAdminMemories ${JSON.stringify(options)}`);
       }
 
@@ -1781,7 +1784,7 @@ describe('postgres memory store integration', () => {
       await expect(before.countActiveMemories()).resolves.toBe(0);
       await expect(createSubjectAuthorizedEpisodicStore(episodicStore, {
         viewerContactId: 'contact-current',
-      }).listEpisodes()).resolves.toEqual([]);
+      }).listEpisodePage()).resolves.toMatchObject({ episodes: [], total: 0 });
 
       const dryRun = await reattributePostgresMemorySubjects(pool, {
         mappings: [{ fromContactId: 'contact-before-cutover', toContactId: 'contact-current' }],
@@ -1833,12 +1836,13 @@ describe('postgres memory store integration', () => {
       }).countActiveMemories()).resolves.toBe(1);
       await expect(createSubjectAuthorizedEpisodicStore(episodicStore, {
         viewerContactId: 'contact-current',
-      }).listEpisodes()).resolves.toEqual([
-        expect.objectContaining({
+      }).listEpisodePage()).resolves.toMatchObject({
+        episodes: [{
           id: 'late-cutover-episode',
           participantContactIds: ['contact-current'],
-        }),
-      ]);
+        }],
+        total: 1,
+      });
     });
   }, INTEGRATION_TIMEOUT_MS);
 

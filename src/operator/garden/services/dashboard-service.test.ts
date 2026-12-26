@@ -1,10 +1,10 @@
+import { fromPartial } from '@total-typescript/shoehorn';
 import { describe, expect, it, vi } from 'vitest';
 import { EventBus } from '../../../shared/event-bus.js';
 import type { Scheduler } from '../../../core/scheduler/scheduler.js';
 import type { SessionStore } from '../../../persistence/sessions/store.js';
 import type { ShardExecutionPort } from '../../../faculties/shards/port.js';
 import type { ModelUsageData, ModelUsageQuery, ModelUsageTotals } from '../../../shared/telemetry/model-usage.js';
-import { MODEL_USAGE_GROUP_DIMENSIONS } from '../../../shared/telemetry/model-usage-attribution.js';
 import { AdminDashboardDataService } from './dashboard-service.js';
 import type { AdminAdaptiveToolsService, AdminModelUsageService } from './types.js';
 import { startOfDashboardUtcWeek } from './dashboard-cost-windows.js';
@@ -28,37 +28,16 @@ const EMPTY_TOTALS: ModelUsageTotals = {
   averageTtftMs: null,
 };
 
+/** Only the parts the dashboard asks for: reading another one fails. */
 function makeUsageData(
   query: ModelUsageQuery,
   overrides: Partial<ModelUsageTotals> = {},
 ): ModelUsageData {
-  const totals = { ...EMPTY_TOTALS, ...overrides };
-  return {
+  return fromPartial({
     query,
-    totals,
-    timeSeries: [],
-    byModel: [],
-    byPurpose: [],
-    byTool: [],
-    byCallKind: [],
-    groupedBy: {},
-    attributionCoverage: {
-      totalCalls: totals.calls,
-      byDimension: Object.fromEntries(MODEL_USAGE_GROUP_DIMENSIONS.map(dimension => [dimension, {
-        knownCalls: 0,
-        unknownCalls: totals.calls,
-        coveragePercent: 0,
-      }])) as ModelUsageData['attributionCoverage']['byDimension'],
-    },
-    attributionAnomalies: {
-      unknownChargeLaneCalls: totals.calls,
-      unknownChargeLaneRatePercent: totals.calls > 0 ? 100 : 0,
-      unknownSessionCalls: totals.calls,
-      unknownSessionRatePercent: totals.calls > 0 ? 100 : 0,
-    },
+    totalsAndTimeSeries: { totals: { ...EMPTY_TOTALS, ...overrides }, timeSeries: [] },
     recentEvents: [],
-    expensiveEvents: [],
-  };
+  });
 }
 
 function makeBaseDeps(eventBus = new EventBus()): {
@@ -391,10 +370,11 @@ describe('AdminDashboardDataService', () => {
           estimatedCostUsd: 0.1,
           totalCostUsd: 0.09,
         });
-        usage.timeSeries = [
-          { ...usage.totals, startMs: weekStartMs, endMs: weekStartMs + 86_400_000 },
+        const { totals } = usage.totalsAndTimeSeries;
+        usage.totalsAndTimeSeries.timeSeries = [
+          { ...totals, startMs: weekStartMs, endMs: weekStartMs + 86_400_000 },
           {
-            ...usage.totals,
+            ...totals,
             startMs: weekStartMs + 86_400_000,
             endMs: weekStartMs + (2 * 86_400_000),
             totalTokens: 350,
@@ -432,7 +412,7 @@ describe('AdminDashboardDataService', () => {
       untilMs: nowMs + 1,
       bucket: 'day',
       limit: 1,
-    });
+    }, ['totalsAndTimeSeries', 'recentEvents']);
     expect(dashboard.stats.modelUsage).toMatchObject({
       selected: 'week',
       freshness: {
@@ -491,8 +471,8 @@ describe('AdminDashboardDataService', () => {
   it('distinguishes unavailable from matching-range stale data after storage failures', async () => {
     const nowMs = Date.UTC(2026, 6, 14, 7, 0, 0, 0);
     const cachedUsage = makeUsageData({}, { calls: 3, totalTokens: 700, totalCostUsd: 0.07 });
-    cachedUsage.timeSeries = [{
-      ...cachedUsage.totals,
+    cachedUsage.totalsAndTimeSeries.timeSeries = [{
+      ...cachedUsage.totalsAndTimeSeries.totals,
       startMs: startOfDashboardUtcWeek(nowMs),
       endMs: nowMs + 1,
     }];

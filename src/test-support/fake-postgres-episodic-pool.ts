@@ -514,6 +514,20 @@ export class FakeEpisodicPool {
       return queryResult(this.filterEpisodeRows(normalized, values));
     }
 
+    if (normalized.startsWith('select page.id, page.episode_json, counted.total, counted.matching')) {
+      if (normalized.includes('participant_contact_ids @>')) {
+        throw new Error('FakeEpisodicPool does not count withheld episodes');
+      }
+      const total = this.filterEpisodeRows(normalized, [...values.slice(0, -2), this.episodes.size, 0]).length;
+      const page = this.filterEpisodeRows(normalized, values);
+      return queryResult((page.length > 0 ? page : [{ id: null, episode_json: null }])
+        .map(row => ({ ...row, total, matching: total })));
+    }
+
+    if (normalized.startsWith('select * from ( select distinct on (thread_id)')) {
+      return queryResult(this.threadRows(Number(values.at(-1))));
+    }
+
     if (normalized.startsWith('select arcs.id, arcs.arc_json from l01_episode_arcs arcs')) {
       const limit = Number(values[0] ?? this.arcs.size);
       const threadFormingKinds = new Set(Array.isArray(values[1]) ? values[1].map(String) : []);
@@ -737,6 +751,29 @@ export class FakeEpisodicPool {
       ))
       .slice(offset, offset + limit)
       .map(row => ({ id: row.id, episode_json: row.episode_json }));
+  }
+
+  private threadRows(limit: number): unknown[] {
+    const active = [...this.episodes.values()]
+      .filter(isActiveEpisode)
+      .sort((left, right) => left.started_at.localeCompare(right.started_at) || left.id.localeCompare(right.id));
+    const threadIds = [...new Set(active.flatMap(row => row.thread_id ?? []))].sort();
+    return threadIds
+      .map((threadId) => {
+        const members = active.filter(row => row.thread_id === threadId);
+        const last = members.at(-1)!;
+        const { title, participantContactIds } = parseEpisodeJson(last.episode_json);
+        return {
+          thread_id: threadId,
+          episode_count: members.length,
+          first_started_at: new Date(members[0]!.started_at),
+          last_ended_at: new Date(last.ended_at),
+          last_title: title,
+          last_participants: participantContactIds,
+        };
+      })
+      .sort((left, right) => right.last_ended_at.getTime() - left.last_ended_at.getTime())
+      .slice(0, limit);
   }
 
   private filterArcRows(normalized: string, values: readonly unknown[]): Array<Pick<StoredArcRow, 'id' | 'arc_json'>> {

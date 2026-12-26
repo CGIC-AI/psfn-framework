@@ -1,9 +1,12 @@
+import { fromPartial } from '@total-typescript/shoehorn';
 import { describe, expect, it, vi } from 'vitest';
 import type {
   ModelUsageData,
   ModelUsageEvent,
   ModelUsageExportData,
   ModelUsageExportPort,
+  ModelUsagePart,
+  ModelUsageQuery,
   ModelUsageQueryPort,
 } from '../../../shared/telemetry/model-usage.js';
 import {
@@ -69,9 +72,9 @@ function usageFixture(): ModelUsageData {
     },
     totals,
     timeSeries: [{ startMs: 1, endMs: 2, ...totals }],
-    seriesByDimension: {
-      model: [{ key: 'litellm:deepseek/deepseek-v4-pro', startMs: 1, endMs: 2, ...totals }],
-    },
+    totalsAndTimeSeries: { totals, timeSeries: [{ startMs: 1, endMs: 2, ...totals }] },
+    previousPeriod: { sinceMs: 0, untilMs: 1, totals },
+    seriesByModel: [{ key: 'litellm:deepseek/deepseek-v4-pro', startMs: 1, endMs: 2, ...totals }],
     groups: [],
     eventPage: { order: 'recent', items: [], nextCursor: null, hasMore: false },
     byModel: [{
@@ -89,27 +92,37 @@ function usageFixture(): ModelUsageData {
       calls: 1, inputTokens: 1000, outputTokens: 500, cacheReadTokens: 0, cacheWriteTokens: 0,
       totalTokens: 1500, totalCostUsd: 0,
     }],
+    byChannel: [{
+      key: 'channel-a',
+      calls: 1, inputTokens: 1000, outputTokens: 500, cacheReadTokens: 0, cacheWriteTokens: 0,
+      totalTokens: 1500, totalCostUsd: 0,
+    }],
     byCallKind: [{
       key: 'completion',
       calls: 1, inputTokens: 1000, outputTokens: 500, cacheReadTokens: 0, cacheWriteTokens: 0,
       totalTokens: 1500, totalCostUsd: 0,
     }],
-    groupedBy: {},
     attributionCoverage: {
       totalCalls: 1,
       byDimension: Object.fromEntries(MODEL_USAGE_GROUP_DIMENSIONS.map(dimension => [dimension, {
         knownCalls: 0, unknownCalls: 1, coveragePercent: 0,
       }])) as ModelUsageData['attributionCoverage']['byDimension'],
     },
-    attributionAnomalies: {
-      unknownChargeLaneCalls: 0,
-      unknownChargeLaneRatePercent: 0,
-      unknownSessionCalls: 0,
-      unknownSessionRatePercent: 0,
-    },
     recentEvents: [recentEvent],
-    expensiveEvents: [],
   };
+}
+
+const { query: _query, ...everyPart } = usageFixture();
+const EVERY_PART = Object.keys(everyPart) as ModelUsagePart[];
+
+/** Answers the parts it is asked for, like the ledger. */
+function ledger(answer: (query: ModelUsageQuery) => ModelUsageData): ModelUsageQueryPort & ModelUsageExportPort {
+  return fromPartial({
+    getUsageData: vi.fn(async (query: ModelUsageQuery, parts: readonly ModelUsagePart[]) => {
+      const data = answer(query);
+      return Object.fromEntries((['query', ...parts] as const).map(key => [key, data[key]]));
+    }),
+  });
 }
 
 describe('AdminModelUsageDataService', () => {
@@ -136,7 +149,8 @@ describe('AdminModelUsageDataService', () => {
       totalTokens: 600, totalCostUsd: 0.5,
     });
     aggregate.timeSeries = [{ startMs: 1, endMs: 2, ...aggregate.totals }];
-    aggregate.seriesByDimension?.model?.push({
+    aggregate.totalsAndTimeSeries = { totals: aggregate.totals, timeSeries: aggregate.timeSeries };
+    aggregate.seriesByModel.push({
       key: 'litellm:private-model',
       startMs: 1,
       endMs: 2,
@@ -157,7 +171,6 @@ describe('AdminModelUsageDataService', () => {
       metadata: { privateOutcome: 'must-not-reach-garden' },
     };
     aggregate.recentEvents.push(privateEvent);
-    aggregate.expensiveEvents.push(privateEvent);
 
     const visible = usageFixture();
     aggregate.previousPeriod = {
@@ -181,37 +194,46 @@ describe('AdminModelUsageDataService', () => {
         totalCostUsd: 0.1,
       },
     };
-    const store: ModelUsageQueryPort = {
-      getUsageData: vi.fn(async query => (
-        query?.telemetryVisibility === 'operator_visible' ? visible : aggregate
-      )),
-    };
-    const service = new AdminModelUsageDataService(store as ModelUsageQueryPort & ModelUsageExportPort);
+    const store = ledger(query => (query.telemetryVisibility === 'operator_visible' ? visible : aggregate));
+    const service = new AdminModelUsageDataService(store);
 
-    const data = await service.getModelUsageData({ limit: 10 });
+    const data = await service.getModelUsageData({ limit: 10 }, EVERY_PART);
 
     expect(data.totals).toEqual(aggregate.totals);
     expect(data.previousPeriod).toEqual(aggregate.previousPeriod);
+    expect(data.totalsAndTimeSeries).toEqual(aggregate.totalsAndTimeSeries);
     expect(data.byModel).toEqual(visible.byModel);
     expect(data.byPurpose).toEqual(visible.byPurpose);
     expect(data.byTool).toEqual(visible.byTool);
     expect(data.byCallKind).toEqual(visible.byCallKind);
     expect(data.timeSeries).toEqual(aggregate.timeSeries);
-    expect(data.seriesByDimension).toEqual(visible.seriesByDimension);
+    expect(data.seriesByModel).toEqual(visible.seriesByModel);
     expect(data.recentEvents).toEqual(visible.recentEvents);
-    expect(data.expensiveEvents).toEqual(visible.expensiveEvents);
     expect(JSON.stringify(data)).not.toContain('companion_private');
     expect(JSON.stringify(data)).not.toContain('must-not-reach-garden');
-    expect(store.getUsageData).toHaveBeenCalledWith({ limit: 10, telemetryVisibility: 'operator_visible' });
+    const wholeLedger = ['totals', 'timeSeries', 'totalsAndTimeSeries', 'previousPeriod'];
+    expect(store.getUsageData).toHaveBeenCalledTimes(2);
+    expect(store.getUsageData).toHaveBeenCalledWith({ limit: 10 }, wholeLedger);
+    expect(store.getUsageData).toHaveBeenCalledWith(
+      { limit: 10, telemetryVisibility: 'operator_visible' },
+      EVERY_PART.filter(part => !wholeLedger.includes(part)),
+    );
+  });
+
+  it('withholds a private call that the ledger hands out among the visible ones', async () => {
+    const leaking = usageFixture();
+    const visible = leaking.recentEvents[0]!;
+    leaking.recentEvents = [{ ...visible, id: 'usage-private', telemetryVisibility: 'companion_private' }, visible];
+
+    const data = await new AdminModelUsageDataService(ledger(() => leaking)).getModelUsageData({}, ['recentEvents']);
+
+    expect(data.recentEvents).toEqual([visible]);
   });
 
   it('returns the canonical persisted projection without repricing or reshaping it', async () => {
     const fixture = usageFixture();
-    const store: ModelUsageQueryPort & ModelUsageExportPort = {
-      getUsageData: vi.fn(async () => fixture),
-      exportUsageEvents: vi.fn(),
-    };
-    const result = await new AdminModelUsageDataService(store).getModelUsageData(fixture.query);
+    const result = await new AdminModelUsageDataService(ledger(() => fixture))
+      .getModelUsageData(fixture.query, EVERY_PART);
     // The operator projection is privacy-filtered (a fresh object), but with no
     // private events it must remain structurally identical to the ledger slice —
     // no query-time repricing or reshaping.

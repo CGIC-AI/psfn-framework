@@ -15,6 +15,7 @@ import type {
 import type {
   GroupMemoryAddressMode,
   MemoryProvenance,
+  MemoryScopeKind,
   MemoryScopeQuery,
   MemorySourceType,
   PurrMemory,
@@ -446,6 +447,11 @@ export interface MemoryAdminListOptions extends MemoryListOptions {
   preferenceOnly?: boolean;
   startDate?: number;
   endDate?: number;
+  /**
+   * Only memories whose scope reference or a scope tag may name one of these
+   * kinds. Odd spellings pass, so the reader still decides what counts.
+   */
+  scopeKindCandidates?: readonly MemoryScopeKind[];
 }
 
 export interface MemoryAdminPrivacySummary {
@@ -462,7 +468,6 @@ export interface MemoryAdminPrivacySummary {
 export interface MemoryAdminListResult {
   memories: PurrMemory[];
   total: number;
-  privacySummary: MemoryAdminPrivacySummary;
   /** Present only when an authorized owner-facing projection requested it. */
   withheldBySubjectAuthorizationCount?: number;
 }

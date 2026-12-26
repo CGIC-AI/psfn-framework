@@ -36,7 +36,7 @@ export interface AdminMemoryScopeRepairPreview {
   notes: string[];
 }
 
-const MANAGED_SCOPE_KINDS = new Set<AdminMemoryManagedScopeKind>(['project', 'north_star']);
+export const MANAGED_SCOPE_KINDS: ReadonlySet<AdminMemoryManagedScopeKind> = new Set(['project', 'north_star']);
 
 function isManagedScopeKind(value: string | undefined): value is AdminMemoryManagedScopeKind {
   return value === 'project' || value === 'north_star';

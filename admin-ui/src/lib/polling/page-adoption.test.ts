@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { globSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
@@ -35,15 +35,24 @@ describe('visibility-aware page adoption', () => {
     'chat/+page.svelte',
     'subsystem-health/+page.svelte',
     'escalations/+page.svelte',
+    '+page.svelte',
+    'autonomy/LazyPageContent.svelte',
+    '../lib/components/accounting/AccountingCockpit.svelte',
   ])('%s uses visibility-aware network polling', (relativePath) => {
     const source = routeSource(relativePath);
     expect(source).toContain("from '$lib/polling/visibility-aware-poller'");
     expect(source).not.toContain('setInterval(');
   });
 
-  it('leaves local-only relative-time ticks in place', () => {
-    expect(routeSource('shards/+page.svelte')).toContain('tickInterval = setInterval(');
-    expect(routeSource('telemetry/LazyPageContent.svelte')).toContain('uptimeInterval = setInterval(');
+  it('leaves plain timers to the poller and to clocks that ask nobody', () => {
+    const plainTimers = globSync('src/**/*.{svelte,ts}', { exclude: ['src/**/*.test.ts'] })
+      .filter(path => readFileSync(path, 'utf8').includes('setInterval('));
+    expect(plainTimers.sort()).toEqual([
+      'src/lib/components/settings/FloatingSettingsSave.svelte',
+      'src/lib/polling/visibility-aware-poller.ts',
+      'src/routes/shards/+page.svelte',
+      'src/routes/telemetry/LazyPageContent.svelte',
+    ]);
   });
 
   it('renders owner-backed scheduler tasks as read-only instead of runtime-mutable', () => {

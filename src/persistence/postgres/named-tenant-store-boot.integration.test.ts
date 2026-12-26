@@ -317,7 +317,7 @@ describe('model usage store startup migration on a named tenant schema', () => {
     });
     const store = new PostgresModelUsageStore(pool, { companionId: COMPANION_ID });
     const { result: queryRejection, unhandled } = await withUnhandledRejectionCapture(async () => {
-      return await store.getUsageData({}).then(
+      return await store.getUsageData({}, ['totals']).then(
         () => null,
         (error: unknown) => String(error),
       );
@@ -398,7 +398,7 @@ describe('model usage store startup migration on a named tenant schema', () => {
       },
     );
     await follower.waitUntilReady();
-    const usage = await follower.getUsageData({ range: 'all' });
+    const usage = await follower.getUsageData({ range: 'all' }, ['totals', 'recentEvents']);
     expect(usage.totals).toMatchObject({ calls: 1, totalTokens: 15 });
     expect(usage.recentEvents.map(event => event.model)).toEqual(['follower-model']);
 

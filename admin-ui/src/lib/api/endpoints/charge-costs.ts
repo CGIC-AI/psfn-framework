@@ -1,11 +1,11 @@
 import { apiGet } from '$lib/api/client';
 import { withQuery } from '$lib/api/query';
 import type {
-  ChargeCostReconciliationData,
   ChargeCostReconciliationQuery,
+  ChargeCostReconciliationSummary,
 } from '../../../../../src/shared/telemetry/charge-cost-reconciliation-contracts.js';
 
-export type AdminChargeCostData = ChargeCostReconciliationData;
+export type AdminChargeCostData = ChargeCostReconciliationSummary;
 export type AdminChargeCostQuery = ChargeCostReconciliationQuery;
 
 const QUERY_FIELDS = [

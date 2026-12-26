@@ -21,14 +21,12 @@ import type {
   ModelUsageBudgetPricingRate,
   ModelUsageBudgetScope,
   ModelUsageBudgetSpendSnapshot,
-  ModelUsageCostHydrationData,
-  ModelUsageCostHydrationQueryPort,
   ModelUsageData,
-  ModelUsageEvent,
   ModelUsageEventInput,
   ModelUsageExportData,
   ModelUsageExportPort,
-  ModelUsageGroupDimension,
+  ModelUsageForReconciliation,
+  ModelUsagePart,
   ModelUsageQuery,
   ModelUsageQueryPort,
   ModelUsageReconciliationQuery,
@@ -105,7 +103,7 @@ function resolveStoreCompanionId(scope: unknown): string | undefined {
   return undefined;
 }
 
-export class PostgresModelUsageStore implements ModelUsageRecorder, ModelUsageQueryPort, ModelUsageCostHydrationQueryPort, ModelUsageBudgetQueryPort, FleetModelUsageSummaryQueryPort, ModelUsageExportPort, ModelUsageReconciliationQueryPort, IcpConversationCostAccountingPort, ModelBudgetOperatorAlertStorePort {
+export class PostgresModelUsageStore implements ModelUsageRecorder, ModelUsageQueryPort, ModelUsageBudgetQueryPort, FleetModelUsageSummaryQueryPort, ModelUsageExportPort, ModelUsageReconciliationQueryPort, IcpConversationCostAccountingPort, ModelBudgetOperatorAlertStorePort {
   private readonly readiness: PostgresStoreReadinessHandle;
   private readonly companionId?: string;
   private readonly capture: PostgresModelUsageCapture;
@@ -125,6 +123,7 @@ export class PostgresModelUsageStore implements ModelUsageRecorder, ModelUsageQu
     connection: Pick<ModelUsageStoreConnectionOptions, 'access' | 'readinessRetry'> = {
       access: 'migration_authority',
     },
+    alertPool: Pool = pool,
   ) {
     const access: unknown = connection.access;
     if (access !== 'migration_authority' && access !== 'read_only') {
@@ -148,7 +147,7 @@ export class PostgresModelUsageStore implements ModelUsageRecorder, ModelUsageQu
     const unwritten = new UnwrittenModelUsage();
     this.capture = new PostgresModelUsageCapture(pool, this.companionId, waitUntilReady, unwritten);
     this.queries = new PostgresModelUsageQueries(pool, this.companionId, waitUntilReady, unwritten);
-    this.modelBudgetAlerts = new PostgresModelBudgetOperatorAlertStore(pool, waitUntilReady);
+    this.modelBudgetAlerts = new PostgresModelBudgetOperatorAlertStore(alertPool, waitUntilReady);
   }
 
   static connect(
@@ -156,14 +155,24 @@ export class PostgresModelUsageStore implements ModelUsageRecorder, ModelUsageQu
     options: ModelUsageStoreScope,
     connection: ModelUsageStoreConnectionOptions = { access: 'migration_authority' },
   ): PostgresModelUsageStore {
-    const pool = createPostgresPool(databaseUrl, {
-      applicationName: 'psfn-model-usage',
+    const authority = {
       allowExitOnIdle: true,
       ...(connection.schema ? { schema: connection.schema } : {}),
       ...(connection.role ? { role: connection.role } : {}),
       ...(connection.access === 'read_only' ? { readOnly: true } : {}),
-    });
-    return new PostgresModelUsageStore(pool, options, connection);
+    };
+    const pool = createPostgresPool(databaseUrl, { ...authority, applicationName: 'psfn-model-usage' });
+    // The claim of an alert keeps its client and its lock until the alert is sent, which can take seconds. Budget
+    // checks and bookings of every model call share three clients, so the claims get their own.
+    const alertPool = connection.access === 'read_only'
+      ? pool
+      : createPostgresPool(databaseUrl, {
+        ...authority,
+        applicationName: 'model-usage-operator-alert',
+        lane: 'operator-alert',
+        max: 2,
+      });
+    return new PostgresModelUsageStore(pool, options, connection, alertPool);
   }
 
   async waitUntilReady(): Promise<void> {
@@ -228,21 +237,17 @@ export class PostgresModelUsageStore implements ModelUsageRecorder, ModelUsageQu
     await Promise.all(this.openBookings.keys());
   }
 
-  async getUsageData(query: ModelUsageQuery = {}): Promise<ModelUsageData> {
-    return await this.queries.getUsageData(query);
+  async getUsageData<P extends ModelUsagePart>(
+    query: ModelUsageQuery,
+    parts: readonly P[],
+  ): Promise<ModelUsageData<P>> {
+    return await this.queries.getUsageData(query, parts);
   }
 
-  async getUsageEventsForReconciliation(
-    query: ModelUsageReconciliationQuery = {},
-  ): Promise<ModelUsageEvent[]> {
-    return await this.queries.getUsageEventsForReconciliation(query);
-  }
-
-  async getUsageCostHydrationData(
-    query: ModelUsageQuery = {},
-    dimensions: readonly ModelUsageGroupDimension[],
-  ): Promise<ModelUsageCostHydrationData> {
-    return await this.queries.getUsageCostHydrationData(query, dimensions);
+  async getUsageForReconciliation(
+    query: ModelUsageReconciliationQuery,
+  ): Promise<ModelUsageForReconciliation> {
+    return await this.queries.getUsageForReconciliation(query);
   }
 
   async exportUsageEvents(query: ModelUsageQuery = {}): Promise<ModelUsageExportData> {

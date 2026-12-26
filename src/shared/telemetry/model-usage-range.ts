@@ -129,7 +129,9 @@ function normalizeTimestamp(value: unknown, field: string): number {
   return value;
 }
 
-function resolveRangeName(query: ModelUsageQuery): ModelUsageRange {
+export function modelUsageRangeName(
+  query: Pick<ModelUsageQuery, 'range' | 'sinceMs' | 'untilMs'>,
+): ModelUsageRange {
   if (query.range !== undefined) return query.range;
   return query.sinceMs !== undefined || query.untilMs !== undefined ? 'custom' : 'all';
 }
@@ -140,7 +142,7 @@ export function resolveModelUsageRange(
 ): ModelUsageResolvedRange {
   const nowMs = normalizeTimestamp(options.nowMs, 'nowMs');
   const timezone = normalizeTimezone(query.timezone);
-  const range = resolveRangeName(query);
+  const range = modelUsageRangeName(query);
   let sinceMs: number;
   let untilMs: number;
 

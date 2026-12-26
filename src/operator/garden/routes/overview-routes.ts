@@ -45,6 +45,11 @@ import { parseModelUsageQuery } from './model-usage-query.js';
 import { parseChargeCostQuery } from './charge-cost-query.js';
 import { createCompanionId } from '../../../shared/routing/companion-id.js';
 import { assertNoUnknownKeys, isRecord } from '../../../shared/utils/types.js';
+import {
+  FLEET_MODEL_USAGE_PARTS,
+  parseFleetModelUsageInternalRequestTarget,
+} from '../../../shared/telemetry/fleet-model-usage-request.js';
+import { ACCOUNTING_PAGE_MODEL_USAGE_PARTS } from '../../../shared/telemetry/model-usage.js';
 import { SingleCompanionFleetModelUsageService } from '../services/fleet-model-usage-service.js';
 import { handleFleetModelUsageRoute } from './fleet-model-usage-routes.js';
 
@@ -587,7 +592,11 @@ export function buildAdminOverviewRoutes(options: {
           return;
         }
 
-        modelUsageService.getModelUsageData(query.value).then(
+        // Two readers share this route: the cluster page's exact signed target, and the accounting page.
+        const parts = parseFleetModelUsageInternalRequestTarget(req.url ?? '') === null
+          ? ACCOUNTING_PAGE_MODEL_USAGE_PARTS
+          : FLEET_MODEL_USAGE_PARTS;
+        modelUsageService.getModelUsageData(query.value, parts).then(
           payload => sendJson(res, 200, payload, ADMIN_DYNAMIC_JSON_HEADERS),
           error => sendInternalError(res, error, 'Failed to load model usage telemetry'),
         );

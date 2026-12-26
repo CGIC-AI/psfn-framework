@@ -739,9 +739,8 @@ export class SessionJournalRuntime {
   }
 
   /**
-   * The page before an entry id, over every rolled segment. Yields one segment
-   * read at a time, newest first, until the page is full; the caller performs
-   * it, so the synchronous and the cooperative reader share this one scan.
+   * The page before an entry id, over every rolled segment. Withdrawn lines do
+   * not count, so it reads on behind them until the page is full.
    */
   private *scanEntriesBefore(
     archives: readonly SessionArchiveHandle[],
@@ -750,14 +749,34 @@ export class SessionJournalRuntime {
     tombstones: ReadonlySet<string>,
   ): Generator<EntriesBeforeRequest, SessionEntry[], ReadJournalBeforeResult> {
     this.archivePort.assertJournalChainReadable(archives);
-    const boundedMessageLimit = tombstones.size > 0
+    const messageLimit = tombstones.size > 0
       ? Math.max(limit * 4, limit + tombstones.size * 4)
       : limit;
+    let page: SessionEntry[] = [];
+    let cursor = beforeId;
+    for (;;) {
+      const messages = yield* this.scanMessagesBefore(archives, cursor, messageLimit);
+      page = [...applyTurnTombstonesToSessionEntries(messages, tombstones), ...page];
+      if (page.length >= limit || messages.length < messageLimit) return page.slice(-limit);
+      cursor = messages[0]!.id;
+    }
+  }
+
+  /**
+   * The messages before an entry id, withdrawn ones too. Yields one segment
+   * read at a time, newest first, until there are enough; the caller performs
+   * it, so the synchronous and the cooperative reader share this one scan.
+   */
+  private *scanMessagesBefore(
+    archives: readonly SessionArchiveHandle[],
+    beforeId: number,
+    limit: number,
+  ): Generator<EntriesBeforeRequest, SessionEntry[], ReadJournalBeforeResult> {
     const integrityProvider = this.integrityProvider;
     let entries: JournalEntry[] = [];
     // What the oldest entry read so far chains to when nothing precedes it in its own segment.
     let segmentPreviousHmac: string | null = null;
-    let remainingMessages = boundedMessageLimit;
+    let remainingMessages = limit;
     for (let archiveIndex = archives.length - 1; archiveIndex >= 0 && remainingMessages > 0; archiveIndex -= 1) {
       const archive = archives[archiveIndex]!;
       segmentPreviousHmac = previousArchiveHmac({ archivePort: this.archivePort }, archives, archiveIndex);
@@ -795,7 +814,7 @@ export class SessionJournalRuntime {
     }
     if (messageIndexes.length === 0) return [];
 
-    const oldestMessageIndex = messageIndexes[Math.max(0, messageIndexes.length - boundedMessageLimit)]!;
+    const oldestMessageIndex = messageIndexes[Math.max(0, messageIndexes.length - limit)]!;
     const previousHmac = oldestMessageIndex > 0
       ? entries[oldestMessageIndex - 1]!._hmac ?? null
       : segmentPreviousHmac;
@@ -823,11 +842,8 @@ export class SessionJournalRuntime {
     // verification pass only happens on the rare detected-failure path.
     if (verificationFailed) {
       const loaded = this.loadChannelChain(archives);
-      const eligible = loaded.entries.filter(entry => entry.id < beforeId);
-      return eligible.length <= limit ? eligible : eligible.slice(-limit);
+      return loaded.entries.filter(entry => entry.id < beforeId).slice(-limit);
     }
-
-    const visibleMessages = applyTurnTombstonesToSessionEntries(messages, tombstones);
-    return visibleMessages.length <= limit ? visibleMessages : visibleMessages.slice(-limit);
+    return messages;
   }
 }

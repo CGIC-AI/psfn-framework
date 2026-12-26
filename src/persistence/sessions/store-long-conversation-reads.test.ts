@@ -11,6 +11,7 @@ import { createCompactionBoundaryStore } from '../../core/session/manager/compac
 import type { CompactionSummary, JournalEntry, SessionEntry } from '../../core/session/types.js';
 import type { TurnID } from '../../shared/contracts/runtime.js';
 import type { SessionIntegrityFailureEvent } from '../../shared/contracts/session-integrity.js';
+import { randomSource } from '../../test-support/random-source.js';
 import {
   buildCompactionJournalEntry,
   buildExtractionMarkerJournalEntry,
@@ -274,14 +275,6 @@ function readEverything(filePaths: readonly string[]): FullRead {
   };
 }
 
-function randomSource(seed: number): (below: number) => number {
-  let state = seed;
-  return (below) => {
-    state = (Math.imul(state, 1_103_515_245) + 12_345) & 0x7fff_ffff;
-    return Math.floor((state / 0x8000_0000) * below);
-  };
-}
-
 /** Messages in small turns with summaries, markers, redactions and restores between them. */
 function randomTalk(random: (below: number) => number): JournalEntry[] {
   const lineCount = 8 + random(40);
@@ -343,6 +336,21 @@ function expectSameAsReadingEverything(store: SessionStore, filePaths: readonly 
 }
 
 describe('bounded reads of a conversation against reading everything', () => {
+  it('fills a page across a withdrawn turn of many lines', () => {
+    const entries = signAll([
+      ...Array.from({ length: 30 }, (_, index) => messageLine(index + 1)),
+      ...Array.from({ length: 150 }, (_, index) => messageLine(31 + index, 31)),
+      ...Array.from({ length: 10 }, (_, index) => messageLine(181 + index)),
+      tombstoneLine(191, 31, 'redact'),
+    ]);
+    const dir = newDir();
+    writeFileSync(join(dir, ROOT_FILE), toText(entries.map(entry => JSON.stringify(entry))), 'utf8');
+    const { store } = openCountingStore(dir);
+
+    const expected = [...Array.from({ length: 14 }, (_, index) => 17 + index), 181, 182, 183, 184, 185, 186, 187, 188, 189, 190];
+    expect(store.getEntriesBefore(CHANNEL, 191, 24).map(entry => entry.id)).toEqual(expected);
+  });
+
   it('returns the same lines and summaries for random conversations', () => {
     for (let seed = 1; seed <= 60; seed += 1) {
       const random = randomSource(seed);

@@ -341,10 +341,9 @@ Audit has two layers:
   (`allowed` / `denied` / `needs_approval`), and time ranges (`15m` … `all`).
 - **Persistent audit history** (`services/audit-history-service.ts`) — the
   `GardenAuditHistoryJsonlStore` appends `garden_audit_history` records to a
-  JSONL file and re-reads them under a file-identity discipline: device/inode/
-  size/mtime are captured before and after the read, and any change (or a
-  partial read) throws so a torn or rewritten file is never served. The
-  `AdminAuditHistoryDataService` merges `garden`, `gateway`, and `charge`
+  JSONL file, reads them backwards from its end only as far as a page shows, and
+  keeps them for 30 to about 60 days. A line that cannot be read fails the page.
+  The `AdminAuditHistoryDataService` merges `garden`, `gateway`, and `charge`
   sources and renders entry IDs through the HMAC-derived opaque-ID keyring
   (`audit-opaque-id-keyring.ts`), keyed from the agent's role-bound worker
   proof so no gateway root key is delegated. `appendGardenEntry` is wired at

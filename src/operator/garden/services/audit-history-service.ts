@@ -1,13 +1,7 @@
-import {
-  closeSync,
-  fstatSync,
-  openSync,
-  readSync,
-  statSync,
-  type Stats,
-} from 'node:fs';
 import { createHmac } from 'node:crypto';
+import { existsSync, renameSync } from 'node:fs';
 import { appendJsonLine } from '../../../persistence/jsonl.js';
+import { readJsonlLineAtOrAfter, scanJsonlFileBackward } from '../../../persistence/jsonl-segments.js';
 import type { AuditOpaqueIdKeyring } from '../audit-opaque-id-keyring.js';
 import type {
   AdminAuditActionType,
@@ -37,7 +31,8 @@ const GARDEN_AUDIT_SCHEMA_VERSION = 1;
 const DEFAULT_HISTORY_LIMIT = 100;
 const MAX_HISTORY_LIMIT = 500;
 const MAX_SOURCE_SCAN = 2_000;
-const MAX_GARDEN_AUDIT_READ_BYTES = 16 * 1_024 * 1_024;
+const READ_CHUNK_BYTES = 64 * 1_024;
+const DAY_MS = 24 * 60 * 60 * 1_000;
 const AUDIT_OPAQUE_ID_CONTEXT = 'psfn-garden-audit-opaque-id-v1';
 
 const TIME_RANGE_MS: Record<Exclude<AdminAuditTimeRange, 'all'>, number> = {
@@ -88,156 +83,59 @@ export class AdminAuditHistoryEntryNotFoundError extends Error {
 
 export type GatewayAuditHistoryReader = (query: GatewayAuditHistoryQuery) => GatewayAuditHistoryPage;
 
-interface GardenAuditFileIdentity {
-  device: number;
-  inode: number;
-  size: number;
-  modifiedAtMs: number;
-  changedAtMs: number;
-}
-
-export interface GardenAuditHistoryJsonlStoreOptions {
-  maxEntries?: number;
-  maxReadBytes?: number;
-  onRead?: (bytes: number) => void;
-  /** Test seam for proving fail-closed behavior when a file changes mid-read. */
-  afterRead?: () => void;
-}
-
+/**
+ * The audit lines of one companion. The file that is written and the one before it together cover at
+ * least the longest time range the page offers; older lines go with the file before.
+ */
 export class GardenAuditHistoryJsonlStore {
-  private readonly maxEntries: number;
-  private readonly maxReadBytes: number;
-  private cache: { identity: GardenAuditFileIdentity; entries: AdminAuditHistoryEntry[] } | null = null;
+  private readonly previousPath: string;
+  private lastDay: number | null = null;
 
-  constructor(
-    private readonly path: string,
-    private readonly options: GardenAuditHistoryJsonlStoreOptions = {},
-  ) {
-    this.maxEntries = positiveInteger(options.maxEntries, MAX_SOURCE_SCAN);
-    this.maxReadBytes = positiveInteger(options.maxReadBytes, MAX_GARDEN_AUDIT_READ_BYTES);
+  constructor(private readonly path: string) {
+    this.previousPath = `${path}.previous`;
   }
 
   append(entry: AdminAuditHistoryEntry): void {
+    this.putFileAsideWhenOld(entry.timestamp);
     appendJsonLine(this.path, {
       schemaVersion: GARDEN_AUDIT_SCHEMA_VERSION,
       recordType: 'garden_audit_history',
       entry,
     } satisfies GardenAuditJsonlRecord);
-    this.cache = null;
   }
 
-  list(): AdminAuditHistoryEntry[] {
-    const before = readFileIdentity(this.path);
-    if (!before) {
-      this.cache = null;
-      return [];
+  /** The newest entries, newest first, until `visit` has seen enough. */
+  visitNewest(visit: (entry: AdminAuditHistoryEntry) => boolean): void {
+    let visited = 0;
+    for (const path of [this.path, this.previousPath]) {
+      if (!existsSync(path)) continue;
+      const stopped = scanJsonlFileBackward(path, { chunkBytes: READ_CHUNK_BYTES }, (line) => {
+        if (line.trim().length === 0) return false;
+        visited += 1;
+        return visit(parseGardenAuditLine(line)) || visited >= MAX_SOURCE_SCAN;
+      });
+      if (stopped) return;
     }
-    if (this.cache && identitiesEqual(this.cache.identity, before)) {
-      return [...this.cache.entries];
-    }
+  }
 
-    let descriptor: number;
-    try {
-      descriptor = openSync(this.path, 'r');
-    } catch (error) {
-      throw new Error(`Garden audit history changed while it was being read: ${String(error)}`);
-    }
-
-    try {
-      const opened = identityFromStats(fstatSync(descriptor));
-      if (!identitiesEqual(before, opened)) {
-        throw new Error('Garden audit history changed while it was being read.');
-      }
-
-      const bytesToRead = Math.min(opened.size, this.maxReadBytes);
-      const start = opened.size - bytesToRead;
-      const buffer = Buffer.allocUnsafe(bytesToRead);
-      let bytesRead = 0;
-      while (bytesRead < bytesToRead) {
-        const count = readSync(descriptor, buffer, bytesRead, bytesToRead - bytesRead, start + bytesRead);
-        if (count === 0) break;
-        bytesRead += count;
-      }
-      this.options.onRead?.(bytesRead);
-      this.options.afterRead?.();
-
-      const afterDescriptorRead = identityFromStats(fstatSync(descriptor));
-      const afterPathRead = readFileIdentity(this.path);
-      if (
-        bytesRead !== bytesToRead
-        || !identitiesEqual(opened, afterDescriptorRead)
-        || !afterPathRead
-        || !identitiesEqual(opened, afterPathRead)
-      ) {
-        throw new Error('Garden audit history changed while it was being read.');
-      }
-
-      const entries = parseRecentGardenAuditEntries(
-        buffer.subarray(0, bytesRead),
-        start > 0,
-        this.maxEntries,
-      );
-      this.cache = { identity: afterPathRead, entries };
-      return [...entries];
-    } finally {
-      closeSync(descriptor);
-    }
+  private putFileAsideWhenOld(now: number): void {
+    const day = Math.floor(now / DAY_MS);
+    if (day === this.lastDay) return;
+    this.lastDay = day;
+    if (!existsSync(this.path)) return;
+    const first = readJsonlLineAtOrAfter(this.path, 0, { chunkBytes: READ_CHUNK_BYTES });
+    if (first && isEntrySince(first.line, now - TIME_RANGE_MS['30d'])) return;
+    renameSync(this.path, this.previousPath);
   }
 }
 
-function positiveInteger(value: number | undefined, fallback: number): number {
-  return value !== undefined && Number.isInteger(value) && value > 0 ? value : fallback;
-}
-
-function readFileIdentity(path: string): GardenAuditFileIdentity | null {
+function isEntrySince(line: string, sinceMs: number): boolean {
   try {
-    return identityFromStats(statSync(path));
-  } catch (error) {
-    if (isNodeError(error) && error.code === 'ENOENT') return null;
-    throw error;
+    return parseGardenAuditLine(line).timestamp >= sinceMs;
+  } catch {
+    // A file that starts with an unreadable line is put aside, so that the next one starts clean.
+    return false;
   }
-}
-
-function identityFromStats(stats: Stats): GardenAuditFileIdentity {
-  return {
-    device: stats.dev,
-    inode: stats.ino,
-    size: stats.size,
-    modifiedAtMs: stats.mtimeMs,
-    changedAtMs: stats.ctimeMs,
-  };
-}
-
-function identitiesEqual(left: GardenAuditFileIdentity, right: GardenAuditFileIdentity): boolean {
-  return left.device === right.device
-    && left.inode === right.inode
-    && left.size === right.size
-    && left.modifiedAtMs === right.modifiedAtMs
-    && left.changedAtMs === right.changedAtMs;
-}
-
-function isNodeError(error: unknown): error is NodeJS.ErrnoException {
-  return error instanceof Error && 'code' in error;
-}
-
-function parseRecentGardenAuditEntries(
-  buffer: Buffer,
-  startsInsideFile: boolean,
-  maxEntries: number,
-): AdminAuditHistoryEntry[] {
-  if (buffer.length === 0) return [];
-  let raw = buffer.toString('utf8');
-  if (startsInsideFile) {
-    const firstCompleteLine = raw.indexOf('\n');
-    if (firstCompleteLine < 0) {
-      throw new Error('Garden audit history entry exceeds the bounded read window.');
-    }
-    raw = raw.slice(firstCompleteLine + 1);
-  }
-  const lines = raw.split('\n').filter(line => line.trim().length > 0);
-  return lines
-    .slice(-maxEntries)
-    .map((line, index) => parseGardenAuditLine(line, index + 1));
 }
 
 export class AdminAuditHistoryDataService implements AdminAuditHistoryService {
@@ -248,7 +146,7 @@ export class AdminAuditHistoryDataService implements AdminAuditHistoryService {
   constructor(private readonly deps: {
     gardenStore: GardenAuditHistoryJsonlStore;
     gatewayReader?: GatewayAuditHistoryReader | null;
-    chargeLedger?: Pick<RunChargeLedger, 'getData'> | null;
+    chargeLedger?: Pick<RunChargeLedger, 'listEntries'> | null;
     scopeId: string;
     opaqueIdKeyring: AuditOpaqueIdKeyring;
     now?: () => number;
@@ -299,44 +197,39 @@ export class AdminAuditHistoryDataService implements AdminAuditHistoryService {
   async getAuditHistory(query: AdminAuditHistoryQuery = {}): Promise<AdminAuditHistoryData> {
     const filters = normalizeAuditHistoryFilters(query);
     const sinceMs = resolveSinceMs(filters.timeRange, this.now());
+    const pageEnd = filters.offset + filters.limit;
+    const gateway = readGatewayEntries(this.deps.gatewayReader ?? null);
+    const charge = await readChargeEntries(this.deps.chargeLedger ?? null, sinceMs);
 
-    const { gardenEntries, gateway, charge } = await this.readBoundedSourceWindow();
+    const matches = [
+      // One more than the page holds tells whether another page follows.
+      ...this.findGardenEntries(filters, sinceMs, pageEnd + 1),
+      ...[...gateway.entries, ...charge.entries].filter(entry => matchesFilters(entry, filters, sinceMs)),
+    ].sort((left, right) => {
+      const delta = right.timestamp - left.timestamp;
+      if (delta !== 0) return delta;
+      return right.id.localeCompare(left.id);
+    });
 
-    const allEntries = [
-      ...gardenEntries,
-      ...gateway.entries,
-      ...charge.entries,
-    ]
-      .filter(entry => matchesFilters(entry, filters, sinceMs))
-      .sort((left, right) => {
-        const delta = right.timestamp - left.timestamp;
-        if (delta !== 0) return delta;
-        return right.id.localeCompare(left.id);
-      });
-
-    const pageEntries = allEntries
-      .slice(filters.offset, filters.offset + filters.limit)
-      .map(entry => toAuditHistoryListEntry(entry, this.deps.scopeId, this.activeOpaqueIdKey));
     return {
-      entries: pageEntries,
+      entries: matches
+        .slice(filters.offset, pageEnd)
+        .map(entry => toAuditHistoryListEntry(entry, this.deps.scopeId, this.activeOpaqueIdKey)),
       filters,
       pagination: {
         limit: filters.limit,
         offset: filters.offset,
-        total: allEntries.length,
         hasPrevious: filters.offset > 0,
-        hasNext: filters.offset + filters.limit < allEntries.length,
+        hasNext: matches.length > pageEnd,
       },
       sources: {
-        garden: { available: true, count: gardenEntries.length },
+        garden: { available: true },
         gateway: {
           available: gateway.available,
-          count: gateway.entries.length,
           ...(gateway.message ? { message: gateway.message } : {}),
         },
         charge: {
           available: charge.available,
-          count: charge.entries.length,
           ...(charge.message ? { message: charge.message } : {}),
         },
       },
@@ -347,11 +240,12 @@ export class AdminAuditHistoryDataService implements AdminAuditHistoryService {
     if (!/^audit_[A-Za-z0-9_-]{43}$/.test(entryId)) {
       throw new AdminAuditHistoryEntryNotFoundError();
     }
-    const { gardenEntries, gateway, charge } = await this.readBoundedSourceWindow();
-    const entry = [...gardenEntries, ...gateway.entries, ...charge.entries]
-      .find(candidate => this.opaqueIdKeys.some(key => (
-        toOpaqueAuditEntryId(candidate, this.deps.scopeId, key) === entryId
-      )));
+    const isRequested = (candidate: AdminAuditHistoryEntry): boolean => this.opaqueIdKeys.some(key => (
+      toOpaqueAuditEntryId(candidate, this.deps.scopeId, key) === entryId
+    ));
+    const entry = this.findGardenEntry(isRequested)
+      ?? readGatewayEntries(this.deps.gatewayReader ?? null).entries.find(isRequested)
+      ?? (await readChargeEntries(this.deps.chargeLedger ?? null)).entries.find(isRequested);
     if (!entry) throw new AdminAuditHistoryEntryNotFoundError();
     return {
       entry: {
@@ -362,19 +256,33 @@ export class AdminAuditHistoryDataService implements AdminAuditHistoryService {
     };
   }
 
-  private async readBoundedSourceWindow(): Promise<{
-    gardenEntries: AdminAuditHistoryEntry[];
-    gateway: { available: boolean; entries: AdminAuditHistoryEntry[]; message?: string };
-    charge: { available: boolean; entries: AdminAuditHistoryEntry[]; message?: string };
-  }> {
-    const gardenEntries = safeReadGardenEntries(this.deps.gardenStore);
-    const gateway = safeReadGatewayEntries(this.deps.gatewayReader ?? null, {
-      limit: MAX_SOURCE_SCAN,
+  /** The newest matches, newest first, at least `wanted` of them if there are that many. */
+  private findGardenEntries(
+    filters: AdminAuditHistoryFilters,
+    sinceMs: number | undefined,
+    wanted: number,
+  ): AdminAuditHistoryEntry[] {
+    if (filters.source !== 'all' && filters.source !== 'garden') return [];
+    const found: AdminAuditHistoryEntry[] = [];
+    this.deps.gardenStore.visitNewest((entry) => {
+      if (sinceMs !== undefined && entry.timestamp < sinceMs) return true;
+      // Lines of the same moment are ordered by their id, so either all of them are read or none.
+      if (found.length >= wanted && entry.timestamp < found.at(-1)!.timestamp) return true;
+      if (matchesFilters(entry, filters, sinceMs)) found.push(entry);
+      return false;
     });
-    const charge = await safeReadChargeEntries(this.deps.chargeLedger ?? null, {
-      limit: MAX_SOURCE_SCAN,
+    return found;
+  }
+
+  private findGardenEntry(
+    isRequested: (entry: AdminAuditHistoryEntry) => boolean,
+  ): AdminAuditHistoryEntry | undefined {
+    let found: AdminAuditHistoryEntry | undefined;
+    this.deps.gardenStore.visitNewest((entry) => {
+      if (isRequested(entry)) found = entry;
+      return found !== undefined;
     });
-    return { gardenEntries, gateway, charge };
+    return found;
   }
 
   private now(): number {
@@ -440,23 +348,23 @@ function toOpaqueAuditEntryId(
   return `audit_${digest}`;
 }
 
-function parseGardenAuditLine(line: string, lineNumber: number): AdminAuditHistoryEntry {
+function parseGardenAuditLine(line: string): AdminAuditHistoryEntry {
   let parsed: unknown;
   try {
     parsed = JSON.parse(line);
   } catch (error) {
-    throw new Error(`Invalid Garden audit history JSON at line ${lineNumber}: ${String(error)}`);
+    throw new Error(`Invalid Garden audit history JSON: ${String(error)}`);
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    throw new Error(`Invalid Garden audit history at line ${lineNumber}: expected object`);
+    throw new Error('Invalid Garden audit history: expected object');
   }
   const record = parsed as Partial<GardenAuditJsonlRecord>;
   if (record.schemaVersion !== GARDEN_AUDIT_SCHEMA_VERSION || record.recordType !== 'garden_audit_history') {
-    throw new Error(`Invalid Garden audit history at line ${lineNumber}: unsupported schema`);
+    throw new Error('Invalid Garden audit history: unsupported schema');
   }
   const entry = record.entry;
   if (!entry || typeof entry !== 'object') {
-    throw new Error(`Invalid Garden audit history at line ${lineNumber}: missing entry`);
+    throw new Error('Invalid Garden audit history: missing entry');
   }
   return entry;
 }
@@ -516,23 +424,18 @@ function entryMatchesTextQuery(entry: AdminAuditHistoryEntry, query: string): bo
     .some(value => value.toLowerCase().includes(normalized));
 }
 
-function safeReadGardenEntries(store: GardenAuditHistoryJsonlStore): AdminAuditHistoryEntry[] {
-  return store.list();
+interface AuditSource {
+  available: boolean;
+  entries: AdminAuditHistoryEntry[];
+  message?: string;
 }
 
-function safeReadGatewayEntries(
-  reader: GatewayAuditHistoryReader | null,
-  query: GatewayAuditHistoryQuery,
-): { available: boolean; entries: AdminAuditHistoryEntry[]; message?: string } {
+function readGatewayEntries(reader: GatewayAuditHistoryReader | null): AuditSource {
   if (!reader) {
     return { available: false, entries: [], message: 'Gateway audit history is unavailable.' };
   }
   try {
-    const page = reader(query);
-    return {
-      available: true,
-      entries: page.entries.map(mapGatewayAuditEntry),
-    };
+    return { available: true, entries: reader({ limit: MAX_SOURCE_SCAN }).entries.map(mapGatewayAuditEntry) };
   } catch {
     return {
       available: false,
@@ -542,19 +445,19 @@ function safeReadGatewayEntries(
   }
 }
 
-async function safeReadChargeEntries(
-  ledger: Pick<RunChargeLedger, 'getData'> | null,
-  query: { limit: number; sinceMs?: number },
-): Promise<{ available: boolean; entries: AdminAuditHistoryEntry[]; message?: string }> {
+async function readChargeEntries(
+  ledger: Pick<RunChargeLedger, 'listEntries'> | null,
+  sinceMs?: number,
+): Promise<AuditSource> {
   if (!ledger) {
     return { available: false, entries: [], message: 'Charge ledger is unavailable.' };
   }
   try {
-    const data = await ledger.getData(query);
-    return {
-      available: true,
-      entries: data.events.map(mapChargeLedgerEntry),
-    };
+    const entries = await ledger.listEntries({
+      limit: MAX_SOURCE_SCAN,
+      ...(sinceMs !== undefined ? { sinceMs } : {}),
+    });
+    return { available: true, entries: entries.map(mapChargeLedgerEntry) };
   } catch (error) {
     return {
       available: false,

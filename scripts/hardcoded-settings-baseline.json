@@ -9402,11 +9402,6 @@
     },
     {
       "file": "src/operator/garden/services/audit-history-service.ts",
-      "name": "MAX_GARDEN_AUDIT_READ_BYTES",
-      "value": "16 * 1_024 * 1_024"
-    },
-    {
-      "file": "src/operator/garden/services/audit-history-service.ts",
       "name": "MAX_HISTORY_LIMIT",
       "value": "500"
     },

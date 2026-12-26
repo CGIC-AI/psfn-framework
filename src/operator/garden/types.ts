@@ -227,7 +227,6 @@ export interface AdminAuditHistoryFilters extends AdminAuditTimelineFilters {
 export interface AdminAuditHistoryPagination {
   limit: number;
   offset: number;
-  total: number;
   hasPrevious: boolean;
   hasNext: boolean;
 }
@@ -237,9 +236,9 @@ export interface AdminAuditHistoryData {
   filters: AdminAuditHistoryFilters;
   pagination: AdminAuditHistoryPagination;
   sources: {
-    garden: { available: boolean; count: number };
-    gateway: { available: boolean; count: number; message?: string };
-    charge: { available: boolean; count: number; message?: string };
+    garden: { available: boolean };
+    gateway: { available: boolean; message?: string };
+    charge: { available: boolean; message?: string };
   };
 }
 

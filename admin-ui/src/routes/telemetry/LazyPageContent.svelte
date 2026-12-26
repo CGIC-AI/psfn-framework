@@ -787,10 +787,6 @@
         >
           Refresh
         </button>
-
-        <span class="text-sm text-shadow-600">
-          {auditHistory?.pagination.total ?? 0} total
-        </span>
       </div>
 
       {#if auditHistory}
@@ -799,7 +795,7 @@
             {@const source = sourceOption.value}
             {@const state = auditHistory.sources[source]}
             <span class="inline-flex items-center gap-1 rounded-full px-2 py-1 {SOURCE_BADGE[source]}">
-              {SOURCE_LABEL[source]}: {state.available ? `${state.count} indexed` : `unavailable${state.message ? ` (${state.message})` : ''}`}
+              {SOURCE_LABEL[source]}: {state.available ? 'available' : `unavailable${state.message ? ` (${state.message})` : ''}`}
             </span>
           {/each}
         </div>
@@ -890,8 +886,7 @@
             Next
           </button>
           <span class="text-sm text-shadow-600">
-            Showing {auditHistory.pagination.offset + 1}-{Math.min(auditHistory.pagination.offset + auditHistory.entries.length, auditHistory.pagination.total)}
-            of {auditHistory.pagination.total}
+            Showing {auditHistory.pagination.offset + 1}-{auditHistory.pagination.offset + auditHistory.entries.length}{auditHistory.pagination.hasNext ? ', older ones follow' : ''}
           </span>
         </div>
       {/if}

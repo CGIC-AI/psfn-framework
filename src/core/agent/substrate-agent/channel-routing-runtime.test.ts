@@ -2,6 +2,7 @@ import { fromPartial } from '@total-typescript/shoehorn';
 import { describe, expect, it } from 'vitest';
 import type { ChannelPromptRegistryPort } from '../../../channels/backplane/registry-port.js';
 import type { SubstrateMessage } from '../../../shared/contracts/runtime.js';
+import { createWorkerExecutionPolicy, SUBAGENT_WORKER_LANE } from '../worker-lanes.js';
 import { buildTurnBudgetCharacteristics, resolveTaskKind } from './channel-routing-runtime.js';
 import { createIcpAutonomyCandidateSchedulerMessage } from '../../icp/candidate-scheduler-origin.js';
 import type { IcpInitiationCandidate } from '../../icp/initiation-candidate.js';
@@ -147,7 +148,7 @@ describe('the model a turn plans its context for', () => {
   const planned = (message: Partial<SubstrateMessage>) => buildTurnBudgetCharacteristics(
     fromPartial({ channelId: 'api:person', channelType: 'api', content: 'What is this?', ...message }),
     undefined,
-    { chat: 'own-chat', vision: 'own-eyes' },
+    { chat: 'own-chat', vision: 'own-eyes', background: 'own-worker' },
   ).modelSelection;
   const attachments = [{ url: 'https://images.example.test/photo.png', contentType: 'image/png', name: 'photo.png' }];
 
@@ -155,6 +156,8 @@ describe('the model a turn plans its context for', () => {
     expect(planned({})).toEqual({ purpose: 'chat', slotKey: 'own-chat' });
     expect(planned({ attachments })).toEqual({ purpose: 'vision', slotKey: 'own-eyes' });
     expect(planned({ channelId: 'internal:reflection:daily' })).toEqual({ purpose: 'memory' });
+    const workerExecution = createWorkerExecutionPolicy(SUBAGENT_WORKER_LANE);
+    expect(planned({ attachments, routing: { workerExecution } })).toEqual({ purpose: 'background', slotKey: 'own-worker' });
   });
 
   it('is the one the message names, before any choice', () => {

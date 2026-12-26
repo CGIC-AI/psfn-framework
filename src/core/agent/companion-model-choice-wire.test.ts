@@ -24,7 +24,7 @@ import { sanitizeCoreSubstrateConfig, type SubstrateConfig } from '../../system/
 import { projectCanonicalModelRegistry } from '../../system/settings/schema-model-registry.js';
 import { SessionManager } from '../session/manager.js';
 import { SubstrateAgent } from './substrate-agent.js';
-import { createWorkerExecutionPolicy, SUBAGENT_WORKER_LANE } from './worker-lanes.js';
+import { createWorkerExecutionPolicy, SUBAGENT_WORKER_LANE, WHISPER_WORKER_LANE } from './worker-lanes.js';
 
 /**
  * Which model answers a companion. Whole turns run through the production classes: agent, turn loop, stream adapter,
@@ -156,11 +156,18 @@ describe('the model that answers a companion', () => {
         turn,
         text: () => asked({}),
         picture: (attachment = PICTURE) => asked({ content: 'What do you see?', attachments: [attachment] }),
-        reflection: () => asked({ channelId: 'internal:reflection:daily', channelType: 'terminal', content: 'Look back.' }),
+        /** As the scheduler sends it. */
+        reflection: () => asked({
+          channelId: 'internal:reflection:daily',
+          channelType: 'terminal',
+          content: 'Look back.',
+          routing: { workerExecution: createWorkerExecutionPolicy(WHISPER_WORKER_LANE) },
+        }),
         /** Delegated work, as the subagent faculty sends it. */
-        work: () => asked({
+        work: (message: Partial<SubstrateMessage> = {}) => asked({
           channelId: 'subagent:task-1',
-          routing: { workerExecution: createWorkerExecutionPolicy(SUBAGENT_WORKER_LANE) },
+          ...message,
+          routing: { ...message.routing, workerExecution: createWorkerExecutionPolicy(SUBAGENT_WORKER_LANE) },
         }),
       };
     }
@@ -299,6 +306,12 @@ describe('the model that answers a companion', () => {
       expect(await own.text()).toEqual(['own-chat']);
     });
 
+    it('is that of the worker for work with a picture', async () => {
+      const { companion } = install();
+      expect(await companion({ vision: 'own-eyes' }).work(SEEN)).toEqual(['worker']);
+      expect(await companion({ vision: 'own-eyes', background: 'eyes-2' }).work(SEEN)).toEqual(['eyes-2']);
+    });
+
     it('is the next of the lane when her choice fails', async () => {
       fail('own-eyes');
       expect(await install().companion({ memory: 'own-eyes' }).reflection()).toEqual(['own-eyes', 'worker']);
@@ -309,9 +322,10 @@ describe('the model that answers a companion', () => {
       const named: Partial<SubstrateMessage> = {
         routing: { modelOverride: { provider: 'openrouter', model, purpose: 'chat' } },
       };
-      const own = install().companion({ chat: 'own-chat', vision: 'own-eyes' });
+      const own = install().companion({ chat: 'own-chat', vision: 'own-eyes', background: 'eyes-2' });
       expect((await own.turn(named)).asked).toEqual([model]);
       expect((await own.turn({ ...SEEN, ...named })).asked).toEqual([model]);
+      expect(await own.work(named)).toEqual([model]);
       expect(await own.text()).toEqual(['own-chat']);
     });
   });

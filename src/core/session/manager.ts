@@ -667,6 +667,7 @@ export class SessionManager implements SessionManagerTypeSurface {
         return lastDirectInteractionAtMs > 0 ? { lastDirectInteractionAtMs } : null;
       },
       getLatestMessageAt: (sessionIds) => this.getLatestMessageAt(sessionIds),
+      getRoutedSessionId: () => this.sessionRouteStore.resolve(sourceChannelId) ?? sourceChannelId,
       resolveConversationScope: (input) => (
         this.resolveConversationScopeForResolvedChannel(logicalSessionId, input)
       ),

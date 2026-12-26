@@ -323,6 +323,7 @@ function makeDependencies(input: {
       getRecentConversationSpeakers: () => [],
       getPrivateRelationshipActivity: () => null,
       getLatestMessageAt: () => 0,
+      getRoutedSessionId: () => owner.sourceChannelId,
       resolveOwnConversation: async () => undefined,
       recheckOwnConversation: () => undefined,
       resolveConversationScope: () => {

@@ -21,6 +21,7 @@ vi.mock('discord.js', async importOriginal => (
 ));
 
 const SAM = { authorId: '100000000000000005', authorName: 'Sam' };
+const SAM_SIGNED_IN = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
 /** A server room; what is said in it is seen by everybody who was invited. */
 const ROOM: DiscordMessageOptions = { channelId: '210000000000000003', guildId: '220000000000000001' };
 const MIXED_ROOM: DiscordMessageOptions = { ...ROOM, channelId: '210000000000000004' };
@@ -384,5 +385,53 @@ describe('the app and the private messages of one person', () => {
     const prompt = JSON.stringify(world.wire.at(-1)!.messages);
     expect(prompt).toContain('Somebody last spoke 1 minute ago.');
     expect(prompt).not.toContain('temporal_frame_update');
+  });
+});
+
+describe('a private chat on the chat page of the Garden', () => {
+  /** What the gateway hands on for a signed-in operator. */
+  async function onTheChatPage(person: { principalId: string; contactId: string }, content: string) {
+    return await world.harness.backend.handleChatCompletion({
+      requestId: `chat-page: ${content}`,
+      request: { model: 'companion', messages: [{ role: 'user', content }] },
+      principal: { id: person.principalId, mode: 'api_key' },
+      headers: {
+        'content-type': 'application/json', 'x-user-id': person.principalId, 'x-user-name': 'Fleet operator',
+        'x-session-id': 'garden', 'x-channel-privacy': 'private',
+      },
+      fleetGardenContact: { principalId: person.principalId, contactId: person.contactId },
+    });
+  }
+
+  it('never goes on in the session another operator has started', async () => {
+    world = await createTwoChannelWorld();
+    const { eventBus, sessionManager } = world.harness;
+    const samsContact = await world.contacts.resolveChannelIdentity('discord', SAM.authorId, SAM.authorName);
+    const sam = { principalId: SAM_SIGNED_IN, contactId: samsContact.id };
+    const speaking = Promise.withResolvers<void>();
+    const switched = Promise.withResolvers<void>();
+    world.replyWith({
+      content: (async function* () {
+        yield 'I hear ';
+        speaking.resolve();
+        await switched.promise;
+        yield 'you.';
+      })(),
+    });
+    const robins = onTheChatPage(world.robin, 'this is Robin');
+    await speaking.promise;
+
+    const waiting = Promise.withResolvers<void>();
+    eventBus.on('agent.turn.performance', ({ stage }) => { if (stage === 'transport_received') waiting.resolve(); });
+    const sams = onTheChatPage(sam, 'this is Sam');
+    await waiting.promise;
+    // What `session new` does while she answers Robin, for all API channels at once.
+    sessionManager.setActiveContextSession('api:started-by-robin');
+    switched.resolve();
+    await robins;
+
+    expect(await sams).toMatchObject({ ok: false });
+    expect(await onTheChatPage(sam, 'Sam again')).toMatchObject({ ok: false });
+    expect(world.wire).toHaveLength(1);
   });
 });

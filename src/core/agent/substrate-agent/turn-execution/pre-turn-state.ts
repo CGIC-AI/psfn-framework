@@ -546,7 +546,8 @@ export async function prepareTurnIdentityState(input: {
     if (reflectionScopeHint) {
       throw new Error('Authenticated chat ConversationScope conflicts with reflection scope');
     }
-    if (input.conversationScope.channelId !== turnSessionIdentity.logicalSessionId) {
+    // The session of the turn can be one that somebody else has started for all API channels.
+    if (input.conversationScope.channelId !== sessionReads.getRoutedSessionId()) {
       throw new Error('Authenticated chat ConversationScope channel does not match the turn');
     }
     if (input.conversationScope.kind !== 'dm'

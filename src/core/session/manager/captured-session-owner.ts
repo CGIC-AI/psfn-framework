@@ -115,6 +115,7 @@ export interface CapturedSessionReadOperations {
     privateChannelIds: readonly string[],
   ) => PrivateRelationshipActivitySummary | null;
   getLatestMessageAt: (sessionIds: readonly string[]) => number;
+  getRoutedSessionId: () => string;
   resolveConversationScope: (input: ResolveConversationScopeInput) => ConversationScope;
   resolveOwnConversation: (input: ResolveOwnConversationInput) => Promise<OwnConversation | undefined>;
   recheckOwnConversation: (own: OwnConversation) => OwnConversation | undefined;
@@ -358,6 +359,12 @@ export class CapturedSessionReads {
   getLatestMessageAt(sessionIds: readonly string[]): number {
     this.assertScope('CapturedSessionReads.getLatestMessageAt');
     return this.operations.getLatestMessageAt(sessionIds);
+  }
+
+  /** The session the channel of the turn has of its own: itself, or what a reset made of it. */
+  getRoutedSessionId(): string {
+    this.assertScope('CapturedSessionReads.getRoutedSessionId');
+    return this.operations.getRoutedSessionId();
   }
 
   resolveConversationScope(input: ResolveConversationScopeInput): ConversationScope {

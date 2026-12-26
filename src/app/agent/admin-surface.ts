@@ -39,6 +39,7 @@ import {
   resolveAdminTransportServerEndpoint,
 } from '../../operator/garden/transport-paths.js';
 import type { RunChargeLedger } from '../../shared/telemetry/charge-ledger.js';
+import type { ReflectionMetacognitionJournalStore } from '../../persistence/journals/reflection-metacognition-journal.js';
 import type { SchedulerRuntimeConfig } from '../../system/config/scheduler-config.js';
 import type { EditableSettings } from '../../system/settings.js';
 import type { IcpInitiationCandidateStorePort } from '../../core/icp/autonomy-store-ports.js';
@@ -83,6 +84,7 @@ export interface StartOptionalAdminTransportServerOptions {
   gateway: GatewayClient;
   eventBus: EventBus;
   chargeLedger: RunChargeLedger;
+  reflectionStore: ReflectionMetacognitionJournalStore;
   automataRunRegistry: AutomataRunRegistry;
   automataBusReadPort: AdminAutomataBusReadPort;
   automataLessonReadPort: AdminAutomataLessonReadPort;
@@ -307,6 +309,7 @@ export async function startOptionalAdminTransportServer(
     shardManager: options.shardManager,
     eventBus: options.eventBus,
     chargeLedger: options.chargeLedger,
+    reflectionStore: options.reflectionStore,
     fatigueLedger: options.coreRuntime.fatigueLedger,
     humanAttentionLedger: options.coreRuntime.humanAttentionLedger,
     contactStore: options.coreRuntime.contactStore,

@@ -1044,13 +1044,11 @@ export interface AuditHistoryData {
   pagination: {
     limit: number;
     offset: number;
-    total: number;
     hasPrevious: boolean;
     hasNext: boolean;
   };
   sources: Record<AuditHistorySource, {
     available: boolean;
-    count: number;
     message?: string;
   }>;
 }

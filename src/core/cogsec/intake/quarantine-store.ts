@@ -10,9 +10,12 @@
 // cogsec-events.json): one JSON file under companion-data/state, atomic
 // tmp+rename writes, fail-closed validation on load. Because the gateway
 // process, the agent process, and the Garden surface each construct their own
-// instance over the same file, the store RELOADS from disk on every operation
-// and serializes each complete mutation behind a cross-process write lock —
-// no cached view can go stale or overwrite a sibling process's transition.
+// instance over the same file, the store RELOADS from disk for every listing
+// and every mutation, and serializes each complete mutation behind a
+// cross-process write lock — no cached view can overwrite a sibling process's
+// transition. Only the checks of file accesses remember something between two
+// calls: which files are withheld, never their content, and only until the
+// file or its gate revision changes or an item's time is up.
 //
 // Content posture: this store is the gateway-side resolver for envelope
 // content refs — the ONE place raw quarantined bytes are allowed to rest,
@@ -43,6 +46,7 @@ import {
   validateIntakeEnvelope,
   type IntakeEnvelope,
 } from '../../../shared/contracts/intake-envelope.js';
+import { readFileState } from '../../../shared/utils/file-state.js';
 
 const quarantineLog = createComponentLogger('IntakeQuarantineStore');
 
@@ -146,6 +150,12 @@ export interface IntakeQuarantineEntry {
   accessAttempts?: IntakeQuarantineAccessAttempt[];
 }
 
+/** What decides whether a file may be accessed. The held content is not part of it. */
+export type IntakeQuarantineArtifactEntry = Pick<
+  IntakeQuarantineEntry,
+  'id' | 'status' | 'heldAtMs' | 'artifactPaths' | 'artifactIdentities'
+> & { envelope: Pick<IntakeEnvelope, 'state'> };
+
 export interface IntakeQuarantineHoldInput {
   /** Envelope in state 'quarantined'. */
   envelope: IntakeEnvelope;
@@ -214,12 +224,12 @@ export interface IntakeQuarantineStore extends IntakeQuarantineHoldPort {
     inputs: readonly IntakeQuarantineAccessAttemptInput[],
   ): IntakeQuarantineEntry[];
   /**
-   * Atomically resolves a bounded set of path aliases and records every
-   * not-released match, returning verdict inputs and the exact gating-state
-   * revision from the same write-locked transaction.
+   * Resolves a bounded set of path aliases and returns verdict inputs together
+   * with the gating-state revision they belong to. Not-released matches are
+   * recorded in one write-locked transaction, which the answer then comes from.
    */
   checkArtifactAccesses(input: IntakeQuarantineArtifactAccessBatchInput): {
-    entries: Array<IntakeQuarantineEntry | undefined>;
+    entries: Array<IntakeQuarantineArtifactEntry | undefined>;
     revisionToken: string;
   };
   /** Cheap identity token for the current artifact-read gating state. */
@@ -393,14 +403,72 @@ function canonicalizeArtifactForRegistration(path: string): {
 }
 
 function artifactIdentity(path: string): string | undefined {
-  try {
-    const stats = statSync(path, { bigint: true });
-    return `${stats.dev.toString()}:${stats.ino.toString()}:${stats.birthtimeNs.toString()}`;
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code === 'ENOENT' || code === 'ENOTDIR') return undefined;
-    throw error;
+  const stats = statSync(path, { bigint: true, throwIfNoEntry: false });
+  return stats
+    && `${stats.dev.toString()}:${stats.ino.toString()}:${stats.birthtimeNs.toString()}`;
+}
+
+function isWithheld(
+  entry: IntakeQuarantineArtifactEntry | undefined,
+): entry is IntakeQuarantineArtifactEntry {
+  return entry !== undefined && !isIntakeSinkConsumableState(entry.envelope.state);
+}
+
+/**
+ * The entry that decides about a file comes first. A held entry is the
+ * strongest match. Otherwise any discarded or expired hold outranks a released
+ * entry: operator clearance of an older item must never clear bytes retained by
+ * a later hold. Among equals the newest decides.
+ */
+function compareStrength(
+  left: IntakeQuarantineArtifactEntry,
+  right: IntakeQuarantineArtifactEntry,
+): number {
+  const strength = ({ status, envelope }: IntakeQuarantineArtifactEntry): number => {
+    if (status === 'held') return 2;
+    return isIntakeSinkConsumableState(envelope.state) ? 0 : 1;
+  };
+  return strength(right) - strength(left) || right.heldAtMs - left.heldAtMs;
+}
+
+/** The entry that decides about each request, found by any name the file is known by. */
+function findDecidingEntries(
+  entries: readonly IntakeQuarantineArtifactEntry[],
+  requests: ReadonlyArray<{
+    lookupPaths: readonly string[];
+    lookupIdentities: readonly string[];
+  }>,
+): Array<IntakeQuarantineArtifactEntry | undefined> {
+  if (requests.length === 0) return [];
+  const strongestFirst = [...entries].sort(compareStrength);
+  const rankByName = new Map<string, number>();
+  for (const [rank, entry] of strongestFirst.entries()) {
+    const paths = entry.artifactPaths ?? [];
+    const identities = [...entry.artifactIdentities ?? []];
+    // Upgrade pre-identity records in memory so held entries created by an
+    // earlier runtime still protect hardlink aliases after deployment.
+    for (const path of paths) {
+      const identity = artifactIdentity(path);
+      if (identity) identities.push(identity);
+    }
+    if (entry.artifactIdentities === undefined
+      && paths.length > 0
+      && identities.length === 0
+      && isWithheld(entry)) {
+      throw new Error(
+        `Legacy intake quarantine entry '${entry.id}' has no reachable artifact identity; `
+        + 'refusing artifact access until the held path can be verified',
+      );
+    }
+    for (const name of [...paths, ...identities]) {
+      if (!rankByName.has(name)) rankByName.set(name, rank);
+    }
   }
+  return requests.map(({ lookupPaths, lookupIdentities }) => {
+    const ranks = [...lookupPaths, ...lookupIdentities]
+      .map(name => rankByName.get(name) ?? strongestFirst.length);
+    return strongestFirst[Math.min(...ranks)];
+  });
 }
 
 function normalizeArtifactPathsForHold(paths: readonly string[]): {
@@ -644,6 +712,16 @@ const DECISION_TO_STATUS = {
 
 type LazyExpiryReadMode = 'persist_transition' | 'project_only';
 
+/** What the last look at the file found, and how to tell that it still holds. */
+interface ArtifactGate {
+  revisionToken: string;
+  fileState: string;
+  /** Of any held entry: from then on a look has to write the expiry down. */
+  nextExpiryAtMs: number;
+  /** Those that registered files. */
+  entries: readonly IntakeQuarantineArtifactEntry[];
+}
+
 function createIntakeQuarantineStoreInternal(
   filePath: string,
   options: IntakeQuarantineStoreOptions,
@@ -848,24 +926,9 @@ function createIntakeQuarantineStoreInternal(
   ): Map<string, IntakeQuarantineEntry> => {
     const needles = new Set(paths.map(normalizeQuarantineArtifactPath).filter(Boolean));
     const matches = new Map<string, IntakeQuarantineEntry>();
-    for (const entry of entries.values()) {
+    for (const entry of [...entries.values()].sort(compareStrength)) {
       for (const artifactPath of entry.artifactPaths ?? []) {
-        if (!needles.has(artifactPath)) continue;
-        const match = matches.get(artifactPath);
-        // A held entry is the strongest match. Otherwise any discarded or
-        // expired hold outranks a released entry: operator clearance of an
-        // older item must never clear bytes retained by a later hold.
-        if (!match
-          || (match.status !== 'held' && entry.status === 'held')
-          || (match.status === 'held' && entry.status === 'held'
-            && entry.heldAtMs > match.heldAtMs)
-          || (match.status !== 'held' && entry.status !== 'held'
-            && isIntakeSinkConsumableState(match.envelope.state)
-            && !isIntakeSinkConsumableState(entry.envelope.state))
-          || (match.status !== 'held' && entry.status !== 'held'
-            && isIntakeSinkConsumableState(match.envelope.state)
-            === isIntakeSinkConsumableState(entry.envelope.state)
-            && entry.heldAtMs > match.heldAtMs)) {
+        if (needles.has(artifactPath) && !matches.has(artifactPath)) {
           matches.set(artifactPath, entry);
         }
       }
@@ -873,50 +936,42 @@ function createIntakeQuarantineStoreInternal(
     return matches;
   };
 
-  const findArtifactMatch = (
-    entries: Map<string, IntakeQuarantineEntry>,
-    paths: readonly string[],
-    identities: readonly string[],
-  ): IntakeQuarantineEntry | undefined => {
-    const pathSet = new Set(paths);
-    const identitySet = new Set(identities);
-    let match: IntakeQuarantineEntry | undefined;
-    for (const entry of entries.values()) {
-      const matchesPath = (entry.artifactPaths ?? []).some(path => pathSet.has(path));
-      const knownIdentities = new Set(entry.artifactIdentities ?? []);
-      // Upgrade pre-identity records in memory so held entries created by an
-      // earlier runtime still protect hardlink aliases after deployment.
-      for (const path of entry.artifactPaths ?? []) {
-        const identity = artifactIdentity(path);
-        if (identity) knownIdentities.add(identity);
-      }
-      if (entry.artifactIdentities === undefined
-        && (entry.artifactPaths?.length ?? 0) > 0
-        && knownIdentities.size === 0
-        && !isIntakeSinkConsumableState(entry.envelope.state)) {
-        throw new Error(
-          `Legacy intake quarantine entry '${entry.id}' has no reachable artifact identity; `
-          + 'refusing artifact access until the held path can be verified',
-        );
-      }
-      const matchesIdentity = [...knownIdentities]
-        .some(identity => identitySet.has(identity));
-      if (!matchesPath && !matchesIdentity) continue;
-      if (!match
-        || (match.status !== 'held' && entry.status === 'held')
-        || (match.status === 'held' && entry.status === 'held'
-          && entry.heldAtMs > match.heldAtMs)
-        || (match.status !== 'held' && entry.status !== 'held'
-          && isIntakeSinkConsumableState(match.envelope.state)
-          && !isIntakeSinkConsumableState(entry.envelope.state))
-        || (match.status !== 'held' && entry.status !== 'held'
-          && isIntakeSinkConsumableState(match.envelope.state)
-          === isIntakeSinkConsumableState(entry.envelope.state)
-          && entry.heldAtMs > match.heldAtMs)) {
-        match = entry;
-      }
-    }
-    return match;
+  let lastGate: ArtifactGate | undefined;
+
+  /**
+   * Only with the write lock held: a hold moves the revision before it
+   * publishes its entry, so without the lock the two may not belong together.
+   */
+  const rememberGate = (entries: Map<string, IntakeQuarantineEntry>): ArtifactGate => {
+    const all = [...entries.values()];
+    lastGate = {
+      revisionToken: readGateRevisionToken(),
+      fileState: readFileState(filePath),
+      nextExpiryAtMs: Math.min(
+        ...all.filter(entry => entry.status === 'held').map(entry => entry.expiresAtMs),
+      ),
+      entries: all
+        .filter(entry => entry.artifactPaths ?? entry.artifactIdentities)
+        .map(({
+          id, status, heldAtMs, artifactPaths, artifactIdentities, envelope: { state },
+        }) => ({
+          id, status, heldAtMs, artifactPaths, artifactIdentities, envelope: { state },
+        })),
+    };
+    return lastGate;
+  };
+
+  /** What decides about file accesses now. An unchanged file is not read again. */
+  const currentGate = (atMs: number): ArtifactGate => {
+    if (lastGate
+      && atMs < lastGate.nextExpiryAtMs
+      && lastGate.revisionToken === readGateRevisionToken()
+      && lastGate.fileState === readFileState(filePath)) return lastGate;
+    return withWriteLock(() => {
+      const entries = load();
+      sweepExpired(entries, atMs);
+      return rememberGate(entries);
+    });
   };
 
   return {
@@ -1005,10 +1060,8 @@ function createIntakeQuarantineStoreInternal(
     },
 
     listActiveArtifactPaths(): string[] {
-      const atMs = now();
-      const entries = loadAfterLazySweep(atMs);
       const paths = new Set<string>();
-      for (const entry of entries.values()) {
+      for (const entry of currentGate(now()).entries) {
         if (!entry.artifactPaths?.length) continue;
         // Operator-released items are cleared for reads; everything else
         // (held, expired, discarded) stays in the physical deny set.
@@ -1019,10 +1072,8 @@ function createIntakeQuarantineStoreInternal(
     },
 
     listActiveArtifactIdentities(): string[] {
-      const atMs = now();
-      const entries = loadAfterLazySweep(atMs);
       const identities = new Set<string>();
-      for (const entry of entries.values()) {
+      for (const entry of currentGate(now()).entries) {
         if (!entry.artifactPaths?.length) continue;
         if (isIntakeSinkConsumableState(entry.envelope.state)) continue;
         const entryIdentities = new Set(entry.artifactIdentities ?? []);
@@ -1053,7 +1104,7 @@ function createIntakeQuarantineStoreInternal(
     untilWritable: () => untilCrossProcessWriteLockFree(lockPath, QUARANTINE_WRITE_LOCK_OPTIONS),
 
     checkArtifactAccesses(input: IntakeQuarantineArtifactAccessBatchInput): {
-      entries: Array<IntakeQuarantineEntry | undefined>;
+      entries: Array<IntakeQuarantineArtifactEntry | undefined>;
       revisionToken: string;
     } {
       const via = input.via.trim();
@@ -1084,17 +1135,18 @@ function createIntakeQuarantineStoreInternal(
         return { requestedPath, lookupPaths, lookupIdentities };
       });
       const atMs = input.atMs ?? now();
+      const gate = currentGate(atMs);
+      const matches = findDecidingEntries(gate.entries, requests);
+      if (!matches.some(isWithheld)) {
+        return { entries: matches, revisionToken: gate.revisionToken };
+      }
       return withWriteLock(() => {
         const entries = load();
         sweepExpired(entries, atMs);
-        const matchedEntries = requests.map(request => findArtifactMatch(
-          entries,
-          request.lookupPaths,
-          request.lookupIdentities,
-        ));
+        const matchedEntries = findDecidingEntries([...entries.values()], requests);
         let auditChanged = false;
         for (const [index, matched] of matchedEntries.entries()) {
-          if (!matched || isIntakeSinkConsumableState(matched.envelope.state)) continue;
+          if (!isWithheld(matched)) continue;
           const current = entries.get(matched.id)!;
           const attempt: IntakeQuarantineAccessAttempt = {
             path: requests[index]!.requestedPath.slice(0, MAX_ARTIFACT_PATH_CHARS),
@@ -1109,10 +1161,7 @@ function createIntakeQuarantineStoreInternal(
           auditChanged = true;
         }
         if (auditChanged) persist(entries);
-        return {
-          entries: matchedEntries.map(entry => entry ? entries.get(entry.id) : undefined),
-          revisionToken: readGateRevisionToken(),
-        };
+        return { entries: matchedEntries, revisionToken: rememberGate(entries).revisionToken };
       });
     },
 

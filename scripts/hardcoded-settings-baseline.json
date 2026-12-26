@@ -5925,13 +5925,6 @@
       "note": "Existing mutable policy candidate createReflectionTemplateRuntime.resolveReflectionSubstratePromptContext.context.recentProcessLogEntries.limit; explicitly baselined as named migration debt by psfn-framework-7qeo1.18 and not approved as immutable code ownership."
     },
     {
-      "file": "src/core/scheduler/reflection-template-runtime.ts",
-      "name": "createReflectionTemplateRuntime.resolveReflectionSubstratePromptContext.context.recentReflectionJournalEntries.limit",
-      "value": "2",
-      "form": "object-member",
-      "note": "Existing mutable policy candidate createReflectionTemplateRuntime.resolveReflectionSubstratePromptContext.context.recentReflectionJournalEntries.limit; explicitly baselined as named migration debt by psfn-framework-7qeo1.18 and not approved as immutable code ownership."
-    },
-    {
       "file": "src/core/scheduler/reflection-template-runtime/experiential-deliberation.ts",
       "name": "runExperientialTemplateDeliberation.$call:math-clamp:Math.max.arg0#1",
       "value": "256",
@@ -9399,11 +9392,6 @@
       "file": "src/operator/garden/services/audit-history-service.ts",
       "name": "DEFAULT_HISTORY_LIMIT",
       "value": "100"
-    },
-    {
-      "file": "src/operator/garden/services/audit-history-service.ts",
-      "name": "MAX_GARDEN_AUDIT_READ_BYTES",
-      "value": "16 * 1_024 * 1_024"
     },
     {
       "file": "src/operator/garden/services/audit-history-service.ts",

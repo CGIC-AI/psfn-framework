@@ -546,8 +546,8 @@ export async function buildGatewayPrivilegedCore(
   });
 
   // htm9.18: durable CogSec event store for the canary egress tripwire. Shares
-  // the same cogsec-events.json the contact-block gate and L3 screener use
-  // (multi-writer, reloads from disk per op).
+  // the same files the contact-block gate and L3 screener use (multi-writer,
+  // every call sees what the others wrote).
   const cogSecEvents = new CogSecEventStore(
     resolveCogSecEventsPath(input.startupHydration.companionDataDir),
   );

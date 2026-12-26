@@ -144,19 +144,19 @@ export function registerAuditTimelineSources(options: {
     }
   });
 
-  eventBus.on('agent.tools.adaptive.decision', (event) => {
-    const denied = event.decision === 'skipped';
+  eventBus.on('agent.tools.adaptive.snapshot', ({ tools, skipped, channelId }) => {
+    if (tools.length === 0 && skipped.length === 0) return;
+    const skippedByReason = Map.groupBy(skipped, skip => skip.reason);
     appendAuditTimelineEntry(
       'tool_activation',
-      denied ? 'denied' : 'allowed',
-      denied
-        ? `Catalog tool "${event.toolName}" was unavailable for this turn.`
-        : `Catalog tool "${event.toolName}" was active for this turn.`,
+      tools.length > 0 ? 'allowed' : 'denied',
+      `Catalog tools for this turn: ${tools.length} active, ${skipped.length} unavailable.`,
       [
-        `source=${event.source}`,
-        event.reason ? `reason=${event.reason}` : null,
-        event.missingTokens?.length ? `missingTokens=${event.missingTokens.join(',')}` : null,
-        event.channelId ? `channelId=${event.channelId}` : null,
+        tools.length > 0 ? `active=${tools.map(tool => tool.toolName).join(',')}` : null,
+        ...[...skippedByReason].map(([reason, skips]) => `${reason}=${skips.map(skip => (
+          skip.missingTokens?.length ? `${skip.toolName}(${skip.missingTokens.join(',')})` : skip.toolName
+        )).join(',')}`),
+        channelId ? `channelId=${channelId}` : null,
       ],
       'companion',
     );

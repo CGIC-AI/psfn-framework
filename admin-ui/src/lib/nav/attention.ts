@@ -139,7 +139,7 @@ interface CogSecEventListLite {
   events?: Array<{ type: string; status: string }>;
 }
 
-interface JournalStatusLite {
+interface JournalAttentionData {
   attentionCount: number;
 }
 
@@ -186,7 +186,7 @@ async function sessionIntegrityIncidentsCount(): Promise<number> {
 }
 
 async function journalHealthAttentionCount(): Promise<number> {
-  const data = await apiGet<JournalStatusLite>('/api/admin/values/status');
+  const data = await apiGet<JournalAttentionData>('/api/admin/values/attention');
   return data.attentionCount;
 }
 

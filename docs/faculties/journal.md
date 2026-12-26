@@ -278,9 +278,16 @@ are each a distinct named record:
   (`src/core/scheduler/reflection-template-runtime.ts#L1212-L1237`).
 - **Daily reflection record** — `notes/reflections/daily/<date>.jsonl`
   (`ReflectionDailyJournalStore`).
-- **Reflection process log** — `notes/reflections/process-logs/<id>.jsonl`.
+- **Reflection process log** — `notes/reflections/process-logs/<id>.jsonl`, one
+  file per run. The file name carries the moment the run started, so only the
+  newest runs are opened to see how they ended.
 - **Metacognition journal** — `notes/reflections/metacognition/journal.jsonl`,
-  the per-run telemetry record that also anchors reflection cadence recovery.
+  the per-run telemetry record. Every entry is also a row in the `reflections`
+  table, which holds the runs of all three journals. What a reflection is told
+  about earlier ones, the cadence recovery at a start, and the journal counts
+  come from that table. A row that could not be written is written from the end
+  of the journal file when the table is next used, at the latest after the next
+  start (`src/persistence/journals/reflection-metacognition-journal.ts`).
 - **Concern-arc journal** — `notes/reflections/concern-arcs.jsonl`, separated
   from the reflection ledger so arcs never leak into the reflection-substrate
   prompt (`src/persistence/layout.ts#L646-L654`).
@@ -335,7 +342,9 @@ runtime knowledge store (`src/core/agent/tool-surface/descriptions/agency-contra
   `src/operator/garden/services/privacy-break-glass-service.ts#L24-L71`).
 - **Content-free status.** Garden's journal status endpoint reports only
   counts, latest timestamps, and daily/weekly task health — never journal
-  bodies (`src/operator/garden/services/journal-status-service.ts#L15-L73`).
+  bodies. Counts and times come from the `reflections` table, and the number in
+  the menu from the scheduler alone; no journal file is opened for either
+  (`src/operator/garden/services/journal-status-service.ts`).
 
 Related pages: [faculties/wiki](wiki.md) (durable reference
 knowledge, the other half of the knowledge-domain split),

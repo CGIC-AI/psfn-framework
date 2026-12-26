@@ -1,5 +1,5 @@
 import { existsSync, readdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { createComponentLogger } from '../../shared/logger.js';
 import {
   formatActiveDate,
@@ -17,6 +17,10 @@ import { NON_CANONICAL_REFLECTION_SUBSTRATE } from './reflection-journal.js';
 
 const log = createComponentLogger('ReflectionSubstrate');
 const ISO_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+/** What `buildReflectionProcessId` makes: the label, the moment the run started and a random number. */
+const PROCESS_LOG_FILE_NAME = /^(.+)-([0-9a-z]+)-\d{6}\.jsonl$/;
+/** How many of the newest runs are opened to find out how recent runs ended. */
+const RECENT_PROCESS_RUNS = 40;
 
 // Guidance wording inside reflection context blocks is part of the
 // self-report instrument (R6, docs/self-eval-prompt-audit.md): version any
@@ -49,7 +53,8 @@ export interface ReflectionSubstrateListOptions {
   limit?: number;
 }
 
-export interface ReflectionProcessLogListOptions extends ReflectionSubstrateListOptions {
+export interface ReflectionProcessLogListOptions {
+  limit: number;
   stages?: ReflectionProcessStage[];
 }
 
@@ -736,9 +741,13 @@ function buildEntryId(prefix: string, now: () => number): string {
   return `${prefix}-${now().toString(36)}-${Math.floor(Math.random() * 1_000_000).toString().padStart(6, '0')}`;
 }
 
-export function buildReflectionProcessId(processLabel: string, now: () => number = Date.now): string {
+function buildReflectionProcessPrefix(processLabel: string): string {
   const slug = sanitizeChannelId(normalizeRequiredString(processLabel, 'processLabel').toLowerCase());
-  return `reflection-process-${slug}-${now().toString(36)}-${Math.floor(Math.random() * 1_000_000).toString().padStart(6, '0')}`;
+  return `reflection-process-${slug}`;
+}
+
+export function buildReflectionProcessId(processLabel: string, now: () => number = Date.now): string {
+  return `${buildReflectionProcessPrefix(processLabel)}-${now().toString(36)}-${Math.floor(Math.random() * 1_000_000).toString().padStart(6, '0')}`;
 }
 
 export function toReflectionJournalProvenanceRef(entry: Pick<
@@ -762,9 +771,21 @@ export function toReflectionProcessLogProvenanceRef(entry: Pick<
   return `reflection_process:${entry.id}|process:${entry.processId}|stage:${entry.stage}|template:${entry.templateId ?? 'unknown'}|createdAt:${entry.createdAt}`;
 }
 
+/** The part of a reflection-journal entry that the next reflection is told about. */
+type RecentJournalReflection = Pick<
+  ReflectionJournalEntry,
+  'id' | 'templateId' | 'channelId' | 'mode' | 'createdAt' | 'reflection'
+>;
+
+/** The part of a daily-journal entry that the next reflection is told about. */
+export type RecentDailyReflection = Pick<
+  ReflectionDailyJournalEntry,
+  'id' | 'templateId' | 'date' | 'executionSource' | 'createdAt' | 'reflection'
+>;
+
 export function assembleReflectionSubstrateContext(input: {
-  recentReflectionJournalEntries?: readonly ReflectionJournalEntry[];
-  recentDailyJournalEntries?: readonly ReflectionDailyJournalEntry[];
+  recentReflectionJournalEntries?: readonly RecentJournalReflection[];
+  recentDailyJournalEntries?: readonly RecentDailyReflection[];
   recentProcessLogEntries?: readonly ReflectionProcessLogEntry[];
 }): ReflectionSubstrateContext | null {
   const recentReflectionJournalEntries = input.recentReflectionJournalEntries ?? [];
@@ -965,18 +986,44 @@ export class ReflectionProcessLogStore {
     return entry;
   }
 
-  listRecent(options: ReflectionProcessLogListOptions = {}): ReflectionProcessLogEntry[] {
-    const limit = normalizePositiveInteger(options.limit, 'limit');
-    const requestedStages = options.stages ? new Set(options.stages) : null;
-    const entries = sortEntriesByCreatedAtDescending(
-      listJsonlFiles(this.rootDir)
-        .flatMap(filePath => readJsonlEntries(
-          filePath,
-          normalizeProcessLogEntry,
-          'Skipping unreadable reflection process log line',
-        ))
-        .filter(entry => requestedStages === null || requestedStages.has(entry.stage)),
+  /** The newest entries of the newest runs. A run that started earlier is not opened. */
+  listRecent(options: ReflectionProcessLogListOptions): ReflectionProcessLogEntry[] {
+    const { limit, stages } = options;
+    const entries: ReflectionProcessLogEntry[] = [];
+    for (const { filePath } of this.listRunsNewestFirst().slice(0, RECENT_PROCESS_RUNS)) {
+      if (entries.length >= limit) break;
+      entries.push(...this.readRun(filePath)
+        .filter(entry => stages === undefined || stages.includes(entry.stage)));
+    }
+    return sortEntriesByCreatedAtDescending(entries).slice(0, limit);
+  }
+
+  /** All entries of the newest run with each label, by label. */
+  readNewestRuns(processLabels: readonly string[]): Map<string, ReflectionProcessLogEntry[]> {
+    const runs = this.listRunsNewestFirst();
+    const newestRuns = new Map<string, ReflectionProcessLogEntry[]>();
+    for (const label of processLabels) {
+      const prefix = sanitizeChannelId(buildReflectionProcessPrefix(label));
+      const newest = runs.find(run => run.prefix === prefix);
+      if (newest) newestRuns.set(label, this.readRun(newest.filePath));
+    }
+    return newestRuns;
+  }
+
+  private listRunsNewestFirst(): Array<{ filePath: string; prefix: string; startedAtMs: number }> {
+    return listJsonlFiles(this.rootDir)
+      .map((filePath) => {
+        const [, prefix = '', startedAt = '0'] = PROCESS_LOG_FILE_NAME.exec(basename(filePath)) ?? [];
+        return { filePath, prefix, startedAtMs: Number.parseInt(startedAt, 36) };
+      })
+      .sort((left, right) => right.startedAtMs - left.startedAtMs);
+  }
+
+  private readRun(filePath: string): ReflectionProcessLogEntry[] {
+    return readJsonlEntries(
+      filePath,
+      normalizeProcessLogEntry,
+      'Skipping unreadable reflection process log line',
     );
-    return limit === undefined ? entries : entries.slice(0, limit);
   }
 }

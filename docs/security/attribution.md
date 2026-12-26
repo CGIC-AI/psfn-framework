@@ -327,6 +327,11 @@ listens to the event bus and appends audit entries:
   else to `denied`.
 - `identity` tool calls (and the `prompt_layer_update` / `prompt_layer_toggle` /
   `persona_update` tools) additionally produce `identity_edit` entries.
+- `agent.tools.adaptive.snapshot` produces one `tool_activation` entry per turn,
+  for messages and internal turns alike. Its details name the tools the turn has
+  (`active=`) and those it does not have, by reason (for example
+  `capability_denied=repo(git.write)`). The decision is `denied` only when no
+  tool was left.
 
 `AdminAuditTimelineStore` (`src/operator/garden/audit-timeline.ts`) is the
 in-memory bounded-ring primitive: entries are unshifted newest-first, capped at
@@ -341,12 +346,14 @@ Garden contract the collector appends straight into the durable JSONL history
 
 `GardenAuditHistoryJsonlStore` (`src/operator/garden/services/audit-history-service.ts`)
 appends `schemaVersion: 1` records with `recordType: 'garden_audit_history'` to
-`garden-audit-history.jsonl` under the companion data dir. Reads are bounded and
-race-checked: `list()` reads at most the last 16 MiB / 2 000 entries
-(`MAX_GARDEN_AUDIT_READ_BYTES`, `MAX_SOURCE_SCAN`) and re-verifies the file
-identity (device, inode, size, mtimes) before and after the read, throwing
-"Garden audit history changed while it was being read" on any mismatch — a log
-file mutating mid-read fails closed instead of returning a torn view. Entries
+`garden-audit-history.jsonl` under the companion data dir. A page reads backwards
+from the end of the file until it is full or its time range is over, and never
+further than 2 000 entries (`MAX_SOURCE_SCAN`); a line that cannot be read fails
+the page instead of being skipped. When the day changes, the next append looks at
+the first line of the file. If it is older than the longest time range a page
+offers (30 days), the file is renamed to `garden-audit-history.jsonl.previous`,
+which replaces the one before, so a line is kept for at least 30 and at most
+about 60 days. Pages go on into the previous file. Entries
 carry `id`, `timestamp`, `source`, `sourceRecordId`, `actionType`, `decision`,
 `narrative`, optional `details`, `actor` (`operator` | `companion`), and an
 optional frozen `requestAttribution` snapshot (actor kind, principal/contact ids
@@ -416,10 +423,11 @@ audit_ + HMAC-SHA256(key, "psfn-garden-audit-opaque-id-v1\0" + scopeId + "\0" + 
 - The id is bound to the **scopeId** (the selected companion), so the same source
   record produces a different opaque id per companion, and to the server-side
   key — a client cannot mint or guess ids.
-- The merged history window (§3.2 + gateway reader + charge ledger) is filtered,
+- The merged history (§3.2 + gateway reader + charge ledger) is filtered,
   sorted newest-first, and paginated (default limit 100, max 500) by
-  `AdminAuditHistoryDataService.getAuditHistory`; per-source availability is
-  reported in the payload. In the current production contract the gateway reader
+  `AdminAuditHistoryDataService.getAuditHistory`; the payload says whether a next
+  page exists, not how many entries there are, and reports per-source
+  availability. In the current production contract the gateway reader
   resolves to `null`, so the `gateway` source is reported as unavailable while
   `garden` and `charge` contribute entries.
 - Raw detail is served only by `GET /api/admin/audit/history/:entryId`, which

@@ -39,7 +39,7 @@ export class AdminChargeLedgerDataService implements AdminChargeLedgerService {
       return data;
     }
     const fatigue = this.fatigueLedger.getData(query);
-    const humanAttention = this.humanAttentionLedger?.getData({
+    const humanAttention = await this.humanAttentionLedger?.getData({
       ...(query.limit !== undefined ? { limit: query.limit } : {}),
       ...(query.sinceMs !== undefined ? { sinceMs: query.sinceMs } : {}),
       ...(query.untilMs !== undefined ? { untilMs: query.untilMs } : {}),

@@ -846,12 +846,15 @@ here; the Garden Cognitive Security approval queue is the **only** surface that
 resolves them (release raw / release sanitized / discard), always through a
 human decision on the envelope state machine. Storage is one JSON file under
 companion-data/state with atomic tmp+rename writes, fail-closed validation on
-load, a reload from disk on every operation, and a cross-process write lock —
-gateway, agent, and Garden each hold their own instance over the same file.
+load, a reload from disk for every listing and every change, and a cross-process
+write lock — gateway, agent, and Garden each hold their own instance over the
+same file. A check of a file access reads the store only when the file or its
+gate revision has changed or an item's time is up. Between that it remembers
+which files are withheld, never their content.
 
 - Terminal discard/expire decisions **scrub the raw text** (and the safe
   representation) from the entry; the envelope journal and content hash remain
-  for audit (`quarantine-store.ts#L1-L21`, `L1180-L1197`). Lazy TTL expiry
+  for audit (`quarantine-store.ts#L1-L25`, `L1284-L1295`). Lazy TTL expiry
   transitions held items to `expired`.
 - `release_sanitized` is available only when an L3 safe representation exists —
   explicit, never a silent fallback to raw.
@@ -888,11 +891,17 @@ and logged as a warning, as before.
 `session_integrity`, `unknown`), severities, statuses (`open` → `planned` →
 `applying` → `applied` / `failed` / `superseded`), and actions (`seal`,
 `tombstone`, `search_exclude`, `revoke`, `regenerate`, `epoch_cut`). The
-`CogSecEventStore` is a file-JSON store with cross-process write locking and an
-`upsertEvent` that atomically creates a case or updates its correlated
-recurrence (gateway retries cannot fork cases). All text fields are safe-text
-normalized; presentation text is never parsed as state (`events.ts#L22-L39`,
-`L95-L119`).
+`CogSecEventStore` keeps cases in two files under `companion-data/state/`:
+`cogsec-events.json` with every case as of the start of a day, and
+`cogsec-events.jsonl` with the cases written since, one whole case a line. A
+write takes a cross-process lock and appends one line; every process keeps the
+cases in memory and reads only the lines the others added. `upsertEvent`
+atomically creates a case or updates its correlated recurrence (gateway retries
+cannot fork cases). The first write of a day brings the JSON file up to date and
+puts the log aside as `cogsec-events.jsonl.previous`. Cases that are `applied` or
+`superseded`, have no actions and have not changed for 90 days are left out then;
+open and failed cases and those that sealed or removed something stay. All text
+fields are safe-text normalized; presentation text is never parsed as state.
 
 ### Lineage preview
 

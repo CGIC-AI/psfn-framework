@@ -33,6 +33,7 @@ import { INTAKE_FIREWALL_NOTICE_TEMPLATES } from '../intake-firewall-notice-temp
 import {
   normalizeQuarantineArtifactPath,
   type IntakeQuarantineAccessAttemptInput,
+  type IntakeQuarantineArtifactEntry,
   type IntakeQuarantineEntry,
 } from './quarantine-store.js';
 
@@ -55,7 +56,7 @@ export interface QuarantinedArtifactPathPort {
     via: string;
     atMs?: number;
   }): {
-    entries: Array<IntakeQuarantineEntry | undefined>;
+    entries: Array<IntakeQuarantineArtifactEntry | undefined>;
     revisionToken: string;
   };
   readRevisionToken(): string;
@@ -202,7 +203,7 @@ export function createQuarantinedArtifactAccessGuard(
     checkOptions?: QuarantinedArtifactPhysicalCheckOptions,
   ): QuarantinedArtifactBatchCheckResult => {
     const prepared = lookupEntries(paths, checkOptions?.physicalIdentities);
-    const lookups = paths.map<{ entry?: IntakeQuarantineEntry; error?: unknown }>(() => ({}));
+    const lookups = paths.map<{ entry?: IntakeQuarantineArtifactEntry; error?: unknown }>(() => ({}));
     for (const [index, error] of prepared.errors) lookups[index] = { error };
     let revisionToken = 'unavailable';
     try {
@@ -309,8 +310,8 @@ export function createQuarantinedArtifactAccessGuard(
  *
  * The guard deliberately has no caller-companion filter: a held artifact is a
  * physical gateway deny regardless of which authenticated companion invokes
- * fs.read, fs.search, or shell.exec. Each child store reloads from disk per
- * operation, so this union stays current without sharing mutable snapshots.
+ * fs.read, fs.search, or shell.exec. Each child store notices by itself when its
+ * file has changed, so this union stays current without sharing mutable snapshots.
  */
 export function createUnionQuarantinedArtifactAccessGuard(
   options: UnionQuarantinedArtifactAccessGuardOptions,

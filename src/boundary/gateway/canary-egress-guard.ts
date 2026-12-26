@@ -123,9 +123,10 @@ function resolveSourceChannelId(method: string, params: unknown): string {
 const MAX_TRACKED_STREAM_STATES = 512;
 
 /**
- * How long shadow puts an event off. A write rewrites the whole event file on
- * the event loop, and a message still needs that for its audit row and its way
- * to the channel after the guard has let it go.
+ * How long shadow puts an event off. A write takes the lock between processes,
+ * and once a day rewrites the event file, on the event loop, and a message
+ * still needs that for its audit row and its way to the channel after the guard
+ * has let it go.
  */
 const EVENT_FOLLOWS_AFTER_MS = 1_000;
 

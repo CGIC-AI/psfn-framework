@@ -94,14 +94,13 @@ describe('audit history admin API route', () => {
           pagination: {
             limit: query?.limit ?? 100,
             offset: query?.offset ?? 0,
-            total: 0,
             hasPrevious: false,
             hasNext: false,
           },
           sources: {
-            garden: { available: true, count: 0 },
-            gateway: { available: true, count: 0 },
-            charge: { available: true, count: 0 },
+            garden: { available: true },
+            gateway: { available: true },
+            charge: { available: true },
           },
         };
       }),

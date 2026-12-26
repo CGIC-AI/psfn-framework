@@ -1,11 +1,24 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import {
+  closeSync,
+  existsSync,
+  fstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  readSync,
+  renameSync,
+  statSync,
+  truncateSync,
+} from 'node:fs';
 import { dirname } from 'node:path';
 import {
   untilCrossProcessWriteLockFree,
   withCrossProcessWriteLock,
 } from '../../persistence/sessions/cross-process-write-lock.js';
+import { readFileState } from '../../shared/utils/file-state.js';
 import { writeJsonAtomic } from '../../shared/utils/fs.js';
+import { appendJsonLine } from '../../shared/utils/jsonl.js';
 import { isRecord } from '../../shared/utils/types.js';
 import type {
   CogSecPersonaConformanceCheckId,
@@ -21,6 +34,9 @@ const COGSEC_EVENT_LOCK_OPTIONS = {
   staleMs: 30_000,
   timeoutMs: 10_000,
 } as const;
+
+const DAY_MS = 24 * 60 * 60 * 1_000;
+const CLOSED_CASE_KEPT_MS = 90 * DAY_MS;
 
 export type CogSecCaseType =
   | 'prompt_injection'
@@ -717,14 +733,6 @@ function cloneEvent(event: CogSecEvent): CogSecEvent {
   };
 }
 
-function createEmptyState(now: Date): CogSecEventState {
-  return {
-    version: COGSEC_EVENT_STORE_VERSION,
-    updatedAt: now.toISOString(),
-    events: {},
-  };
-}
-
 function createCaseId(now: Date): string {
   const compactTime = now.toISOString()
     .replace(/[-:]/g, '')
@@ -791,15 +799,165 @@ function mergeResultCounters(
   return parseResultCounters({ ...existing, ...patch }, 'resultCounters');
 }
 
-export class CogSecEventStore {
-  private readonly filePath: string;
-  private readonly now: () => Date;
-  private state: CogSecEventState;
+/**
+ * A closed case goes after a time. One with actions stays: it says what was sealed or removed and where the
+ * original is, and it keeps the same finding from being raised again.
+ */
+function isOver(event: CogSecEvent, nowMs: number): boolean {
+  return (event.status === 'applied' || event.status === 'superseded')
+    && event.actions.length === 0
+    && nowMs - Date.parse(event.updatedAt) > CLOSED_CASE_KEPT_MS;
+}
 
-  constructor(filePath: string, options: { now?: () => Date } = {}) {
-    this.filePath = filePath;
+function dayOf(instant: string): number {
+  return Math.floor(Date.parse(instant) / DAY_MS);
+}
+
+interface CompleteLines {
+  inode: number;
+  lines: string[];
+  end: number;
+}
+
+/** The lines from `start` on, up to the last complete one: what follows that is still being written. */
+function readCompleteLines(path: string, start: number): CompleteLines | null {
+  let file: number;
+  try {
+    file = openSync(path, 'r');
+  } catch (error) {
+    // Another process may put the log aside at any moment, so asking first whether it is there proves nothing.
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
+  }
+  try {
+    const { ino, size } = fstatSync(file);
+    const added = Buffer.alloc(Math.max(0, size - start));
+    const read = added.length > 0 ? readSync(file, added, 0, added.length, start) : 0;
+    const length = added.subarray(0, read).lastIndexOf('\n') + 1;
+    return {
+      inode: ino,
+      lines: added.toString('utf8', 0, length).split('\n').filter(line => line.length > 0),
+      end: start + length,
+    };
+  } finally {
+    closeSync(file);
+  }
+}
+
+/**
+ * The cases of one companion on disk, and what this process has read of them.
+ *
+ * `cogsec-events.json` holds every case as of the start of a day. `cogsec-events.jsonl` beside it holds the
+ * cases written since, one whole case a line, so that writing one costs a line and following another process
+ * costs its lines. The first write of the next day brings the JSON file up to date and puts the log aside.
+ * It is put aside, not deleted, so that the next log cannot get its inode: with the same JSON file and the
+ * same inode, a log has only grown.
+ */
+class CogSecEventFiles {
+  private static readonly opened = new Map<string, CogSecEventFiles>();
+
+  private readonly logPath: string;
+  private cases = new Map<string, CogSecEvent>();
+  private jsonFileState: string | null = null;
+  private logInode: number | null = null;
+  private logEnd = 0;
+  private logDay: number | null = null;
+
+  private constructor(private readonly path: string) {
+    this.logPath = `${path}l`;
+  }
+
+  /** Every store that a process opens on one path reads and keeps the cases only once. */
+  static at(path: string): CogSecEventFiles {
+    let files = this.opened.get(path);
+    if (!files) this.opened.set(path, files = new CogSecEventFiles(path));
+    return files;
+  }
+
+  /** Every case as it is on disk now. */
+  read(): ReadonlyMap<string, CogSecEvent> {
+    // The log first: the JSON file is brought up to date before the log is put aside, so that a case is
+    // in at least one of the two whenever this looks.
+    const added = readCompleteLines(this.logPath, this.logEnd);
+    const isSameLog = this.logInode === null || added?.inode === this.logInode;
+    if (isSameLog && readFileState(this.path) === this.jsonFileState) this.take(added);
+    else this.readAll();
+    return this.cases;
+  }
+
+  /** Writes the case that `build` makes of the current ones. No other process writes meanwhile. */
+  write(build: (cases: ReadonlyMap<string, CogSecEvent>) => CogSecEvent): CogSecEvent {
+    mkdirSync(dirname(this.path), { recursive: true });
+    return withCrossProcessWriteLock(`${this.path}.lock`, COGSEC_EVENT_LOCK_OPTIONS, () => {
+      const event = build(this.read());
+      if (this.logDay !== null && this.logDay !== dayOf(event.updatedAt)) this.beginDay(event.updatedAt);
+      // Whatever follows the last complete line was never reported as written: its writer died.
+      if ((statSync(this.logPath, { throwIfNoEntry: false })?.size ?? 0) > this.logEnd) {
+        truncateSync(this.logPath, this.logEnd);
+      }
+      appendJsonLine(this.logPath, event);
+      this.read();
+      return cloneEvent(event);
+    });
+  }
+
+  private beginDay(now: string): void {
+    const nowMs = Date.parse(now);
+    writeJsonAtomic(this.path, {
+      version: COGSEC_EVENT_STORE_VERSION,
+      updatedAt: now,
+      events: Object.fromEntries([...this.cases].filter(([, event]) => !isOver(event, nowMs))),
+    } satisfies CogSecEventState);
+    renameSync(this.logPath, `${this.logPath}.previous`);
+    this.readAll();
+  }
+
+  private readAll(): void {
+    const log = readCompleteLines(this.logPath, 0);
+    const jsonFileState = readFileState(this.path);
+    const state = existsSync(this.path)
+      ? parseEventState(JSON.parse(readFileSync(this.path, 'utf-8')) as unknown)
+      : null;
+    this.cases = new Map(Object.entries(state?.events ?? {}));
+    this.jsonFileState = jsonFileState;
+    this.logInode = null;
+    this.logEnd = 0;
+    this.logDay = null;
+    this.take(log);
+  }
+
+  private take(log: CompleteLines | null): void {
+    if (!log) return;
+    for (const line of log.lines) {
+      const raw = JSON.parse(line) as unknown;
+      const event = parseEvent(raw, isRecord(raw) ? String(raw.caseId) : 'line');
+      this.logDay ??= dayOf(event.updatedAt);
+      // A release that knows only the JSON file may have written a newer version there.
+      const known = this.cases.get(event.caseId);
+      if (!known || event.updatedAt >= known.updatedAt) this.cases.set(event.caseId, event);
+    }
+    this.logInode = log.inode;
+    this.logEnd = log.end;
+  }
+}
+
+function requireCase(cases: ReadonlyMap<string, CogSecEvent>, caseId: string): CogSecEvent {
+  const event = cases.get(caseId);
+  if (event === undefined) {
+    throw new Error(`CogSec event not found: ${caseId}`);
+  }
+  return event;
+}
+
+export class CogSecEventStore {
+  private readonly files: CogSecEventFiles;
+  private readonly now: () => Date;
+
+  constructor(private readonly filePath: string, options: { now?: () => Date } = {}) {
+    this.files = CogSecEventFiles.at(filePath);
     this.now = options.now ?? (() => new Date());
-    this.state = this.load();
+    // A file that cannot be read stops the start, not the first event.
+    this.files.read();
   }
 
   /**
@@ -812,19 +970,11 @@ export class CogSecEventStore {
 
   createEvent(input: CogSecCreateEventInput): CogSecEvent {
     const event = normalizeCreateInput(input, this.now());
-    return this.withWriteLock(() => {
-      if (Object.prototype.hasOwnProperty.call(this.state.events, event.caseId)) {
+    return this.files.write((cases) => {
+      if (cases.has(event.caseId)) {
         throw new Error(`CogSec event already exists: ${event.caseId}`);
       }
-      this.state = {
-        version: COGSEC_EVENT_STORE_VERSION,
-        updatedAt: event.updatedAt,
-        events: {
-          ...this.state.events,
-          [event.caseId]: event,
-        },
-      };
-      return cloneEvent(event);
+      return event;
     });
   }
 
@@ -839,69 +989,44 @@ export class CogSecEventStore {
     updateExisting: (existing: CogSecEvent) => CogSecUpdateEventInput,
   ): CogSecEvent {
     const caseId = parseCaseId(input.caseId, 'caseId');
-    return this.withWriteLock(() => {
-      const existing = this.state.events[caseId];
-      if (existing !== undefined) {
-        return this.updateLoadedEvent(caseId, updateExisting(cloneEvent(existing)));
-      }
-      const event = normalizeCreateInput(input, this.now());
-      this.state = {
-        version: COGSEC_EVENT_STORE_VERSION,
-        updatedAt: event.updatedAt,
-        events: {
-          ...this.state.events,
-          [event.caseId]: event,
-        },
-      };
-      return cloneEvent(event);
+    return this.files.write((cases) => {
+      const existing = cases.get(caseId);
+      return existing === undefined
+        ? normalizeCreateInput(input, this.now())
+        : this.updated(existing, updateExisting(cloneEvent(existing)));
     });
   }
 
   getEvent(caseId: string): CogSecEvent | null {
-    const normalized = parseCaseId(caseId, 'caseId');
-    this.state = this.load();
-    const existing = this.state.events[normalized];
-    if (existing === undefined) {
-      return null;
-    }
-    return cloneEvent(existing);
+    const existing = this.files.read().get(parseCaseId(caseId, 'caseId'));
+    return existing === undefined ? null : cloneEvent(existing);
   }
 
   listEvents(): CogSecEvent[] {
-    this.state = this.load();
-    return Object.values(this.state.events)
+    return [...this.files.read().values()]
       .map(cloneEvent)
       .sort((left, right) => right.createdAt.localeCompare(left.createdAt));
   }
 
   updateEvent(caseId: string, input: CogSecUpdateEventInput): CogSecEvent {
     const normalized = parseCaseId(caseId, 'caseId');
-    return this.withWriteLock(() => this.updateLoadedEvent(normalized, input));
+    return this.files.write(cases => this.updated(requireCase(cases, normalized), input));
   }
 
   appendEpochCut(caseId: string, epochCut: CogSecEpochCutRef): CogSecEvent {
     const normalized = parseCaseId(caseId, 'caseId');
-    return this.withWriteLock(() => {
-      const existing = this.state.events[normalized];
-      if (existing === undefined) {
-        throw new Error(`CogSec event not found: ${normalized}`);
-      }
-      return this.updateLoadedEvent(normalized, {
+    return this.files.write((cases) => {
+      const existing = requireCase(cases, normalized);
+      return this.updated(existing, {
         actions: uniqueStrings([...existing.actions, 'epoch_cut']) as CogSecAction[],
         epochCuts: [...existing.epochCuts, parseEpochCutRef(epochCut, 'epochCut')],
       });
     });
   }
 
-  private updateLoadedEvent(caseId: string, input: CogSecUpdateEventInput): CogSecEvent {
-    const normalized = parseCaseId(caseId, 'caseId');
-    const existing = this.state.events[normalized];
-    if (existing === undefined) {
-      throw new Error(`CogSec event not found: ${normalized}`);
-    }
-
-    const updatedAt = this.now().toISOString();
-    const next: CogSecEvent = {
+  private updated(existing: CogSecEvent, input: CogSecUpdateEventInput): CogSecEvent {
+    const now = this.now().toISOString();
+    return {
       ...existing,
       ...(input.status ? { status: parseEnumValue(input.status, 'status', STATUSES) } : {}),
       ...(input.affectedLogicalSessionIds
@@ -949,46 +1074,8 @@ export class CogSecEventStore {
       ...(input.personaConformance
         ? { personaConformance: parsePersonaConformance(input.personaConformance, 'personaConformance') }
         : {}),
-      updatedAt,
+      // Never earlier than before, also when the clock was set back: the later version of a case counts.
+      updatedAt: now > existing.updatedAt ? now : existing.updatedAt,
     };
-
-    this.state = {
-      version: COGSEC_EVENT_STORE_VERSION,
-      updatedAt,
-      events: {
-        ...this.state.events,
-        [normalized]: next,
-      },
-    };
-    return cloneEvent(next);
-  }
-
-  private load(): CogSecEventState {
-    if (!existsSync(this.filePath)) {
-      return createEmptyState(this.now());
-    }
-    const raw = readFileSync(this.filePath, 'utf-8');
-    return parseEventState(JSON.parse(raw) as unknown);
-  }
-
-  private persist(): void {
-    writeJsonAtomic(this.filePath, this.state);
-  }
-
-  private withWriteLock<T>(mutate: () => T): T {
-    mkdirSync(dirname(this.filePath), { recursive: true });
-    return withCrossProcessWriteLock(
-      `${this.filePath}.lock`,
-      COGSEC_EVENT_LOCK_OPTIONS,
-      () => {
-        // Agent, gateway, and Garden can each hold a store instance over this
-        // file. Reload only after owning the shared lock so a stale instance
-        // can never publish over a sibling writer's newer event.
-        this.state = this.load();
-        const result = mutate();
-        this.persist();
-        return result;
-      },
-    );
   }
 }

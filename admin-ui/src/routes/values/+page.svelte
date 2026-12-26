@@ -156,7 +156,7 @@
     { id: 'values', label: 'Values', count: journalStatus?.streams.values.count ?? (values.disclosed ? values.entries.length : undefined) },
     { id: 'daily', label: 'Daily', count: journalStatus?.streams.daily.count ?? (daily.disclosed ? daily.entries.length : undefined) },
     { id: 'reflection', label: 'Reflections', count: journalStatus?.streams.reflection.count ?? (reflection.disclosed ? reflectionEntries.length : undefined) },
-    { id: 'concerns', label: 'Concern routing', count: journalStatus?.streams.concerns.count ?? (reflection.disclosed ? concernEntries.length : undefined) },
+    { id: 'concerns', label: 'Concern routing', count: reflection.disclosed ? concernEntries.length : undefined },
     { id: 'metacognition', label: 'Metacognition', count: journalStatus?.streams.metacognition.count ?? (metacognition.disclosed ? metacognition.entries.length : undefined) },
   ]);
 
@@ -164,7 +164,6 @@
     { label: 'Values', stream: journalStatus.streams.values },
     { label: 'Daily', stream: journalStatus.streams.daily },
     { label: 'Reflections', stream: journalStatus.streams.reflection },
-    { label: 'Concerns', stream: journalStatus.streams.concerns },
     { label: 'Metacognition', stream: journalStatus.streams.metacognition },
   ] : []);
   const taskStatusCards = $derived<JournalTaskStatusCard[]>(journalStatus ? [
@@ -315,7 +314,7 @@
       <p class="text-xs text-shadow-600">Counts and run health stay visible while journal bodies are sealed.</p>
     </div>
     {#if journalStatus}
-      <div class="grid gap-2 sm:grid-cols-2 lg:grid-cols-5">
+      <div class="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
         {#each streamStatusCards as { label, stream } (label)}
           <div class="rounded-lg border border-bark-200 bg-bark-50 p-3">
             <p class="text-xs font-medium uppercase tracking-wide text-shadow-600">{label}</p>

@@ -20,6 +20,7 @@ export default defineConfig({
     })
   ],
   resolve: { dedupe },
+  optimizeDeps: { include: ['three/addons/exporters/USDZExporter.js'] },
   server: {
     proxy: {
       '/api': 'http://localhost:3001',

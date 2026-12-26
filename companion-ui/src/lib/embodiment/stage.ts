@@ -8,6 +8,7 @@ import { loadModel } from './load-model.js';
 import { AvatarModelError } from './model-file.js';
 import type { SpeechSource } from './mouth.js';
 import { Passthrough, type PassthroughState } from './passthrough.js';
+import { QuickLook, type QuickLookState } from './quick-look.js';
 import { Picture } from './picture.js';
 import { chooseDeviceClass, PictureGovernor, readDevice, type DeviceClass, type QualityChoice } from './quality.js';
 import { disposeScenes } from './resources.js';
@@ -35,6 +36,7 @@ export interface StageOptions {
   readonly onInterrupted?: (interrupted: boolean) => void;
   /** Available only on devices that support immersive AR. */
   readonly onPassthrough?: (next: PassthroughState) => void;
+  readonly onQuickLook?: (next: QuickLookState) => void;
   /** The stage has stopped for good and waits to be disposed. */
   readonly onFailed?: (error: unknown) => void;
 }
@@ -61,6 +63,7 @@ export interface EmbodimentStage {
   resetView: () => void;
   /** Enter from the button press or return to the regular camera. */
   togglePassthrough: () => void;
+  prepareQuickLook: () => void;
   setPaused: (paused: boolean) => void;
   /** Keeps one pose and changes only the face, ears and tail, as it does for people who prefer reduced motion. */
   setStill: (still: boolean) => void;
@@ -123,6 +126,7 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
   /** What `onFramed` has told last. */
   let framed: StageFraming | null = null;
 
+  const quickLook = new QuickLook(options.onQuickLook);
   const passthrough = new Passthrough(renderer, (next) => {
     options.onPassthrough?.(next);
     if (next.phase === 'ready' && wasPresenting) {
@@ -205,6 +209,7 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
 
   function fail(error: unknown): void {
     void passthrough.leave();
+    quickLook.clear();
     performer?.dispose();
     performer = null;
     run();
@@ -336,7 +341,10 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
     deviceClass,
     load: (model, signal) => queue(async (own) => {
       const next = await prepare(model, own);
-      if (performer) studio.scene.remove(performer.root);
+      if (performer) {
+        quickLook.clear(true);
+        studio.scene.remove(performer.root);
+      }
       performer?.dispose();
       performer = next;
       next.companion?.setTurn(turn);
@@ -357,6 +365,9 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
     setShot(next, insets = NO_INSETS) { view.setShot(next, insets); },
     resetView() { view.reset(); },
     togglePassthrough() { if (performer && !lost && !paused) passthrough.toggle(performer.figure); },
+    prepareQuickLook() {
+      if (performer && !lost && !paused && !ended.aborted) void quickLook.prepare(performer.root);
+    },
     setPaused(next) {
       if (next === paused) return;
       paused = next;
@@ -368,6 +379,7 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
       if (ended.aborted) return;
       life.abort(new DOMException('The stage was disposed.', 'AbortError'));
       clearTimeout(giveUp);
+      quickLook.clear();
       observer.disconnect();
       view.dispose();
       paused = true;

@@ -1,5 +1,6 @@
 import { Camera, Glasses, ImagePlus, LampFloor, Moon, Sofa, Sparkles, Spotlight, Sun, Sunset, X, type LucideIcon } from 'lucide-react';
 import { useId, useRef, useState, type ReactNode } from 'react';
+import { AR_ICON, type QuickLookState } from '../lib/embodiment/quick-look.js';
 import type { PassthroughState } from '../lib/embodiment/passthrough.js';
 import { STAGE_SHOTS, type StageShot } from '../lib/embodiment/framing.js';
 import {
@@ -51,10 +52,12 @@ function Choice<Word extends string>({ title, words, names, icons, chosen, onCho
 }
 
 /** What she stands in: the room, its light, and how she is drawn. */
-function PlacePanel({ scene, hasPicture, problem, xr, onXR, onScene, onPicture }: {
+function PlacePanel({ scene, hasPicture, problem, ar, onAR, xr, onXR, onScene, onPicture }: {
   scene: StageScene;
   hasPicture: boolean;
   problem: string | null;
+  ar: QuickLookState | null;
+  onAR: () => void;
   xr: PassthroughState | null;
   onXR: () => void;
   onScene: (change: Partial<StageScene>) => void;
@@ -77,6 +80,15 @@ function PlacePanel({ scene, hasPicture, problem, xr, onXR, onScene, onPicture }
           if (file) onPicture(file);
         }} />
       {problem && <p role="alert">{problem}</p>}
+      {ar && (
+        <div className="stage-xr">
+          {ar.href && <a rel="ar" href={ar.href} aria-label="Place on floor"><img src={AR_ICON} alt="" width="24" height="24" /></a>}
+          <button type="button" onClick={onAR} disabled={ar.preparing}>
+            {ar.preparing ? 'Preparing…' : ar.href ? 'Refresh pose' : 'Prepare AR pose'}
+          </button>
+          {ar.problem ? <p role="alert">{ar.problem}</p> : <p>Still pose. In AR, aim at a clear patch of floor and move your phone slowly.</p>}
+        </div>
+      )}
       {xr && (
         <div className="stage-xr">
           <button type="button" onClick={onXR} aria-pressed={xr.phase === 'active'}
@@ -100,6 +112,8 @@ export function StageControls({ scene, onShot, ...place }: {
   hasPicture: boolean;
   /** Why the last choice of a room did not work. */
   problem: string | null;
+  ar: QuickLookState | null;
+  onAR: () => void;
   xr: PassthroughState | null;
   onXR: () => void;
   /** Also called with the shot that is chosen already: the camera then finds its way back to it. */

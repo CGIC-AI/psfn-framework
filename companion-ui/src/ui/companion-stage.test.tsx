@@ -15,7 +15,7 @@ const show = vi.mocked(showAvatar);
 const stageHandle = () => ({
   deviceClass: 'phone' as const, load: vi.fn(async () => undefined), addMotions: vi.fn(async () => undefined),
   setTurn: vi.fn(), act: vi.fn(() => true), react: vi.fn(() => true), setSpeech: vi.fn(), setShot: vi.fn(),
-  resetView: vi.fn(), togglePassthrough: vi.fn(),
+  resetView: vi.fn(), togglePassthrough: vi.fn(), prepareQuickLook: vi.fn(),
   setBackdrop: vi.fn(async () => undefined), setLight: vi.fn(), setLook: vi.fn(),
   setPaused: vi.fn(), setStill: vi.fn(), dispose: vi.fn(),
 }) satisfies EmbodimentStage;
@@ -82,6 +82,29 @@ describe('her body on the page', () => {
     expect(engine.create).toHaveBeenCalledOnce();
     view.unmount();
     expect(stage.dispose).toHaveBeenCalledOnce();
+  });
+
+  it('prepares a still pose before offering a native AR link with just an image inside', async () => {
+    const { stage, tell } = nextStage();
+    const view = render(<CompanionStage {...props} />);
+    fireEvent.click(await view.findByRole('button', { name: 'Room and light' }));
+    expect(view.queryByRole('button', { name: 'Prepare AR pose' })).toBeNull();
+    act(() => { tell().onQuickLook?.({ preparing: false }); });
+    fireEvent.click(view.getByRole('button', { name: 'Prepare AR pose' }));
+    expect(stage.prepareQuickLook).toHaveBeenCalledOnce();
+    act(() => { tell().onQuickLook?.({ preparing: true }); });
+    expect(view.getByRole('button', { name: 'Preparing…' }).hasAttribute('disabled')).toBe(true);
+    act(() => { tell().onQuickLook?.({ preparing: false, href: 'blob:pose#allowsContentScaling=0' }); });
+    const link = view.getByRole('link', { name: 'Place on floor' });
+    expect(link.getAttribute('rel')).toBe('ar');
+    expect(link.getAttribute('href')).toBe('blob:pose#allowsContentScaling=0');
+    expect(link.childNodes).toHaveLength(1);
+    expect(link.firstChild?.nodeName).toBe('IMG');
+    fireEvent.click(view.getByRole('button', { name: 'Refresh pose' }));
+    expect(stage.prepareQuickLook).toHaveBeenCalledTimes(2);
+    act(() => { tell().onQuickLook?.({ preparing: false, problem: 'Try again.' }); });
+    expect(view.getByRole('alert').textContent).toBe('Try again.');
+    expect(view.queryByRole('link')).toBeNull();
   });
 
   it('offers passthrough after the headset check and restores the room controls on exit or denial', async () => {

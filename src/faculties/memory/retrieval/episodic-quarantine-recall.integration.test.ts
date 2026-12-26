@@ -446,7 +446,7 @@ describe('episodic recall with quarantined roots and relationships (ik47b.4)', (
     const { subjectStore, controlStore } = stores();
     const drill = (store: PostgresEpisodicStore) => retrieveEpisodeDrilldown(
       store,
-      { getRecent: () => [] },
+      sessionEntryReader([]),
       { episodeId: 'ep-mill-visit', ...visibility, sessionQuarantineFilter: quarantine, siblingLimit },
     );
     const result = await drill(subjectStore);

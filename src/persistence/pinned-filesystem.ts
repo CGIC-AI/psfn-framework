@@ -14,6 +14,7 @@ import {
   renameSync,
   unlinkSync,
   writeFileSync,
+  type Dirent,
 } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
@@ -458,6 +459,12 @@ export function fsyncPinnedDirectory(directory: PinnedDirectory): void {
 
 export function listPinnedDirectoryNames(directory: PinnedDirectory): string[] {
   return readdirSync(`/proc/self/fd/${directory.descriptor}`).sort();
+}
+
+/** The same with what each entry is, so that nobody has to open one to find out. */
+export function listPinnedDirectory(directory: PinnedDirectory): Dirent[] {
+  return readdirSync(procDescriptorPath(directory.descriptor), { withFileTypes: true })
+    .sort((a, b) => (a.name < b.name ? -1 : 1));
 }
 
 export function inspectPinnedRegularFile(

@@ -99,7 +99,19 @@ export interface GeneratedImageMeaningfulMoment {
 
 export interface GeneratedImagesResponse {
   roots: GeneratedImageRootView[];
+  /** All images the filter matches; `images` is one page of them. */
+  total: number;
   images: GeneratedImageView[];
+  /** Asks for the next page, and is missing on the last one. */
+  nextCursor?: string;
+}
+
+export interface GeneratedImagesFilter {
+  tags?: string[];
+  favorite?: boolean;
+  meaningful?: boolean;
+  milestone?: boolean;
+  q?: string;
 }
 
 export type ImageReferencePhoto = CanonicalImageReferencePhoto;
@@ -119,19 +131,16 @@ export interface GeneratedImageUpdateResponse {
   image: GeneratedImageView;
 }
 
-export function listGeneratedImages(input: {
-  tags?: string[];
-  favorite?: boolean;
-  meaningful?: boolean;
-  milestone?: boolean;
-  q?: string;
-} = {}): Promise<GeneratedImagesResponse> {
+export function listGeneratedImages(
+  input: GeneratedImagesFilter & { cursor?: string } = {},
+): Promise<GeneratedImagesResponse> {
   const params = new URLSearchParams();
   if (input.tags?.length) params.set('tags', input.tags.join(','));
   if (input.favorite !== undefined) params.set('favorite', String(input.favorite));
   if (input.meaningful !== undefined) params.set('meaningful', String(input.meaningful));
   if (input.milestone !== undefined) params.set('milestone', String(input.milestone));
   if (input.q?.trim()) params.set('q', input.q.trim());
+  if (input.cursor) params.set('cursor', input.cursor);
   return apiGet<GeneratedImagesResponse>(withQuery('/api/admin/images/generated', params));
 }
 

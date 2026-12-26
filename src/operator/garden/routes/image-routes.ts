@@ -1,5 +1,6 @@
-import type { ServerResponse } from 'node:http';
-import { sendJson } from '../../../channels/backplane/http/primitives.js';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import { pipeline } from 'node:stream/promises';
+import { ifNoneMatchSatisfied, sendJson } from '../../../channels/backplane/http/primitives.js';
 import { handleMultipartUpload } from '../multipart.js';
 import { parseAdminJsonBody } from '../request-body.js';
 import { parseRequestUrl } from '../request-url.js';
@@ -12,12 +13,47 @@ import type {
   AdminGeneratedImageListQuery,
   AdminGeneratedImageUpdateInput,
   AdminImagesService,
+  AdminOpenedGeneratedImage,
 } from '../services/types.js';
+import { decodeGeneratedImageCursor } from '../services/generated-image-pages.js';
 import type { AdminAuditDecision } from '../types.js';
 import { ADMIN_DYNAMIC_JSON_HEADERS, sendInternalError, toSanitizedMessage } from './shared.js';
 import type { AdminApiRoute, AdminAuditTimelineAppender, AdminBodyReader } from './types.js';
 import { isSensitivityLevel } from '../../../shared/contracts/artifact-sensitivity.js';
+import { createComponentLogger } from '../../../shared/logger.js';
+import { contentOf, reasonWithoutPath } from '../../../shared/utils/contained-file.js';
 import { isRecord } from '../../../shared/utils/types.js';
+
+const log = createComponentLogger('GardenImages');
+
+/**
+ * The address names a place in the companion's own folder, and she may put another image there. So a browser that
+ * has one asks again, and hears that nothing has changed.
+ */
+async function sendGeneratedImage(
+  req: IncomingMessage,
+  res: ServerResponse,
+  { contentType, file, fileName }: AdminOpenedGeneratedImage,
+): Promise<void> {
+  const { ino, mtimeMs, size } = file.stats;
+  const etag = `W/"${ino}-${size}-${mtimeMs}"`;
+  const headers = { 'Cache-Control': 'private, max-age=60', ETag: etag };
+  try {
+    if (ifNoneMatchSatisfied(req.headers['if-none-match'], etag)) {
+      res.writeHead(304, headers).end();
+      return;
+    }
+    res.writeHead(200, {
+      ...headers,
+      'Content-Type': contentType,
+      'Content-Length': size,
+      'Content-Disposition': `inline; filename*=UTF-8''${encodeURIComponent(fileName)}`,
+    });
+    await pipeline(contentOf(file), res);
+  } finally {
+    await file.handle.close();
+  }
+}
 
 function sendImageBlob(
   res: ServerResponse,
@@ -44,8 +80,13 @@ function parseBooleanQuery(value: string | null): boolean | undefined {
   return undefined;
 }
 
-function parseGeneratedImagesQuery(req: Parameters<AdminApiRoute['handle']>[0]): AdminGeneratedImageListQuery {
+function parseGeneratedImagesQuery(
+  req: Parameters<AdminApiRoute['handle']>[0],
+): AdminGeneratedImageListQuery | null {
   const url = parseRequestUrl(req, '/api/admin/images/generated');
+  const cursor = url.searchParams.get('cursor');
+  const after = cursor === null ? undefined : decodeGeneratedImageCursor(cursor);
+  if (after === null) return null;
   return {
     ...(parseReferenceTagsQuery(url.searchParams.get('tags')).length > 0
       ? { tags: parseReferenceTagsQuery(url.searchParams.get('tags')) }
@@ -60,6 +101,7 @@ function parseGeneratedImagesQuery(req: Parameters<AdminApiRoute['handle']>[0]):
       ? { milestone: parseBooleanQuery(url.searchParams.get('milestone')) }
       : {}),
     ...(url.searchParams.get('q')?.trim() ? { search: url.searchParams.get('q')!.trim() } : {}),
+    ...(after ? { after } : {}),
   };
 }
 
@@ -220,7 +262,12 @@ export function buildAdminImageRoutes(options: {
       method: 'GET',
       match: exactPath('/api/admin/images/generated'),
       handle: (req, res) => {
-        imagesService.listGeneratedImages(parseGeneratedImagesQuery(req)).then(
+        const query = parseGeneratedImagesQuery(req);
+        if (!query) {
+          sendJson(res, 400, { error: 'cursor is not one of this list' });
+          return;
+        }
+        imagesService.listGeneratedImages(query).then(
           payload => sendJson(res, 200, payload, ADMIN_DYNAMIC_JSON_HEADERS),
           error => sendInternalError(res, error, 'Failed to list generated images'),
         );
@@ -229,21 +276,20 @@ export function buildAdminImageRoutes(options: {
     {
       method: 'GET',
       match: paramWithSuffix('/api/admin/images/generated/', 'id', '/blob'),
-      handle: (_req, res, { id }) => {
+      handle: (req, res, { id }) => {
         if (!id) {
           sendJson(res, 400, { error: 'Image id is required' });
           return;
         }
-        imagesService.getGeneratedImageBlob(id).then(
-          (blob) => {
-            if (!blob) {
-              sendJson(res, 404, { error: 'Generated image not found' });
-              return;
-            }
-            sendImageBlob(res, blob);
-          },
-          error => sendInternalError(res, error, 'Failed to load generated image'),
-        );
+        imagesService.openGeneratedImage(id).then(async (image) => {
+          if (image) await sendGeneratedImage(req, res, image);
+          else sendJson(res, 404, { error: 'Generated image not found' });
+        }).catch((error: unknown) => {
+          if (!res.headersSent) sendInternalError(res, error, 'Failed to load generated image');
+          else if ((error as NodeJS.ErrnoException).code !== 'ERR_STREAM_PREMATURE_CLOSE') {
+            log.warn('A generated image broke off while it was being sent', { reason: reasonWithoutPath(error) });
+          }
+        });
       },
     },
     {

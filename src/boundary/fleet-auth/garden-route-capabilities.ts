@@ -137,7 +137,7 @@ const queryPolicies: Readonly<Partial<Record<string, Readonly<Partial<Record<str
     '/api/admin/evals/observer-sidecar/runs': singleton([
       'limit', 'sinceMs', 'untilMs', 'status', 'evalSessionId', 'scenarioId', 'testRunId',
     ]),
-    '/api/admin/images/generated': singleton(['tags', 'favorite', 'meaningful', 'milestone', 'q']),
+    '/api/admin/images/generated': singleton(['tags', 'favorite', 'meaningful', 'milestone', 'q', 'cursor']),
     '/api/admin/letters': singleton(['direction', 'states']),
     '/api/admin/image-references/upload': singleton(['description', 'tags', 'setDefault']),
     '/api/admin/memory': singleton([

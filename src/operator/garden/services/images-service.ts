@@ -1,14 +1,17 @@
-import type { Stats } from 'node:fs';
+import type { Dirent, Stats } from 'node:fs';
 import { basename, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
 import {
   resolveGeneratedImagesDir,
   resolvePersonalImagesDir,
 } from '../../../persistence/layout.js';
 import {
+  assertFilesystemIdentity,
   assertPinnedDirectoryAtLogicalPath,
   closePinnedDirectory,
-  listPinnedDirectoryNames,
+  listPinnedDirectory,
   pinAbsoluteDirectory,
+  pinnedLeafPath,
   pinRelativeDirectory,
   readPinnedRegularFile,
   statPinnedRegularFile,
@@ -19,6 +22,7 @@ import {
   type ReadPinnedFile,
 } from '../../../persistence/pinned-filesystem.js';
 import { DEFAULT_REMOTE_IMAGE_MAX_BYTES } from '../../../primitives/images/inline-image.js';
+import { openContainedFile } from '../../../shared/utils/contained-file.js';
 import { isRecord } from '../../../shared/utils/types.js';
 import {
   ImageReferenceStore,
@@ -42,8 +46,8 @@ import type {
   AdminGeneratedImageRootView,
   AdminGeneratedImageUpdateInput,
   AdminGeneratedImageView,
-  AdminImageBlob,
   AdminImagesService,
+  AdminOpenedGeneratedImage,
   AdminPromoteReferenceInput,
   AutobiographyEditorPrincipal,
 } from './types.js';
@@ -51,6 +55,7 @@ import {
   contestArtifactSensitivity,
   parseArtifactSensitivityClassification,
 } from '../../../shared/contracts/artifact-sensitivity.js';
+import { pageOfGeneratedImages } from './generated-image-pages.js';
 
 const GENERATED_IMAGE_META_SUFFIX = '.image-meta.json';
 const IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp', '.tiff']);
@@ -81,7 +86,7 @@ interface PinnedGeneratedImagePath extends ResolvedGeneratedImagePath {
 }
 
 interface AdminImagesFilesystem {
-  listDirectoryNames: (directory: PinnedDirectory) => string[];
+  listDirectory: (directory: PinnedDirectory) => Dirent[];
   writeMetadata: (
     directory: PinnedDirectory,
     leaf: string,
@@ -91,7 +96,7 @@ interface AdminImagesFilesystem {
 }
 
 const DEFAULT_ADMIN_IMAGES_FILESYSTEM: AdminImagesFilesystem = {
-  listDirectoryNames: listPinnedDirectoryNames,
+  listDirectory: listPinnedDirectory,
   writeMetadata: (directory, leaf, content) => {
     writePinnedFileAtomic(directory, leaf, content, {
       encoding: 'utf8',
@@ -171,6 +176,8 @@ function isExpectedGeneratedImageRejection(error: unknown): boolean {
   if (code === 'ENOENT' || code === 'ELOOP' || code === 'ENOTDIR') return true;
   if (!(error instanceof Error)) return false;
   return error.message.includes('does not exist')
+    || error.message.includes('must be a regular file')
+    || error.message.includes('outside its authenticated root')
     || error.message.includes('without symlinks')
     || error.message.includes('hard-link alias')
     || error.message.includes('changed identity')
@@ -589,48 +596,44 @@ export class AdminImagesDataService implements AdminImagesService {
   async listGeneratedImages(query?: AdminGeneratedImageListQuery): Promise<AdminGeneratedImageListData> {
     const roots = this.resolveGeneratedImageRoots();
     const images = (await Promise.all(
-      roots.map((root) => this.listGeneratedImagesForRoot(root)),
+      roots.map((root) => this.listGeneratedImagesBelow(
+        root,
+        () => pinAbsoluteDirectory(root.path, 'Generated image root'),
+        query,
+      )),
     ))
       .flat()
-      .filter((image) => matchesGeneratedImageQuery(image, query))
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
     return {
       roots: roots.map((root): AdminGeneratedImageRootView => ({
         kind: root.kind,
         path: root.path,
       })),
-      images,
+      ...pageOfGeneratedImages(images, query?.after),
     };
   }
 
-  async getGeneratedImageBlob(id: string): Promise<AdminImageBlob | null> {
+  async openGeneratedImage(id: string): Promise<AdminOpenedGeneratedImage | null> {
     const resolvedImage = this.pinGeneratedImagePath(id);
     if (!resolvedImage) return null;
+    const { directory, fileName, imagePath, root } = resolvedImage;
     try {
-      assertPinnedDirectoryAtLogicalPath(
-        resolvedImage.directory,
-        'Generated image parent directory',
-      );
-      const image = readPinnedRegularFile(
-        resolvedImage.directory,
-        resolvedImage.fileName,
-        'Generated image',
-        { maxBytes: DEFAULT_REMOTE_IMAGE_MAX_BYTES, requireSingleLink: true },
-      );
-      assertPinnedDirectoryAtLogicalPath(
-        resolvedImage.directory,
-        'Generated image parent directory',
-      );
-      return {
-        fileName: resolvedImage.fileName,
-        contentType: contentTypeForPath(resolvedImage.fileName),
-        data: image.content,
-      };
+      const file = await openContainedFile({ path: pinnedLeafPath(directory, fileName), root: root.path });
+      // The folder may have been moved away since it was pinned, and another one may be in its place.
+      if (
+        file.canonicalPath !== imagePath
+        || file.stats.nlink !== 1
+        || file.stats.size > DEFAULT_REMOTE_IMAGE_MAX_BYTES
+      ) {
+        await file.handle.close();
+        return null;
+      }
+      return { fileName, contentType: contentTypeForPath(fileName), file };
     } catch (error) {
       if (isExpectedGeneratedImageRejection(error)) return null;
       throw error;
     } finally {
-      closePinnedDirectory(resolvedImage.directory);
+      closePinnedDirectory(directory);
     }
   }
 
@@ -929,7 +932,7 @@ export class AdminImagesDataService implements AdminImagesService {
   }
 
   private readPinnedGeneratedImageMetadata(
-    image: PinnedGeneratedImagePath,
+    image: Pick<PinnedGeneratedImagePath, 'directory' | 'fileName'>,
   ): PinnedGeneratedImageMetadata {
     let sidecar;
     try {
@@ -956,92 +959,74 @@ export class AdminImagesDataService implements AdminImagesService {
     }
   }
 
-  private async listGeneratedImagesForRoot(root: GeneratedImageRoot): Promise<AdminGeneratedImageView[]> {
-    let rootDirectory: PinnedDirectory | undefined;
+  /**
+   * The images in a folder and in those below it, in the order of their names. `pin` opens the folder without
+   * following a link. If it leads somewhere else at the end, the folder has been taken out of the gallery, and
+   * nothing is shown that lay in it.
+   */
+  private async listGeneratedImagesBelow(
+    root: GeneratedImageRoot,
+    pin: () => PinnedDirectory | undefined,
+    query: AdminGeneratedImageListQuery | undefined,
+  ): Promise<AdminGeneratedImageView[]> {
+    const images: AdminGeneratedImageView[] = [];
+    let directory: PinnedDirectory | undefined;
+    let current: PinnedDirectory | undefined;
     try {
-      rootDirectory = pinAbsoluteDirectory(root.path, 'Generated image root');
-    } catch (error) {
-      if (isExpectedGeneratedImageRejection(error)) return [];
-      throw error;
-    }
-    try {
-      return this.listPinnedGeneratedImages(root, rootDirectory);
+      const folder = pin();
+      if (!folder) return [];
+      directory = folder;
+      for (const entry of (this.deps.filesystem ?? DEFAULT_ADMIN_IMAGES_FILESYSTEM).listDirectory(folder)) {
+        const { name } = entry;
+        const isImage = IMAGE_EXTENSIONS.has(extname(name).toLowerCase());
+        if (name.startsWith('.') || !(entry.isDirectory() || isImage)) continue;
+        await yieldToEventLoop();
+        if (entry.isDirectory()) {
+          images.push(...await this.listGeneratedImagesBelow(
+            root,
+            () => pinRelativeDirectory(folder, name, 'Generated image directory', { allowMissing: true }),
+            query,
+          ));
+          continue;
+        }
+        const image = this.readGeneratedImageView(root, folder, name);
+        if (image && matchesGeneratedImageQuery(image, query)) images.push(image);
+      }
+      current = pin();
+      if (!current) return [];
+      assertFilesystemIdentity(current.identity, folder.identity, 'Generated image directory');
+      return images;
     } catch (error) {
       if (isExpectedGeneratedImageRejection(error)) return [];
       throw error;
     } finally {
-      closePinnedDirectory(rootDirectory);
+      closePinnedDirectory(current);
+      closePinnedDirectory(directory);
     }
   }
 
-  private listPinnedGeneratedImages(
+  private readGeneratedImageView(
     root: GeneratedImageRoot,
     directory: PinnedDirectory,
-  ): AdminGeneratedImageView[] {
-    const images: AdminGeneratedImageView[] = [];
-    assertPinnedDirectoryAtLogicalPath(directory, 'Generated image directory');
-    const names = (this.deps.filesystem ?? DEFAULT_ADMIN_IMAGES_FILESYSTEM)
-      .listDirectoryNames(directory);
-    assertPinnedDirectoryAtLogicalPath(directory, 'Generated image directory');
-    for (const name of names) {
-      if (name.startsWith('.')) continue;
-      let child: PinnedDirectory | undefined;
-      try {
-        child = pinRelativeDirectory(
-          directory,
-          name,
-          'Generated image directory',
-          { allowMissing: true },
-        );
-      } catch (error) {
-        if (!isExpectedGeneratedImageRejection(error)) throw error;
-        child = undefined;
-      }
-      if (child) {
-        try {
-          images.push(...this.listPinnedGeneratedImages(root, child));
-        } finally {
-          closePinnedDirectory(child);
-        }
-        continue;
-      }
-      if (
-        name.endsWith(GENERATED_IMAGE_META_SUFFIX)
-        || !IMAGE_EXTENSIONS.has(extname(name).toLowerCase())
-      ) {
-        continue;
-      }
-      try {
-        const before = statPinnedRegularFile(directory, name, 'Generated image', {
-          requireSingleLink: true,
-        });
-        const filePath = join(directory.logicalPath, name);
-        const pinnedImage: PinnedGeneratedImagePath = {
-          root,
-          imagePath: filePath,
-          relativePath: relative(root.path, filePath),
-          directory,
-          fileName: name,
-        };
-        const metadata = this.readPinnedGeneratedImageMetadata(pinnedImage).metadata;
-        const after = statPinnedRegularFile(directory, name, 'Generated image', {
-          requireSingleLink: true,
-        });
-        if (!samePinnedGeneratedImage(before, after)) continue;
-        assertPinnedDirectoryAtLogicalPath(directory, 'Generated image directory');
-        images.push(this.buildGeneratedImageView(
-          root,
-          filePath,
-          { size: before.bytes, mtime: new Date(before.modifiedAtMs) },
-          metadata,
-        ));
-      } catch (error) {
-        if (!isExpectedGeneratedImageRejection(error)) throw error;
-        // Concurrently removed, linked, swapped, or malformed entries are not
-        // gallery artifacts. Continue listing the remaining pinned tree.
-      }
+    fileName: string,
+  ): AdminGeneratedImageView | null {
+    try {
+      const before = statPinnedRegularFile(directory, fileName, 'Generated image', { requireSingleLink: true });
+      const { metadata } = this.readPinnedGeneratedImageMetadata({ directory, fileName });
+      const after = statPinnedRegularFile(directory, fileName, 'Generated image', { requireSingleLink: true });
+      if (!samePinnedGeneratedImage(before, after)) return null;
+      return this.buildGeneratedImageView(
+        root,
+        join(directory.logicalPath, fileName),
+        { size: before.bytes, mtime: new Date(before.modifiedAtMs) },
+        metadata,
+      );
+    } catch (error) {
+      // Concurrently removed, linked, swapped, or malformed entries are not
+      // gallery artifacts. The list goes on without them.
+      if (isExpectedGeneratedImageRejection(error)) return null;
+      throw error;
     }
-    return images;
   }
 
   private buildGeneratedImageView(

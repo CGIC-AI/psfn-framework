@@ -269,7 +269,7 @@ claim, and the upgrade is refused.
   connection](#losing-the-connection).
 - **Events** — approvals of the companion and the movements of [her
   body](embodiment.md), and otherwise only what happens on the person's own
-  thread; `artifact.preview` opens only what was made there.
+  thread. [The pictures](#pictures-she-made) they can open are those made there.
 - **Shards** — none. A live shard has one conversation, and everybody who
   reaches the shard reads all of it: whoever holds an operator key.
   `shards.list` is therefore empty for a signed-in browser (the app asks on
@@ -303,7 +303,7 @@ with the key principal exactly as the REST API does:
 `conversation.interact`/`audio`/`touch` become an `api` channel turn for that
 principal (not a `companion-ui` channel turn — that classification comes from
 an attachment), `confirmations.*` use the gateway confirmation queue,
-`artifact.preview`, `conversation.status`, `conversation.interrupt` and
+`conversation.status`, `conversation.interrupt` and
 `tool_activity.subscribe` work as for any other session, and
 `shards.list`/`history`/`interact` go to the
 agent's key-authenticated shard route (`api.companion-ui.key-shard.action`):
@@ -494,8 +494,9 @@ all of them:
   they had said and, where they stopped her, with what she had written by then. A
   message that is still being answered is in it too, marked `pending: true`, until
   its turn is on record.
-- `artifact.preview` resolves the relay's preview source and returns
-  `artifactId`, `mediaType`, `sizeBytes`, `dataBase64`.
+- `artifact.preview` is how an app of an earlier release asks for a picture. The
+  answer is an `artifact.preview.error` that asks the person to reload the page,
+  and the connection stays. [Pictures](#pictures-she-made) have an address now.
 - `tool_activity.subscribe` returns `{ subscribed: true }`.
 - Prompt-bearing resources run `gatewayApiRuntime.handleChatCompletion` inside
   `CompanionUiInteractions.run` (`src/channels/api/companion-ui-interactions.ts`),
@@ -790,6 +791,46 @@ her page offers what she can do. The settings of each provider are on the
 
 Without a voice nothing changes: the button is not shown, and no text goes to a
 provider.
+
+## Pictures she made
+
+A picture she makes in a thread appears in the app as a card. The socket only says
+that there is one, with its label and type. When the person opens the card, the
+browser loads the picture itself, of any size, from its own address:
+
+| `GET` or `HEAD` | Answer |
+| --- | --- |
+| `/v1/companions/<companion id>/pictures/<artifact id>` | The file, streamed, as the type it was announced with. `Cache-Control: private, max-age=31536000, immutable` with an `ETag` and `Vary: Cookie` |
+
+A page asks for a picture once, however often it is opened. Another page of the same
+browser takes the copy that is there, except in WebKit: what the app's service worker
+lets pass, WebKit loads from the network, past its own cache. `Vary: Cookie` keeps the
+copy from being shown after signing out, or to the next person who signs in.
+
+`companionPicturePath` builds the address, and
+`src/boundary/gateway/companion-picture-route.ts` answers it. As for
+[her body](embodiment.md#what-a-screen-gets), the caller is a page of the same
+origin, and a reverse proxy must send `/v1/companions/` to the gateway's API.
+
+Every request is decided anew:
+
+- A signed-in person needs `companion.read` and `artifacts.read` for the companion,
+  and gets the pictures made in their own thread with her.
+- An operator gets all pictures of the companion, with `ADMIN_TOKEN` in the
+  `psfn_token` cookie, or with `ADMIN_TOKEN` or `API_KEY` as a bearer.
+
+Everything else is the same `404 Not found`, so nobody learns whether there is such
+a picture. Only PNG, JPEG, WebP, GIF, BMP and TIFF have an address; a web page or an
+SVG never gets one.
+
+A file is served only while it is the one that was announced. When it is missing or
+another one is in its place, somebody who may see the picture gets the same 404 and
+the gateway logs `Picture request failed` with the reason. `Picture request could not
+be authorized` means that the gateway could not find out who is asking, for example
+because its database was away.
+
+The gateway knows the pictures announced since it started, up to the latest 500. A
+card lasts as long as the connection it came with.
 
 ## Client application architecture
 

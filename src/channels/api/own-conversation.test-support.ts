@@ -134,7 +134,6 @@ export async function createTwoChannelWorld(options: {
       handleChatCompletion: (request: ApiRuntimeChatRequest) => harness.backend.runChatCompletion(request),
     }),
     gateway: fromPartial({}),
-    relay: fromPartial({}),
   });
   const page = { heard: true, seen: true };
   let messageId = 300000000000000000n;

@@ -42,8 +42,7 @@ export type CompanionUiResource =
   | 'shards.history'
   | 'shards.interact'
   | 'shards.interrupt'
-  | 'confirmations.resolve'
-  | 'artifact.preview';
+  | 'confirmations.resolve';
 
 export interface AttachmentReady {
   readonly device: Readonly<{ id: string; label: string }>;
@@ -355,20 +354,6 @@ export function parseConfirmationResolution(value: unknown): { id: string; statu
           ? 'blocked'
           : undefined;
   return status ? { id: value.id, status } : undefined;
-}
-
-export function parseArtifactPreview(
-  value: unknown,
-  expectedArtifactId: string | undefined,
-): { artifactId: string; mediaType: string; dataBase64: string } | undefined {
-  if (!isRecord(value) || !hasExactKeys(value, ['artifactId', 'mediaType', 'sizeBytes', 'dataBase64'])
-    || value.artifactId !== expectedArtifactId || typeof value.artifactId !== 'string'
-    || typeof value.mediaType !== 'string' || value.mediaType.length === 0 || value.mediaType.length > 256
-    || !Number.isSafeInteger(value.sizeBytes) || Number(value.sizeBytes) < 0
-    || typeof value.dataBase64 !== 'string' || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/u.test(value.dataBase64)) {
-    return undefined;
-  }
-  return { artifactId: value.artifactId, mediaType: value.mediaType, dataBase64: value.dataBase64 };
 }
 
 export function mapCapabilities(

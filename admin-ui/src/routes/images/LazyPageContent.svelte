@@ -1,12 +1,17 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { listGeneratedImages, updateGeneratedImage } from '$lib/api/endpoints/images';
-  import type { GeneratedImageView, GeneratedImagesResponse } from '$lib/api/endpoints/images';
+  import type {
+    GeneratedImagesFilter,
+    GeneratedImagesResponse,
+    GeneratedImageView,
+  } from '$lib/api/endpoints/images';
   import {
     resolveGeneratedImageDataHref,
     resolveGeneratedImageLinks,
     resolveGeneratedImageReferenceHref,
   } from './generated-image-links';
+  import { appendGeneratedImages } from './generated-image-pages';
   import GardenPageHeader from '$lib/components/garden/GardenPageHeader.svelte';
 
   let { embedded = false }: { embedded?: boolean } = $props();
@@ -14,6 +19,7 @@
   let data = $state<GeneratedImagesResponse | null>(null);
   let loading = $state(true);
   let refreshing = $state(false);
+  let loadingMore = $state(false);
   let error = $state('');
   let filterTags = $state('');
   let filterSearch = $state('');
@@ -33,6 +39,9 @@
   }
 
   let images = $derived(data?.images ?? []);
+  let total = $derived(data?.total ?? images.length);
+  // The filter of the list on screen, and a new object for every fresh list.
+  let shownFilter: GeneratedImagesFilter = {};
 
   function splitTags(value: string): string[] {
     return value
@@ -63,14 +72,16 @@
 
   async function loadImages() {
     error = '';
+    const filter: GeneratedImagesFilter = {
+      tags: splitTags(filterTags),
+      favorite: favoriteOnly ? true : undefined,
+      meaningful: meaningfulOnly ? true : undefined,
+      milestone: milestoneOnly ? true : undefined,
+      q: filterSearch,
+    };
     try {
-      const response = await listGeneratedImages({
-        tags: splitTags(filterTags),
-        favorite: favoriteOnly ? true : undefined,
-        meaningful: meaningfulOnly ? true : undefined,
-        milestone: milestoneOnly ? true : undefined,
-        q: filterSearch,
-      });
+      const response = await listGeneratedImages(filter);
+      shownFilter = filter;
       data = response;
       applyDrafts(response.images);
     } catch (e) {
@@ -78,6 +89,22 @@
     } finally {
       loading = false;
       refreshing = false;
+    }
+  }
+
+  async function loadMoreImages() {
+    const filter = shownFilter;
+    error = '';
+    loadingMore = true;
+    try {
+      const response = await listGeneratedImages({ ...filter, cursor: data?.nextCursor });
+      if (!data || filter !== shownFilter) return;
+      data = { ...response, images: appendGeneratedImages(data.images, response.images) };
+      applyDrafts(response.images);
+    } catch (e) {
+      error = e instanceof Error ? e.message : 'Failed to load more images';
+    } finally {
+      loadingMore = false;
     }
   }
 
@@ -275,13 +302,13 @@
     <GardenPageHeader
       eyebrow="The Gallery"
       title="Generated Images"
-      description={`${images.length} image${images.length === 1 ? '' : 's'} · curate favorites, moments, tags, and narrative context.`}
+      description={`${total} image${total === 1 ? '' : 's'} · curate favorites, moments, tags, and narrative context.`}
       actions={imageActions}
     />
   {:else}
     <div class="flex flex-wrap items-center justify-between gap-3">
       <p class="text-sm text-shadow-600">
-        {images.length} image{images.length === 1 ? '' : 's'} · curate favorites, moments, tags, and narrative context.
+        {total} image{total === 1 ? '' : 's'} · curate favorites, moments, tags, and narrative context.
       </p>
       {@render imageActions()}
     </div>
@@ -632,5 +659,16 @@
         </article>
       {/each}
     </div>
+    {#if data?.nextCursor}
+      <div class="flex justify-center">
+        <button
+          onclick={() => void loadMoreImages()}
+          disabled={loadingMore}
+          class="rounded-xl border border-bark-300 px-3 py-2 text-sm font-medium text-shadow-700 transition-colors hover:bg-bark-100 disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          {loadingMore ? 'Loading...' : `Show more (${images.length} of ${total})`}
+        </button>
+      </div>
+    {/if}
   {/if}
 </div>

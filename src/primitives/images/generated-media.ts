@@ -1,10 +1,10 @@
-import { toErrorMessage } from '../../shared/utils/errors.js';
 import { isRecord } from '../../shared/utils/types.js';
 import { readFile } from 'node:fs/promises';
 import { basename } from 'node:path';
 import type { AgentMessage } from '../../boundary/pi-agent/index.js';
 import type { Attachment } from '../../shared/contracts/runtime.js';
 import { createComponentLogger } from '../../shared/logger.js';
+import { toErrorMessage } from '../../shared/utils/errors.js';
 import { resolvePersonalImagesDir } from '../../persistence/layout.js';
 import { IMAGE_PROVIDER_VALUES } from '../../shared/contracts/image-config-contracts.js';
 import type {
@@ -28,15 +28,16 @@ import {
   buildImageFileName,
 } from './file-naming.js';
 import { selectGeneratedImageAssetsForDelivery } from './delivery-selection.js';
-import { decodeInlineImageDataUrl } from './inline-image.js';
 import { IMAGE_PROVIDER_RESULT_MAX_ASSETS } from './provider-response.js';
 import {
-  getPreparedImageSourceUrl,
   validateImageResultAssets,
+  type PreparedImage,
 } from './asset-validation.js';
 import {
   GENERATED_IMAGE_META_SUFFIX,
+  completeImageArtifact,
   persistImageArtifactTransaction,
+  type ImageArtifactDraft,
 } from './artifact-transaction.js';
 
 const log = createComponentLogger('ImageGeneratedMedia');
@@ -59,15 +60,15 @@ export interface GeneratedImageGalleryContext {
 }
 
 /**
- * Host capability that validates every provider image asset and snapshots its
- * exact bytes as a data URL before delivery. DNS-pinned remote fetching and
- * contained Personal Workspace reads stay host-owned; core only decodes the
- * prepared inline bytes, so persistence and delivery never refetch.
+ * Host capability that validates every provider image asset and hands over its
+ * exact bytes before delivery. DNS-pinned remote fetching and contained
+ * Personal Workspace reads stay host-owned, so persistence and delivery never
+ * refetch.
  */
 export type GeneratedImageAssetPreparer = (
   images: readonly ImageResultAsset[],
   options: Readonly<{ localPathRoot: string }>,
-) => Promise<ImageResultAsset[]>;
+) => Promise<PreparedImage[]>;
 
 interface CollectedImageGenerationResult {
   message: AgentMessage & {
@@ -79,6 +80,13 @@ interface CollectedImageGenerationResult {
     content: unknown;
   };
   result: ImageGenerationResult;
+}
+
+interface CollectedImageDelivery {
+  /** In the order in which the pictures were made. */
+  position: number;
+  attachment: Attachment;
+  selected: boolean;
 }
 
 function normalizeImageMode(value: unknown): ImageGenerationResult['mode'] {
@@ -389,7 +397,7 @@ function buildGeneratedImageGalleryMetadata(params: {
     ...(result.fallbackReason ? { fallbackReason: result.fallbackReason } : {}),
     ...(result.requestId ? { requestId: result.requestId } : {}),
     imageIndex: index,
-    originalUrl: getPreparedImageSourceUrl(asset),
+    originalUrl: asset.url,
     contentType,
     ...(asset.fileName ? { providerFileName: asset.fileName } : {}),
     sourceToolName: message.toolName,
@@ -401,7 +409,7 @@ function buildGeneratedImageGalleryMetadata(params: {
       {
         kind: 'shared_image',
         refId: artifactRefId,
-        url: getPreparedImageSourceUrl(asset),
+        url: asset.url,
         localPath,
       },
     ],
@@ -560,15 +568,16 @@ export async function collectGeneratedImageAttachments(params: {
     return [];
   }
   const personalImagesRoot = resolvePersonalImagesDir(params.personalFilesDir);
-  const deliverableImageResults: CollectedImageGenerationResult[] = [];
+  const deliverableImageResults: Array<CollectedImageGenerationResult & { prepared: PreparedImage[] }> = [];
   for (const entry of imageResults) {
     try {
-      const images = await prepareAssets(entry.result.images, {
+      const prepared = await prepareAssets(entry.result.images, {
         localPathRoot: personalImagesRoot,
       });
       deliverableImageResults.push({
         ...entry,
-        result: { ...entry.result, images },
+        result: { ...entry.result, images: prepared.map(({ asset }) => asset) },
+        prepared,
       });
     } catch (error) {
       log.error('Generated image result failed validation and was withheld', {
@@ -590,51 +599,64 @@ export async function collectGeneratedImageAttachments(params: {
     (now.getUTCMonth() + 1).toString().padStart(2, '0'),
     now.getUTCDate().toString().padStart(2, '0'),
   ].join('-');
-  const drafts: Array<{
-    fileName: string;
-    bytes: Uint8Array;
-    metadata: (localPath: string) => Record<string, unknown>;
-    complete: (localPath: string) => { attachment: Attachment; selected: boolean };
-  }> = [];
-  for (const { message, result } of deliverableImageResults) {
-    for (const [index, asset] of result.images.entries()) {
-      if (asset.localPath?.trim()) {
-        throw new Error('Prepared generated image retained a mutable local path');
-      }
-      if (!asset.url.startsWith('data:')) {
-        throw new Error('Prepared generated image is not an owned inline snapshot');
-      }
-      const remote = decodeInlineImageDataUrl(asset.url);
-      const fileName = buildImageFileName(asset, result.requestId, index);
+  const deliveries: CollectedImageDelivery[] = [];
+  const drafts: Array<ImageArtifactDraft<CollectedImageDelivery>> = [];
+  for (const { message, result, prepared } of deliverableImageResults) {
+    for (const [index, { asset, contentType, bytes, localPath: storedPath }] of prepared.entries()) {
+      const position = deliveries.length + drafts.length;
       const attachment = (localPath: string): Attachment => ({
-        url: getPreparedImageSourceUrl(asset),
-        contentType: remote.contentType,
+        url: asset.url,
+        contentType,
         name: resolveAttachmentName(localPath, asset),
         localPath,
       });
+      const metadata = (localPath: string): Record<string, unknown> => buildGeneratedImageGalleryMetadata({
+        localPath,
+        asset,
+        attachment: attachment(localPath),
+        result,
+        message,
+        index,
+        context: params.galleryContext,
+      });
+      const complete = (localPath: string): CollectedImageDelivery => ({
+        position,
+        attachment: attachment(localPath),
+        selected: selectedAssets.has(asset),
+      });
+      if (storedPath) {
+        try {
+          completeImageArtifact({
+            storageRoot: personalImagesRoot,
+            localPath: storedPath,
+            metadata: metadata(storedPath),
+          });
+          deliveries.push(complete(storedPath));
+          continue;
+        } catch (error) {
+          log.warn('A stored image could not be completed where it lies and is stored again', {
+            requestId: result.requestId,
+            error: toErrorMessage(error),
+          });
+        }
+      }
       drafts.push({
-        fileName,
-        bytes: remote.bytes,
-        metadata: localPath => buildGeneratedImageGalleryMetadata({
-          localPath,
-          asset,
-          attachment: attachment(localPath),
-          result,
-          message,
-          index,
-          context: params.galleryContext,
-        }),
-        complete: (publishedPath: string) => ({
-          attachment: attachment(publishedPath),
-          selected: selectedAssets.has(asset),
-        }),
+        fileName: buildImageFileName({ ...asset, contentType }, result.requestId, index),
+        bytes,
+        metadata,
+        complete,
       });
     }
   }
-  const persisted = await persistImageArtifactTransaction({
-    storageRoot: personalImagesRoot,
-    dateDirectory,
-    drafts,
-  });
-  return persisted.filter(entry => entry.selected).map(entry => entry.attachment);
+  if (drafts.length > 0) {
+    deliveries.push(...await persistImageArtifactTransaction({
+      storageRoot: personalImagesRoot,
+      dateDirectory,
+      drafts,
+    }));
+  }
+  return deliveries
+    .filter(({ selected }) => selected)
+    .sort((a, b) => a.position - b.position)
+    .map(({ attachment }) => attachment);
 }

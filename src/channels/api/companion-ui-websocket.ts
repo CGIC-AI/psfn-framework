@@ -281,6 +281,23 @@ function assertResourceNegotiated(resource: string, readyCapabilities: readonly 
   }
 }
 
+/**
+ * A picture has an address now. A page loaded before that still asks for it
+ * here, and shows this in its place; a refusal would end its connection.
+ */
+function pictureMovedFrame(requestId: string, artifactId: string): Record<string, unknown> {
+  return {
+    schemaVersion: 1,
+    type: 'event',
+    event: {
+      type: 'artifact.preview.error',
+      requestId,
+      artifactId,
+      message: 'Reload the app to open pictures. This version is out of date.',
+    },
+  };
+}
+
 function projectCompanionEventFrame(
   envelope: CompanionEventEnvelope,
   eventCapabilities: readonly string[],
@@ -807,6 +824,10 @@ export class CompanionUiWebSocketAdapter {
         const frame = parseCompanionUiActionFrame(body);
         reserveRequestId(frame.requestId);
         failure.requestId = frame.requestId;
+        if (frame.resource === 'artifact.preview') {
+          sendJson(output, pictureMovedFrame(frame.requestId, (frame.body as Readonly<{ id: string }>).id));
+          return;
+        }
         assertResourceNegotiated(frame.resource, readyCapabilities);
         failure.dispatching = true;
         // In the order the frames came: what follows may be the turn that replaces this one.

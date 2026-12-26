@@ -1024,13 +1024,8 @@ button:focus-visible {
   color: var(--color-muted);
 }
 
-.artifact-preview-note.denied,
 .artifact-preview-note.error {
   color: var(--color-error);
-}
-
-.artifact-preview-note.expired {
-  color: var(--color-gold-deep);
 }
 
 .companion-sprite {

@@ -422,7 +422,6 @@ Browser action frames have the exact top-level shape
 - `conversation.touch`
 - `shards.list`, `shards.history`, `shards.interact`, `shards.interrupt`
 - `confirmations.resolve`
-- `artifact.preview`
 
 The authenticated gateway sends:
 
@@ -543,9 +542,10 @@ fail-closed:
 
 Approval and artifact UI is contextual only. It does not live as a permanent
 section on the main page. Approval cards (approve/deny with an expiry
-countdown and resolved state) and the artifact shelf (with scoped preview
-fetch) render in the contextual toast layer above the composer once the hub
-acks the matching capability; absent that ack they stay fail-closed and empty.
+countdown and resolved state) and the artifact shelf render in the contextual
+toast layer above the composer once the hub acks the matching capability; absent
+that ack they stay fail-closed and empty. A picture on the shelf is an `<img>`
+with its own address at the gateway, loaded when somebody opens it.
 Tool-activity lifecycle events fold into the redacted Activity drawer.
 
 The client side is wired against the pinned hub contract in:

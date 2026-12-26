@@ -1,17 +1,15 @@
 import type { ApiServerRuntime } from '../../channels/api/types.js';
 import type { ApiAuthPrincipal } from '../../channels/backplane/http/auth.js';
-import type { CompanionEventRelay } from '../../channels/backplane/companion-relay/relay.js';
 import {
   companionUiPromptContent,
   compileCompanionUiAction,
   type CompiledCompanionUiAction,
 } from '../fleet-auth/companion-ui-action.js';
-import {
-  CompanionUiActionDeniedError,
-  type CompanionUiAgentDispatchInput,
-  type CompanionUiAgentDispatchPort,
-  type CompanionUiSocketFrame,
-  type CompanionUiSocketHooks,
+import type {
+  CompanionUiAgentDispatchInput,
+  CompanionUiAgentDispatchPort,
+  CompanionUiSocketFrame,
+  CompanionUiSocketHooks,
 } from './companion-ui-action-broker.js';
 import { dispatchCompanionUiApproval, type CompanionUiApprovalGatewayPort } from './companion-ui-approvals.js';
 import { runCompanionUiConversationTurn, type CompanionUiTurnAuthority } from './companion-ui-conversation-turn.js';
@@ -26,7 +24,6 @@ export class CompanionUiFrameDispatcher implements CompanionUiAgentDispatchPort 
   constructor(private readonly options: Readonly<{
     runtime: Pick<ApiServerRuntime, 'handleHealth' | 'handleChatCompletion'> & CompanionUiShardRuntimePort;
     gateway: CompanionUiApprovalGatewayPort;
-    relay: Pick<CompanionEventRelay, 'getPreviewSource'>;
   }>) {}
 
   /** A frame the action broker authorized for a current fleet human. */
@@ -71,13 +68,6 @@ export class CompanionUiFrameDispatcher implements CompanionUiAgentDispatchPort 
       const { interactionId } = frame.body as Readonly<{ interactionId: string }>;
       return { interrupted: socket.interrupt(interactionId), interactionId };
     }
-    if (frame.resource === 'artifact.preview') {
-      return this.previewArtifact(
-        (frame.body as Readonly<{ id: string }>).id,
-        target.companionId,
-        authority.browserAttachment?.channel.id,
-      );
-    }
     const shard = await dispatchCompanionUiShard({ compiled, authority, socket, runtime });
     if (shard.handled) return shard.result;
     const approval = await dispatchCompanionUiApproval({ compiled, gateway });
@@ -90,22 +80,6 @@ export class CompanionUiFrameDispatcher implements CompanionUiAgentDispatchPort 
       content,
       authority,
       socket,
-    });
-  }
-
-  /** `channelId` is set for a person who may open only what was made in their own conversation. */
-  private previewArtifact(
-    artifactId: string,
-    companionId: string,
-    channelId?: string,
-  ): Readonly<Record<string, unknown>> {
-    const preview = this.options.relay.getPreviewSource(artifactId, companionId, channelId);
-    if (!preview?.previewable || !preview.bytes) throw new CompanionUiActionDeniedError();
-    return Object.freeze({
-      artifactId: preview.artifactId,
-      mediaType: preview.mediaType,
-      sizeBytes: preview.sizeBytes,
-      dataBase64: preview.bytes.toString('base64'),
     });
   }
 }

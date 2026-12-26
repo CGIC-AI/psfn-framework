@@ -50,8 +50,8 @@ const fixtures = [
   },
   {
     routeId: 'GET /api/admin/images/generated',
-    invoke: () => listGeneratedImages({ q: searchText, tags: ["reader's notes", 'draft'] }),
-    query: { q: [searchText], tags: ["reader's notes,draft"] },
+    invoke: () => listGeneratedImages({ q: searchText, tags: ["reader's notes", 'draft'], cursor: 'next-page' }),
+    query: { q: [searchText], tags: ["reader's notes,draft"], cursor: ['next-page'] },
   },
   {
     routeId: 'GET /api/admin/custody/sources',

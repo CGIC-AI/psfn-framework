@@ -20,6 +20,7 @@ import {
 } from '../../persistence/pinned-filesystem.js';
 import {
   GENERATED_IMAGE_META_SUFFIX,
+  completeImageArtifact,
   persistImageArtifactTransaction,
   type ImageArtifactTransactionFilesystem,
 } from './artifact-transaction.js';
@@ -336,5 +337,44 @@ describe('persistImageArtifactTransaction', () => {
     }, filesystem)).rejects.toThrow('descriptor cleanup failed after publication');
 
     expect(readdirSync(storageRoot)).toEqual([]);
+  });
+});
+
+describe('completeImageArtifact', () => {
+  const tempDirs: string[] = [];
+
+  afterEach(() => {
+    for (const path of tempDirs.splice(0)) {
+      rmSync(path, { recursive: true, force: true });
+    }
+  });
+
+  it('never writes through a folder that was swapped for a link', () => {
+    const storageRoot = mkdtempSync(join(tmpdir(), 'psfn-image-complete-root-'));
+    const outside = mkdtempSync(join(tmpdir(), 'psfn-image-complete-outside-'));
+    tempDirs.push(storageRoot, outside);
+    const description = join(outside, `lighthouse.png${GENERATED_IMAGE_META_SUFFIX}`);
+    writeFileSync(description, '{"schemaVersion":1}');
+    symlinkSync(outside, join(storageRoot, 'attempt'), 'dir');
+
+    expect(() => completeImageArtifact({
+      storageRoot,
+      localPath: join(storageRoot, 'attempt', 'lighthouse.png'),
+      metadata: { toolCallId: 'call-lighthouse' },
+    })).toThrow('without symlinks');
+
+    expect(readdirSync(outside)).toHaveLength(1);
+    expect(readFileSync(description, 'utf8')).toBe('{"schemaVersion":1}');
+  });
+
+  it('does not repeat the wording of a description it cannot read', () => {
+    const storageRoot = mkdtempSync(join(tmpdir(), 'psfn-image-complete-broken-'));
+    tempDirs.push(storageRoot);
+    mkdirSync(join(storageRoot, 'attempt'));
+    const localPath = join(storageRoot, 'attempt', 'lighthouse.png');
+    writeFileSync(`${localPath}${GENERATED_IMAGE_META_SUFFIX}`, 'a lighthouse at dusk');
+
+    expect(() => completeImageArtifact({ storageRoot, localPath, metadata: {} }))
+      .toThrow(/^Stored image description is not open for completion$/u);
   });
 });

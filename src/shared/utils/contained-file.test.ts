@@ -7,11 +7,12 @@ import {
   symlinkSync,
   unlinkSync,
   writeFileSync,
+  type Stats,
 } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { materializeContainedFileSync, openContainedFile } from './contained-file.js';
+import { materializeContainedFileSync, openContainedFile, sameContent, sameFile } from './contained-file.js';
 import { measurePlantedFifoRejection } from '../../test-support/planted-fifo.js';
 
 describe('materializeContainedFileSync', () => {
@@ -59,6 +60,19 @@ describe('materializeContainedFileSync', () => {
     writeFileSync(candidate, 'changed-later');
 
     expect(result.bytes?.toString('utf8')).toBe('safe-bytes');
+  });
+
+  it('only validates a file whose bytes nobody asked for', () => {
+    const root = mkdtempSync(join(tmpdir(), 'psfn-contained-file-'));
+    roots.push(root);
+    const candidate = join(root, 'image.png');
+    writeFileSync(candidate, 'safe-bytes');
+
+    expect(materializeContainedFileSync({ path: candidate, root })).toMatchObject({
+      canonicalPath: candidate,
+      stats: { size: 10 },
+      bytes: null,
+    });
   });
 
   it('rejects a parent directory swapped to an outside symlink before open', () => {
@@ -110,6 +124,20 @@ describe('materializeContainedFileSync', () => {
     }));
     expect(String(error)).toMatch(/must be a regular file/u);
     expect(elapsedMs).toBeLessThan(1_000);
+  });
+});
+
+describe('sameContent and sameFile', () => {
+  const file = { dev: 1, ino: 2, size: 3, mtimeMs: 4, ctimeMs: 5, nlink: 1 } as Stats;
+
+  it.each([{ dev: 9 }, { ino: 9 }, { size: 9 }, { mtimeMs: 9 }])('tell another or a rewritten file apart: %o', (change) => {
+    expect(sameContent(file, { ...file, ...change } as Stats)).toBe(false);
+    expect(sameFile(file, { ...file, ...change } as Stats)).toBe(false);
+  });
+
+  it.each([{ ctimeMs: 9 }, { nlink: 9 }])('disagree about a file that only changed around its content: %o', (change) => {
+    expect(sameContent(file, { ...file, ...change } as Stats)).toBe(true);
+    expect(sameFile(file, { ...file, ...change } as Stats)).toBe(false);
   });
 });
 

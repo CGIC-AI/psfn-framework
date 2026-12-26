@@ -125,18 +125,6 @@ export interface ArtifactStreamItem {
   previewable: boolean;
 }
 
-export type ArtifactPreviewStatus = 'loading' | 'ready' | 'denied' | 'expired' | 'error';
-
-/** Correlated preview-fetch state for one artifact, keyed by artifactId. */
-export interface ArtifactPreviewStreamState {
-  status: ArtifactPreviewStatus;
-  requestId: string;
-  mediaType?: string;
-  /** base64-encoded preview payload, present only when status is 'ready' */
-  data?: string;
-  message?: string;
-}
-
 /**
  * The latest redacted emotion snapshot, retained as current companion affect.
  * Only the newest snapshot is kept — this is a state projection, not a log. The
@@ -188,7 +176,6 @@ export interface HubStreamState {
   approvals: ApprovalStreamEntry[];
   approvalResolutions: Record<string, ApprovalStreamResolution>;
   artifacts: ArtifactStreamItem[];
-  artifactPreviews: Record<string, ArtifactPreviewStreamState>;
   toolActivity: ToolActivityStreamEntry[];
   /** Latest redacted emotion snapshot, or null when none received / authority cleared. */
   emotion: EmotionSnapshotStreamEntry | null;
@@ -213,8 +200,6 @@ export type HubStreamReducerEvent =
   | { type: 'client.error'; event: SatelliteHubErrorEvent; at: string }
   | { type: 'client.history'; event: SatelliteHubThreadHistoryEvent; at: string }
   | { type: 'hub.inbound'; event: SatelliteHubInboundEvent; at: string }
-  | { type: 'artifact.preview.request'; requestId: string; artifactId: string; at: string }
-  | { type: 'artifact.preview.timeout'; requestId: string; artifactId: string; at: string }
   | { type: 'voice.consume'; utteranceId: string; at: string };
 
 export interface HubStreamClientLike {
@@ -228,7 +213,6 @@ export interface HubStreamClientLike {
   interrupt(): void;
   readonly pcmAudio?: PcmAudioStreamPort;
   sendApprovalDecision(id: string, decision: 'approve' | 'deny'): void;
-  sendArtifactPreviewRequest(requestId: string, artifactId: string): void;
   sendTouchInteraction(interaction: TouchInteraction): void;
   sendDeviceLocation(sample: DeviceLocationSample): void;
   /** Whether this transport can terminate raw coordinates at a hub. */
@@ -251,13 +235,10 @@ export interface HubStreamClientLike {
 
 export interface HubStreamStoreOptions {
   clock?: () => Date;
-  requestIdFactory?: () => string;
   scheduleTimeout?: (callback: () => void, ms: number) => unknown;
   cancelTimeout?: (handle: unknown) => void;
-  previewTimeoutMs?: number;
 }
 
-const DEFAULT_PREVIEW_TIMEOUT_MS = 15_000;
 const PENDING_REPLY_REREAD_MS = 3_000;
 /** What a page knows of her body while it does not show it. */
 const NO_BODY: Pick<HubStreamState, 'movements' | 'chosenBackdrop' | 'chosenLight'> = {
@@ -278,7 +259,6 @@ export function createInitialHubStreamState(at = new Date().toISOString()): HubS
     approvals: [],
     approvalResolutions: {},
     artifacts: [],
-    artifactPreviews: {},
     toolActivity: [],
     emotion: null,
     ...NO_BODY,
@@ -361,33 +341,6 @@ export function reduceHubStreamState(
       return { ...hydrateThreadHistory(state, event.event.messages), updatedAt: event.at };
     case 'hub.inbound':
       return applyInboundMessage(state, event.event.message, event.at);
-    case 'artifact.preview.request':
-      return {
-        ...state,
-        artifactPreviews: {
-          ...state.artifactPreviews,
-          [event.artifactId]: { status: 'loading', requestId: event.requestId },
-        },
-        updatedAt: event.at,
-      };
-    case 'artifact.preview.timeout': {
-      const pending = state.artifactPreviews[event.artifactId];
-      if (!pending || pending.requestId !== event.requestId || pending.status !== 'loading') {
-        return state;
-      }
-      return {
-        ...state,
-        artifactPreviews: {
-          ...state.artifactPreviews,
-          [event.artifactId]: {
-            status: 'error',
-            requestId: event.requestId,
-            message: 'Preview timed out',
-          },
-        },
-        updatedAt: event.at,
-      };
-    }
     case 'voice.consume': {
       const voicePlayback = consumeUtterance(state.voicePlayback, event.utteranceId);
       if (voicePlayback === state.voicePlayback) return state;
@@ -401,11 +354,8 @@ export class HubStreamStore {
   private readonly listeners = new Set<(state: HubStreamState) => void>();
   private readonly unsubscribeClient: Array<() => void>;
   private readonly clock: () => Date;
-  private readonly requestIdFactory: () => string;
   private readonly scheduleTimeout: (callback: () => void, ms: number) => unknown;
   private readonly cancelTimeout: (handle: unknown) => void;
-  private readonly previewTimeoutMs: number;
-  private readonly previewTimers = new Map<string, unknown>();
   private historyTimer: unknown;
 
   constructor(
@@ -415,10 +365,8 @@ export class HubStreamStore {
   ) {
     const resolved: HubStreamStoreOptions = typeof options === 'function' ? { clock: options } : options;
     this.clock = resolved.clock ?? (() => new Date());
-    this.requestIdFactory = resolved.requestIdFactory ?? defaultRequestIdFactory;
     this.scheduleTimeout = resolved.scheduleTimeout ?? ((cb, ms) => globalThis.setTimeout(cb, ms));
     this.cancelTimeout = resolved.cancelTimeout ?? ((handle) => globalThis.clearTimeout(handle as ReturnType<typeof setTimeout>));
-    this.previewTimeoutMs = resolved.previewTimeoutMs ?? DEFAULT_PREVIEW_TIMEOUT_MS;
     const initialSession = cloneSession(client.snapshot().session) ?? null;
     this.state = {
       ...initialState,
@@ -434,7 +382,7 @@ export class HubStreamStore {
         this.dispatch({ type: 'client.history', event, at: this.now() });
         this.awaitPendingReplies();
       }),
-      client.on('inbound', (event) => this.handleInbound(event.message)),
+      client.on('inbound', (event) => this.dispatch({ type: 'hub.inbound', event, at: this.now() })),
     ];
   }
 
@@ -467,7 +415,6 @@ export class HubStreamStore {
         ]),
       ),
       artifacts: this.state.artifacts.map((item) => ({ ...item })),
-      artifactPreviews: cloneArtifactPreviews(this.state.artifactPreviews),
       toolActivity: this.state.toolActivity.map((entry) => ({ ...entry })),
       emotion: cloneEmotionSnapshot(this.state.emotion),
       deviceLocation: this.state.deviceLocation ? { ...this.state.deviceLocation } : null,
@@ -586,51 +533,12 @@ export class HubStreamStore {
     this.client.sendApprovalDecision(id, decision);
   }
 
-  /**
-   * Request a scoped artifact preview. Correlates the reply by a freshly
-   * minted requestId and arms a timeout so a silent hub ages the preview out
-   * as a failure instead of hanging in the loading state.
-   */
-  requestArtifactPreview(artifactId: string): void {
-    const requestId = this.requestIdFactory();
-    this.clearPreviewTimer(artifactId);
-    this.dispatch({ type: 'artifact.preview.request', requestId, artifactId, at: this.now() });
-    this.client.sendArtifactPreviewRequest(requestId, artifactId);
-    const handle = this.scheduleTimeout(() => {
-      this.previewTimers.delete(artifactId);
-      this.dispatch({ type: 'artifact.preview.timeout', requestId, artifactId, at: this.now() });
-    }, this.previewTimeoutMs);
-    this.previewTimers.set(artifactId, handle);
-  }
-
   destroy(): void {
     for (const unsubscribe of this.unsubscribeClient) {
       unsubscribe();
     }
-    for (const artifactId of [...this.previewTimers.keys()]) {
-      this.clearPreviewTimer(artifactId);
-    }
     this.cancelTimeout(this.historyTimer);
     this.listeners.clear();
-  }
-
-  private handleInbound(message: HubToClientMessage): void {
-    // A correlated preview reply settles the pending timeout.
-    if (
-      (message.type === 'artifact.preview.result' || message.type === 'artifact.preview.error') &&
-      this.state.artifactPreviews[message.artifactId]?.requestId === message.requestId
-    ) {
-      this.clearPreviewTimer(message.artifactId);
-    }
-    this.dispatch({ type: 'hub.inbound', event: { message }, at: this.now() });
-  }
-
-  private clearPreviewTimer(artifactId: string): void {
-    const handle = this.previewTimers.get(artifactId);
-    if (handle !== undefined) {
-      this.cancelTimeout(handle);
-      this.previewTimers.delete(artifactId);
-    }
   }
 
   private dispatch(event: HubStreamReducerEvent): void {
@@ -843,43 +751,6 @@ function applyInboundMessage(
       };
       return { ...base, artifacts: upsertById(base.artifacts, item) };
     }
-    case 'artifact.preview.result': {
-      const pending = base.artifactPreviews[message.artifactId];
-      // Fail closed: only accept a result that correlates to an in-flight
-      // request. Unsolicited or stale (superseded requestId) results are dropped.
-      if (!pending || pending.requestId !== message.requestId || pending.status !== 'loading') {
-        return base;
-      }
-      return {
-        ...base,
-        artifactPreviews: {
-          ...base.artifactPreviews,
-          [message.artifactId]: {
-            status: 'ready',
-            requestId: message.requestId,
-            mediaType: message.mediaType,
-            data: message.data,
-          },
-        },
-      };
-    }
-    case 'artifact.preview.error': {
-      const pending = base.artifactPreviews[message.artifactId];
-      if (!pending || pending.requestId !== message.requestId || pending.status !== 'loading') {
-        return base;
-      }
-      return {
-        ...base,
-        artifactPreviews: {
-          ...base.artifactPreviews,
-          [message.artifactId]: {
-            status: classifyPreviewError(message.message),
-            requestId: message.requestId,
-            message: message.message,
-          },
-        },
-      };
-    }
     case 'tool.activity': {
       const entry: ToolActivityStreamEntry = {
         id: message.data.id,
@@ -970,23 +841,6 @@ function upsertById<T extends { id: string }>(items: T[], next: T): T[] {
   const copy = [...items];
   copy[index] = next;
   return copy;
-}
-
-/**
- * Classify a hub `artifact.preview.error` message into a rendered preview
- * status. The v1 artifact contract carries no dedicated denial/expiry event,
- * so denial and expiry are surfaced from the error message text (hub is the
- * source of that wording). Anything else is a generic error.
- */
-function classifyPreviewError(message: string): ArtifactPreviewStatus {
-  const normalized = message.toLowerCase();
-  if (/(denied|deny|forbidden|not authorized|unauthorized|access)/.test(normalized)) {
-    return 'denied';
-  }
-  if (/expir/.test(normalized)) {
-    return 'expired';
-  }
-  return 'error';
 }
 
 function applyConversationMessage(
@@ -1107,27 +961,6 @@ function cloneEmotionSnapshot(
     discrete: emotion.discrete.map((score) => ({ ...score })),
     ...(emotion.acacAxes ? { acacAxes: emotion.acacAxes.map((axis) => ({ ...axis })) } : {}),
   };
-}
-
-function cloneArtifactPreviews(
-  previews: Record<string, ArtifactPreviewStreamState>,
-): Record<string, ArtifactPreviewStreamState> {
-  const clone: Record<string, ArtifactPreviewStreamState> = {};
-  for (const [key, value] of Object.entries(previews)) {
-    clone[key] = { ...value };
-  }
-  return clone;
-}
-
-let requestIdCounter = 0;
-
-function defaultRequestIdFactory(): string {
-  requestIdCounter += 1;
-  const globalCrypto = (globalThis as { crypto?: { randomUUID?: () => string } }).crypto;
-  if (globalCrypto?.randomUUID) {
-    return `preview-${globalCrypto.randomUUID()}`;
-  }
-  return `preview-${Date.now().toString(36)}-${requestIdCounter}`;
 }
 
 function cloneCapabilities(capabilities: SatelliteHubSession['capabilities']): SatelliteHubSession['capabilities'] {

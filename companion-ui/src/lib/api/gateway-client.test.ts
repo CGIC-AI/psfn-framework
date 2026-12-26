@@ -1646,13 +1646,12 @@ describe('CompanionGatewayClient', () => {
     expect(socket.closeCalls).toContainEqual([4002, 'Protocol error']);
   });
 
-  it('uses exact confirmation, artifact, interrupt, and touch action families', async () => {
+  it('uses exact confirmation, interrupt, and touch action families', async () => {
     const socket = new FakeSocket();
     const client = await connectClient(socket, ['interaction-1', 'approval-1', 'touch-1']);
     client.sendUserText('hello');
     client.interrupt();
     client.sendApprovalDecision('approval-id', 'deny');
-    client.sendArtifactPreviewRequest('preview-1', 'artifact-id');
     client.sendTouchInteraction({ kind: 'headpat', region: 'head', count: 2, durationMs: 20 });
 
     expect(socket.sent.map(frame => JSON.parse(String(frame)))).toEqual([
@@ -1670,13 +1669,6 @@ describe('CompanionGatewayClient', () => {
         action: 'confirmations.resolve',
         resource: 'confirmations.resolve',
         body: { id: 'approval-id', decision: 'deny' },
-      },
-      {
-        schemaVersion: 1,
-        requestId: 'preview-1',
-        action: 'artifacts.read',
-        resource: 'artifact.preview',
-        body: { id: 'artifact-id' },
       },
       {
         schemaVersion: 1,

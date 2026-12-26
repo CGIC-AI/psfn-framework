@@ -479,14 +479,6 @@ describe('ICP delivery recovery codec', () => {
   });
 
   it.each([
-    ['delivered without recovery evidence', {
-      status: 'delivered',
-      gatewayMessageId: 'companion-reply-stable',
-    }],
-    ['failed without recovery evidence', {
-      status: 'failed',
-      error: 'transport failed',
-    }],
     ['delivered with whitespace-only transport content', {
       status: 'delivered',
       gatewayMessageId: 'companion-reply-stable',
@@ -509,7 +501,22 @@ describe('ICP delivery recovery codec', () => {
     expect(() => parseIcpDeliveryObservation(observation, {
       channelId: CHANNEL,
       sourceMessageId: SOURCE,
-    })).toThrow(/missing recovery response|transport content/i);
+    })).toThrow(/transport content/i);
+  });
+
+  it.each([
+    { status: 'prepared' as const },
+    { status: 'delivered' as const, gatewayMessageId: 'companion-reply-stable' },
+    { status: 'failed' as const, error: 'transport failed' },
+    { status: 'suppressed' as const },
+  ])('reads a note without the response ($status), and writes none', (fields) => {
+    const observation = { channelId: CHANNEL, sourceMessageId: SOURCE, ...fields };
+
+    expect(parseIcpDeliveryObservation(
+      JSON.stringify({ schemaVersion: 1, kind: 'icp_delivery', ...observation }),
+      { channelId: CHANNEL, sourceMessageId: SOURCE },
+    )).toEqual(observation);
+    expect(() => serializeIcpDeliveryObservation(observation)).toThrow(/without its response/i);
   });
 
   it('requires internal state and snapshot reference as a verified pair', () => {

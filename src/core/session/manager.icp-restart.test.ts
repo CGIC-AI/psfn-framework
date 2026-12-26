@@ -353,6 +353,46 @@ describe('ICP L0 restart continuity', () => {
       .toThrow(/missing recovery response|transport content/i);
   });
 
+  it('takes the response of a note without one from the line of the reply', () => {
+    const root = mkdtempSync(join(tmpdir(), 'psfn-icp-short-observation-'));
+    roots.push(root);
+    const sender = manager(root, 'sender');
+    const shortNote = (sourceMessageId: string, fields: Record<string, unknown>): void => {
+      sender.appendSystemNote(CHANNEL, JSON.stringify({
+        schemaVersion: 1, kind: 'icp_delivery', channelId: CHANNEL, sourceMessageId, ...fields,
+      }), 'icp_delivery');
+    };
+    sender.recordAssistantMessage(CHANNEL, recoveryResponse.content, 'contact-nova', true, 'contact-nova', {
+      turnId: correlation.turnId as TurnID,
+      requestId: SOURCE_ID,
+      sourceMessageId: SOURCE_ID,
+      metadata: buildSessionMetadataWithIcpCorrelation(
+        undefined,
+        correlation,
+        { deliveryStatus: 'pending', recoveryResponse },
+      ),
+    });
+    const observed = { channelId: CHANNEL, sourceMessageId: SOURCE_ID, recoveryResponse };
+
+    shortNote(SOURCE_ID, { status: 'prepared' });
+    expect(manager(root, 'sender').findIcpDeliveryObservation(CHANNEL, SOURCE_ID))
+      .toEqual({ ...observed, status: 'prepared' });
+    expect(manager(root, 'sender').getRecentMessages(CHANNEL, 10)).toEqual([]);
+
+    const receipt = { status: 'delivered', gatewayMessageId: GATEWAY_ID, deliveredTo: [RECIPIENT], turnCompleted: true };
+    shortNote(SOURCE_ID, receipt);
+    expect(manager(root, 'sender').findIcpDeliveryObservation(CHANNEL, SOURCE_ID))
+      .toEqual({ ...observed, ...receipt });
+    expect(manager(root, 'sender').getRecentMessages(CHANNEL, 10)).toEqual([
+      expect.objectContaining({ role: 'assistant', content: recoveryResponse.content }),
+    ]);
+
+    // What the note says has to fit the reply, as with a response of its own.
+    shortNote(SOURCE_ID, { status: 'suppressed' });
+    expect(() => manager(root, 'sender').findIcpDeliveryObservation(CHANNEL, SOURCE_ID))
+      .toThrow(/suppressed recovery contains a deliverable response/i);
+  });
+
   it('recovers ICP initiation, observation, and source attribution beyond 5,000 later rows', () => {
     const root = mkdtempSync(join(tmpdir(), 'psfn-icp-session-deep-recovery-'));
     roots.push(root);

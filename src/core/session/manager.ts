@@ -101,6 +101,7 @@ import {
   isIcpDeliveryObservationCandidate,
   parseIcpDeliveryObservation,
   serializeIcpDeliveryObservation,
+  withIcpRecoveryResponse,
   type IcpDeliveryObservation,
   type RecordedCompanionSourceMessage,
 } from './icp-delivery-recovery.js';
@@ -2034,10 +2035,15 @@ export class SessionManager implements SessionManagerTypeSurface {
       noOlderThanMessage(sinceMs),
     );
     for (const entry of entries) {
-      return parseIcpDeliveryObservation(entry.content, {
+      const observation = parseIcpDeliveryObservation(entry.content, {
         channelId: resolvedChannelId,
         sourceMessageId,
       });
+      if (observation.recoveryResponse) return observation;
+      // Without a response of its own it is about the one in the line of the reply.
+      const reply = this.findRecordedIcpInitiation(channelId, sourceMessageId, sinceMs);
+      if (!reply) throw new Error(`Recorded ${observation.status} ICP observation is missing recovery response`);
+      return withIcpRecoveryResponse(observation, reply.recoveryResponse);
     }
     return null;
   }

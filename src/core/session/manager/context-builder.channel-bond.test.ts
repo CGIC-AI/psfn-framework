@@ -5,7 +5,8 @@ import type { SubstrateConfig } from '../../../system/config/runtime-config-cont
 import { buildSessionContext, captureTurnSessionContext } from './context-builder.js';
 import type { CrossChannelContinuityPort } from '../cross-channel-continuity-port.js';
 import type { ActiveContinuityChannel } from '../continuity.js';
-import { CHANNEL_BOND_METADATA_KEY, parseChannelBondEntryMarker, type TurnChannelBond } from '../channel-bond.js';
+import type { TurnChannelBond } from '../channel-bond.js';
+import { CHANNEL_BOND_METADATA_KEY, parseChannelBondEntryMarker } from '../channel-bond-entry.js';
 import { createIntakeSinkGate } from '../../cogsec/intake/sink-gates.js';
 import { validateIntakePolicy } from '../../../system/config/intake-policy-config.js';
 import { INTAKE_FIREWALL_NOTICE_TEMPLATES } from '../../cogsec/intake-firewall-notice-templates.js';

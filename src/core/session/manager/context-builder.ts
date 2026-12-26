@@ -57,13 +57,13 @@ import {
   resolveMaxHistorySpanMs,
 } from '../manager-primitives.js';
 import {
-  isBondedForeignEntry,
   placeEarlierSummaries,
   readOwnChannelLines,
   resolveBondedSessionTimeline,
   sortBondedTimelineEntries,
   type TurnChannelBond,
 } from '../channel-bond.js';
+import { isBondedForeignEntry } from '../channel-bond-entry.js';
 import type { PreCompactionExtractionHandler } from './contracts.js';
 import {
   countIntentionAppraisalArtifacts,

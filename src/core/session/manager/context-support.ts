@@ -31,7 +31,8 @@ import {
 import {
   filterSupersededTemporalWakeupRefreshers,
 } from '../session-lane-metadata.js';
-import { describeBondedChannel, parseChannelBondEntryMarker } from '../channel-bond.js';
+import { describeBondedChannel } from '../channel-bond.js';
+import { parseChannelBondEntryMarker } from '../channel-bond-entry.js';
 import { INTAKE_FIREWALL_NOTICE_TEMPLATES } from '../../cogsec/intake-firewall-notice-templates.js';
 import { formatActiveDateTimeCompact, formatActiveWeekdayShort } from '../../../shared/time/active-timezone.js';
 import {

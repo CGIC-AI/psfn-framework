@@ -3,6 +3,11 @@ import type { SessionEntry } from '../../core/session/types.js';
 import type { TurnRecord } from '../../shared/contracts/runtime.js';
 import { isCogSecTombstoneContent, isCogSecInvalidatedSummaryContent } from '../../core/cogsec/tombstones.js';
 import {
+  CHANNEL_BOND_METADATA_KEY,
+  isBondedForeignLine,
+  parseChannelBondEntryMarker,
+} from '../../core/session/channel-bond-entry.js';
+import {
   REDACTED_SESSION_ENTRY_PLACEHOLDER,
   resolveContinuityEntryContent,
   type ContinuityEntryWithheldReason,
@@ -44,18 +49,20 @@ import { restoreSnapshotSection } from './turn-record-snapshot-view.js';
  *   `plan.messages` history AND the current turn's own partner entry (see
  *   gateRenderedViews).
  *
- * Cross-channel continuity is resolved through the same range-reader seam using
- * each continuity row's source session + source L0 id. Legacy rows without that
+ * The lines of bonded channels among `recentEntries` are stored without their
+ * words. They and cross-channel continuity are resolved through the same
+ * range-reader seam using each row's source session + source L0 id. Legacy rows without that
  * immutable id, malformed refs, absent/redacted source entries, identity
  * mismatches, and resolver errors all heal to a redaction notice rather than
  * serving frozen content. The same decision masks persisted Loom prompt views
  * and withholds captured provider wire bodies.
  *
  * Redaction-safety invariant: verbatim `SessionEntry.content` is stored ONLY for
- * entries that have no resolvable positive L0 id (a "divergence delta" — e.g. a
+ * entries that have no resolvable L0 id (a "divergence delta" — e.g. a
  * synthetic entry that never lived in the journal, so it is not CogSec-redactable
- * L0 content). Every entry with a real L0 id is stored as a bare id and re-read
- * from the journal, so redaction authority stays with L0.
+ * L0 content). Every entry with a real L0 id is stored as a bare id, or as where
+ * it was said in another channel, and re-read from the journal, so redaction
+ * authority stays with L0.
  *
  * Convention parity with the content-addressed sidecars
  * (turn-record-shared-store.ts): an inline field `X` is replaced by a sibling
@@ -188,7 +195,7 @@ interface RecentEntriesResolution {
   windowRedactionDetected: boolean;
 }
 
-interface ContinuityEntriesResolution {
+interface CrossChannelEntriesResolution {
   record: TurnRecord;
   redactionDetected: boolean;
 }
@@ -240,14 +247,28 @@ function cloneEntry(entry: SessionEntry): SessionEntry {
   return { ...entry };
 }
 
+function isBondedLine(entry: unknown): entry is SessionEntry {
+  return isRecord(entry) && isBondedForeignLine(entry as unknown as SessionEntry);
+}
+
+/** A line of a bonded channel without its words: they are read again from where it was said. */
+function toBondedLineRef(line: SessionEntry): SessionEntry {
+  const { id, channelId, originChannelId, role, timestamp, metadata } = line;
+  return {
+    id, channelId, originChannelId, role, timestamp,
+    content: REDACTED_SESSION_ENTRY_PLACEHOLDER,
+    metadata: JSON.stringify({ [CHANNEL_BOND_METADATA_KEY]: parseChannelBondEntryMarker(metadata) }),
+  };
+}
+
 // ── recentEntries ────────────────────────────────────────────────────────────
 
 /**
  * Persist projection: replace non-empty inline `sessionContext.recentEntries`
- * with `recentEntriesRef` (bare L0 ids + inline divergence deltas for entries
- * with no resolvable positive id). Skips records with no recentEntries, an empty
- * array, or no id-backed entry to reference (nothing to save). The input record
- * is not mutated.
+ * with `recentEntriesRef` (bare L0 ids, lines of bonded channels without their
+ * words, and inline divergence deltas for entries with no resolvable id).
+ * Skips records with no recentEntries, an empty array, or no entry to
+ * reference (nothing to save). The input record is not mutated.
  */
 export function slimTurnRecordRecentEntriesForAppend(record: TurnRecord): TurnRecord {
   const sessionContext = readSessionContext(record);
@@ -261,12 +282,13 @@ export function slimTurnRecordRecentEntriesForAppend(record: TurnRecord): TurnRe
     if (isRecord(entry) && isValidL0Id(entry.id)) {
       return entry.id;
     }
+    if (isBondedLine(entry)) return { delta: toBondedLineRef(entry) };
     // Not L0-backed (no positive journal id): keep inline as a divergence delta.
     // This is never CogSec-redactable L0 content, so storing it verbatim is safe.
     return { delta: cloneEntry(entry as SessionEntry) };
   });
-  // Nothing to save unless at least one entry became a bare id reference.
-  if (!items.some(item => typeof item === 'number')) return record;
+  // Nothing to save unless at least one entry became a reference.
+  if (!items.some(item => typeof item === 'number' || isBondedLine(item.delta))) return record;
   const ref: RecentEntriesRef = { v: SESSION_ENTRIES_REF_VERSION, channelId, items };
   const { recentEntries: _inline, ...rest } = sessionContext;
   return withSessionContext(record, { ...rest, [RECENT_ENTRIES_REF_FIELD]: ref });
@@ -430,30 +452,30 @@ function numericRange(values: readonly number[]): { min: number; max: number } {
   return { min, max };
 }
 
-// ── cross-channel continuity redaction gating ───────────────────────────────
+// ── cross-channel redaction gating ──────────────────────────────────────────
 
 /**
- * Replace frozen cross-channel continuity content with the origin journal's
+ * Replace the frozen content of other channels' lines, the continuity entries
+ * or the bonded lines among the recent entries, with the origin journal's
  * current truth. Reads are grouped into one inclusive range per source session,
- * bounded by the persisted continuity array. Any state that cannot prove a
+ * bounded by the persisted array. Any state that cannot prove a
  * live, identity-matching source row heals to the standard redaction notice;
  * resolver failures never block the turn-record read and never expose plaintext.
  */
-function resolveContinuityEntries(
+function resolveCrossChannelEntries(
   record: TurnRecord,
+  field: 'continuityEntries' | 'recentEntries',
   resolve: SessionEntryRangeResolver,
   onWithheld?: TurnRecordContinuityWithheldSink,
-): ContinuityEntriesResolution {
+): CrossChannelEntriesResolution {
   const sessionContext = readSessionContext(record);
-  const inline = sessionContext?.continuityEntries;
-  if (!sessionContext || !Array.isArray(inline) || inline.length === 0) {
-    return { record, redactionDetected: false };
-  }
+  const inline = sessionContext?.[field];
+  if (!sessionContext || !Array.isArray(inline)) return { record, redactionDetected: false };
+  const entries = inline as SessionEntry[];
+  const copies = field === 'continuityEntries' ? entries : entries.filter(isBondedLine);
+  if (copies.length === 0) return { record, redactionDetected: false };
 
-  const resolution = resolveContinuityEntryContent(
-    inline as SessionEntry[],
-    resolve,
-  );
+  const resolution = resolveContinuityEntryContent(copies, resolve);
   for (const withheld of resolution.withheld) {
     onWithheld?.({
       channelId: record.channelId,
@@ -462,10 +484,11 @@ function resolveContinuityEntries(
     });
   }
 
+  const current = new Map(copies.map((copy, index) => [copy, resolution.entries[index]!]));
   return {
     record: withSessionContext(record, {
       ...sessionContext,
-      continuityEntries: resolution.entries,
+      [field]: entries.map(entry => current.get(entry) ?? entry),
     }),
     redactionDetected: resolution.withheld.length > 0,
   };
@@ -484,6 +507,16 @@ function messageSourceEntryIds(message: Record<string, unknown>): number[] {
   const provenance = message.provenance;
   if (!isRecord(provenance) || !Array.isArray(provenance.sourceEntryIds)) return [];
   return provenance.sourceEntryIds.filter(isValidL0Id);
+}
+
+/**
+ * Whether a message shows more lines than those with an id in this session: the
+ * others may be lines of a bonded channel. Which of them is gone is not known
+ * here, so one that is gone masks them all.
+ */
+function mayShowBondedLines(message: Record<string, unknown>): boolean {
+  const spanCount = isRecord(message.provenance) ? message.provenance.sourceSpanCount : undefined;
+  return typeof spanCount !== 'number' || spanCount > messageSourceEntryIds(message).length;
 }
 
 /**
@@ -797,7 +830,8 @@ function buildWithheldWireBody(caseChannelId: string): Record<string, unknown> {
  *          belt-and-suspenders over (a) for the same-channel history window).
  *      (d) a cross-channel continuity entry could not be proven live against
  *          its origin L0 journal (`continuityRedactionDetected`, bead
- *          psfn-framework-ervg).
+ *          psfn-framework-ervg);
+ *      (e) the same for a line of a bonded channel (`bondedRedactionDetected`).
  *    This gate runs even when `plan.messages` is empty: a body whose only
  *    entry-backed content is the current turn (or an empty-history first turn
  *    whose partner entry is later redacted) must still be gated. Only a record
@@ -811,14 +845,15 @@ function buildWithheldWireBody(caseChannelId: string): Record<string, unknown> {
  * `onWireBodyWithheld`, if provided, is invoked once per record whose body is
  * withheld.
  *
- * Same-channel ids share one bounded range read. Cross-channel continuity was
- * already resolved by `resolveContinuityEntries`; its suppression signal joins
- * the whole-body withhold key here.
+ * Same-channel ids share one bounded range read. The lines of other channels
+ * were already resolved by `resolveCrossChannelEntries`; their suppression
+ * signals join the whole-body withhold key here.
  */
 function gateRenderedViews(
   record: TurnRecord,
   resolve: SessionEntryRangeResolver,
   windowRedactionDetected: boolean,
+  bondedRedactionDetected: boolean,
   continuityRedactionDetected: boolean,
   onWireBodyWithheld?: TurnRecordWireBodyWithheldSink,
   onMessageWithheld?: TurnRecordMessageWithheldSink,
@@ -849,7 +884,12 @@ function gateRenderedViews(
   // Nothing entry-backed AND no redaction signalled by either persisted window
   // ⇒ nothing L0-redactable is embedded in either the rendered view or the
   // captured wire body (only synthetic/summary content), so both pass through.
-  if (allIds.size === 0 && !windowRedactionDetected && !continuityRedactionDetected) {
+  if (
+    allIds.size === 0
+    && !windowRedactionDetected
+    && !bondedRedactionDetected
+    && !continuityRedactionDetected
+  ) {
     return record;
   }
 
@@ -872,9 +912,9 @@ function gateRenderedViews(
   let gated = messages;
   if (messages) {
     gated = messages.map((message) => {
-      const sourceIds = messageSourceEntryIds(message);
-      if (sourceIds.length === 0) return message;
-      return sourceIds.some(isSuppressedId)
+      const suppressed = messageSourceEntryIds(message).some(isSuppressedId)
+        || (bondedRedactionDetected && mayShowBondedLines(message));
+      return suppressed
         ? { ...message, content: REDACTED_MESSAGE_PLACEHOLDER }
         : message;
     });
@@ -893,6 +933,7 @@ function gateRenderedViews(
   const withholdWireBody = anyPlanSuppressed
     || currentTurnSuppressed
     || windowRedactionDetected
+    || bondedRedactionDetected
     || continuityRedactionDetected;
 
   let next = record;
@@ -923,7 +964,7 @@ function gateRenderedViews(
     next,
     currentTurnSuppressed,
     assistantSuppressed,
-    anyPlanSuppressed || currentTurnSuppressed,
+    anyPlanSuppressed || currentTurnSuppressed || bondedRedactionDetected,
   );
 
   if (anyPlanSuppressed && messages) {
@@ -989,7 +1030,8 @@ export function resolveTurnRecordSessionEntries(
   onContinuityWithheld?: TurnRecordContinuityWithheldSink,
 ): TurnRecord {
   const { record: resolved, windowRedactionDetected } = resolveRecentEntries(record, resolve, onHealDrop);
-  const continuity = resolveContinuityEntries(resolved, resolve, onContinuityWithheld);
+  const bonded = resolveCrossChannelEntries(resolved, 'recentEntries', resolve, onContinuityWithheld);
+  const continuity = resolveCrossChannelEntries(bonded.record, 'continuityEntries', resolve, onContinuityWithheld);
   const continuityGated = continuity.redactionDetected
     ? withContinuityPromptViewsWithheld(continuity.record)
     : continuity.record;
@@ -997,6 +1039,7 @@ export function resolveTurnRecordSessionEntries(
     continuityGated,
     resolve,
     windowRedactionDetected,
+    bonded.redactionDetected,
     continuity.redactionDetected,
     onWireBodyWithheld,
     onMessageWithheld,

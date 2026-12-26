@@ -266,7 +266,7 @@ wired port:
   of the same `api:`/`telegram:`/`discord:` base) is rejected
   (`cross-channel-continuity-port.ts#L88-L153`);
 - resolves frozen continuity copies against their immutable L0 origin rows:
-  `resolveContinuityEntryContent` (`continuity-redaction.ts#L94-L160`) re-reads
+  `resolveContinuityEntryContent` (`continuity-redaction.ts#L122-L198`) re-reads
   the exact source entries by id range and serves the LIVE content; every
   unprovable state — missing source ref, resolver error, absent source, identity
   mismatch, or a redacted source — heals to the `[redacted: source entry removed
@@ -407,6 +407,11 @@ each time that subagent runs. A shard has a chat of its own and gets none.
   guard, compaction coverage — can never bind them to own-channel entries. They
   carry a `channelBond` metadata marker (source channel + parsed source
   visibility); entries whose metadata envelope cannot be preserved never cross.
+- **Redaction.** A turn record keeps where a foreign line was said, not its words.
+  They are read again from there, under the rules of §4. When a line has been
+  redacted or removed there since, the record shows neither it nor any foreign text
+  in the messages of the prompt, and withholds the captured provider request.
+  Summaries stay in the record as they were shown, like those of the own channel.
 - **Mirror suppression.** Own-log mirror notes whose source conversation is
   interleaved directly are dropped — the originals supersede the truncated mirror
   copies.

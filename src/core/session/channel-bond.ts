@@ -8,10 +8,10 @@ import {
   type ChannelDisclosureContext,
   type ChannelMeta,
 } from '../../system/trust/policy.js';
-import type { ChannelPrivacy } from '../../system/trust/context-envelope.js';
 import type { TrustLevel } from '../../system/trust/types.js';
 import type { ContactChannelIdentity } from '../contacts/types.js';
 import { wrapCompactionSummaryAsUntrustedContext } from '../identity/prompt-composer.js';
+import { isBondedForeignEntry, parseChannelBondEntryMarker, toForeignEntry } from './channel-bond-entry.js';
 import type { CrossChannelContinuityPort } from './cross-channel-continuity-contract.js';
 import {
   collectRecentEntriesWithinHistorySpan,
@@ -44,9 +44,6 @@ export const DEFAULT_CHANNEL_BOND_ACTIVE_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 /** Cap on the lines of a bonded channel that is not an own one. */
 export const CHANNEL_BOND_MEMBER_ENTRY_LIMIT = 40;
 
-/** Metadata key carrying the bond marker on merged foreign entries. */
-export const CHANNEL_BOND_METADATA_KEY = 'channelBond';
-
 /** Turn-scoped bond opt-in resolved from the author's contact record. */
 export interface TurnChannelBondInput {
   /** Exact identity that authored the current turn. */
@@ -57,15 +54,6 @@ export interface TurnChannelBondInput {
   conversationChannelIds: readonly string[];
   /** Trust level of the resolved contact, for memory-policy gating. */
   trustLevel: TrustLevel;
-}
-
-/** Marker persisted (in-memory, snapshot-scoped) on merged foreign entries. */
-export interface ChannelBondEntryMarker {
-  kind: 'channel_bond';
-  /** Physical channel the entry was read from. */
-  sourceChannelId: string;
-  /** Strictly parsed persisted visibility of the source entry. */
-  sourceVisibility: ChannelPrivacy;
 }
 
 /** How the bond reads the sessions of the other channels. */
@@ -175,60 +163,6 @@ export function resolveBondedUserIds(
   return userIdsByPlatform;
 }
 
-function parseMetadataObject(metadata?: string): Record<string, unknown> | null {
-  if (!metadata) return null;
-  try {
-    const parsed: unknown = JSON.parse(metadata);
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
-    return parsed as Record<string, unknown>;
-  } catch {
-    return null;
-  }
-}
-
-export function parseChannelBondEntryMarker(metadata?: string): ChannelBondEntryMarker | null {
-  // Fast path: unbonded systems never pay a JSON.parse on the render path.
-  if (!metadata || !metadata.includes(CHANNEL_BOND_METADATA_KEY)) return null;
-  const parsed = parseMetadataObject(metadata);
-  if (!parsed) return null;
-  const raw = parsed[CHANNEL_BOND_METADATA_KEY];
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const marker = raw as Record<string, unknown>;
-  if (marker.kind !== 'channel_bond') return null;
-  if (typeof marker.sourceChannelId !== 'string' || !marker.sourceChannelId) return null;
-  const sourceVisibility = parseChannelVisibility(
-    typeof marker.sourceVisibility === 'string' ? marker.sourceVisibility : undefined,
-  );
-  if (sourceVisibility === undefined) return null;
-  return {
-    kind: 'channel_bond',
-    sourceChannelId: marker.sourceChannelId,
-    sourceVisibility,
-  };
-}
-
-export function isBondedForeignEntry(entry: Pick<SessionEntry, 'metadata'>): boolean {
-  return parseChannelBondEntryMarker(entry.metadata) !== null;
-}
-
-/**
- * Attaches the bond marker to an entry's metadata envelope, preserving every
- * existing key (intake screening taint/provenance rides along untouched).
- * Returns null when the existing metadata is present but not a JSON object —
- * an entry whose provenance cannot be preserved never crosses the bond.
- */
-function buildMetadataWithBondMarker(
-  existingMetadata: string | undefined,
-  marker: ChannelBondEntryMarker,
-): string | null {
-  if (existingMetadata === undefined || existingMetadata === '') {
-    return JSON.stringify({ [CHANNEL_BOND_METADATA_KEY]: marker });
-  }
-  const parsed = parseMetadataObject(existingMetadata);
-  if (!parsed) return null;
-  return JSON.stringify({ ...parsed, [CHANNEL_BOND_METADATA_KEY]: marker });
-}
-
 /**
  * Deterministic bonded-timeline order: timestamp, own-before-foreign at the
  * same instant, then id, then source channel. Also used to re-interleave a
@@ -244,32 +178,6 @@ export function sortBondedTimelineEntries(entries: SessionEntry[]): SessionEntry
     if (a.id !== b.id) return a.id - b.id;
     return a.channelId.localeCompare(b.channelId);
   });
-}
-
-/**
- * A line of another channel as the current timeline may hold it, or null when
- * it cannot say how private it is or cannot carry its provenance along.
- *
- * Foreign ids are namespaced out of the target channel's id space so id-keyed
- * machinery (current-turn exclusion, leak guard, compaction coverage) can never
- * bind them to own-channel entries. The `- 1` keeps the id strictly negative
- * even for a source id of 0 (`-0 < 0` is false in JS).
- */
-function toForeignEntry(entry: SessionEntry, sourceChannelId: string): SessionEntry | null {
-  const sourceVisibility = parseChannelVisibility(entry.channelVisibility);
-  if (sourceVisibility === undefined) return null;
-  const metadata = buildMetadataWithBondMarker(entry.metadata, {
-    kind: 'channel_bond',
-    sourceChannelId,
-    sourceVisibility,
-  });
-  if (metadata === null) return null;
-  return {
-    ...entry,
-    id: -Math.abs(entry.id) - 1,
-    metadata,
-    originChannelId: entry.originChannelId ?? entry.channelId,
-  };
 }
 
 function readConversationalLines(
@@ -339,7 +247,7 @@ export function placeEarlierSummaries(
       content: wrapCompactionSummaryAsUntrustedContext(summary.summary),
       timestamp: entry.timestamp - 1,
       channelVisibility: 'private',
-    }, channelId);
+    }, channelId, { isSummary: true });
     return earlier ? [earlier, entry] : [entry];
   });
 }

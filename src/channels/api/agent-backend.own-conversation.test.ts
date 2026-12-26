@@ -1,7 +1,10 @@
 import { fromPartial } from '@total-typescript/shoehorn';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { CogSecEventStore } from '../../core/cogsec/events.js';
+import { CogSecForensicArchive } from '../../core/cogsec/forensic-archive.js';
 import { createUserContinuityPort } from '../../core/session/cross-channel-continuity-port.js';
 import type { SessionEntry } from '../../core/session/types.js';
+import { resolveCogSecEventsPath, resolveCogSecForensicArchiveDir } from '../../persistence/layout.js';
 import type { ChannelPrivacy } from '../../system/trust/context-envelope.js';
 import {
   conversationOf,
@@ -39,6 +42,21 @@ afterEach(() => {
 function line(entry: SessionEntry): Record<string, unknown> {
   const { role, authorId, content, channelVisibility, channelId } = entry;
   return { role, ...(authorId ? { authorId } : {}), content, channelVisibility, channelId };
+}
+
+/** The owner has a line taken out of the conversation it was said in. */
+async function redact(channelId: string, content: string): Promise<void> {
+  const { sessionStore, dataDir } = world.harness;
+  const messageIds = world.stored(channelId).filter(entry => entry.content === content).map(entry => entry.id);
+  const eventStore = new CogSecEventStore(resolveCogSecEventsPath(dataDir));
+  const { caseId } = eventStore.createEvent({
+    caseId: 'cogsec_20261225T000000Z_line', type: 'content_poisoning', severity: 'high',
+    sourceChannelId: channelId, safeAgentSummary: 'sealed',
+  });
+  await sessionStore.applyCogSecTombstones({
+    channelId, caseId, eventStore, messageIds,
+    forensicArchive: new CogSecForensicArchive(resolveCogSecForensicArchiveDir(dataDir)),
+  });
 }
 
 describe('what a person\'s two channels store', () => {
@@ -183,6 +201,27 @@ describe('the app and the private messages of one person', () => {
         expect(prompt.split(said), said).toHaveLength(2);
       }
     }
+  });
+
+  it.each([
+    { saidIn: 'Discord', source: ROBINS_MESSAGES, line: 'the kettle is on', other: ROBINS_THREAD, next: 'back on my phone' },
+    { saidIn: 'the app', source: ROBINS_THREAD, line: 'I am in the app now', other: ROBINS_MESSAGES, next: 'and here again' },
+  ])('keep no copy of what was said in $saidIn and is redacted there later', async ({ source, line, other, next }) => {
+    world = await createTwoChannelWorld();
+    await bondDiscord();
+    await world.onDiscord('the kettle is on');
+    await world.inTheApp('conversation.interact', { content: 'I am in the app now' });
+    await world.onDiscord('back on my phone');
+    await world.inTheApp('conversation.interact', { content: 'and here again' });
+    await world.onDiscord('good night');
+    const { agent, sessionStore } = world.harness;
+    await agent.waitForIdle();
+    const turnsOfTheOther = (): string => JSON.stringify(sessionStore.getRecentTurnRecords(other, 20));
+    expect(turnsOfTheOther()).toContain(line);
+
+    await redact(source, line);
+    expect(turnsOfTheOther()).not.toContain(line);
+    expect(turnsOfTheOther()).toContain(next);
   });
 
   it('stay one conversation however much is said in one of them', async () => {

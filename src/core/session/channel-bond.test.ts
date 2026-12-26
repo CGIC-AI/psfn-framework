@@ -2,9 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { companionUiThreadChannelId } from '../../shared/contracts/browser-session-attachment.js';
 import { createCompanionId } from '../../shared/routing/companion-id.js';
 import {
-  CHANNEL_BOND_METADATA_KEY,
   describeBondedChannel,
-  parseChannelBondEntryMarker,
   placeEarlierSummaries,
   readOwnChannelLines,
   resolveBondedSessionTimeline,
@@ -13,6 +11,7 @@ import {
   type TurnChannelBond,
   type TurnChannelBondInput,
 } from './channel-bond.js';
+import { CHANNEL_BOND_METADATA_KEY, parseChannelBondEntryMarker } from './channel-bond-entry.js';
 import type { CrossChannelContinuityPort } from './cross-channel-continuity-port.js';
 import type { CompactionSummary, SessionEntry } from './types.js';
 

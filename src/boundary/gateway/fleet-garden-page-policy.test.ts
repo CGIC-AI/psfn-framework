@@ -219,7 +219,7 @@ async function startFleet(): Promise<(page: string, headers?: IncomingHttpHeader
 }
 
 describe('the policy a Garden document reaches the browser with', () => {
-  it('lets Presence compile the 3D decoder, read blobs and ask for the microphone', async () => {
+  it('lets Presence compile the 3D decoder, read blobs and ask for the camera and microphone', async () => {
     const page = await (await startFleet())('/presence');
 
     expect(page.status).toBe(200);
@@ -232,7 +232,7 @@ describe('the policy a Garden document reaches the browser with', () => {
     expect(policy).not.toContain("'unsafe-eval'");
     expect(policy).not.toMatch(/script-src [^;]*'unsafe-inline'/u);
     expect(page.headers['permissions-policy'])
-      .toBe('camera=(), display-capture=(), geolocation=(), microphone=(self)');
+      .toBe('camera=(self), display-capture=(), geolocation=(), microphone=(self)');
   });
 
   it.each(['/', '/chat'])('keeps %s strict behind the gateway', async (path) => {

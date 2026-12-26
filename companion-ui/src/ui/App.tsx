@@ -119,6 +119,7 @@ export function App({ onAccessSettled }: {
   /** The same for what she is shown. */
   const sightForRef = useRef<{ person: string | null; companionId: string | null } | null>(null);
   const glancedAtRef = useRef(0);
+  const [roomActive, setRoomActive] = useState(false);
   const sight = useSight(streamState.connection === 'ready', () => { storeRef.current?.showViews([]); });
   /** While somebody speaks she looks every few seconds, so that the last look is close to their last word. */
   const lookWhileSpeaking = useCallback((pcm: Uint8Array) => {
@@ -239,6 +240,10 @@ export function App({ onAccessSettled }: {
     onScene: display.setScene,
     onPicture: display.choosePicture,
     onShown: setBodyShown,
+    onRoomActive: (active: boolean) => {
+      if (active) sight.stop();
+      setRoomActive(active);
+    },
     onFramed: setFraming,
   };
 
@@ -627,7 +632,7 @@ export function App({ onAccessSettled }: {
   }
 
   /** Where she cannot look there is nothing to show her, except to switch off what is still on. */
-  const shown = streamState.session?.takesViews && sight.choices.length > 0 ? {
+  const shown = !roomActive && streamState.session?.takesViews && sight.choices.length > 0 ? {
     ...sight,
     toggle: (kind: SightKind) => {
       sightForRef.current = { person: displayStateBindingRef.current, companionId: fleet.activeCompanionIdRef.current };

@@ -3,6 +3,8 @@
   import { AvatarSource, showAvatar } from '$companion/embodiment/avatar-source.js';
   import type { TurnState } from '$companion/embodiment/director.js';
   import { AR_ICON, type QuickLookState } from '$companion/embodiment/quick-look.js';
+  import type { LiveRoomState } from '$companion/embodiment/live-room.js';
+  import { TOUCH_REACTIONS } from '$companion/touch-reactions.js';
   import type { PassthroughState } from '$companion/embodiment/passthrough.js';
   import type { EmbodimentStage } from '$companion/embodiment/index.js';
   import { STAGE_SHOTS } from '$companion/embodiment/framing.js';
@@ -42,6 +44,7 @@
   let status = $state.raw<Status>({ phase: 'loading', percent: 0 });
   let attempt = $state(0);
   let ar = $state.raw<QuickLookState | null>(null);
+  let live = $state.raw<LiveRoomState | null>(null);
   let xr = $state.raw<PassthroughState | null>(null);
   let pageVisible = $state(document.visibilityState === 'visible');
   let scene = $state({ ...FIRST_SCENE });
@@ -71,6 +74,7 @@
         message: error instanceof AvatarModelError ? error.message : `${label} could not be shown in 3D.`,
       });
     };
+    live = null;
     ar = null;
     xr = null;
     report({ phase: 'loading', percent: 0 });
@@ -86,7 +90,8 @@
       if (signal.aborted) return;
       canvas.tabIndex = 0;
       canvas.setAttribute('role', 'img');
-      canvas.setAttribute('aria-label', `${label} in 3D. Drag to look around, pinch or scroll to come closer. Arrow keys, plus and minus do the same.`);
+      const instructions = `${label} in 3D. Drag to look around, pinch or scroll to come closer. Arrow keys, plus and minus do the same.`;
+      canvas.setAttribute('aria-label', instructions);
       canvas.addEventListener('contextmenu', (event) => { event.preventDefault(); });
       target.append(canvas);
       let created: EmbodimentStage;
@@ -98,6 +103,11 @@
           },
           onFailed: fail,
           onQuickLook: next => { ar = next; },
+          onLiveRoom: next => {
+            live = next;
+            canvas.setAttribute('aria-label', next.phase === 'active' ? `${label} in Live AR. Tap the floor to walk or touch the avatar.` : instructions);
+          },
+          onTouch: region => live?.phase === 'active' && created.react(TOUCH_REACTIONS[region === 'head' ? 'headpat' : region === 'cheek' ? 'petting' : 'hug']),
           onPassthrough: next => { xr = next; },
           onFramed: (next) => { framing = next; },
         });
@@ -172,6 +182,27 @@
       <p>{status.message}</p>
       <button type="button" class="garden-action" onclick={() => { attempt += 1; }}>Try again</button>
     </div>
+  {:else if live && live.phase !== 'ready'}
+    <div class="presence-place presence-live" role="group" aria-label="Live AR">
+      <button type="button" class="presence-xr" onclick={() => { stage?.toggleLiveRoom(); }}>{live.phase === 'active' ? 'Exit AR' : 'Cancel'}</button>
+      {#if live.phase === 'active'}
+        <button type="button" class="presence-xr" onclick={() => { stage?.centerLiveRoom(); }}>Center</button>
+        {#if live.tracking}
+          <button type="button" class="presence-xr" aria-pressed={live.tracking === 'on'} disabled={live.tracking === 'waiting'}
+            onclick={() => { stage?.toggleRoomTracking(); }}>
+            {live.tracking === 'waiting' ? 'Waiting…' : live.tracking === 'on' ? 'Stop tracking' : 'Follow phone'}
+          </button>
+        {/if}
+      {/if}
+      <p class="presence-xr" class:hint={live.phase === 'active' && !live.problem} role="status">{live.problem ?? (live.phase === 'active' ? 'Tap the floor to walk. Touch her to interact.' : 'Opening camera…')}</p>
+    </div>
+    {#if live.phase === 'active'}
+      <div class="presence-turn" role="group" aria-label="Turn avatar">
+        <button type="button" class="presence-xr" aria-label="Turn left" onclick={() => { stage?.turnInRoom(-1); }}>↶ Left</button>
+        <button type="button" class="presence-xr" onclick={() => { stage?.turnInRoom(0); }}>Face me</button>
+        <button type="button" class="presence-xr" aria-label="Turn right" onclick={() => { stage?.turnInRoom(1); }}>Right ↷</button>
+      </div>
+    {/if}
   {:else}
     <div class="presence-shots fades" role="group" aria-label="How much of {label} to show">
       {#each STAGE_SHOTS as choice (choice)}
@@ -196,6 +227,10 @@
       <select aria-label="Look" bind:value={scene.look}>
         {#each STAGE_LOOKS as word (word)}<option value={word}>{LOOK_NAMES[word]}</option>{/each}
       </select>
+      {#if live && (!xr || xr.phase === 'ready')}
+        <button type="button" class="presence-xr" aria-label="Live AR" onclick={() => { stage?.toggleLiveRoom(); }}>Live AR</button>
+        {#if live.problem}<p class="presence-xr" role="alert">{live.problem}</p>{/if}
+      {/if}
       {#if ar}
         {#if ar.href}
           <a rel="ar" class="presence-xr" href={ar.href} aria-label="Place on floor"><img src={AR_ICON} alt="" width="24" height="24" /></a>
@@ -234,6 +269,33 @@
     background: var(--stage-wall);
     color: var(--stage-ink);
   }
+
+  .presence-canvas :global(.room-camera) {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    pointer-events: none;
+  }
+
+  .presence-turn {
+    position: absolute;
+    bottom: max(0.75rem, env(safe-area-inset-bottom));
+    left: 50%;
+    transform: translateX(-50%);
+    display: flex;
+    white-space: nowrap;
+    gap: 0.35rem;
+  }
+  .presence-live, .presence-turn { font-size: 0.875rem; pointer-events: none; }
+  .presence-live button, .presence-turn button { padding-inline: 0.7rem; touch-action: manipulation; pointer-events: auto; }
+  .presence-live .hint { animation: room-hint 5s forwards; }
+  @keyframes room-hint {
+    0%, 85% { opacity: 1; }
+    100% { opacity: 0; }
+  }
+  .presence-live p { min-height: 0; font-size: 0.8rem; }
 
   .presence-canvas :global(canvas) {
     position: absolute;

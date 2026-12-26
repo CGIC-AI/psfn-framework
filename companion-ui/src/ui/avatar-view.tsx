@@ -73,6 +73,7 @@ export interface BodyInputs {
   /** A file to put behind her; fails when it is no picture. */
   readonly onPicture: (file: File) => Promise<void>;
   /** Told whenever she comes into sight here or leaves it. */
+  readonly onRoomActive?: ((active: boolean) => void) | undefined;
   readonly onShown: (shown: boolean) => void;
   /** Told how the picture shows her, whenever that changes. */
   readonly onFramed: (framing: StageFraming) => void;
@@ -294,7 +295,7 @@ export function AvatarView({
             turn={body.turn} movements={body.movements}
             touch={reaction} voice={body.voice}
             onScene={body.onScene} onPicture={body.onPicture} onShown={body.onShown} onFramed={body.onFramed}
-            onTouch={touchBody} onOtherAppearance={onChooseAppearance} />
+            onRoomActive={body.onRoomActive} onTouch={touchBody} onOtherAppearance={onChooseAppearance} />
         ) : (
           <div className="avatar-no-model">
             <span className="avatar-initial" aria-hidden>{label.trim().charAt(0).toUpperCase()}</span>

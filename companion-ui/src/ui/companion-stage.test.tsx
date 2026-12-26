@@ -15,6 +15,7 @@ const show = vi.mocked(showAvatar);
 const stageHandle = () => ({
   deviceClass: 'phone' as const, load: vi.fn(async () => undefined), addMotions: vi.fn(async () => undefined),
   setTurn: vi.fn(), act: vi.fn(() => true), react: vi.fn(() => true), setSpeech: vi.fn(), setShot: vi.fn(),
+  toggleLiveRoom: vi.fn(), centerLiveRoom: vi.fn(), toggleRoomTracking: vi.fn(), turnInRoom: vi.fn(),
   resetView: vi.fn(), togglePassthrough: vi.fn(), prepareQuickLook: vi.fn(),
   setBackdrop: vi.fn(async () => undefined), setLight: vi.fn(), setLook: vi.fn(),
   setPaused: vi.fn(), setStill: vi.fn(), dispose: vi.fn(),
@@ -82,6 +83,44 @@ describe('her body on the page', () => {
     expect(engine.create).toHaveBeenCalledOnce();
     view.unmount();
     expect(stage.dispose).toHaveBeenCalledOnce();
+  });
+
+  it('keeps conversation and touch active alongside the live camera and turn controls', async () => {
+    const { stage, tell } = nextStage();
+    const onRoomActive = vi.fn();
+    const view = render(<CompanionStage {...props} onRoomActive={onRoomActive} />);
+    fireEvent.click(await view.findByRole('button', { name: 'Room and light' }));
+    const click = (name: string) => fireEvent.click(view.getByRole('button', { name }));
+    expect(view.queryByRole('button', { name: 'Live AR' })).toBeNull();
+    act(() => { tell().onLiveRoom?.({ phase: 'ready' }); });
+    click('Live AR');
+    expect(stage.toggleLiveRoom).toHaveBeenCalledOnce();
+    act(() => { tell().onLiveRoom?.({ phase: 'opening' }); });
+    expect(onRoomActive).toHaveBeenLastCalledWith(true);
+    act(() => { tell().onLiveRoom?.({ phase: 'ready', problem: 'Camera denied' }); });
+    expect(view.getByRole('alert').textContent).toBe('Camera denied');
+    expect(onRoomActive).toHaveBeenLastCalledWith(false);
+    click('Live AR');
+    act(() => { tell().onLiveRoom?.({ phase: 'opening' }); tell().onLiveRoom?.({ phase: 'active', tracking: 'off' }); });
+    expect(view.queryByRole('dialog')).toBeNull();
+    click('Follow phone');
+    click('Center');
+    click('Turn left');
+    click('Turn right');
+    click('Face me');
+    expect(stage.toggleRoomTracking).toHaveBeenCalledOnce();
+    expect(stage.centerLiveRoom).toHaveBeenCalledOnce();
+    expect(stage.turnInRoom.mock.calls).toEqual([[-1], [1], [0]]);
+    view.rerender(<CompanionStage {...props} onRoomActive={onRoomActive} turn="talking" touch={{ kind: 'headpat' }}
+      movements={[{ action: movement, arrived: Date.now() }]} />);
+    expect(stage.react).toHaveBeenCalledOnce();
+    expect(stage.setTurn).toHaveBeenLastCalledWith('talking');
+    expect(stage.act).toHaveBeenLastCalledWith(movement);
+    click('Exit AR');
+    act(() => { tell().onLiveRoom?.({ phase: 'ready' }); });
+    expect(onRoomActive).toHaveBeenLastCalledWith(false);
+    expect(stage.toggleLiveRoom).toHaveBeenCalledTimes(3);
+    expect(view.getByRole('button', { name: 'Room and light' })).toBeTruthy();
   });
 
   it('prepares a still pose before offering a native AR link with just an image inside', async () => {

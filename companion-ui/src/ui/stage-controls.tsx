@@ -1,6 +1,7 @@
-import { Camera, Glasses, ImagePlus, LampFloor, Moon, Sofa, Sparkles, Spotlight, Sun, Sunset, X, type LucideIcon } from 'lucide-react';
+import { Camera, Glasses, ImagePlus, LampFloor, Moon, RotateCcw, RotateCw, Sofa, Sparkles, Spotlight, Sun, Sunset, X, type LucideIcon } from 'lucide-react';
 import { useId, useRef, useState, type ReactNode } from 'react';
 import { AR_ICON, type QuickLookState } from '../lib/embodiment/quick-look.js';
+import type { LiveRoomState } from '../lib/embodiment/live-room.js';
 import type { PassthroughState } from '../lib/embodiment/passthrough.js';
 import { STAGE_SHOTS, type StageShot } from '../lib/embodiment/framing.js';
 import {
@@ -52,10 +53,12 @@ function Choice<Word extends string>({ title, words, names, icons, chosen, onCho
 }
 
 /** What she stands in: the room, its light, and how she is drawn. */
-function PlacePanel({ scene, hasPicture, problem, ar, onAR, xr, onXR, onScene, onPicture }: {
+function PlacePanel({ scene, hasPicture, problem, live, onLive, ar, onAR, xr, onXR, onScene, onPicture }: {
   scene: StageScene;
   hasPicture: boolean;
   problem: string | null;
+  live: LiveRoomState | null;
+  onLive: () => void;
   ar: QuickLookState | null;
   onAR: () => void;
   xr: PassthroughState | null;
@@ -80,6 +83,13 @@ function PlacePanel({ scene, hasPicture, problem, ar, onAR, xr, onXR, onScene, o
           if (file) onPicture(file);
         }} />
       {problem && <p role="alert">{problem}</p>}
+      {live && (!xr || xr.phase === 'ready') && (
+        <div className="stage-xr">
+          <button type="button" onClick={onLive}><Camera aria-hidden />Live AR</button>
+          {live.problem ? <p role="alert">{live.problem}</p>
+            : <p>Walk and talk in your room. The preview stays on this device. Camera and screen sharing will stop.</p>}
+        </div>
+      )}
       {ar && (
         <div className="stage-xr">
           {ar.href && <a rel="ar" href={ar.href} aria-label="Place on floor"><img src={AR_ICON} alt="" width="24" height="24" /></a>}
@@ -106,22 +116,46 @@ function PlacePanel({ scene, hasPicture, problem, ar, onAR, xr, onXR, onScene, o
 }
 
 /** How much of her is in the picture, and what she stands in. On a phone one button opens the shots. */
-export function StageControls({ scene, onShot, ...place }: {
+export function StageControls({ scene, onShot, onCenter, onTracking, onTurn, ...place }: {
   scene: StageScene;
   /** The person has a picture of their own for behind her. */
   hasPicture: boolean;
   /** Why the last choice of a room did not work. */
   problem: string | null;
+  live: LiveRoomState | null;
+  onLive: () => void;
   ar: QuickLookState | null;
   onAR: () => void;
   xr: PassthroughState | null;
   onXR: () => void;
+  onCenter: () => void;
+  onTracking: () => void;
+  onTurn: (direction: -1 | 0 | 1) => void;
   /** Also called with the shot that is chosen already: the camera then finds its way back to it. */
   onShot: (shot: StageShot) => void;
   onScene: (change: Partial<StageScene>) => void;
   onPicture: (file: File) => void;
 }) {
   const [open, setOpen] = useState<'shots' | 'place' | null>(null);
+  const { live } = place;
+  if (live && live.phase !== 'ready') {
+    const active = live.phase === 'active';
+    return <>
+      <div className="stage-live" role="group" aria-label="Live AR">
+        <button type="button" onClick={() => { setOpen(null); place.onLive(); }}>{active ? 'Exit AR' : 'Cancel'}</button>
+        {active && <button type="button" onClick={onCenter}>Center</button>}
+        {live.tracking && <button type="button" aria-pressed={live.tracking === 'on'} disabled={live.tracking === 'waiting'} onClick={onTracking}>
+          {live.tracking === 'waiting' ? 'Waiting…' : live.tracking === 'on' ? 'Stop tracking' : 'Follow phone'}
+        </button>}
+        <p role="status" key={live.phase} data-hint={active && !live.problem || undefined}>{live.problem ?? (active ? 'Tap the floor to walk. Touch her to interact.' : 'Opening camera…')}</p>
+      </div>
+      {active && <div className="stage-turn" role="group" aria-label="Turn avatar">
+        <button type="button" aria-label="Turn left" onClick={() => { onTurn(-1); }}><RotateCcw aria-hidden /> Left</button>
+        <button type="button" onClick={() => { onTurn(0); }}>Face me</button>
+        <button type="button" aria-label="Turn right" onClick={() => { onTurn(1); }}>Right <RotateCw aria-hidden /></button>
+      </div>}
+    </>;
+  }
   const toggle = (part: 'shots' | 'place'): void => { setOpen(open === part ? null : part); };
   return (
     <div className="stage-controls fades" data-open={open ?? 'nothing'} onKeyDown={(event) => {

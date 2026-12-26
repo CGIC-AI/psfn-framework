@@ -42,6 +42,44 @@ describe('Companion', () => {
     }
   });
 
+  it.each(['0', '1'] as const)('plants alternating feet on a VRM %s and restores the standing pose', async (version) => {
+    const { vrm, companion } = await open(humanoidModel(version));
+    run(companion, 0.1);
+    const bones = ['hips', 'leftFoot', 'rightFoot'] as const;
+    const rest = bones.map(bone => place(vrm, bone));
+    const length = 0.4;
+    for (const [step, support, swing] of [[0, 'leftFoot', 'rightFoot'], [1, 'rightFoot', 'leftFoot']] as const) {
+      for (const phase of [0, 0.25, 0.5, 0.75, 1]) {
+        companion.advance(STEP, WATCHING, false, { steps: step + phase, length, weight: 1 });
+        const foot = place(vrm, support);
+        // The body moves forward while the planted foot stays on the same spot in the room.
+        expect(foot.z + phase * length).toBeCloseTo(length / 2, 5);
+        expect(foot.y).toBeCloseTo(rest[1]!.y, 5);
+        expect(facing(vrm, support).y).toBeCloseTo(0, 5);
+        if (phase === 0.5) expect(place(vrm, swing).y).toBeGreaterThan(foot.y + 0.04);
+      }
+    }
+    companion.advance(STEP, WATCHING, false);
+    bones.forEach((bone, i) => expect(place(vrm, bone).distanceTo(rest[i]!)).toBeLessThan(1e-6));
+  });
+
+  it('keeps talking, waving and responding to touch during a walk', async () => {
+    const { vrm, companion } = await open();
+    await companion.learn([{ id: 'wave', kind: 'gesture', gesture: 'wave', loop: false, data: motionFile({ seconds: 2, lift: 1.4 }) }], signal);
+    companion.setTurn('talking');
+    companion.mouth.hear(() => 0.8);
+    companion.act(action({ gesture: 'wave', expression: 'joy', holdMs: 2000 }));
+    for (let frame = 1; frame <= 60; frame += 1) {
+      companion.advance(STEP, WATCHING, false, { steps: frame / 24, length: 0.4, weight: 1 });
+    }
+    expect(place(vrm, 'rightFoot').y).toBeGreaterThan(place(vrm, 'leftFoot').y + 0.04);
+    expect(companion.liftedHands()).toHaveLength(1);
+    expect(vrm.expressionManager!.getValue('joy')).toBeGreaterThan(0.5);
+    expect(vrm.expressionManager!.getValue('aa')).toBeGreaterThan(0.1);
+    const head = place(vrm, 'head');
+    expect(companion.touched(new Ray(WATCHING, head.sub(WATCHING).normalize()))).toBe('head');
+  });
+
   it('meets the eyes of the person watching, wherever they stand', async () => {
     const { vrm, companion } = await open();
     companion.act(action({ gaze: 'partner', holdMs: 30_000 }));

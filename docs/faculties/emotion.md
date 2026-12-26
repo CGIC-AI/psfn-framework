@@ -186,13 +186,14 @@ Key behaviors:
 - `observe` truncates text to `maxTextLength` (default 2000 chars) and rejects
   empty input.
 
-`TextEmotionClassifier` (`src/core/emotion/text-classifier.ts#L47-L100`) wraps
+`TextEmotionClassifier` (`src/core/emotion/text-classifier.ts#L48-L101`) wraps
 a HuggingFace Transformers `text-classification` pipeline: lazy single-flight
 initialization (`initPromise`), `top_k: 28`, output rows normalized and sorted
 by score (ties lexicographic), dtype restricted to the
 `TEXT_EMOTION_DTYPE_VALUES` enum (auto, fp32, fp16, q8, int8, uint8, q4, bnb4,
 q4f16), and `preload()` warmup that fails closed on error. The default pipeline
-factory sets `env.cacheDir` when configured.
+runs on a thread of its own (`src/shared/model-thread.ts`), so a text does not
+hold up the rest of the agent while it is classified.
 
 `AudioEmotionClassifier` (`src/core/emotion/audio-classifier.ts#L132-L196`) is
 a sherpa-onnx `OfflineRecognizer` with the SenseVoice model: PCM16-LE buffers

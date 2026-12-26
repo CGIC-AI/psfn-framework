@@ -1,6 +1,7 @@
 import type { EmbeddingProviderPort } from '../../shared/contracts/embedding-provider.js';
 import path from 'node:path';
 import { createComponentLogger } from '../../shared/logger.js';
+import { createModelThread, type ModelThread } from '../../shared/model-thread.js';
 import type { SubstrateConfig } from '../../system/config/runtime-config-contracts.js';
 import {
   resolveHuggingFaceToken,
@@ -46,15 +47,6 @@ export interface EmbeddingProviderRuntimeConfig {
    * env-name references, also resolved through the vault.
    */
   embeddingApiKeyRef?: CredentialReference;
-}
-
-/** Callable feature-extraction pipeline from @huggingface/transformers. */
-interface FeatureExtractionPipelineType {
-  (texts: string | string[], options?: { pooling?: string; normalize?: boolean }): Promise<{
-    data: Float32Array;
-    dims: number[];
-  }>;
-  dispose?(): Promise<void>;
 }
 
 export interface EmbeddingRuntimeProvider extends EmbeddingProviderPort {
@@ -294,16 +286,14 @@ export class OllamaEmbeddingProvider extends HttpEmbeddingProvider {
 }
 
 /**
- * In-process embedding provider using @huggingface/transformers (ONNX Runtime).
- * Models are auto-downloaded on first use and cached to disk.
- * The pipeline is lazily initialized to avoid blocking startup.
+ * Embedding provider that computes in this process with @huggingface/transformers
+ * (ONNX Runtime), on a thread of its own. Models are downloaded on first use and
+ * cached to disk.
  */
 export class TransformersEmbeddingProvider implements EmbeddingRuntimeProvider {
   readonly kind = 'transformers' as const;
   private readonly config: TransformersEmbeddingConfig;
-  private pipelineInstance: FeatureExtractionPipelineType | null = null;
-  private initPromise: Promise<FeatureExtractionPipelineType> | null = null;
-  private readonly log = createComponentLogger('TransformersEmbedding');
+  private readonly askModel: ModelThread;
 
   constructor(config?: Partial<TransformersEmbeddingConfig>) {
     const merged = { ...DEFAULT_TRANSFORMERS_EMBEDDING_CONFIG, ...config };
@@ -314,6 +304,12 @@ export class TransformersEmbeddingProvider implements EmbeddingRuntimeProvider {
       cacheDir: normalizeTransformersCacheDir(merged.cacheDir),
       hfToken: normalizeOptionalString(merged.hfToken),
     };
+    this.askModel = createModelThread({
+      task: 'feature-extraction',
+      model: this.config.model,
+      dtype: 'fp32',
+      cacheDir: this.config.cacheDir,
+    });
   }
 
   get dims(): number {
@@ -324,79 +320,31 @@ export class TransformersEmbeddingProvider implements EmbeddingRuntimeProvider {
     return this.config.model;
   }
 
-  private async getPipeline(): Promise<FeatureExtractionPipelineType> {
-    if (this.pipelineInstance) return this.pipelineInstance;
-    if (this.initPromise) return this.initPromise;
-
-    this.initPromise = (async () => {
-      this.log.info(`Loading transformers.js model: ${this.config.model}`);
-      const { pipeline, env } = await import('@huggingface/transformers');
-      env.cacheDir = this.config.cacheDir ?? DEFAULT_PROJECT_TRANSFORMERS_CACHE_DIR;
-
-      if (this.config.hfToken) {
-        process.env.HF_TOKEN = this.config.hfToken;
-      }
-
-      const extractor = await pipeline('feature-extraction', this.config.model, {
-        dtype: 'fp32',
-      });
-
-      this.pipelineInstance = extractor as unknown as FeatureExtractionPipelineType;
-      this.log.info(`Model loaded: ${this.config.model}`);
-      return this.pipelineInstance;
-    })();
-
-    try {
-      return await this.initPromise;
-    } catch (err) {
-      // Allow retry on next call if init fails
-      this.initPromise = null;
-      throw err;
-    }
-  }
-
   async embed(text: string, options: EmbedOptions = {}): Promise<Float32Array> {
-    const results = await this.embedBatch([text], options);
-    const result = results[0];
-    if (!result) {
-      throw new Error(`${this.kind} embed returned empty result for single text`);
-    }
-    return result;
-  }
-
-  async embedBatch(texts: string[], options: EmbedOptions = {}): Promise<Float32Array[]> {
-    if (texts.length === 0) return [];
-
     if (options.signal?.aborted) {
       throw new DOMException('Embedding aborted', 'AbortError');
     }
-
-    const extractor = await this.getPipeline();
-
-    const output = await extractor(texts, { pooling: 'mean', normalize: true });
-
-    // output is a Tensor with shape [N, D] and data as a flat typed array
-    const tensorData = output.data as Float32Array;
-    const embeddingDim = output.dims[1];
-    const count = output.dims[0];
-
-    if (count === undefined || embeddingDim === undefined) {
-      throw new Error('transformers embedding output missing shape dimensions');
+    // The thread takes over the environment when the first text starts it.
+    if (this.config.hfToken) {
+      process.env.HF_TOKEN = this.config.hfToken;
     }
 
-    if (count !== texts.length) {
-      throw new Error(
-        `transformers embedding response count mismatch: expected ${texts.length}, got ${count}`,
-      );
+    const { data, dims } = await this.askModel(text, { pooling: 'mean', normalize: true }) as {
+      data: Float32Array;
+      dims: number[];
+    };
+    if (dims[0] !== 1 || dims[1] !== data.length) {
+      throw new Error(`transformers embedding output has shape [${dims.join(', ')}] instead of one vector`);
     }
+    return data;
+  }
 
-    const results: Float32Array[] = [];
-    for (let i = 0; i < count; i++) {
-      const start = i * embeddingDim;
-      // Copy each row so callers do not receive shared subarray-backed views.
-      results.push(tensorData.slice(start, start + embeddingDim));
-    }
-    return results;
+  async embedBatch(texts: string[], options: EmbedOptions = {}): Promise<Float32Array[]> {
+    // One text after the other. Together, all would be filled up to the longest
+    // of them, and a message that arrives meanwhile would wait for the whole batch.
+    const vectors: Float32Array[] = [];
+    for (const text of texts) vectors.push(await this.embed(text, options));
+    return vectors;
   }
 }
 

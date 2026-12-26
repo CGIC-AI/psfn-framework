@@ -916,6 +916,43 @@ describe('registerScheduledBackupTask', () => {
     expect(readdirSync(backupRootDir)).toHaveLength(1);
   });
 
+  it('copies its backup to the mirror and removes there what retention has removed', async () => {
+    const root = join(tmpdir(), `psfn-backup-scheduler-mirror-${Date.now()}`);
+    roots.push(root);
+    const backupRootDir = join(root, 'backups');
+    const mirrorDir = join(root, 'mirror');
+    const oldName = '20260101T000000000Z';
+    for (const place of [backupRootDir, mirrorDir]) mkdirSync(join(place, oldName), { recursive: true });
+    const scheduler = new Scheduler(new EventBus());
+    const onBackupFailure = vi.fn();
+    registerScheduledBackupTask({
+      scheduler,
+      postgres: {
+        databaseUrl: 'postgresql://psfn:secret@127.0.0.1:5432/psfn',
+        pgDumpBinary: writeStubPgDump(root),
+      },
+      sessionsDir: join(root, 'sessions'),
+      config: {
+        ...makeBackupRuntimeConfig(backupRootDir),
+        maxRotatingBackups: 1,
+        maxDailyBackups: 0,
+        mirrorDir,
+      },
+      mirrorBudgetMs: 60_000,
+      skipFirstRun: false,
+      onBackupFailure,
+    });
+
+    await scheduler.tick();
+    const [backupName, ...others] = readdirSync(backupRootDir);
+    expect(others).toEqual([]);
+    expect(backupName).not.toBe(oldName);
+    await vi.waitFor(() => expect(readdirSync(mirrorDir)).toEqual([backupName]), { timeout: 20_000 });
+    expect(readdirSync(join(mirrorDir, backupName)).sort())
+      .toEqual(readdirSync(join(backupRootDir, backupName)).sort());
+    expect(onBackupFailure).not.toHaveBeenCalled();
+  }, 30_000);
+
   it('throws at registration when no database backup source is configured', () => {
     const scheduler = new Scheduler(new EventBus(), {
       tickIntervalMs: 100,
@@ -974,6 +1011,7 @@ describe('registerScheduledBackupTask', () => {
       },
       sessionsDir: join(root, 'sessions'),
       config: makeBackupRuntimeConfig(join(root, 'backups')),
+      mirrorBudgetMs: 60_000,
       skipFirstRun: false,
       onBackupFailure: async (error) => {
         await eventBus.emit('backup.failed', {

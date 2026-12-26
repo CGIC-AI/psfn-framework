@@ -126,6 +126,28 @@ describe('scheduled operator alerts', () => {
     }));
   });
 
+  it('says that a backup is complete when only its copy on the mirror failed', async () => {
+    const { notifier, notify } = makeFakeNotifier();
+
+    await createBackupFailureAlertHandler(notifier, 'PSFN')({
+      taskId: 'scheduled-backup',
+      taskName: 'Scheduled backup',
+      error: '20261225T030000000Z not copied within 1800 seconds',
+      timestamp: 1,
+      mirrorOnly: true,
+    });
+
+    expect(notify).toHaveBeenCalledOnce();
+    expect(notify).toHaveBeenCalledWith(expect.objectContaining({
+      title: 'PSFN backup mirror failure',
+      message: [
+        'PSFN scheduled backup is complete, but its copy on the mirror failed.',
+        'Task: Scheduled backup (scheduled-backup)',
+        'Error: 20261225T030000000Z not copied within 1800 seconds',
+      ].join('\n'),
+    }));
+  });
+
   it('alerts on non-backup scheduled task failures', async () => {
     const { notifier, notify } = makeFakeNotifier();
     const handler = createScheduledTaskFailureAlertHandler(notifier, 'PSFN');

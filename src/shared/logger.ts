@@ -21,7 +21,6 @@ const DIAGNOSTIC_LOG_CONTEXT_KEYS = new Set([
   'error',
   'errorName',
   'maxRetries',
-  'mirrored',
   'model',
   'phase',
   'principalId',

@@ -187,10 +187,12 @@ export function createBackupFailureAlertHandler(
   return async (event) => {
     await deliverOperatorAlert(notifier, {
       sender: BACKUP_FAILURE_SENDER,
-      title: `${name} backup failure`,
+      title: event.mirrorOnly ? `${name} backup mirror failure` : `${name} backup failure`,
       priority: 5,
       message: [
-        `${name} scheduled backup failed.`,
+        event.mirrorOnly
+          ? `${name} scheduled backup is complete, but its copy on the mirror failed.`
+          : `${name} scheduled backup failed.`,
         `Task: ${event.taskName} (${event.taskId})`,
         `Error: ${event.error}`,
       ].join('\n'),

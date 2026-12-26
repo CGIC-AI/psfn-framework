@@ -673,7 +673,7 @@ flowchart TD
   ENC{"encryption required?"}
   PKG["AES-256-GCM snapshot.tar.gz.enc package, asserted immediately"]
   RET["applyTieredRetention GFS tiers, newest backup always survives"]
-  MIR["mirror copy of kept backups, removal of pruned copies, mirror failure is logged only"]
+  MIR["after the cycle, in a process of its own: copy to the mirror, removal of pruned copies there"]
   FAIL["runtime diagnostics + backup.failed event"]
 
   TICK --> DUMP --> DATA --> TREES --> VER
@@ -682,9 +682,10 @@ flowchart TD
   ENC -- "yes" --> PKG --> RET --> MIR
   ENC -- "no" --> RET --> MIR
   TICK -. "cycle failure" .-> FAIL
+  MIR -. "only the copy failed (mirrorOnly)" .-> FAIL
 ```
 
-*A scheduled backup cycle captures Postgres, sessions, memories, and the companion/workspace/system trees, verifies restore fidelity when configured, encrypts when required, then applies tiered retention and mirrors.*
+*A scheduled backup cycle captures Postgres, sessions, memories, and the companion/workspace/system trees, verifies restore fidelity when configured, encrypts when required, then applies tiered retention. The copy to the mirror follows after the cycle.*
 
 ### Tiered retention and mirroring
 
@@ -695,9 +696,25 @@ calendar day), then rotating (most recent unprotected backups). Only
 timestamp-shaped directory names participate, so operator inspection copies can
 neither hijack the newest-survives invariant nor be pruned; the single newest
 backup always survives even if every tier count is zero. Pruned directories are
-removed recursively, and a configured mirror (`BACKUP_MIRROR_DIR`) receives a
-recursive copy of each completed backup plus removal of mirror copies of pruned
-directories; a mirror failure is logged while the local backup stays intact.
+removed recursively.
+
+A configured mirror (`mirrorDir`, `BACKUP_MIRROR_DIR`) receives a recursive copy
+of each completed backup and loses the copies of pruned ones. The mirror may be a
+network mount, and a storage that does not answer holds whoever asks it, beyond
+any signal. The runtime therefore makes no file call there: the cycle ends with
+the local backup, and a child process does the rest
+(`src/persistence/backups/backup-mirror.ts`). It has the time that
+`scheduler.json` gives a scheduled job
+(`healthDetectors.stuckJobs.schedulerTaskBudgetMs`). After that it is killed and
+nobody waits for it any longer; as long as it still exists, no second one starts
+beside it.
+
+On the mirror a copy is called `.unfinished-<timestamp>` until it is whole, so a
+directory with the name of a backup is always a complete one. What a stopped
+process left behind is removed with a later backup. When a copy fails, the local
+backup stays as it is, the older copies stay where they are, and the failure is
+recorded and emitted as `backup.failed` with `mirrorOnly`, so that the alert says
+that only the copy failed. There is no second attempt for that backup.
 
 ### Restore verification and rehearsal
 

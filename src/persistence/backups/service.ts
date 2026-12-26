@@ -6,10 +6,9 @@ import {
   mkdtempSync,
   mkdirSync,
   readFileSync,
-  rmSync,
   statSync,
 } from 'node:fs';
-import { copyFile, cp, link, mkdir, readdir } from 'node:fs/promises';
+import { copyFile, link, mkdir, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { promisify } from 'node:util';
@@ -49,6 +48,7 @@ import {
   verifyBackupContentsManifest,
   type SessionSnapshotMember,
 } from './backup-contents.js';
+import { startMirrorCopy } from './backup-mirror.js';
 import type { BackupRuntimeConfig } from './config.js';
 import { DEFAULT_BACKUP_DAILY_COUNT } from './config.js';
 import { applyTieredRetention } from './retention.js';
@@ -105,8 +105,13 @@ export interface RegisterScheduledBackupTaskOptions {
   characterCardPath?: string;
   characterCardHistoryPath?: string;
   config: BackupRuntimeConfig;
+  /** How long the copy to the mirror may take. */
+  mirrorBudgetMs: number;
   skipFirstRun?: boolean;
-  /** Invoked when a scheduled backup cycle fails, so the runtime can surface the failure. */
+  /**
+   * Invoked when a scheduled backup cycle fails, so the runtime can surface the
+   * failure, and with a {@link BackupMirrorError} when only its mirror copy did.
+   */
   onBackupFailure?: (error: unknown) => Promise<void> | void;
 }
 
@@ -196,18 +201,6 @@ function assertWorkspaceBackupRootsDoNotOverlap(
       );
     }
   }
-}
-
-/**
- * Mirrors a completed backup directory to a secondary location.
- * The destination is `<mirrorRoot>/<backupDirName>`.
- * Copies recursively with overwrite so incremental mirrors are safe.
- */
-async function mirrorBackupToDir(backupDir: string, mirrorRootDir: string): Promise<void> {
-  const dirName = basename(backupDir);
-  const mirrorTarget = join(mirrorRootDir, dirName);
-  mkdirSync(mirrorTarget, { recursive: true });
-  await cp(backupDir, mirrorTarget, { recursive: true, force: true });
 }
 
 function describeExecError(error: unknown): string {
@@ -536,29 +529,6 @@ export async function runBackupCycle(
       maxMonthlyBackups: maxMonthly,
     });
 
-    // Mirror to secondary location if configured.
-    const effectiveMirrorDir = options.mirrorDir?.trim();
-    let mirrorDir: string | undefined;
-    if (effectiveMirrorDir && existsSync(finalBackupDir)) {
-      try {
-        mkdirSync(effectiveMirrorDir, { recursive: true });
-        await mirrorBackupToDir(finalBackupDir, effectiveMirrorDir);
-        // Also sync pruned dirs: remove from mirror if they no longer exist locally.
-        for (const pruned of tieredRetention.prunedBackupDirs) {
-          const mirrorPruned = join(effectiveMirrorDir, basename(pruned));
-          if (existsSync(mirrorPruned)) {
-            rmSync(mirrorPruned, { recursive: true, force: true });
-          }
-        }
-        mirrorDir = effectiveMirrorDir;
-      } catch (mirrorErr) {
-        log.warn('Backup mirror failed — local backup is intact', {
-          mirrorDir: effectiveMirrorDir,
-          error: String(mirrorErr),
-        });
-      }
-    }
-
     return {
       backupDir: finalBackupDir,
       ...(options.encryption ? {} : { postgresDumpPath }),
@@ -581,7 +551,6 @@ export async function runBackupCycle(
       l0JournalVerification,
       encryptedBackup,
       tieredRetention,
-      mirrorDir,
     };
   } finally {
     if (stagingRootDir && existsSync(stagingRootDir)) await removeTree(stagingRootDir);
@@ -593,7 +562,6 @@ export async function runFleetAuthConsistentBackupCycle(
 ): Promise<FleetAuthConsistentBackupCycleResult> {
   return await runFleetAuthConsistentBackupCycleImplementation(options, {
     formatTimestamp,
-    mirrorBackup: mirrorBackupToDir,
     runFleetBackup: runFleetBackupCycle,
   });
 }
@@ -672,7 +640,6 @@ export function registerScheduledBackupTask(
             postgresDumpCaptured: result.postgresDumpCaptured,
             copiedSessionFiles: result.copiedSessionFiles.length,
             prunedBackupDirs: result.prunedBackupDirs.length,
-            mirrored: Boolean(result.mirrorDir),
             postgresRestoreVerified: Boolean(result.postgresRestoreVerification),
             kubernetesHelmRecovery: Boolean(result.kubernetesHelm),
             encrypted: Boolean(result.encryptedBackup),
@@ -686,7 +653,6 @@ export function registerScheduledBackupTask(
           dailySlots: result.tieredRetention?.dailyCount,
           weeklySlots: result.tieredRetention?.weeklyCount,
           monthlySlots: result.tieredRetention?.monthlyCount,
-          mirrored: Boolean(result.mirrorDir),
           postgresDumpTocEntries: result.postgresDumpVerification?.tocEntryCount,
           postgresRestoreVerified: Boolean(result.postgresRestoreVerification),
           postgresRestoredTables: result.postgresRestoreVerification?.restoredTableCount,
@@ -703,6 +669,14 @@ export function registerScheduledBackupTask(
           l0JournalLines: result.l0JournalVerification?.lineCount,
           encrypted: Boolean(result.encryptedBackup),
           encryptedBackupBytes: result.encryptedBackup?.encryptedSizeBytes,
+        });
+        startMirrorCopy({
+          taskId: SCHEDULED_BACKUP_TASK_ID,
+          taskName: SCHEDULED_BACKUP_TASK_NAME,
+          mirrorDir: options.config.mirrorDir,
+          backups: [result],
+          budgetMs: options.mirrorBudgetMs,
+          onBackupFailure: options.onBackupFailure,
         });
       },
       state: 'idle',
@@ -824,9 +798,7 @@ export async function runFleetBackupCycle(
     ...(options.maxDailyBackups !== undefined ? { maxDailyBackups: options.maxDailyBackups } : {}),
     ...(options.maxWeeklyBackups !== undefined ? { maxWeeklyBackups: options.maxWeeklyBackups } : {}),
     ...(options.maxMonthlyBackups !== undefined ? { maxMonthlyBackups: options.maxMonthlyBackups } : {}),
-    ...(!consistentSnapshotDumpPaths && options.mirrorDir !== undefined
-      ? { mirrorDir: options.mirrorDir }
-      : {}),
+    ...(options.mirrorDir !== undefined ? { mirrorDir: options.mirrorDir } : {}),
     ...(!consistentSnapshotDumpPaths && options.verifyRestore !== undefined
       ? { verifyRestore: options.verifyRestore }
       : {}),
@@ -1009,7 +981,7 @@ export async function runFleetBackupCycle(
   writeJsonAtomic(fleetManifestPath, manifest);
 
   if (overallStatus === 'failure') {
-    throw new FleetBackupPartialFailureError(fleetManifestPath, outcomes);
+    throw new FleetBackupPartialFailureError(fleetManifestPath, outcomes, results);
   }
 
   return {

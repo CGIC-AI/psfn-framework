@@ -581,13 +581,9 @@ describe('turn-record session-entry diet (psfn-framework-9ree)', () => {
       metadata: JSON.stringify({ intake: 'screened' }),
     };
     const saidNext = { ...said, id: 42, content: 'and the tea is ready' };
-    const summary = toForeignEntry(
-      { ...entry(7, 'they had talked about the garden', 'session:other', 'system'), channelVisibility: 'private' },
-      'ch:other', { isSummary: true },
-    )!;
     const own = entry(1, 'I am here now');
     const shown = [
-      summary, toForeignEntry(said, 'ch:other')!, toForeignEntry(saidNext, 'ch:other', { answeredByMovement: true })!, own,
+      toForeignEntry(said, 'ch:other')!, toForeignEntry(saidNext, 'ch:other', { answeredByMovement: true })!, own,
     ];
 
     function recordOfTurn(): TurnRecord {
@@ -615,7 +611,7 @@ describe('turn-record session-entry diet (psfn-framework-9ree)', () => {
     });
 
     it('are kept without their words also while this channel has no line of its own', () => {
-      const record = buildRecord({ sessionContext: { channelId: 'ch:a', recentEntries: shown.slice(1, 3) } });
+      const record = buildRecord({ sessionContext: { channelId: 'ch:a', recentEntries: shown.slice(0, 2) } });
       expect(JSON.stringify(slimTurnRecordSessionEntriesForAppend(record))).not.toMatch(/kettle|tea/);
     });
 
@@ -631,7 +627,7 @@ describe('turn-record session-entry diet (psfn-framework-9ree)', () => {
         );
         expect(JSON.stringify(resolved)).not.toContain('the kettle is on');
         expect((sessionContext(resolved).recentEntries as SessionEntry[]).map(line => line.content)).toEqual([
-          summary.content, REDACTED_MESSAGE_PLACEHOLDER, 'and the tea is ready', own.content,
+          REDACTED_MESSAGE_PLACEHOLDER, 'and the tea is ready', own.content,
         ]);
         expect(planMessages(resolved).map(message => message.content))
           .toEqual([REDACTED_MESSAGE_PLACEHOLDER, own.content]);

@@ -12,8 +12,6 @@ export interface ChannelBondEntryMarker {
   sourceChannelId: string;
   /** Strictly parsed persisted visibility of the source entry. */
   sourceVisibility: ChannelPrivacy;
-  /** Not a line of that channel, but the summary of what was said before the lines that are shown. */
-  isSummary?: true;
   /** She answered this message with a movement alone. The line of the tool that says so stays in its channel. */
   answeredByMovement?: true;
 }
@@ -47,7 +45,6 @@ export function parseChannelBondEntryMarker(metadata?: string): ChannelBondEntry
     kind: 'channel_bond',
     sourceChannelId: marker.sourceChannelId,
     sourceVisibility,
-    ...(marker.isSummary === true ? { isSummary: true } : {}),
     ...(marker.answeredByMovement === true ? { answeredByMovement: true } : {}),
   };
 }
@@ -86,7 +83,7 @@ function buildMetadataWithBondMarker(
 export function toForeignEntry(
   entry: SessionEntry,
   sourceChannelId: string,
-  mark: Pick<ChannelBondEntryMarker, 'isSummary' | 'answeredByMovement'> = {},
+  mark: Pick<ChannelBondEntryMarker, 'answeredByMovement'> = {},
 ): SessionEntry | null {
   const sourceVisibility = parseChannelVisibility(entry.channelVisibility);
   if (sourceVisibility === undefined) return null;
@@ -108,10 +105,4 @@ export function toForeignEntry(
 /** The id a line of another channel has where it was said. */
 export function sourceIdOfForeignEntry(entry: Pick<SessionEntry, 'id'>): number {
   return -entry.id - 1;
-}
-
-/** Whether the entry is a line that can be read again where it was said. */
-export function isBondedForeignLine(entry: Pick<SessionEntry, 'metadata'>): boolean {
-  const marker = parseChannelBondEntryMarker(entry.metadata);
-  return marker !== null && !marker.isSummary;
 }

@@ -100,6 +100,17 @@ function memberEntries(): SessionEntry[] {
   ];
 }
 
+/** Question and answer in turns, a line a second. Some forty of them fill the small window of this model. */
+function longTalk(channelId: string, count: number, endedAt: number): SessionEntry[] {
+  return Array.from({ length: count }, (_, index) => makeEntry({
+    id: index + 1,
+    channelId,
+    role: index % 2 === 0 ? 'user' : 'assistant',
+    timestamp: endedAt - (count - index) * 1_000,
+    content: `${channelId} line ${index + 1}, long enough to fill the small window of this model`,
+  }));
+}
+
 /** The private messages of the partner on two platforms, proven to be one conversation. */
 function bondOver(store: TurnChannelBond['reads']['ownChannels']): TurnChannelBond {
   return {
@@ -205,27 +216,6 @@ describe('captureTurnSessionContext channel bonding', () => {
     expect((await capture({ own })).orientation).toBeUndefined();
   });
 
-  it('tells what came before the first line that is shown when the budget cuts older ones', async () => {
-    const members = Array.from({ length: 200 }, (_, index) => makeEntry({
-      id: index + 1,
-      channelId: TELEGRAM_CHANNEL,
-      timestamp: NOW - (200 - index) * 1_000,
-      content: `bedroom line ${index + 1}, long enough to fill the small window of this model`,
-    }));
-    const snapshot = await capture({
-      members,
-      summaries: [{
-        id: 5, channelId: TELEGRAM_CHANNEL, summary: 'They planned a trip.', coveredUpTo: 4, createdAt: NOW,
-      }],
-    });
-
-    const [first, second] = snapshot.recentEntries;
-    expect(first?.content).toContain('They planned a trip.');
-    expect(second?.content).toMatch(/^bedroom line/u);
-    expect(snapshot.recentEntries.length).toBeLessThan(100);
-    expect(snapshot.recentEntries.at(-1)?.content).toMatch(/^bedroom line 200,/u);
-  });
-
   it('never widens a lower-privacy channel with higher-privacy bonded content', async () => {
     const store = makeStore({
       // Current channel is a PUBLIC surface; the bonded member log is private.
@@ -256,9 +246,44 @@ describe('captureTurnSessionContext channel bonding', () => {
   });
 });
 
+describe('what a joined conversation says of its lines that are not shown', () => {
+  const summaries = [{
+    id: 5, channelId: TELEGRAM_CHANNEL, summary: 'They planned a trip.', coveredUpTo: 4, createdAt: NOW,
+  }];
+
+  it('gives the summary of the other channel, and how many later lines the budget cut', async () => {
+    const snapshot = await capture({
+      own: longTalk(DM_CHANNEL, 100, NOW - 100_000), members: longTalk(TELEGRAM_CHANNEL, 40, NOW), summaries,
+    });
+
+    const shown = snapshot.recentEntries.map(entry => entry.content);
+    expect(shown.length).toBeLessThan(100);
+    expect(shown.at(-1)).toMatch(/^telegram:777 line 40,/u);
+    const cut = 100 + 40 - 4 - shown.length;
+    expect(snapshot.historySummaryText).toMatch(/They planned a trip\.[^]*neither shown nor summarized here: about \d+\./u);
+    expect(snapshot.historySummaryText).toContain(`: about ${cut}.`);
+  });
+
+  it('keeps the summary of a channel of which every line fell to the budget', async () => {
+    const snapshot = await capture({
+      own: longTalk(DM_CHANNEL, 100, NOW), members: longTalk(TELEGRAM_CHANNEL, 10, NOW - 200_000), summaries,
+    });
+
+    expect(snapshot.recentEntries.map(entry => entry.content)).not.toContainEqual(expect.stringContaining('telegram'));
+    expect(snapshot.historySummaryText).toContain('They planned a trip.');
+  });
+
+  it('says nothing where nothing is left out, and nothing of a channel that stands alone', async () => {
+    expect(await capture()).not.toHaveProperty('historySummaryText');
+    const alone = await capture({ bonded: false, own: longTalk(DM_CHANNEL, 100, NOW), summaries });
+    expect(alone.recentEntries.length).toBeLessThan(100);
+    expect(alone).not.toHaveProperty('historySummaryText');
+  });
+});
+
 describe('buildSessionContext channel bonding', () => {
-  async function buildFromSnapshot(excludeSessionEntryId?: number) {
-    const snapshot = await capture();
+  async function buildFromSnapshot(excludeSessionEntryId?: number, captured?: Parameters<typeof capture>[0]) {
+    const snapshot = await capture(captured);
     const store = makeStore({
       [DM_CHANNEL]: ownEntries(),
       [TELEGRAM_CHANNEL]: memberEntries(),
@@ -305,6 +330,26 @@ describe('buildSessionContext channel bonding', () => {
     const bedroomIndex = allContent.indexOf('bedroom voice');
     expect(phoneIndex).toBeGreaterThanOrEqual(0);
     expect(bedroomIndex).toBeGreaterThan(phoneIndex);
+  });
+
+  // On the way to the model a summary moves to the system prompt. What is left has to alternate as if it was not there.
+  it.each([
+    { begins: 'the current channel', own: longTalk(DM_CHANNEL, 10, NOW - 100_000) },
+    { begins: 'the other channel, with her answer', own: [] },
+  ])('tells what was said before without a time of its own when $begins comes first', async ({ own }) => {
+    const { messages } = await buildFromSnapshot(undefined, {
+      own,
+      members: longTalk(TELEGRAM_CHANNEL, 20, NOW).slice(5),
+      summaries: [{
+        id: 5, channelId: TELEGRAM_CHANNEL, summary: 'They planned a trip.', coveredUpTo: 5, createdAt: NOW,
+      }],
+    });
+
+    const said = messages.filter(message => message.role !== 'system').map(message => message.role);
+    expect(said).toEqual(said.map((_, index) => (index % 2 === 0 ? 'user' : 'assistant')));
+    expect(messages.filter(message => message.role === 'system').map(message => message.content)).toEqual([
+      expect.stringMatching(/^\[via telegram\] Earlier conversation:\n[^]*They planned a trip\./u),
+    ]);
   });
 
   it('does not confuse a foreign entry with the excluded current turn on id collision', async () => {

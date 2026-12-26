@@ -1,7 +1,7 @@
 import { isCogSecInvalidatedSummaryContent, isCogSecTombstoneContent } from '../cogsec/tombstones.js';
 import { isRecord, toRecordView } from '../../shared/utils/types.js';
 import {
-  isBondedForeignLine,
+  isBondedForeignEntry,
   parseChannelBondEntryMarker,
   sourceIdOfForeignEntry,
   toForeignEntry,
@@ -57,7 +57,7 @@ function readSourceProvenance(entry: SessionEntry): Pick<
   ContinuityEntryProvenance,
   'sourceChannelId' | 'sourceRole' | 'recordedAt' | 'sourceEntryId'
 > | null {
-  if (!isBondedForeignLine(entry)) return parseContinuityEntryProvenance(entry.metadata);
+  if (!isBondedForeignEntry(entry)) return parseContinuityEntryProvenance(entry.metadata);
   return {
     sourceChannelId: entry.originChannelId ?? entry.channelId,
     sourceRole: entry.role,

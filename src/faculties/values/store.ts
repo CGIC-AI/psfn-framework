@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { createComponentLogger } from '../../shared/logger.js';
 import { appendJsonLine } from '../../persistence/jsonl.js';
+import { readFileState } from '../../shared/utils/file-state.js';
 import { cloneInternalState, type InternalState } from '../../core/self-model/state.js';
 import type { ValuesMetacognitiveFlag } from './narrative-context-types.js';
 import {
@@ -535,6 +536,8 @@ export class ValuesJournalStore {
   private readonly filePath: string;
   private readonly legacyFilePaths: string[];
   private migratedLegacy = false;
+  private fileState: string | null = null;
+  private entries: readonly ValuesJournalEntry[] = [];
 
   constructor(filePath: string, options: ValuesJournalStoreOptions = {}) {
     this.filePath = filePath;
@@ -624,8 +627,18 @@ export class ValuesJournalStore {
     };
   }
 
+  /** Every message asks for the values, so the journal is read again only once it has changed. */
   private readAll(): ValuesJournalEntry[] {
     this.ensureLegacyMigration();
+    const fileState = readFileState(this.filePath);
+    if (fileState !== this.fileState) {
+      this.entries = this.load();
+      this.fileState = fileState;
+    }
+    return [...this.entries];
+  }
+
+  private load(): ValuesJournalEntry[] {
     if (!existsSync(this.filePath)) return [];
     const raw = readFileSync(this.filePath, 'utf-8');
     if (raw.trim().length === 0) return [];

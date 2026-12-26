@@ -849,8 +849,8 @@ export class ToolRuntimeFacade {
 
   private getCoreToolsForCurrentTurn(): AgentTool<any>[] {
     if (this.isCandidateTurn()) return [];
-    const access = this.resolveCapabilityAccess();
-    return this.coreTools.filter(tool => !isToolDisabledByAccess(access, tool.name));
+    const disabledTools = getDisabledToolsFromAccess(this.resolveCapabilityAccess());
+    return this.coreTools.filter(tool => !disabledTools.has(tool.name));
   }
 
   private resolveCandidateActiveTools(context: ToolTurnContext): ActiveToolResolution {
@@ -928,8 +928,8 @@ export class ToolRuntimeFacade {
   private getExtendedToolsForCurrentTurn(): AgentTool<any>[] {
     const context = this.getCandidateTurnContext();
     if (context) return this.getCandidateTools(context);
-    const access = this.resolveCapabilityAccess();
-    return this.extendedTools.filter(tool => !isToolDisabledByAccess(access, tool.name));
+    const disabledTools = getDisabledToolsFromAccess(this.resolveCapabilityAccess());
+    return this.extendedTools.filter(tool => !disabledTools.has(tool.name));
   }
 
   private getCandidateTools(context: ToolTurnContext): AgentTool<any>[] {

@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { recordFileIo } from '../../test-support/recorded-file-io.js';
 import { ValuesJournalStore } from './store.js';
 import { buildInternalStateSnapshotRef, cloneInternalState, InternalStateComputer } from '../../core/self-model/state.js';
 
@@ -426,6 +427,28 @@ describe('ValuesJournalStore', () => {
     expect(layer?.content).toContain(`v${String(first.version)} @ 2026-02-26T01:00:00.000Z`);
     expect(layer?.content).toContain(`v${String(second.version)} @ 2026-02-26T02:00:00.000Z`);
     expect(layer?.content).not.toContain('manual value should not be included');
+  });
+
+  it('reads the journal again only after it has changed', async () => {
+    const other = new ValuesJournalStore(filePath);
+    const addValue = (reflection: string) => other.append({
+      templateId: 'values-reflection',
+      templateName: 'Values Reflection',
+      prompt: 'P',
+      reflection,
+    });
+    const first = addValue('First companion value');
+    expect(store.buildCompanionDerivedLayer()?.entryIds).toEqual([first.id]);
+
+    const askAgain = () => {
+      store.buildCompanionDerivedLayer();
+      store.list().pop();
+    };
+    expect((await recordFileIo(askAgain)).bytesRead).toBe(0);
+
+    const second = addValue('Second companion value');
+    expect(store.list().map(entry => entry.id)).toEqual([second.id, first.id]);
+    expect(store.buildCompanionDerivedLayer()?.entryIds).toEqual([first.id, second.id]);
   });
 
   it('returns null companion-derived layer when no companion values exist', () => {

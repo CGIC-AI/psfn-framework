@@ -360,12 +360,16 @@ function requiredString(row: SnapshotRow, key: string, field: string): string {
   return value;
 }
 
-function jsonObject(row: SnapshotRow, key: string, field: string): string {
+function requiredObject(row: SnapshotRow, key: string, field: string): Record<string, unknown> {
   const value = row[key];
   if (!isRecord(value)) {
     throw new Error(`Invalid fleet auth snapshot: ${field}.${key} must be an object`);
   }
-  return JSON.stringify(value);
+  return value;
+}
+
+function jsonObject(row: SnapshotRow, key: string, field: string): string {
+  return JSON.stringify(requiredObject(row, key, field));
 }
 
 function providerSubjectResource(row: SnapshotRow, field: string): string {
@@ -1114,21 +1118,14 @@ async function importDurableRows(
     auditEvents = [];
   };
   for (const [index, row] of durable.authorizationAuditEvents.entries()) {
-    const actorContext = jsonObject(
-      row,
-      'actor_context',
-      `durable.authorizationAuditEvents[${index}]`,
-    );
-    const decisionContext = jsonObject(
-      row,
-      'decision_context',
-      `durable.authorizationAuditEvents[${index}]`,
-    );
+    const field = `durable.authorizationAuditEvents[${index}]`;
+    const actorContext = requiredObject(row, 'actor_context', field);
+    const decisionContext = requiredObject(row, 'decision_context', field);
     const isHubMutatedReplay = row.action === 'hub_device_assertion.verify'
       || row.reason_code === 'mutated_replay';
     if (isHubMutatedReplay) {
       const malformedFields = [
-        actorContext === '{"kind":"hub_device_assertion"}' ? null : 'actor_context',
+        JSON.stringify(actorContext) === '{"kind":"hub_device_assertion"}' ? null : 'actor_context',
         row.action === 'hub_device_assertion.verify' ? null : 'action',
         row.resource === 'hub-device-assertion-replay' ? null : 'resource',
         row.decision === 'deny' ? null : 'decision',
@@ -1163,7 +1160,7 @@ async function importDurableRows(
         row.authority_generation,
         row.global_auth_epoch,
         row.occurred_at,
-        decisionContext,
+        JSON.stringify(decisionContext),
       ]);
       if (imported.rows.at(0)?.imported === true) importedRows += 1;
       continue;

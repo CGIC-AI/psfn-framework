@@ -13,7 +13,7 @@ import type { TrustLevel } from '../../system/trust/types.js';
 import type { ContactChannelIdentity } from '../contacts/types.js';
 import { wrapCompactionSummaryAsUntrustedContext } from '../identity/prompt-composer.js';
 import { turnIdOf, turnsAnsweredByMovement } from './body-movement.js';
-import { isBondedForeignEntry, parseChannelBondEntryMarker, toForeignEntry } from './channel-bond-entry.js';
+import { isBondedForeignEntry, toForeignEntry } from './channel-bond-entry.js';
 import type { CrossChannelContinuityPort } from './cross-channel-continuity-contract.js';
 import {
   applyTemporalSessionHistoryWindow,
@@ -229,35 +229,6 @@ export function readOwnChannelLines(params: {
   });
 }
 
-/**
- * Tells what an own channel said before the lines of it that are shown, right
- * in front of them. Done when the timeline has been cut to its budget: before
- * that, the summary would be the first thing to go.
- */
-export function placeEarlierSummaries(
-  timeline: SessionEntry[],
-  ownChannelLines: readonly OwnChannelLines[],
-): SessionEntry[] {
-  const unplaced = new Map(ownChannelLines.map(({ channelId, summary }) => [channelId, summary]));
-  return timeline.flatMap((entry) => {
-    const channelId = parseChannelBondEntryMarker(entry.metadata)?.sourceChannelId;
-    const summary = channelId === undefined ? undefined : unplaced.get(channelId);
-    if (channelId === undefined || !summary) return [entry];
-    unplaced.delete(channelId);
-    const earlier = toForeignEntry({
-      id: summary.id,
-      channelId: summary.channelId,
-      role: 'system',
-      authorName: 'Earlier conversation',
-      // Without the hint how to look up its source: that lookup knows the current channel only.
-      content: wrapCompactionSummaryAsUntrustedContext(summary.summary),
-      timestamp: entry.timestamp - 1,
-      channelVisibility: 'private',
-    }, channelId, { isSummary: true });
-    return earlier ? [earlier, entry] : [entry];
-  });
-}
-
 /** Bonded channels that are not own ones, found among the person's recent activity, with their stored lines. */
 function readBondedRooms(params: {
   bondedUserIds: ReadonlyMap<string, ReadonlySet<string>>;
@@ -445,4 +416,31 @@ export function resolveBondedSessionTimeline(params: {
     memberChannelIds: [...shown.keys()].sort((a, b) => a.localeCompare(b)),
     suppressedMirrorEntryCount: ownEntries.length - dedupedOwn.length,
   };
+}
+
+/**
+ * What stands in front of a joined conversation that is not shown from its
+ * beginning: what was said on each other channel before the lines read from it,
+ * and how many lines the budget cut off. Those are in no summary yet, because a
+ * channel is summarized by its own size alone.
+ */
+export function describeEarlierConversation(
+  timeline: ResolvedBondedTimeline,
+  shown: SessionEntry[],
+  ownChannelLines: readonly OwnChannelLines[],
+): string {
+  const joined = ownChannelLines.filter(({ channelId }) => timeline.memberChannelIds.includes(channelId));
+  if (joined.length === 0) return '';
+  const cutLineCount = timeline.entries.filter(isConversationalDialogueEntry).length
+    - shown.filter(isConversationalDialogueEntry).length;
+  return [
+    ...joined.flatMap(({ channelId, summary }) => (summary
+      // Without the hint how to look up its source: that lookup knows the current channel only.
+      ? [`[via ${describeBondedChannel(channelId)}] Earlier conversation:\n${wrapCompactionSummaryAsUntrustedContext(summary.summary)}`]
+      : [])),
+    // "About", because an answer of hers that would now come first is not sent either.
+    ...(cutLineCount > 0
+      ? [`Earlier lines of this conversation that are neither shown nor summarized here: about ${cutLineCount}. session action="search" or action="grep" finds them.`]
+      : []),
+  ].join('\n\n');
 }

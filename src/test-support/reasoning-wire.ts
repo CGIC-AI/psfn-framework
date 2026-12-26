@@ -40,7 +40,7 @@ export function makeReasoningWireConfig(
   credentials: ReasoningWireCredentials,
   overrides: Partial<SubstrateConfig> = {},
 ): SubstrateConfig {
-  const dataDir = mkdtempSync(join(tmpdir(), 'reasoning-wire-'));
+  const dataDir = overrides.dataDir ?? mkdtempSync(join(tmpdir(), 'reasoning-wire-'));
   return {
     ...fixture.config,
     ...credentials,

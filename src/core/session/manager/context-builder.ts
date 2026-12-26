@@ -57,7 +57,7 @@ import {
   resolveMaxHistorySpanMs,
 } from '../manager-primitives.js';
 import {
-  placeEarlierSummaries,
+  describeEarlierConversation,
   readOwnChannelLines,
   resolveBondedSessionTimeline,
   sortBondedTimelineEntries,
@@ -284,7 +284,10 @@ export async function captureTurnSessionContext(
     ),
     tokenBudget: historyBudget.tokenBudget,
   });
-  recent = placeEarlierSummaries(assembledHistory.verbatimEntries, ownChannelLines);
+  recent = assembledHistory.verbatimEntries;
+  const historySummaryText = bondedTimeline
+    ? describeEarlierConversation(bondedTimeline, recent, ownChannelLines)
+    : assembledHistory.summaryText;
 
   const rawContinuityEntries = params.userId
     ? params.crossChannelContinuity.getMerged({
@@ -338,9 +341,7 @@ export async function captureTurnSessionContext(
         roomWindowFilteredEntryCount,
       }
       : {}),
-    ...(assembledHistory.summaryText
-      ? { historySummaryText: assembledHistory.summaryText }
-      : {}),
+    ...(historySummaryText ? { historySummaryText } : {}),
     ...(assembledHistory.summarizedEntryCount > 0
       ? { historySummaryEntryCount: assembledHistory.summarizedEntryCount }
       : {}),
@@ -367,7 +368,7 @@ export async function captureTurnSessionContext(
         : undefined,
       recent.at(-1)?.id,
       recent.at(-1)?.timestamp,
-      assembledHistory.summaryText,
+      historySummaryText,
       assembledHistory.summarizedEntryCount,
       compactionSummaryTexts.join('\n'),
       effectiveFocusKnowledgeTexts.join('\n'),

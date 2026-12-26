@@ -4,7 +4,7 @@ import type { TurnRecord } from '../../shared/contracts/runtime.js';
 import { isCogSecTombstoneContent, isCogSecInvalidatedSummaryContent } from '../../core/cogsec/tombstones.js';
 import {
   CHANNEL_BOND_METADATA_KEY,
-  isBondedForeignLine,
+  isBondedForeignEntry,
   parseChannelBondEntryMarker,
 } from '../../core/session/channel-bond-entry.js';
 import {
@@ -248,7 +248,7 @@ function cloneEntry(entry: SessionEntry): SessionEntry {
 }
 
 function isBondedLine(entry: unknown): entry is SessionEntry {
-  return isRecord(entry) && isBondedForeignLine(entry as unknown as SessionEntry);
+  return isRecord(entry) && isBondedForeignEntry(entry as unknown as SessionEntry);
 }
 
 /** A line of a bonded channel without its words: they are read again from where it was said. */

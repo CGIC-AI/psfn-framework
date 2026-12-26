@@ -3,7 +3,7 @@ import { companionUiThreadChannelId } from '../../shared/contracts/browser-sessi
 import { createCompanionId } from '../../shared/routing/companion-id.js';
 import {
   describeBondedChannel,
-  placeEarlierSummaries,
+  describeEarlierConversation,
   readOwnChannelLines,
   resolveBondedSessionTimeline,
   resolveChannelPlatformKey,
@@ -529,37 +529,35 @@ describe('readOwnChannelLines', () => {
   });
 });
 
-describe('placeEarlierSummaries', () => {
+describe('describeEarlierConversation', () => {
   const summary: CompactionSummary = {
     id: 40, channelId: 'telegram:777', summary: 'They planned a trip.', coveredUpTo: 39, createdAt: NOW,
   };
   const own = makeEntry({ id: 1, channelId: MESSAGES, timestamp: NOW - 5_000, content: 'own line' });
-  const [first, second] = resolveTimeline({
+  const timeline = resolveTimeline({
+    ownEntries: [own],
     ownChannels: {
       'telegram:777': [
         makeEntry({ id: 41, channelId: 'telegram:777', timestamp: NOW - 4_000 }),
         makeEntry({ id: 42, channelId: 'telegram:777', timestamp: NOW - 3_000 }),
       ],
     },
-  })?.entries ?? [];
+  })!;
+  const lines = [{ channelId: 'telegram:777', entries: timeline.entries.slice(1), summary }];
 
-  it('puts what was said before in front of the first line that is shown', () => {
-    const lines = [{ channelId: 'telegram:777', entries: [first!, second!], summary }];
-
-    const placed = placeEarlierSummaries([own, second!], lines);
-    expect(placed.map(entry => entry.id)).toEqual([1, -41, second!.id]);
-    expect(placed[1]).toMatchObject({
-      role: 'system',
-      channelVisibility: 'private',
-      timestamp: second!.timestamp - 1,
-      content: expect.stringContaining('They planned a trip.'),
-    });
-    expect(parseChannelBondEntryMarker(placed[1]?.metadata)?.sourceChannelId).toBe('telegram:777');
+  it('tells what was said before, and how many lines are not shown', () => {
+    expect(describeEarlierConversation(timeline, timeline.entries, lines))
+      .toMatch(/^\[via telegram\] Earlier conversation:\n[^]*They planned a trip\.[^]*<\/untrusted_compaction_summary>$/u);
+    expect(describeEarlierConversation(timeline, timeline.entries.slice(2), [{ ...lines[0]!, summary: undefined }]))
+      .toBe('Earlier lines of this conversation that are neither shown nor summarized here: about 2. '
+        + 'session action="search" or action="grep" finds them.');
   });
 
-  it('adds nothing for a channel of which no line is shown, or that has no summary', () => {
-    expect(placeEarlierSummaries([own], [{ channelId: 'telegram:777', entries: [], summary }])).toEqual([own]);
-    expect(placeEarlierSummaries([own, first!], [{ channelId: 'telegram:777', entries: [first!] }])).toEqual([own, first]);
+  it('is empty for a channel that has no line in the timeline, or no summary, and for rooms', () => {
+    const elsewhere = { channelId: 'telegram:888', entries: [], summary };
+    expect(describeEarlierConversation(timeline, [], [elsewhere])).toBe('');
+    expect(describeEarlierConversation(timeline, timeline.entries, [{ ...lines[0]!, summary: undefined }])).toBe('');
+    expect(describeEarlierConversation(timeline, [], [])).toBe('');
   });
 });
 

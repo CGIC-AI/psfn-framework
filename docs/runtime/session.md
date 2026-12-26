@@ -395,11 +395,15 @@ each time that subagent runs. A shard has a chat of its own and gets none.
   budget of the current channel estimates for itself, and never more than fit into
   the token budget. Tool lines stay where they are, but a message that she answered
   with a movement alone says so. Lines that the channel's latest compaction summary
-  covers are left out. That summary stands directly in front of the first of its
-  lines that is shown, as untrusted derived context. A bonded channel that is not an
-  own one, such as an invite-only room only this person wrote in, is found among the
-  Partner's recent activity (§4) if its last line is at most 7 days old, and
-  contributes at most 40 lines.
+  covers are left out. A bonded channel that is not an own one, such as an
+  invite-only room only this person wrote in, is found among the Partner's recent
+  activity (§4) if its last line is at most 7 days old, and contributes at most 40
+  lines.
+- **What came before.** The latest summary of each own channel stands in front of the
+  history, as untrusted derived context without a time, also when the token budget
+  leaves none of that channel's lines. Lines that the budget cuts off can be in no
+  summary yet, because each channel is summarized by its own size alone. The prompt
+  says about how many there are, and that search finds them.
 - **How far back.** Both reach back as far as the history of the current channel does:
   36 hours by default, or the newest five lines if fewer are that young. Of an own
   channel nothing older than 7 days is shown even then. Search and episodes have no

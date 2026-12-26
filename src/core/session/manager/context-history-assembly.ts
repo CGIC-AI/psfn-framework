@@ -55,7 +55,8 @@ export function buildSessionHistoryMessages(
     verbatimEntries,
     channelVisibility,
     true,
-    Boolean(trimmedSummary),
+    // The summary moves to the system prompt, and some models refuse a request that opens with her own answer.
+    false,
     renderGroupUserAttribution,
   );
   if (!trimmedSummary) {

@@ -1,4 +1,4 @@
-import { appendFileSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -164,6 +164,48 @@ describe('several processes with the same list', () => {
     expect(store.getRecent(room(0), 5).map(entry => entry.content)).toEqual(['first']);
     expect(store.getSessionActivity(room(0))?.lastMessagePreview).toBe('first');
     expect(readFileSync(listPath, 'utf8')).toContain(older);
+  });
+
+  it('looks for a conversation once whose file is not where the list says', () => {
+    const { dir, store, readList, journalNames } = openFolder(3);
+    const fileOf = (index: number): string => join(dir, readList()[room(index)]!.filename);
+    const [newer, renamed, removed] = [fileOf(0), fileOf(1), fileOf(2)];
+    writeFileSync(join(dir, '19691231_api-room-0_unknown_000001.jsonl'), `${JSON.stringify({
+      type: 'message', id: 1, channelId: room(0), role: 'user', content: 'in the older file', timestamp: 500,
+    })}\n`);
+    expect(store.listChannels()).toHaveLength(4);
+
+    rmSync(newer);
+    expect(store.getRecent(room(0), 5).map(entry => entry.content)).toEqual(['in the older file']);
+
+    renameSync(renamed, renamed.replace(/_\d+\.jsonl$/, '_999999.jsonl'));
+    say(store, room(1), 'second', 5_000);
+    expect(store.getRecent(room(1), 5).map(entry => entry.content)).toEqual(['first', 'second']);
+
+    rmSync(removed);
+    expect(store.getRecent(room(2), 5)).toEqual([]);
+    fileCalls.clear();
+    expect(store.getRecent(room(2), 5)).toEqual([]);
+    expect(fileCalls.opened).toEqual([]);
+    expect(Object.keys(readList()).sort()).toEqual([room(0), room(1)]);
+    expect(journalNames()).toHaveLength(2);
+  });
+
+  it('does not look again and again for the file of a channel that keeps its entry without one', () => {
+    const { dir, store, readList } = openFolder(1);
+    const [withoutFile, unknown] = ['internal:reflection:hourly', 'internal:reflection:daily'];
+    say(store, withoutFile, 'first', 2_000);
+    rmSync(join(dir, readList()[withoutFile]!.filename));
+    const restarted = new SessionStore(dir);
+
+    const [listings, listingsForUnknown] = [withoutFile, unknown].map((channelId) => {
+      fileCalls.clear();
+      askAbout(restarted, channelId, 1);
+      return fileCalls.listed.length;
+    });
+
+    expect(Object.keys(readList())).toContain(withoutFile);
+    expect(listings).toBe(listingsForUnknown);
   });
 
   it('asks the saved conversation when an older list was put back', () => {

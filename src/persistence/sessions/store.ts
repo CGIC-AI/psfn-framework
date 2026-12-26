@@ -68,6 +68,7 @@ import {
   runLegacyChatImport,
 } from './store/legacy-import.js';
 import { SessionJournalRuntime } from './store/journal-runtime.js';
+import { shouldPersistSessionChannel } from '../../core/session/session-channel-persistence.js';
 import { resolveSessionEntryTurnContext } from '../../core/session/turn-provenance.js';
 import { backfillLegacyTurnId, parseTurnId } from '../../core/turns/id.js';
 import {
@@ -572,6 +573,20 @@ export class SessionStore implements TranscriptSearchPort {
   private resolveExistingSession(lookupKey: string) {
     return resolveExistingSession(this.sessionsDir, lookupKey, this.channelIndex);
   }
+  /**
+   * For a conversation that is not in memory. When its file is not where the
+   * list says, somebody has renamed it or taken it away. Without a look into
+   * the folder the next message would start a new file, and what was said
+   * before would be out of sight.
+   */
+  private findExistingSession(lookupKey: string) {
+    const listed = this.resolveExistingSession(lookupKey);
+    if (listed || !this.resolveSessionId(lookupKey)) return listed;
+    // These keep their entry without a file, and would be looked for every time.
+    if (!shouldPersistSessionChannel(lookupKey)) return null;
+    this.primeChannelIndexFromDisk();
+    return this.resolveExistingSession(lookupKey);
+  }
   private primeChannelIndexFromDisk(): ReadonlyMap<string, ChannelIndexEntry> {
     // The list before the folder: of a conversation that begins in between, the
     // file is seen without its entry, and not an entry without its file.
@@ -744,7 +759,7 @@ export class SessionStore implements TranscriptSearchPort {
   private loadExistingChannelCache(channelId: string): ChannelCache | null {
     const existing = this.getLoadedCache(channelId);
     if (existing) return existing;
-    const resolved = this.resolveExistingSession(channelId);
+    const resolved = this.findExistingSession(channelId);
     if (!resolved) return null;
     const indexEntry = this.ensureChannelIndexEntry(resolved.sessionId, resolved.channelId, resolved.filePaths);
     const cache = createLightweightCache(resolved.channelId, resolved.filePaths, indexEntry);
@@ -805,7 +820,7 @@ export class SessionStore implements TranscriptSearchPort {
     const resolvedSessionId = this.resolveSessionId(channelId) ?? channelId;
     const existing = this.channels.get(resolvedSessionId);
     if (existing) return existing;
-    const resolved = this.resolveExistingSession(channelId);
+    const resolved = this.findExistingSession(channelId);
     if (resolved) {
       const indexEntry = this.ensureChannelIndexEntry(resolved.sessionId, resolved.channelId, resolved.filePaths);
       const cache = createLightweightCache(resolved.channelId, resolved.filePaths, indexEntry);

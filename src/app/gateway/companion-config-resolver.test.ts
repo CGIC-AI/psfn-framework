@@ -37,7 +37,7 @@ afterEach(() => {
 });
 
 /** A gateway for two companions. An overlay given as text is written as it is. */
-function startGateway(overlays: Record<string, EditableSettings | string>) {
+function startGateway(overlays: Record<string, EditableSettings | string>, shared = sharedSettings) {
   const companions = [FIRST, SECOND].map((companionId) => {
     const companionDataDir = join(root, companionId);
     mkdirSync(companionDataDir);
@@ -54,9 +54,12 @@ function startGateway(overlays: Record<string, EditableSettings | string>) {
     multiCompanion: true,
     speechServerUrl: 'http://127.0.0.1:18990',
     speechServerApiKey: 'shared-key',
-  }), sharedSettings);
-  return { config, configFor: createGatewayCompanionConfigResolver({ config, sharedSettings, companions }) };
+  }), shared);
+  return { config, configFor: createGatewayCompanionConfigResolver({ config, sharedSettings: shared, companions }) };
 }
+
+/** What the gateway has written into its log about the companions. */
+const said = () => getRecentDiagnosticLogRecords().filter(({ component }) => component === 'Gateway');
 
 describe('createGatewayCompanionConfigResolver', () => {
   it('gives each companion what she has chosen, and what all share for the rest', () => {
@@ -91,12 +94,11 @@ describe('createGatewayCompanionConfigResolver', () => {
 
   it('does not bring back a shared value that she has cleared', () => {
     const { configFor } = startGateway({
-      [FIRST]: fromAny({ ttsProvider: null, voiceId: null, modelPurposeSelection: null }),
+      [FIRST]: fromAny({ voiceId: null, modelPurposeSelection: null }),
     });
 
     expect(configFor(FIRST)).toMatchObject({
-      ttsProvider: undefined, elevenLabsVoiceId: undefined, modelPurposeSelection: undefined,
-      speechServerVoice: 'house-voice',
+      elevenLabsVoiceId: undefined, modelPurposeSelection: undefined, speechServerVoice: 'house-voice',
     });
   });
 
@@ -122,6 +124,8 @@ describe('createGatewayCompanionConfigResolver', () => {
     ['holds a key that is not hers to choose', { speechServerVoice: 'first-voice', speechServerUrl: 'http://elsewhere.invalid' }],
     ['holds a value the setting does not allow', { modelPurposeSelection: 'quick' }],
     ['holds a timezone nobody knows', { activeTimezone: 'Nowhere/Land' }],
+    ['names a voice provider nobody knows', { ttsProvider: 'a-parrot' }],
+    ['names no provider for hearing', { sttProvider: null }],
   ])('never lends the shared choices to a companion whose file %s, and goes on for the others', (_what, broken) => {
     const { configFor } = startGateway({
       [FIRST]: fromAny(broken),
@@ -131,11 +135,20 @@ describe('createGatewayCompanionConfigResolver', () => {
     expect(() => configFor(FIRST)).toThrow('was broken when the gateway started');
     expect(() => configFor(FIRST)).toThrow('was broken when the gateway started');
     expect(configFor(SECOND).speechServerVoice).toBe('second-voice');
-    const said = getRecentDiagnosticLogRecords().filter(({ component }) => component === 'Gateway');
-    expect(said).toHaveLength(1);
-    expect(said[0]).toMatchObject({
+    expect(said()).toEqual([expect.objectContaining({
       level: 'error', message: expect.stringContaining('preflight-startup-owner-files'),
-    });
+    })]);
+  });
+
+  it('does not blame a companion for a provider that the shared settings name', () => {
+    const { config, configFor } = startGateway(
+      { [SECOND]: { ttsProvider: 'speech_server' } },
+      { ...sharedSettings, ttsProvider: 'a-parrot' },
+    );
+
+    expect(configFor(FIRST)).toEqual(config);
+    expect(configFor(SECOND).ttsProvider).toBe('speech_server');
+    expect(said()).toEqual([]);
   });
 
   it('refuses a companion the gateway does not serve', () => {

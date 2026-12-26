@@ -1,3 +1,7 @@
+import {
+  resolveRuntimeVoiceSttProvider,
+  resolveRuntimeVoiceTtsProvider,
+} from '../../channels/backplane/voice-provider-runtime.js';
 import { createComponentLogger } from '../../shared/logger.js';
 import { toErrorMessage } from '../../shared/utils/errors.js';
 import type { ResolvedCompanionFleetEntry } from '../../system/config/companions-config.js';
@@ -35,11 +39,18 @@ export function createGatewayCompanionConfigResolver(input: {
       const hers = COMPANION_SETTINGS_OVERLAY_WHITELIST
         .filter(key => key in settings || key in input.sharedSettings)
         .map(key => [key, settings[key]]);
-      choices.set(companionId, withSettings({} as SubstrateConfig, Object.fromEntries(hers)));
+      const own = withSettings({} as SubstrateConfig, Object.fromEntries(hers));
+      // Both throw where she names a provider that does not exist, or none. Her Discord adapter
+      // would throw then as well, and stop the whole gateway.
+      const config = { ...input.config, ...own };
+      if (config.sttProvider !== input.config.sttProvider) resolveRuntimeVoiceSttProvider(config);
+      if (config.ttsProvider !== input.config.ttsProvider) resolveRuntimeVoiceTtsProvider(config);
+      choices.set(companionId, own);
     } catch (error) {
       // The log leaves out what an error says; the preflight tells it.
       log.error('This companion cannot hear, speak or use Discord here: her settings.overlay.json is broken. '
-        + 'Run preflight-startup-owner-files to see what it refuses, then repair it and restart the gateway', {
+        + 'Run preflight-startup-owner-files to see what it refuses, and look whether sttProvider and ttsProvider '
+        + 'name a provider or "disabled". Then restart the gateway', {
         companionId, error: toErrorMessage(error),
       });
       choices.set(companionId, null);

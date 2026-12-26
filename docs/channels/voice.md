@@ -184,7 +184,9 @@ The gateway reads the overlays when it starts, so restart it after a change. Wit
 a broken overlay a companion cannot be heard, cannot speak and is not on
 Discord. She never gets the voice of another companion, nor the shared one. The
 gateway logs it as an error, `npm run preflight:startup-owner-files` says what is
-wrong with the file, and the others go on.
+wrong with the file, and the others go on. The preflight does not know the
+providers: an overlay whose `sttProvider` or `ttsProvider` is none of those above
+nor `disabled` passes it, and counts as broken here.
 
 On `/v1/voice/ws` a connection is with the companion of the API channel and uses
 her settings. On a satellite nobody knows who will answer before the words are

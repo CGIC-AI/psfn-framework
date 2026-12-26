@@ -247,8 +247,10 @@ one companion can never inherit another companion's policy owner file.
   (`src/app/gateway/companion-config-resolver.ts`): for hearing and speech, for
   what wakes her on Discord, and for the clock her quiet hours go by on a shared
   device. With a broken overlay the gateway starts, logs an error, and leaves that
-  companion without speech and Discord. The gateway of one companion runs on her
-  settings, and a broken overlay stops it.
+  companion without speech and Discord. Nobody knows her clock then either, so a
+  shared device leaves her out as in her quiet hours, unless these have a fixed
+  time zone. The gateway of one companion runs on her settings, and a broken
+  overlay stops it.
 - `fleet-auth.json` is the **only** optional-when-missing owner file
   (`OPTIONAL_WHEN_MISSING_OWNER_FILES`): absent means fleet auth (SSO) is
   disabled and every function stays reachable with keys — including Hub device

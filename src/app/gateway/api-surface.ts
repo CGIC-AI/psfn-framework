@@ -32,6 +32,7 @@ import {
 import {
   createRuntimeVoiceSttConnector,
   createRuntimeVoiceTtsConnector,
+  resolveRuntimeVoiceSttProvider,
   resolveRuntimeVoiceTtsProvider,
 } from '../../channels/backplane/voice-provider-runtime.js';
 import {
@@ -790,11 +791,22 @@ export async function startOptionalGatewayApiServer(
     );
   }
   const configFor = options.configForCompanion ?? (() => options.config);
-  // Any of several companions may have switched hearing or speech on for herself.
+  /** Whether one of several companions has hearing or speech on, also where the shared settings have it off. */
+  const oneOfThemHas = (providerOf: (config: SubstrateConfig) => string): boolean => (
+    options.configForCompanion !== undefined
+    && (options.config.companionFleet?.companions ?? []).some(({ companionId }) => {
+      try {
+        return providerOf(configFor(companionId)) !== 'disabled';
+      } catch {
+        // Her settings are broken, as the log has said by now, so she has neither.
+        return false;
+      }
+    })
+  );
   const companionUiHears = companionUiWebSocketComposable
     && (createRuntimeVoiceSttConnector(options.config, {
       eligibilityGate: options.eligibilityGate,
-    }) !== null || options.configForCompanion !== undefined);
+    }) !== null || oneOfThemHas(resolveRuntimeVoiceSttProvider));
   const companionUiAudioIngress = companionUiHears
     ? new GatewayCompanionUiAudioIngress({
         createConnector: companionId => createRuntimeVoiceSttConnector(configFor(companionId), {
@@ -812,7 +824,7 @@ export async function startOptionalGatewayApiServer(
     { eligibilityGate: options.eligibilityGate, companionId },
   )?.connector ?? null;
   const companionUiSpeech = companionUiWebSocketComposable
-    && (resolveRuntimeVoiceTtsProvider(options.config) !== 'disabled' || options.configForCompanion !== undefined)
+    && (resolveRuntimeVoiceTtsProvider(options.config) !== 'disabled' || oneOfThemHas(resolveRuntimeVoiceTtsProvider))
     ? new GatewayCompanionUiSpeech({
         createConnector: createVoice,
         sentences: requireVoiceReplySegmenterSettings(options.config),

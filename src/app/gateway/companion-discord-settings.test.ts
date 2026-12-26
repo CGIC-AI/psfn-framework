@@ -187,8 +187,11 @@ describe('Discord accounts of two companions', () => {
     expect(surfaces.discordAccounts!.map(({ adapter }) => voiceOf(adapter).enabled)).toEqual([false, true]);
   });
 
-  it('keeps an account off while the choices of its companion are not known, and starts the other', async () => {
-    const { surfaces } = await startDiscord({ second: '{ "speechServerVoice": ' });
+  it.each([
+    ['cannot be read', '{ "speechServerVoice": '],
+    ['names a voice provider nobody knows', { ttsProvider: 'a-parrot' }],
+  ])('keeps an account off whose companion has an overlay that %s, and starts the other', async (_what, second) => {
+    const { surfaces } = await startDiscord({ second });
 
     expect(loggedIn).toEqual(['first-token']);
     expect(surfaces.isolation.stateOf('discord:first')).toBe('running');

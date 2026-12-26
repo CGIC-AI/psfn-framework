@@ -608,7 +608,6 @@ export async function startCompanionUiSurface(options: CompanionUiSurfaceOptions
     characterName: 'Synthetic Companion',
     sttProvider: 'disabled',
     ttsProvider: 'disabled',
-    voiceReplySegmenter: { minSegmentLength: 24, maxBufferLength: 240 },
     fleetAuth: {
       canonicalOrigin: SURFACE_ORIGIN,
       callbackPath: '/fleet/callback',

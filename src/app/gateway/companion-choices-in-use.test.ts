@@ -20,6 +20,8 @@ const GIVEN_HER_CONFIG = [
 
 // Here her value arrives in another way, which was made for these settings.
 const REACHED_OTHERWISE = {
+  // This makes her config, and checks the providers she names.
+  'app/gateway/companion-config-resolver.ts': ['ttsProvider', 'sttProvider'],
   // Her agent sends them with its requests.
   'primitives/images/service.ts': ['imageProvider', 'imageFalCreateModel', 'imageFalEditModel'],
   // Her agent names the slot it has chosen, and the gateway of several goes by that.

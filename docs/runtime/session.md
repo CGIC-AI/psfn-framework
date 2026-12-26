@@ -337,7 +337,8 @@ conversation of its own, one channel at a time:
    its channel, and belongs to the current session of that channel. The channel is
    private and one to one: no group, no room with a presence window, no companion DM.
 2. The platform of the other channel has a `bonded` identity of the same contact.
-   So at least two identities are marked; one alone joins no private channels.
+   So at least two identities are marked, and at least one of them is not the app,
+   whose mark the sign-in sets by itself. An archived contact has no identities.
 3. The other conversation is stored as `private`. Its own persisted labels say so,
    and a classifier default does not replace a missing one.
 4. A bonded identity of this contact on that platform wrote every line with the role

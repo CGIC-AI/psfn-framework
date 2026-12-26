@@ -315,6 +315,42 @@ describe('the app and the private messages of one person', () => {
     ]);
   });
 
+  it('stay apart for somebody who signs in with another account than the contact has', async () => {
+    world = await createTwoChannelWorld();
+    const person = { principalId: SAM_SIGNED_IN, discordUserId: SAM.authorId, contactId: world.robin.contactId };
+    await bondDiscord();
+    await world.onDiscord('the kettle is on');
+    await world.inTheApp('conversation.interact', { content: 'this is Sam' }, { person });
+    expect(conversationOf(world.wire.at(-1))).toEqual([['user', 'this is Sam']]);
+  });
+
+  it('do not join two sign-ins of one contact by themselves', async () => {
+    world = await createTwoChannelWorld();
+    const person = { ...world.robin, principalId: SAM_SIGNED_IN };
+    await world.inTheApp('conversation.interact', { content: 'with one account' });
+    await world.inTheApp('conversation.interact', { content: 'with the other' }, { person });
+    // As after a merge of two contacts, which keeps the mark each sign-in has set.
+    await world.contacts.setChannelBonding(world.robin.contactId, 'companion-ui', SAM_SIGNED_IN, true);
+    await world.inTheApp('conversation.interact', { content: 'and again' }, { person });
+    expect(conversationOf(world.wire.at(-1))).toEqual([
+      ['user', 'with the other'], ['assistant', 'I hear you.'], ['user', 'and again'],
+    ]);
+  });
+
+  it('are no longer joined for a contact the owner has archived', async () => {
+    world = await createTwoChannelWorld({ trust: 'trusted' });
+    await bondDiscord();
+    await world.inTheApp('conversation.interact', { content: 'I am in the app' });
+    await world.onDiscord('the kettle is on');
+    await world.contacts.archiveContact(world.robin.contactId);
+    // The Discord account belongs to a new contact now.
+    await world.onDiscord('hello, I am new here');
+    await world.inTheApp('conversation.interact', { content: 'and still here' });
+    expect(conversationOf(world.wire.at(-1))).toEqual([
+      ['user', 'I am in the app'], ['assistant', 'I hear you.'], ['user', 'and still here'],
+    ]);
+  });
+
   /** The same world after Robin wrote one line on the third platform; that identity is bonded. */
   async function withLineOnTelegram(day: string, channelId: string, channelVisibility?: ChannelPrivacy): Promise<void> {
     const { contacts, robin } = world;

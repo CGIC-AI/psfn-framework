@@ -236,21 +236,29 @@ does not have that sign-in as an identity yet, `SignedInContacts`
 message path only reads the contact it loads anyway.
 
 The mark belongs to the owner. The Garden's contact page shows it as "Cross-channel
-capable", and an identity whose mark was taken away stays without it. Unlinking is
-no such decision: the next message links the identity again. An archived contact
-gets no new identity.
+capable", and an identity whose mark was taken away stays without it. A new link gets
+no mark, and the log warns with the reason, when
 
-`bonded` joins nothing on its own. When a second identity of the same contact is
-marked too, for example the Discord account, the private one-to-one channels of the
-marked identities are one conversation: each shows what was said in the others, and
-search, memory and the time of the last message reach across. The exact rule, and
-how to find out why a channel stays apart, is in
+- the sign-in proves another Discord account than the contact has. The account may be
+  bound to the wrong contact, so the operator gets a notice as well;
+- the contact already has the app of another sign-in;
+- the identity was taken off this contact before. The next message links it again.
+
+An archived contact gets no new identity, and none of its old ones joins anything.
+
+`bonded` joins nothing on its own, and two sign-ins of the app join nothing either:
+the mark of the app need not come from the owner. When another identity of the same
+contact is marked too, for example the Discord account, the private one-to-one
+channels of the marked identities are one conversation: each shows what was said in
+the others, and search, memory and the time of the last message reach across. The
+exact rule, and how to find out why a channel stays apart, is in
 [Channel bonding](../runtime/session.md#6-channel-bonding).
 
 A sign-in that cannot speak as its contact is refused, because a wrong link would
 open somebody else's private messages. That is so when the contact does not exist
 here (`identity_claim_contact_not_found`), and when the app identity is linked to
-another contact (`identity_claim_conflict`). No link is ever moved by itself. The
+another contact (`identity_claim_conflict`), for example to the one that the contact
+of the sign-in was merged into. No link is ever moved by itself. The
 page [says so](../channels/companion-ui.md#one-thread-per-person-and-companion), the
 log has an error for each refused message, and the operator gets one notice per
 broken binding (`system.contacts.unlinked_sign_in`) until the next start.

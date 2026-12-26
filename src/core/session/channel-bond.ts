@@ -127,9 +127,13 @@ export function resolveChannelPlatformKey(value: string): string | null {
   return firstSegment;
 }
 
-/** The owner has to have marked a second identity: one alone makes no conversation out of two channels. */
+/**
+ * Whether the owner has joined channels of this person: one marked identity makes no conversation out of two
+ * channels, and the mark of the app is set by the sign-in, so at least one other has to be marked.
+ */
 export function joinsOwnChannels(bond: TurnChannelBondInput): boolean {
-  return bond.bondedIdentities.length > 1;
+  return bond.bondedIdentities.length > 1
+    && bond.bondedIdentities.some(identity => resolveChannelPlatformKey(identity.channel) !== 'companion-ui');
 }
 
 /** Where a line was said, in words for the reader of the timeline. Nothing reads it back. */
@@ -393,7 +397,7 @@ function readBondedRoomLines(params: {
         if (visibility === undefined) return [];
         // Between two bonded identities private lines cross from own channels
         // alone: the newest lines here do not prove who wrote the older ones.
-        if (visibility === 'private' && joinsOwnChannels(params.bond)) return [];
+        if (visibility === 'private' && params.bond.bondedIdentities.length > 1) return [];
         const policy = evaluateMemoryPolicy({
           trustLevel: params.bond.trustLevel,
           channelPrivacy: params.currentDisclosure.channelPrivacy,

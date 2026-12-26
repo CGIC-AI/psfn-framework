@@ -10,8 +10,8 @@ const PRINCIPAL = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const DISCORD_USER = '100000000000000001';
 const pages = createSignedInPages(createCompanionId('11111111-1111-4111-8111-111111111111'));
 
-function signedInAs(contactId: string) {
-  return pages.attachment({ principalId: PRINCIPAL, discordUserId: DISCORD_USER, contactId }).actor;
+function signedInAs(contactId: string, person: { principalId?: string; discordUserId?: string } = {}) {
+  return pages.attachment({ principalId: PRINCIPAL, discordUserId: DISCORD_USER, contactId, ...person }).actor;
 }
 
 async function setUp(notifyOperator: ((notice: NotifyNtfyParams) => Promise<unknown>) | null = null) {
@@ -70,6 +70,50 @@ describe('the first message of a signed-in person', () => {
   });
 });
 
+describe('the mark that joins the app with other channels', () => {
+  it('is not set for a second sign-in of the same contact', async () => {
+    const { contactId, signIns, appLinks } = await setUp();
+    const second = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    await signIns.refusal(signedInAs(contactId));
+
+    expect(await signIns.refusal(signedInAs(contactId, { principalId: second }))).toBeNull();
+    expect((await appLinks())?.map(link => [link.userId, link.bonded === true])).toEqual([
+      [PRINCIPAL, true], [second, false],
+    ]);
+  });
+
+  it('is not set again for an app the operator has taken off the contact', async () => {
+    const { store, contactId, signIns, appLinks } = await setUp();
+    await signIns.refusal(signedInAs(contactId));
+    await store.unlinkChannelIdentity(contactId, 'companion-ui', PRINCIPAL, 'admin:api');
+
+    expect(await signIns.refusal(signedInAs(contactId))).toBeNull();
+    expect((await appLinks())?.map(link => link.bonded === true)).toEqual([false]);
+  });
+
+  it('is not set when the sign-in proves another Discord account than the contact has, and the operator is told', async () => {
+    const notify = vi.fn(async (_notice: NotifyNtfyParams) => undefined);
+    const { contactId, signIns, appLinks } = await setUp(notify);
+    const human = signedInAs(contactId, { discordUserId: '100000000000000009' });
+
+    expect(await signIns.refusal(human)).toBeNull();
+    expect(await signIns.refusal(human)).toBeNull();
+    expect((await appLinks())?.map(link => link.bonded === true)).toEqual([false]);
+    expect(notify).toHaveBeenCalledOnce();
+    expect(notify.mock.calls[0]?.[0].message).toContain(contactId);
+  });
+
+  it('is set when the contact has no Discord account to compare with', async () => {
+    const { store, signIns } = await setUp();
+    const { id } = await store.upsert({ displayName: 'Kim' });
+
+    expect(await signIns.refusal(signedInAs(id))).toBeNull();
+    expect((await store.getById(id))?.channels).toEqual([
+      expect.objectContaining({ channel: 'companion-ui', bonded: true }),
+    ]);
+  });
+});
+
 describe('a sign-in bound to the wrong contact', () => {
   it('is refused when the contact does not exist, with one notice to the operator', async () => {
     const notify = vi.fn(async (_notice: NotifyNtfyParams) => undefined);
@@ -99,6 +143,20 @@ describe('a sign-in bound to the wrong contact', () => {
     expect(await signIns.refusal(signedInAs(contactId))).toMatchObject({ status: 409 });
     expect((await store.getByChannelIdentity('companion-ui', PRINCIPAL))?.id).toBe(other.id);
     expect(await appLinks() ?? []).toEqual([]);
+    expect(notify).toHaveBeenCalledOnce();
+  });
+
+  it('is refused when its contact was merged into another one, which has the app identity now', async () => {
+    const notify = vi.fn(async (_notice: NotifyNtfyParams) => undefined);
+    const { store, contactId, signIns } = await setUp(notify);
+    const { id: kept } = await store.upsert({ displayName: 'Robin R.' });
+    await signIns.refusal(signedInAs(contactId));
+    await store.mergeContacts(contactId, kept);
+
+    expect(await signIns.refusal(signedInAs(contactId))).toMatchObject({
+      status: 409, type: 'identity_claim_conflict',
+    });
+    expect((await store.getByChannelIdentity('companion-ui', PRINCIPAL))?.id).toBe(kept);
     expect(notify).toHaveBeenCalledOnce();
   });
 

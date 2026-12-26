@@ -24,12 +24,16 @@ import {
   type WorkspaceTreeManifest,
 } from './companion-tree.js';
 
-/** What the companion does right after a directory has been listed. */
-const companion = vi.hoisted(() => ({ afterListing: (_directory: string): void => {} }));
+/** What the companion does right before and after a directory is listed. */
+const companion = vi.hoisted(() => ({
+  beforeListing: (_directory: string): void => {},
+  afterListing: (_directory: string): void => {},
+}));
 
 vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
   const readdir = async (...args: Parameters<typeof actual.readdir>) => {
+    companion.beforeListing(String(args[0]));
     const entries = await actual.readdir(...args);
     companion.afterListing(String(args[0]));
     return entries;
@@ -41,6 +45,7 @@ describe('companion tree capture', () => {
   const roots: string[] = [];
 
   afterEach(() => {
+    companion.beforeListing = () => {};
     companion.afterListing = () => {};
     for (const root of roots) {
       rmSync(root, { recursive: true, force: true });
@@ -169,6 +174,36 @@ describe('companion tree capture', () => {
     expect(readFileSync(join(treeDir, 'vault', 'plans.md'), 'utf-8')).toBe('plans\n');
     await expect(verifyCompanionTreeSnapshot(backupDir)).resolves
       .toMatchObject({ verifiedFileCount: 10 });
+  });
+
+  it('takes no file a second time when its directory was away for a moment', async () => {
+    const root = makeRoot('psfn-companion-tree-away');
+    const companionDataDir = seedCompanionData(root);
+    const vaultDir = join(companionDataDir, 'vault');
+    const awayDir = join(root, 'away');
+    writeFileSync(join(vaultDir, 'plans.md.tmp'), 'plans\n', 'utf-8');
+    let vaultListings = 0;
+    companion.beforeListing = (directory) => {
+      if (existsSync(awayDir)) renameSync(awayDir, vaultDir);
+      if (directory !== vaultDir) return;
+      vaultListings += 1;
+      if (vaultListings === 2) renameSync(vaultDir, awayDir);
+    };
+    companion.afterListing = (directory) => {
+      if (directory === vaultDir && vaultListings === 1) {
+        renameSync(join(vaultDir, 'plans.md.tmp'), join(vaultDir, 'plans.md'));
+      }
+    };
+
+    const backupDir = join(root, 'backup-snapshot');
+    const { manifestPath } = await captureCompanionTree({ companionDataDir, backupDir });
+
+    expect(vaultListings).toBe(3);
+    const manifest = JSON.parse(readFileSync(manifestPath, 'utf-8')) as CompanionTreeManifest;
+    expect(manifest.files.map(entry => entry.path).filter(path => path.startsWith('vault/')))
+      .toEqual(['vault/note.md', 'vault/plans.md']);
+    await expect(verifyCompanionTreeSnapshot(backupDir)).resolves
+      .toMatchObject({ verifiedFileCount: manifest.fileCount });
   });
 
   it('fails when files go on disappearing', async () => {

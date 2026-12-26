@@ -241,6 +241,7 @@ export async function captureTreeSnapshot(
   const excluded = normalizeExcludePaths(sourceDir, options.excludePaths ?? []);
   const files: TreeSnapshotManifestEntry[] = [];
   const skippedSpecialPaths: string[] = [];
+  const capturedPaths = new Set<string>();
   let totalBytes = 0;
 
   const captureEntry = async (entry: Dirent, relativePath: string): Promise<void> => {
@@ -263,10 +264,9 @@ export async function captureTreeSnapshot(
   };
 
   const captureDirectory = async (relativeDir: string): Promise<void> => {
-    const captured = new Set<string>();
     const captureListedEntries = async (): Promise<Error | undefined> => {
       const entries = (await readdir(join(sourceDir, relativeDir), { withFileTypes: true }))
-        .filter(entry => !captured.has(entry.name)
+        .filter(entry => !capturedPaths.has(join(relativeDir, entry.name))
           && !isExcludedPath(join(relativeDir, entry.name), excluded))
         // Directories come last: the longer a listed file waits, the sooner it
         // is gone when its turn comes.
@@ -280,7 +280,7 @@ export async function captureTreeSnapshot(
         const relativePath = join(relativeDir, entry.name);
         try {
           await captureEntry(entry, relativePath);
-          captured.add(entry.name);
+          capturedPaths.add(relativePath);
         } catch (error) {
           if (!isMissingPathError(error, join(sourceDir, relativePath))) throw error;
           vanished = error;

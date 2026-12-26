@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { buildSessionMetadataWithTurn } from '../../core/session/turn-provenance.js';
 import type { SessionEntry } from '../../core/session/types.js';
 import { createTurnId, type TurnID } from '../../core/turns/id.js';
+import { createInMemoryTurnRecordStore } from '../../test-support/in-memory-turn-record-rows.js';
 import { fileCalls } from '../../test-support/recorded-file-calls.js';
 import { CHANNEL_INDEX_FILENAME, type ChannelIndexEntry } from './store-primitives.js';
 import { SessionStore } from './store.js';
@@ -274,6 +275,7 @@ describe('a check of a window of turns', () => {
   async function openWindow(turns: number) {
     const folder = openFolder(2);
     const store = new SessionStore(folder.dir, {
+      turnRecordStore: createInMemoryTurnRecordStore(folder.dir),
       turnRecordEligibilityFence: {
         withTurnRecordEligibilityFence: async (_key, operation) => operation(),
         withTurnRecordEligibilityFences: async (_keys, operation) => operation(),

@@ -221,12 +221,12 @@ describe('the app and the private messages of one person', () => {
     await world.onDiscord('good night');
     const { agent, sessionStore } = world.harness;
     await agent.waitForIdle();
-    const turnsOfTheOther = (): string => JSON.stringify(sessionStore.getRecentTurnRecords(other, 20));
-    expect(turnsOfTheOther()).toContain(line);
+    const turnsOfTheOther = async (): Promise<string> => JSON.stringify(await sessionStore.getRecentTurnRecords(other, 20));
+    expect(await turnsOfTheOther()).toContain(line);
 
     await redact(source, line);
-    expect(turnsOfTheOther()).not.toContain(line);
-    expect(turnsOfTheOther()).toContain(next);
+    expect(await turnsOfTheOther()).not.toContain(line);
+    expect(await turnsOfTheOther()).toContain(next);
   });
 
   it('stay one conversation however much is said in one of them', async () => {

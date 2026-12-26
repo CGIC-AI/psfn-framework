@@ -2970,6 +2970,13 @@
       "value": "4"
     },
     {
+      "file": "src/channels/api/signed-in-contact.ts",
+      "name": "SignedInContacts.findDoubt.takenOff.limit",
+      "value": "200",
+      "form": "object-member",
+      "note": "Upper bound of one audit read for one contact; it protects the query and is no policy an owner tunes."
+    },
+    {
       "file": "src/channels/api/voice-websocket-runtime.ts",
       "name": "DEFAULT_MAX_BUFFERED_PCM_CHUNKS",
       "value": "4_096",
@@ -9843,17 +9850,17 @@
     },
     {
       "file": "src/persistence/journals/journal/file-io.ts",
-      "name": "scanJournalFileMetadata.maxId@L338",
+      "name": "scanJournalFileMetadata.maxId@L371",
       "value": "0",
       "form": "object-member",
-      "note": "Algorithm state initializer scanJournalFileMetadata.maxId@L338; the literal seeds a counter/sentinel and is not a mutable tuning or policy threshold."
+      "note": "Algorithm state initializer scanJournalFileMetadata.maxId@L371; the literal seeds a counter/sentinel and is not a mutable tuning or policy threshold."
     },
     {
       "file": "src/persistence/journals/journal/file-io.ts",
-      "name": "scanJournalFileMetadata.maxId@L355",
+      "name": "scanJournalFileMetadata.maxId@L388",
       "value": "0",
       "form": "number",
-      "note": "Algorithm state initializer scanJournalFileMetadata.maxId@L355; the literal seeds a counter/sentinel and is not a mutable tuning or policy threshold. Re-keyed after bioqw moved the surrounding lines."
+      "note": "Algorithm state initializer scanJournalFileMetadata.maxId@L388; the literal seeds a counter/sentinel and is not a mutable tuning or policy threshold. Re-keyed after bioqw moved the surrounding lines."
     },
     {
       "file": "src/persistence/journals/journal/file-io.ts",

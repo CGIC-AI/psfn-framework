@@ -266,6 +266,7 @@ describe('a search asks the backend its owner chose, or nobody', () => {
     }, 'temporal'],
   ] as const;
   const PRIVATE_SCOPES = ['companion_self_reflection', 'companion_self_creation'] as const;
+  const SETTINGS = [undefined, 'local', 'configured'] as const;
 
   const answer = async ({ questions }: { questions: DecisionRequest['questions'] }): Promise<DecisionOutcome> => (
     'time_scoped' in questions ? nouls({ time_scoped: 0.9 }) : nouls({ m0: 0.1, m1: 0.5, m2: 0.95 })
@@ -273,6 +274,7 @@ describe('a search asks the backend its owner chose, or nobody', () => {
 
   function runtime(input: {
     mode: DecisionBackendMode;
+    setting?: DecisionBackendSettings['privateMemorySearch'];
     remote?: RemoteDecisionBackend['decide'];
     maxRequestChars?: number;
   }) {
@@ -284,6 +286,7 @@ describe('a search asks the backend its owner chose, or nobody', () => {
       mode: input.mode,
       sites: SITES,
       jev: { ...defaults.jev, maxRequestChars: input.maxRequestChars ?? defaults.jev.maxRequestChars },
+      ...(input.setting ? { privateMemorySearch: input.setting } : {}),
     };
     return {
       local,
@@ -317,8 +320,17 @@ describe('a search asks the backend its owner chose, or nobody', () => {
       expect(local).not.toHaveBeenCalled();
     });
 
-    it('asks nobody in a private search, which Jev may not see', async () => {
-      const { decisions, local, remote } = runtime({ mode: 'jev' });
+    it.each(PRIVATE_SCOPES)('lets Jev answer %s when the owner releases private searches', async (accessScope) => {
+      const { decisions, local, remote } = runtime({ mode: 'jev', setting: 'configured' });
+      await expect(step({ ...CONTEXT, accessScope, decisions })).resolves
+        .toMatchObject({ result: answered, trace: { outcome: 'applied', backend: 'jev', changed: true } });
+      expect(remote).toHaveBeenCalledTimes(1);
+      expect(remote.mock.calls[0]![0].usage.correlation?.telemetryVisibility).toBe('companion_private');
+      expect(local).not.toHaveBeenCalled();
+    });
+
+    it.each([undefined, 'local'] as const)('asks nobody in a private search while the setting is %s', async (setting) => {
+      const { decisions, local, remote } = runtime({ mode: 'jev', ...(setting ? { setting } : {}) });
       for (const accessScope of PRIVATE_SCOPES) {
         await expect(step({ ...CONTEXT, accessScope, decisions }))
           .resolves.toEqual({ result: undefined, trace: { outcome: 'skipped' } });
@@ -327,16 +339,18 @@ describe('a search asks the backend its owner chose, or nobody', () => {
       expect(remote).not.toHaveBeenCalled();
     });
 
-    it.each(['local', 'shadow'] as const)('lets the local model answer in %s mode', async (mode) => {
-      const { decisions, local, remote } = runtime({ mode });
-      const applied = { result: answered, trace: { outcome: 'applied', backend: 'local' } };
-      for (const accessScope of PRIVATE_SCOPES) {
-        await expect(step({ ...CONTEXT, accessScope, decisions })).resolves.toMatchObject(applied);
+    it.each(SETTINGS)('lets the local model answer in the modes local and shadow, with the setting %s', async (setting) => {
+      for (const mode of ['local', 'shadow'] as const) {
+        const { decisions, local, remote } = runtime({ mode, ...(setting ? { setting } : {}) });
+        const applied = { result: answered, trace: { outcome: 'applied', backend: 'local' } };
+        for (const accessScope of PRIVATE_SCOPES) {
+          await expect(step({ ...CONTEXT, accessScope, decisions })).resolves.toMatchObject(applied);
+        }
+        expect(remote).not.toHaveBeenCalled();
+        await expect(step({ ...CONTEXT, decisions })).resolves.toMatchObject(applied);
+        expect(remote).toHaveBeenCalledTimes(mode === 'shadow' ? 1 : 0);
+        expect(local).toHaveBeenCalledTimes(3);
       }
-      expect(remote).not.toHaveBeenCalled();
-      await expect(step({ ...CONTEXT, decisions })).resolves.toMatchObject(applied);
-      expect(remote).toHaveBeenCalledTimes(mode === 'shadow' ? 1 : 0);
-      expect(local).toHaveBeenCalledTimes(3);
     });
   });
 });

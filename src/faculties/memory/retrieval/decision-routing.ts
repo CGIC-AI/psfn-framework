@@ -4,8 +4,8 @@
 //
 // The backend the owner chose for the site answers, or nobody does. Where that
 // is Jev, a search never waits for a language model instead: it goes on with
-// its own ranking. That also holds for a search the companion makes for herself,
-// which Jev may not see.
+// its own ranking. That also holds for a search the companion makes for herself
+// while `privateMemorySearch` keeps those from Jev.
 //
 // - `memory.query_intent`: when no retrieval mode is set by the caller or the
 //   deterministic temporal detector, ask whether the turn is time-scoped and,
@@ -112,8 +112,8 @@ function traceFor(result: BudgetedDecision, answered: boolean, changed: boolean)
 }
 
 /**
- * Companion self-reflection/creation retrieval is companion-private and
- * therefore never goes to Jev.
+ * Companion self-reflection/creation retrieval is companion-private: Jev sees
+ * it only where the owner's `privateMemorySearch` says so.
  */
 function isCompanionPrivate(context: RetrievalDecisionContext): boolean {
   return context.accessScope !== 'channel_participant';
@@ -124,7 +124,10 @@ function isKeptFromChosenBackend(
   context: RetrievalDecisionContext,
   siteId: 'memory.query_intent' | 'memory.rerank',
 ): boolean {
-  return isCompanionPrivate(context) && context.decisions.effectiveMode(siteId) === 'jev';
+  const { decisions } = context;
+  return isCompanionPrivate(context)
+    && decisions.effectiveMode(siteId) === 'jev'
+    && decisions.effectiveMode(siteId, 'companion_private') !== 'jev';
 }
 
 function correlationFor(context: RetrievalDecisionContext, stage: string): Partial<CorrelationMetadata> {
@@ -201,9 +204,9 @@ export async function applyDecisionRelevanceRerank(
   if (topN === undefined || latencyBudgetMs === undefined || blendWeight === undefined) {
     return { ranked: null, trace: { outcome: 'skipped' } };
   }
-  // The owner sized this step for the remote backend, which a private request
-  // may not use. The local model cannot answer that many questions within the
-  // same budget: it would only delay the turn and then be cancelled.
+  // The owner sized this step for the remote backend, which may not see this
+  // search. The local model cannot answer that many questions within the same
+  // budget: it would only delay the turn and then be cancelled.
   if (isKeptFromChosenBackend(context, 'memory.rerank')) {
     return { ranked: null, trace: { outcome: 'skipped' } };
   }

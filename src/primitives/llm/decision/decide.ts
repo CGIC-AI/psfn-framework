@@ -15,12 +15,13 @@
 //
 // Privacy is enforced here, not at call sites: a `companion_private` site, or a
 // call whose correlation is companion-private, never reaches the remote backend.
+// The owner can release one kind of call from that, see sites.ts.
 //
 // A site that already had a model call before this primitive existed passes
 // that exact call as its `localStrategy`, so its local path is byte-identical
 // to the pre-migration behaviour; new sites use the generic local backend.
 
-import type { LLMWorkSpec } from '../../../shared/contracts/runtime.js';
+import type { LLMWorkSpec, TelemetryVisibility } from '../../../shared/contracts/runtime.js';
 import { createComponentLogger } from '../../../shared/logger.js';
 import {
   resolveDecisionSiteMode,
@@ -31,7 +32,7 @@ import {
 } from '../../../system/config/decision-backend-config.js';
 import type { LocalDecisionBackend } from './local-backend.js';
 import { buildDecisionShadowRecord, type DecisionShadowSink } from './shadow-record.js';
-import { decisionSitePrivacy } from './sites.js';
+import { resolveDecisionCallMode } from './sites.js';
 import type { DecisionOutcome, DecisionQuestionSet, DecisionRequest } from './types.js';
 
 const log = createComponentLogger('decision-runtime');
@@ -68,8 +69,8 @@ export interface RemoteDecisionBackend {
 
 export interface DecisionRuntime {
   decide(request: DecisionRequest, options?: DecideOptions): Promise<DecisionOutcome>;
-  /** Effective mode for a site after privacy enforcement. */
-  effectiveMode(siteId: DecisionSiteId): DecisionBackendMode;
+  /** Effective mode for a site after privacy enforcement; without `visibility`, of a call that is not private. */
+  effectiveMode(siteId: DecisionSiteId, visibility?: TelemetryVisibility): DecisionBackendMode;
   /** The site's owner-configured knobs (threshold, topN, ...), read live. */
   siteSettings(siteId: DecisionSiteId): DecisionSiteSettings | undefined;
 }
@@ -91,12 +92,6 @@ export interface DecisionRuntimeOptions {
 export function createDecisionRuntime(options: DecisionRuntimeOptions): DecisionRuntime {
   const now = options.now ?? Date.now;
 
-  function effectiveMode(siteId: DecisionSiteId, request?: DecisionRequest): DecisionBackendMode {
-    if (decisionSitePrivacy(siteId) === 'companion_private') return 'local';
-    if (request?.workSpec.correlation?.telemetryVisibility === 'companion_private') return 'local';
-    return resolveDecisionSiteMode(options.resolveSettings(), siteId);
-  }
-
   async function runLocal(request: DecisionRequest, decideOptions?: DecideOptions): Promise<DecisionOutcome> {
     if (decideOptions?.localStrategy) return await decideOptions.localStrategy();
     return await options.local.decide(request);
@@ -107,9 +102,13 @@ export function createDecisionRuntime(options: DecisionRuntimeOptions): Decision
     const settings = options.resolveSettings();
     const jev = options.jev;
     const whatFollows = decideOptions?.localFallback === false ? 'going on without an answer' : 'answering locally';
+    // The operator reads these lines: of a private call they do not say which step it was.
+    const subject = request.workSpec.correlation?.telemetryVisibility === 'companion_private'
+      ? {}
+      : { siteId: request.siteId };
     if (!jev || !settings) {
       log.warn(`Remote decision backend is not configured; ${whatFollows}`, {
-        siteId: request.siteId,
+        ...subject,
         reason: !jev ? 'backend_not_wired' : 'settings_unavailable',
       });
       return { ok: false, reason: 'error', backend: 'jev', latencyMs: 0 };
@@ -121,7 +120,7 @@ export function createDecisionRuntime(options: DecisionRuntimeOptions): Decision
     };
     if (JSON.stringify(content).length > settings.jev.maxRequestChars) {
       log.warn(`Remote decision state exceeds the request limit; ${whatFollows}`, {
-        siteId: request.siteId,
+        ...subject,
         maxRequestChars: settings.jev.maxRequestChars,
       });
       return { ok: false, reason: 'invalid_output', backend: 'jev', latencyMs: 0 };
@@ -139,7 +138,7 @@ export function createDecisionRuntime(options: DecisionRuntimeOptions): Decision
       if (!outcome.ok) {
         // A declined remote answer is a failure like a thrown one: say so.
         log.warn(`Remote decision backend returned no answer; ${whatFollows}`, {
-          siteId: request.siteId,
+          ...subject,
           reason: outcome.reason,
           latencyMs: outcome.latencyMs,
         });
@@ -147,7 +146,7 @@ export function createDecisionRuntime(options: DecisionRuntimeOptions): Decision
       return outcome;
     } catch (error) {
       log.warn(`Remote decision backend failed; ${whatFollows}`, {
-        siteId: request.siteId,
+        ...subject,
         aborted: controller.signal.aborted,
         errorName: error instanceof Error ? error.name : typeof error,
       });
@@ -182,14 +181,19 @@ export function createDecisionRuntime(options: DecisionRuntimeOptions): Decision
   }
 
   return {
-    effectiveMode: (siteId) => effectiveMode(siteId),
+    effectiveMode: (siteId, visibility) => resolveDecisionCallMode(options.resolveSettings(), siteId, visibility),
     siteSettings: (siteId) => options.resolveSettings()?.sites[siteId],
     async decide(request, decideOptions) {
-      const mode = effectiveMode(request.siteId, request);
+      const settings = options.resolveSettings();
+      const mode = resolveDecisionCallMode(
+        settings,
+        request.siteId,
+        request.workSpec.correlation?.telemetryVisibility,
+      );
       const mayFallBack = decideOptions?.localFallback !== false;
       if (mode === 'local') {
         // Jev was chosen and may not see this call: that is no answer either.
-        if (!mayFallBack && resolveDecisionSiteMode(options.resolveSettings(), request.siteId) === 'jev') {
+        if (!mayFallBack && resolveDecisionSiteMode(settings, request.siteId) === 'jev') {
           return { ok: false, reason: 'error', backend: 'jev', latencyMs: 0 };
         }
         return await runLocal(request, decideOptions);

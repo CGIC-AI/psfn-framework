@@ -20,6 +20,8 @@ export type DecisionBackendMode = typeof DECISION_BACKEND_MODES[number];
 const DECISION_LOCAL_QUESTION_MODES = ['combined', 'per_question'] as const;
 export type DecisionLocalQuestionMode = typeof DECISION_LOCAL_QUESTION_MODES[number];
 
+const PRIVATE_MEMORY_SEARCH_VALUES = ['local', 'configured'] as const;
+
 /** Stable decision-site ids. Unknown ids in settings reject (fail closed). */
 export const DECISION_SITE_IDS = [
   'participation.appraise',
@@ -110,11 +112,21 @@ export interface JevDecisionPricing {
 export interface DecisionBackendSettings {
   mode: DecisionBackendMode;
   localQuestionMode: DecisionLocalQuestionMode;
+  /**
+   * Who may answer the two steps of a memory search (`memory.query_intent`,
+   * `memory.rerank`) when the companion searches for herself, in a reflection
+   * or her free time. `local`, also when absent: never Jev. Where their mode is
+   * `jev` the steps are left out, and the search keeps its own order.
+   * `configured`: Jev too, where their mode is `jev`. Her question and the
+   * memories found then go to the Jev provider. Shadow mode still sends nothing.
+   * Kept absent when unset: an older release refuses a block with the key.
+   */
+  privateMemorySearch?: typeof PRIVATE_MEMORY_SEARCH_VALUES[number];
   jev: JevDecisionSettings;
   sites: Partial<Record<DecisionSiteId, DecisionSiteSettings>>;
 }
 
-const DECISION_BACKEND_KEYS = ['mode', 'localQuestionMode', 'jev', 'sites'] as const;
+const DECISION_BACKEND_KEYS = ['mode', 'localQuestionMode', 'privateMemorySearch', 'jev', 'sites'] as const;
 const JEV_KEYS = ['model', 'expectedSnapshot', 'timeoutMs', 'maxRequestChars', 'pricing', 'dailyBudgetUsd'] as const;
 const JEV_PRICING_KEYS = ['inputPer1MUsd', 'outputPer1MUsd', 'maxOutputTokens'] as const;
 const SITE_KEYS = ['mode', 'enabled', 'threshold', 'topN', 'latencyBudgetMs', 'blendWeight'] as const;
@@ -284,6 +296,15 @@ export function normalizeDecisionBackendSettings(
       `${fieldPath}.localQuestionMode`,
       DECISION_LOCAL_QUESTION_MODES,
     ),
+    ...(value.privateMemorySearch !== undefined
+      ? {
+        privateMemorySearch: expectEnum(
+          value.privateMemorySearch,
+          `${fieldPath}.privateMemorySearch`,
+          PRIVATE_MEMORY_SEARCH_VALUES,
+        ),
+      }
+      : {}),
     jev: normalizeJevSettings(value.jev, `${fieldPath}.jev`),
     sites,
   };

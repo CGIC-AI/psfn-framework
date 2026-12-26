@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   createDefaultDecisionBackendSettings,
+  DECISION_SITE_IDS,
   type DecisionBackendSettings,
   type DecisionSiteId,
 } from '../../../system/config/decision-backend-config.js';
@@ -246,15 +247,55 @@ describe('createDecisionRuntime', () => {
       expect(local.decide).toHaveBeenCalledTimes(2);
     });
 
-    it('does not announce a local answer', async () => {
+    it('does not announce a local answer, and does not name the site of a private call', async () => {
       const written = vi.spyOn(logger, 'write');
-      const { runtime } = rig(settingsWith('jev'), async () => { throw new Error('network down'); });
+      const settings: DecisionBackendSettings = { ...settingsWith('jev'), privateMemorySearch: 'configured' };
+      const { runtime } = rig(settings, async () => { throw new Error('network down'); });
       await runtime.decide(makeRequest({ siteId: 'memory.rerank' }), ALONE);
+      await runtime.decide(privately({ siteId: 'memory.rerank' }), ALONE);
       const records = written.mock.calls.map(([info]) => info as Record<string, unknown>);
       written.mockRestore();
       expect(records).toEqual([
         expect.objectContaining({ level: 'warn', message: 'Remote decision backend failed; going on without an answer', siteId: 'memory.rerank' }),
+        expect.objectContaining({ level: 'warn', message: 'Remote decision backend failed; going on without an answer' }),
       ]);
+      expect(JSON.stringify(records[1])).not.toContain('memory.rerank');
+    });
+  });
+
+  describe('private calls and the setting for the memory search', () => {
+    const PRIVATE_SPEC = buildLLMWorkSpec({
+      purpose: 'decision', durable: false, correlation: { telemetryVisibility: 'companion_private' },
+    });
+    const configured = (mode: DecisionBackendSettings['mode']): DecisionBackendSettings => (
+      { ...settingsWith(mode), privateMemorySearch: 'configured' }
+    );
+
+    it.each(DECISION_SITE_IDS)('sends a private call of %s to jev only when it is a step of the memory search', async (siteId) => {
+      const { runtime, jev } = rig(configured('jev'));
+      const isSearch = siteId === 'memory.query_intent' || siteId === 'memory.rerank';
+      await runtime.decide(makeRequest({ siteId, workSpec: PRIVATE_SPEC }));
+      expect(jev.decide).toHaveBeenCalledTimes(isSearch ? 1 : 0);
+    });
+
+    it('tells a caller beforehand where a private call would go', () => {
+      const privately = (settings: DecisionBackendSettings, siteId: DecisionSiteId) => (
+        rig(settings).runtime.effectiveMode(siteId, 'companion_private')
+      );
+      expect(privately(configured('jev'), 'memory.rerank')).toBe('jev');
+      expect(privately(configured('jev'), 'memory.episodic_themes')).toBe('local');
+      expect(privately(configured('shadow'), 'memory.rerank')).toBe('local');
+      expect(privately(settingsWith('jev'), 'memory.rerank')).toBe('local');
+      expect(rig(settingsWith('jev')).runtime.effectiveMode('memory.rerank')).toBe('jev');
+    });
+
+    it.each(['local', 'shadow'] as const)('sends nothing private anywhere in %s mode', async (mode) => {
+      const { runtime, jev, records } = rig(configured(mode));
+      await expect(runtime.decide(makeRequest({ siteId: 'memory.rerank', workSpec: PRIVATE_SPEC })))
+        .resolves.toEqual(LOCAL_OUTCOME);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(jev.decide).not.toHaveBeenCalled();
+      expect(records).toEqual([]);
     });
   });
 

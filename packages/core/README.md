@@ -18,8 +18,10 @@ To enable eligible Jev sites, pass `remoteDecisionBackend` to
 `startCompanionRuntime`. The package exports `createCompanionJevDecisionBackend`
 for OpenRouter's Decisions endpoint. It takes the substrate config, companion
 ID, host-resolved API key and base URL, and the host's model usage recorder.
-A daily Jev spend ceiling requires a durable `budgetQuery`. Private decisions
-stay local, and remote failures fall back to the local background model.
+A daily Jev spend ceiling requires a durable `budgetQuery`. Private decisions do
+not go to Jev, except the companion's own memory searches where the owner sets
+`privateMemorySearch` to `configured`. Where Jev may not or does not answer, the
+background model does, but a memory search goes on without an answer.
 The free-time chooser and automata reviewer use the host's ordinary model.
 
 ## Dependencies

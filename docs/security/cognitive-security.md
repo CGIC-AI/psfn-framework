@@ -469,6 +469,26 @@ untrusted item that is not L3-mandatory. Operators who need two independent
 opinions on every untrusted item keep the site in `shadow` or `local`, or list
 the tier in `l3Screener.mandatoryTiers` (`l2-decision-signal.ts#L1-L22`).
 
+**Private decisions and Jev.** A decision about the companion's own life does not
+go to Jev, whatever the mode: neither one of a `companion_private` site nor a
+companion-private call of any other site. Her background model answers it
+instead. Only the two steps of a memory search are skipped where their mode is
+`jev`. That keeps private content from Jev and OpenRouter; where the background
+model is hosted, its provider reads it, as it reads her other background work.
+
+The owner can make one exception. `decisionBackend.privateMemorySearch:
+"configured"` lets Jev answer the two steps of a memory search the companion
+makes for herself, where their mode is `jev`; what Jev then receives is described
+in [the memory projection](../memory/projection.md#the-two-decision-steps-of-a-search).
+The agent and the gateway each check their own settings
+(`resolveDecisionCallMode` in `src/primitives/llm/decision/sites.ts`), and the
+gateway refuses the call when its own do not allow it, whatever the agent says.
+The operator still does not see her private life: the usage row and the audit
+entry of such a call name the origin `companion_private.background`, like those
+of a private completion. The row also says whose Jev decision it was and what it
+cost. Neither carries the site, a text, or the id of a session, turn, request or
+channel.
+
 ### L3: the heavy screener
 
 `src/boundary/gateway/intake/l3-screener.ts` is the deep pass on the canonical

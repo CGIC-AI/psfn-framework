@@ -55,6 +55,7 @@ import {
   buildPersistedVisionUnavailableUserContent,
   buildTurnUserContent,
   countVisionTurnImageInputs,
+  currentPhotoSources,
   hasVisionTurnInputs,
 } from '../vision-attachments.js';
 import {
@@ -743,7 +744,9 @@ export async function invokeAgentForTurn(input: {
   const selfieAppearanceContext = activeTools.some((tool) => tool.name === 'selfie_create')
     ? resolveAppearanceContextFromTemplateVariables(templateVariables)
     : undefined;
+  const editSources = speakerRole === 'user' ? currentPhotoSources(turnUserContentBuildResult) : [];
   const visionToolRequestContext = {
+    ...(editSources.length ? { editSources } : {}),
     ...baseVisionToolRequestContext,
     ...(selfieAppearanceContext !== undefined
       ? { appearanceContext: selfieAppearanceContext }

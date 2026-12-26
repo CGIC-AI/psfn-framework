@@ -107,6 +107,20 @@ export interface TurnUserContentBuildResult {
   perception: TurnPerceptionFacts;
 }
 
+/**
+ * Use only the input that actually reached vision, never the transport list.
+ * If anything was dropped, the remaining positions no longer reliably identify
+ * the participant's first, second, etc. photo.
+ */
+export function currentPhotoSources(turn: TurnUserContentBuildResult): string[] {
+  const { content, perception, currentTurnVisionReview } = turn;
+  if (perception.withheldCount || !perception.imageCount) return [];
+  const sources = currentTurnVisionReview?.imageUrls ?? (Array.isArray(content)
+    ? content.flatMap(block => block.type === 'image' ? [`data:${block.mimeType};base64,${block.data}`] : [])
+    : []);
+  return sources.length === perception.imageCount ? sources : [];
+}
+
 /** Max images per single vision-model call. */
 const VISION_ATTACHMENT_MAX_COUNT = 4;
 /**

@@ -5,6 +5,7 @@ import type { SubstrateMessage } from '../../../shared/contracts/runtime.js';
 import {
   buildTurnUserContent,
   collectVisionTurnImageUrls,
+  currentPhotoSources,
   hasVisionTurnInputs,
   type VisionIntakeImageScreenerPort,
   type VisionIntakeScreenDecision,
@@ -143,6 +144,7 @@ describe('buildTurnUserContent', () => {
     expect(result.content).toContain('Vision review failed for Image 5');
     expect(result.content).toContain('Do not pretend you saw those');
     expect(result.currentTurnVisionReview?.imageUrls).toHaveLength(4);
+    expect(currentPhotoSources(result)).toEqual([]);
   });
 
   it('reports images dropped beyond the per-turn ceiling instead of silently truncating', async () => {
@@ -455,6 +457,7 @@ describe('buildTurnUserContent vision intake screening (htm9.8)', () => {
     const reviewedUrls = (analyze.mock.calls[0][0] as { imageUrls: string[] }).imageUrls;
     expect(reviewedUrls).toEqual([cleanUrl]);
     const content = result.content as string;
+    expect(currentPhotoSources(result)).toEqual([]);
     expect(content).toContain(INTAKE_FIREWALL_NOTICE_TEMPLATES.withheldImage);
     expect(content).toContain('A clean photo of a plant.');
   });

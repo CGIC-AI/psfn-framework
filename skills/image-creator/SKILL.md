@@ -15,7 +15,7 @@ Creator skills sit above execution tools:
 
 ## Action Selection
 - Use `generate_image action="generate"` for a brand-new image or image set.
-- Use `generate_image action="edit"` when you already have one or more source URLs and want to transform them.
+- Use `generate_image action="edit"` with a prompt to change a photo the participant just sent. Omit `input_urls` for a single attachment. With several photos, select the requested ones in order with handles such as `["attachment:2","attachment:1"]`. These refer only to images in this message, starting at 1. Ask for the photo again if it is unavailable. You can also pass explicit source URLs.
 - Use `generate_image action="analyze"` to inspect generated output, a remote image URL, or a user-provided image when the runtime tells you to analyze instead of directly inspecting attachments.
 - Do not ask for a separate image-generation tool. Image creation remains a skill-guided workflow on `generate_image`.
 

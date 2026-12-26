@@ -8361,6 +8361,12 @@ describe('handleMessageForTurn pre-response concurrency', () => {
       recordAssistantMessage: vi.fn(() => 2),
     });
 
+    const prompt = runtime.agent.prompt.bind(runtime.agent);
+    let sources: readonly string[] | undefined;
+    runtime.agent.prompt = vi.fn(async (...args: Parameters<typeof prompt>) => {
+      sources = getVisionToolRequestContext()?.editSources;
+      return prompt(...args);
+    });
     await handleMessageForTurn(runtime, createMessage('msg-inline-image-observability', {
       channelType: 'api',
       content: 'look at this',
@@ -8378,6 +8384,8 @@ describe('handleMessageForTurn pre-response concurrency', () => {
     const providerWireMessages = (promptContext?.providerObservability as {
       providerWireMessages?: Array<{ content: string }>;
     } | undefined)?.providerWireMessages;
+    expect(sources).toEqual([`data:image/png;base64,${rawImageBytes}`]);
+    expect(getVisionToolRequestContext()).toBeUndefined();
     expect(JSON.stringify(providerWireMessages)).not.toContain(rawImageBytes);
     expect(JSON.stringify(providerWireMessages)).toContain('[omitted]');
   });
@@ -8649,6 +8657,7 @@ describe('handleMessageForTurn pre-response concurrency', () => {
 
     expect(observedContext).toEqual({
       userMessageText: 'lets see if its fixed',
+      editSources: ['https://cdn.discordapp.com/attachments/1/2/current-image.png?ex=fresh'],
       imageAttachmentUrls: ['https://cdn.discordapp.com/attachments/1/2/current-image.png?ex=fresh'],
       currentTurnVisionReview: {
         imageUrls: ['https://cdn.discordapp.com/attachments/1/2/current-image.png?ex=fresh'],

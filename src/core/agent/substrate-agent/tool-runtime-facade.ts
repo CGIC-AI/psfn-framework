@@ -90,6 +90,7 @@ import {
 import { resolveIcpAutonomyCandidateSchedulerOrigin } from '../../icp/candidate-scheduler-origin.js';
 import { getRequestContext } from '../../../primitives/llm/request-context.js';
 import { createIcpCandidateScopedNotifyTool } from './icp-candidate-notify-tool.js';
+import { hasVisionAttachments } from './vision-attachments.js';
 import { isHerBodyShown } from './runtime-context-sections/body-on-screen.js';
 
 const log = createComponentLogger('tool-runtime-facade');
@@ -614,6 +615,8 @@ export class ToolRuntimeFacade {
       : [];
     // A smile that has to be searched for and scripted first comes seconds late, or not at all.
     if (context && isHerBodyShown(context.message)) directToolNames.push('embody');
+    // Keep photo edits on the direct tool path so the result is a deliverable attachment.
+    if (context && hasVisionAttachments(context.message)) directToolNames.push('generate_image');
     return selectHybridCodeModeWireTools(activeTools, { directToolNames });
   }
 

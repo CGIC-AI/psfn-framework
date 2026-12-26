@@ -1686,6 +1686,7 @@ describe('ToolRuntimeFacade maintenance core tool policy', () => {
     facade.registerTool(makeTool('wiki'), 'core');
     facade.registerTool(makeTool('response_control'), 'core');
     facade.registerTool(makeTool('embody'), 'core');
+    facade.registerTool(makeTool('generate_image'), 'core');
     facade.registerTool(makeTool('selfie_create'), 'core');
     facade.registerTool(facade.createToolSearchTool(), 'core');
     facade.registerTool(facade.createCodeModeExecuteTool(), 'core');
@@ -1732,6 +1733,15 @@ describe('ToolRuntimeFacade maintenance core tool policy', () => {
       facade.applyActiveToolsToAgentForTurn(explicitMessage, undefined, 'chat', correlation, { intent: null });
       const wireNames = facade.resolveOwnedTurnProviderWireTools()?.map(t => t.name) ?? [];
       expect(wireNames.sort()).toEqual(['execute', 'mcp', 'memory', 'notify', 'response_control', 'selfie_create', 'tool_search']);
+    });
+
+    const photo = {
+      ...(ordinaryMessage as object), content: 'Make the sky warmer',
+      attachments: [{ name: 'sky.jpg', url: 'inline:image:1', contentType: 'image/jpeg' }],
+    } as never;
+    await facade.runWithTurnToolContext(photo, async () => {
+      facade.applyActiveToolsToAgentForTurn(photo, undefined, 'chat', correlation, { intent: null });
+      expect(facade.resolveOwnedTurnProviderWireTools()?.map(tool => tool.name)).toContain('generate_image');
     });
 
     // Somebody looks at her: she can move without searching for the tool first.

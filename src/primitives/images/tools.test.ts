@@ -134,7 +134,7 @@ describe('image tools', () => {
     expect(readActions(tool)).toEqual(['generate', 'edit', 'analyze']);
     expect(tool.description).toBe(CANONICAL_TOOL_SURFACE_DESCRIPTIONS.generate_image);
     expect((fromAny(tool.parameters)).properties.prompt.description).toContain('Required for action=generate');
-    expect((fromAny(tool.parameters)).properties.input_urls.description).toContain('Required for action=edit');
+    expect((fromAny(tool.parameters)).properties.input_urls.description).toContain('omit for one attached photo');
   });
 
   it('keeps selfie_create self-image-only and cross-references generate_image for everything else', () => {
@@ -262,6 +262,46 @@ describe('image tools', () => {
     }));
     expect(result.details?.isError).not.toBe(true);
     expect(resultText(result)).toContain('"status": "image_generated"');
+  });
+
+  it('edits the single attached photo without exposing its source or reusing it on later turns', async () => {
+    const source = 'data:image/png;base64,Y2hhdA==';
+    const edit = vi.fn(async () => ({
+      provider: 'fal' as const, mode: 'edit' as const, fallbackUsed: false,
+      images: [{ url: 'https://images.example.test/result.png', fileName: 'result.png' }],
+    }));
+    const tool = createGenerateImageTool({ create: vi.fn(), edit });
+    const args = { action: 'edit', prompt: 'Remove the distant tower' };
+    const result = await runWithVisionToolRequestContext({
+      imageAttachmentUrls: ['inline:image:1'], userMessageText: args.prompt, editSources: [source],
+    }, async () => tool.execute('attachment-edit', args));
+    expect(edit).toHaveBeenCalledWith(expect.objectContaining({ imageUrls: [source], prompt: args.prompt }));
+    expect(resultText(result)).toContain('"attachmentPending": true');
+    expect(JSON.stringify(result)).not.toContain(source);
+    expect((await tool.execute('later', args)).details?.isError).toBe(true);
+    expect(edit).toHaveBeenCalledTimes(1);
+  });
+
+  it('requires unambiguous, current photo handles and keeps source order and provider errors private', async () => {
+    const urls = ['https://images.example.test/one?private=1', 'https://images.example.test/two?private=2'];
+    const edit = vi.fn(async () => { throw new Error(`Could not read ${urls[0]}`); });
+    const tool = createGenerateImageTool({ create: vi.fn(), edit });
+    const args = { action: 'edit', prompt: 'Match the colors' };
+    const context = { imageAttachmentUrls: urls, userMessageText: args.prompt };
+    await runWithVisionToolRequestContext(context, async () => {
+      expect((await tool.execute('withheld', args)).details?.isError).toBe(true);
+      expect((await tool.execute('withheld-url', { ...args, input_urls: urls })).details?.isError).toBe(true);
+    });
+    await runWithVisionToolRequestContext({ ...context, editSources: urls }, async () => {
+      for (const input_urls of [undefined, ['attachment:0'], ['attachment:3'], ['inline:image:1'], ['https://example.test/stale']]) {
+        expect((await tool.execute('bad-source', { ...args, input_urls })).details?.isError).toBe(true);
+      }
+      expect(edit).not.toHaveBeenCalled();
+      const result = await tool.execute('selected', { ...args, input_urls: ['attachment:2', 'attachment:1'] });
+      expect(edit).toHaveBeenCalledWith(expect.objectContaining({ imageUrls: [urls[1], urls[0]] }));
+      expect(result.details?.isError).toBe(true);
+      expect(JSON.stringify(result)).not.toContain('private=');
+    });
   });
 
   it('surfaces edit dispatch failure as a named tool error', async () => {

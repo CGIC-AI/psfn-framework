@@ -8,7 +8,7 @@ import type {
   ImageReferenceSelector,
   ResolvedImageReference,
 } from './reference-store.js';
-import { getVisionToolRequestContext } from './request-context.js';
+import { getVisionToolRequestContext, resolveEditInputs } from './request-context.js';
 import { textResultWithError } from '../../core/tools/results.js';
 import { CANONICAL_TOOL_SURFACE_DESCRIPTIONS } from '../../core/agent/tool-surface/descriptions.js';
 import {
@@ -671,28 +671,21 @@ async function executeMediaEdit(
   if (!basePrompt) {
     return textResultWithError(
       `Missing required field "prompt" for ${GENERATE_IMAGE_TOOL_NAME} action="edit". `
-      + 'Minimal valid JSON: {"action":"edit","prompt":"edit instruction","input_urls":["https://example.test/image.png"]}.',
+      + 'With one attached photo use {"action":"edit","prompt":"edit instruction"}.',
       true,
     );
   }
-
 
   const prompt = applyWardrobeLook(basePrompt, params.wardrobe_look_ref, wardrobeLookResolver);
 
-  const inputUrls = normalizeInputUrls(params.input_urls);
-  if (inputUrls.length === 0) {
-    return textResultWithError(
-      `Missing required field "input_urls" for ${GENERATE_IMAGE_TOOL_NAME} action="edit"; provide at least one image URL. `
-      + 'Minimal valid JSON: {"action":"edit","prompt":"edit instruction","input_urls":["https://example.test/image.png"]}.',
-      true,
-    );
-  }
+  const inputs = resolveEditInputs(params.input_urls);
+  if (typeof inputs === 'string') return textResultWithError(inputs, true);
 
   try {
     const reference = await resolveReferenceImage(referenceResolver, params, {
       defaultToSavedReference: false,
     });
-    const imageUrls = appendReferenceImageUrl(inputUrls, reference);
+    const imageUrls = appendReferenceImageUrl(inputs.urls, reference);
     const settingsDefaults = ops.resolveSettingsDefaults?.() ?? {};
     preflightPaidImageGeneration({
       action: 'edit',
@@ -745,6 +738,12 @@ async function executeMediaEdit(
       details: buildMediaResultDetails(result, review.visionReview, review.visionReviewError),
     };
   } catch (error) {
+    // Provider errors can quote the private image or a signed delivery URL.
+    if (inputs.attached) {
+      return textResultWithError(isProviderContentPolicyError(error)
+        ? 'The image provider blocked this photo edit. Do not retry the same request.'
+        : 'The attached photo could not be edited. Check the source count and edit options before retrying.', true);
+    }
     if (isProviderContentPolicyError(error)) {
       return contentPolicyBlockedResult<MediaToolResultDetails>(`${GENERATE_IMAGE_TOOL_NAME} edit`, error);
     }
@@ -833,7 +832,7 @@ export function createGenerateImageTool(
       action: Type.Union(
         MEDIA_ACTION_VALUES.map((value) => Type.Literal(value)),
         {
-          description: 'generate = create a new image from prompt; edit = modify the images in input_urls per prompt; analyze = describe the visible contents of input_urls.',
+          description: 'generate = create a new image from prompt; edit = change an attached photo or source URLs per prompt; analyze = describe the visible contents of input_urls.',
         },
       ),
       prompt: Type.Optional(Type.String({
@@ -842,7 +841,7 @@ export function createGenerateImageTool(
       input_urls: Type.Optional(Type.Array(Type.String(), {
         minItems: 1,
         maxItems: 4,
-        description: 'Required for action=edit or action=analyze. Source image URLs.',
+        description: 'Required for action=analyze. For edits omit for one attached photo, select photos with attachment:1, attachment:2, etc., or provide explicit image URLs.',
       })),
       question: Type.Optional(Type.String({
         description: 'Optional analysis question. If omitted, the tool returns a concise visible-contents review.',
@@ -899,7 +898,7 @@ export function createGenerateImageTool(
         default:
           return textResultWithError(
             `Unsupported ${GENERATE_IMAGE_TOOL_NAME} action: ${String(params.action)}. `
-            + 'Valid actions: "generate" (new image), "edit" (modify input_urls), "analyze" (describe input_urls).',
+            + 'Valid actions: "generate" (new image), "edit" (modify attached photos or URLs), "analyze" (describe input_urls).',
             true,
           );
       }

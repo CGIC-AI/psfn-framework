@@ -32,11 +32,11 @@ export const AGENCY_TOOL_CONTRACTS = {
     purpose: 'Create, transform, or inspect generic images when the subject is not the companion\'s self-representation.',
     actions: [
       action('generate', ['prompt'], [...IMAGE_RENDER_FIELDS, 'reference_image_id', 'reference_image_tags', 'use_default_reference', 'wardrobe_look_ref']),
-      action('edit', ['prompt', 'input_urls'], [...IMAGE_RENDER_FIELDS, 'reference_image_id', 'reference_image_tags', 'use_default_reference', 'wardrobe_look_ref', 'mask_image_url', 'input_fidelity']),
+      action('edit', ['prompt'], ['input_urls', ...IMAGE_RENDER_FIELDS, 'reference_image_id', 'reference_image_tags', 'use_default_reference', 'wardrobe_look_ref', 'mask_image_url', 'input_fidelity']),
       action('analyze', ['input_urls'], ['question']),
     ],
     output: 'It returns pending image artifacts plus visual review, or visible-content evidence for analysis.',
-    guidance: 'Do not use it for the companion\'s selfie or self-portrait; use selfie_create.',
+    guidance: 'For a requested photo change use edit. Omit input_urls for one photo attached now. For multiple photos select only the requested sources in order, e.g. input_urls=["attachment:2"]. Never invent URLs. Do not use it for the companion\'s selfie or self-portrait; use selfie_create.',
     example: { action: 'generate', prompt: 'A watercolor map of a moonlit garden', aspect_ratio: '4:3' },
   },
   selfie_create: {

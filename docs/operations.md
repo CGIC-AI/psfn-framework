@@ -871,10 +871,12 @@ Two more holders have a lane of their own for the same reason, with 2 clients
 each: a companion-to-companion turn keeps its fatigue lease while the model
 answers (`<process>-persistence-icp-fatigue-lease`), and a companion keeps the
 row locks of a handoff the gateway is deciding
-(`<process>-persistence-icp-policy-hold`). With all lanes one companion agent can
-open 25 connections and the gateway 18. Three companions and the gateway come to
-93 of the 97 connections that `max_connections = 100` leaves to ordinary roles;
-a fourth companion needs a higher limit.
+(`<process>-persistence-icp-policy-hold`). The gateway keeps the claim of a model
+budget alert while it is sent (`gateway-persistence-operator-alert`, also 2). With
+all lanes one companion agent can open 25 connections and the gateway 20. Three
+companions and the gateway come to 95 of the 97 connections that
+`max_connections = 100` leaves to ordinary roles; a fourth companion needs a
+higher limit.
 
 A `deferred` job with `model_budget_refused` is not stuck: the model budget
 refused its call before dispatch. It costs no attempt, asks again every

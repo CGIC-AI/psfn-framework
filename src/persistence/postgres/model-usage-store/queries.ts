@@ -81,15 +81,11 @@ import {
   mapFleetTokenTotals,
   mapTotals,
 } from './query-support.js';
-import type { UnwrittenModelUsage } from './unwritten.js';
+import { SPEND_COLUMNS, type UnwrittenModelUsage } from './unwritten.js';
 
 const DEFAULT_BREAKDOWN_LIMIT = 20;
 const MAX_EXPORT_ROWS = 50_000;
 const MAX_DIMENSION_TIME_SERIES_ROWS = 5_000;
-const SPEND_COLUMNS = `
-  recorded_at_ms, call_kind, companion_id, service, process, status, slot_key, provider, model,
-  input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, provider_cost_usd, estimated_cost_usd
-`;
 
 export class PostgresModelUsageQueries {
   constructor(

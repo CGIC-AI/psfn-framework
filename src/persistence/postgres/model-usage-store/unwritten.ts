@@ -2,6 +2,15 @@ import { MODEL_USAGE_UNKNOWN_DIMENSION } from '../../../shared/telemetry/model-u
 import type { ModelUsageEvent } from '../../../shared/telemetry/model-usage.js';
 
 /** The columns of `model_usage_events` a spend answer reads. */
+export const SPEND_COLUMNS = `
+  recorded_at_ms, call_kind, companion_id, service, process, status, slot_key, provider, model,
+  input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, provider_cost_usd, estimated_cost_usd
+`;
+
+/**
+ * Those columns of a row that is not in the ledger. What the provider billed
+ * counts before the estimate, so one of the two is enough.
+ */
 function spendRow(event: ModelUsageEvent) {
   return {
     id: event.id,

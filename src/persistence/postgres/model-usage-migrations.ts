@@ -27,6 +27,19 @@ function whileUnproven(versionColumn: string, version: number): string {
 const ATTRIBUTION_UNPROVEN = whileUnproven('attribution_schema_version', 1);
 const ACCOUNTING_UNPROVEN = whileUnproven('accounting_schema_version', 2);
 
+/** Every event names these. What its writer does not know is 'unknown', never empty. */
+const ATTRIBUTION_COLUMNS = [
+  'origin_type', 'origin_stage', 'service', 'process', 'companion_id', 'session_id', 'turn_id',
+  'request_id', 'channel_id', 'channel_type', 'tool_name', 'tool_call_id', 'charge_lane',
+  'charge_surface', 'charge_event_id', 'charge_run_id', 'charge_root_run_id',
+  'charge_parent_run_id', 'shard_id', 'subagent_id', 'conversation_id', 'root_initiation_id',
+  'workload_type', 'workload_id', 'slot_key', 'requested_provider', 'requested_model',
+];
+
+function eachAttributionColumn(sql: (column: string) => string, separator: string): string {
+  return ATTRIBUTION_COLUMNS.map(sql).join(separator);
+}
+
 export const POSTGRES_MODEL_USAGE_MIGRATIONS = [
   `
   CREATE TABLE IF NOT EXISTS model_usage_events (
@@ -156,95 +169,19 @@ export const POSTGRES_MODEL_USAGE_MIGRATIONS = [
   `
   UPDATE model_usage_events
   SET
-    origin_type = COALESCE(NULLIF(BTRIM(origin_type), ''), 'unknown'),
-    origin_stage = COALESCE(NULLIF(BTRIM(origin_stage), ''), 'unknown'),
-    service = COALESCE(NULLIF(BTRIM(service), ''), 'unknown'),
-    process = COALESCE(NULLIF(BTRIM(process), ''), 'unknown'),
-    companion_id = COALESCE(NULLIF(BTRIM(companion_id), ''), 'unknown'),
-    session_id = COALESCE(NULLIF(BTRIM(session_id), ''), 'unknown'),
-    turn_id = COALESCE(NULLIF(BTRIM(turn_id), ''), 'unknown'),
-    request_id = COALESCE(NULLIF(BTRIM(request_id), ''), 'unknown'),
-    channel_id = COALESCE(NULLIF(BTRIM(channel_id), ''), 'unknown'),
-    channel_type = COALESCE(NULLIF(BTRIM(channel_type), ''), 'unknown'),
-    tool_name = COALESCE(NULLIF(BTRIM(tool_name), ''), 'unknown'),
-    tool_call_id = COALESCE(NULLIF(BTRIM(tool_call_id), ''), 'unknown'),
-    charge_lane = COALESCE(NULLIF(BTRIM(charge_lane), ''), 'unknown'),
-    charge_surface = COALESCE(NULLIF(BTRIM(charge_surface), ''), 'unknown'),
-    charge_event_id = COALESCE(NULLIF(BTRIM(charge_event_id), ''), 'unknown'),
-    charge_run_id = COALESCE(NULLIF(BTRIM(charge_run_id), ''), 'unknown'),
-    charge_root_run_id = COALESCE(NULLIF(BTRIM(charge_root_run_id), ''), 'unknown'),
-    charge_parent_run_id = COALESCE(NULLIF(BTRIM(charge_parent_run_id), ''), 'unknown'),
-    shard_id = COALESCE(NULLIF(BTRIM(shard_id), ''), 'unknown'),
-    subagent_id = COALESCE(NULLIF(BTRIM(subagent_id), ''), 'unknown'),
-    conversation_id = COALESCE(NULLIF(BTRIM(conversation_id), ''), 'unknown'),
-    root_initiation_id = COALESCE(NULLIF(BTRIM(root_initiation_id), ''), 'unknown'),
-    workload_type = COALESCE(NULLIF(BTRIM(workload_type), ''), 'unknown'),
-    workload_id = COALESCE(NULLIF(BTRIM(workload_id), ''), 'unknown'),
-    slot_key = COALESCE(NULLIF(BTRIM(slot_key), ''), 'unknown'),
-    requested_provider = COALESCE(NULLIF(BTRIM(requested_provider), ''), 'unknown'),
-    requested_model = COALESCE(NULLIF(BTRIM(requested_model), ''), 'unknown'),
+    ${eachAttributionColumn(column => `${column} = COALESCE(NULLIF(BTRIM(${column}), ''), 'unknown')`, ',\n    ')},
     attribution_schema_version = 1
   WHERE ${ATTRIBUTION_UNPROVEN}
     AND (
       attribution_schema_version IS DISTINCT FROM 1
-      OR COALESCE(BTRIM(origin_type), '') = ''
-      OR COALESCE(BTRIM(origin_stage), '') = ''
-      OR COALESCE(BTRIM(service), '') = ''
-      OR COALESCE(BTRIM(process), '') = ''
-      OR COALESCE(BTRIM(companion_id), '') = ''
-      OR COALESCE(BTRIM(session_id), '') = ''
-      OR COALESCE(BTRIM(turn_id), '') = ''
-      OR COALESCE(BTRIM(request_id), '') = ''
-      OR COALESCE(BTRIM(channel_id), '') = ''
-      OR COALESCE(BTRIM(channel_type), '') = ''
-      OR COALESCE(BTRIM(tool_name), '') = ''
-      OR COALESCE(BTRIM(tool_call_id), '') = ''
-      OR COALESCE(BTRIM(charge_lane), '') = ''
-      OR COALESCE(BTRIM(charge_surface), '') = ''
-      OR COALESCE(BTRIM(charge_event_id), '') = ''
-      OR COALESCE(BTRIM(charge_run_id), '') = ''
-      OR COALESCE(BTRIM(charge_root_run_id), '') = ''
-      OR COALESCE(BTRIM(charge_parent_run_id), '') = ''
-      OR COALESCE(BTRIM(shard_id), '') = ''
-      OR COALESCE(BTRIM(subagent_id), '') = ''
-      OR COALESCE(BTRIM(conversation_id), '') = ''
-      OR COALESCE(BTRIM(root_initiation_id), '') = ''
-      OR COALESCE(BTRIM(workload_type), '') = ''
-      OR COALESCE(BTRIM(workload_id), '') = ''
-      OR COALESCE(BTRIM(slot_key), '') = ''
-      OR COALESCE(BTRIM(requested_provider), '') = ''
-      OR COALESCE(BTRIM(requested_model), '') = ''
+      OR ${eachAttributionColumn(column => `COALESCE(BTRIM(${column}), '') = ''`, '\n      OR ')}
     );
   `,
   `
   ALTER TABLE model_usage_events
-    ALTER COLUMN origin_type SET DEFAULT 'unknown', ALTER COLUMN origin_type SET NOT NULL,
-    ALTER COLUMN origin_stage SET DEFAULT 'unknown', ALTER COLUMN origin_stage SET NOT NULL,
-    ALTER COLUMN service SET DEFAULT 'unknown', ALTER COLUMN service SET NOT NULL,
-    ALTER COLUMN process SET DEFAULT 'unknown', ALTER COLUMN process SET NOT NULL,
-    ALTER COLUMN companion_id SET DEFAULT 'unknown', ALTER COLUMN companion_id SET NOT NULL,
-    ALTER COLUMN session_id SET DEFAULT 'unknown', ALTER COLUMN session_id SET NOT NULL,
-    ALTER COLUMN turn_id SET DEFAULT 'unknown', ALTER COLUMN turn_id SET NOT NULL,
-    ALTER COLUMN request_id SET DEFAULT 'unknown', ALTER COLUMN request_id SET NOT NULL,
-    ALTER COLUMN channel_id SET DEFAULT 'unknown', ALTER COLUMN channel_id SET NOT NULL,
-    ALTER COLUMN channel_type SET DEFAULT 'unknown', ALTER COLUMN channel_type SET NOT NULL,
-    ALTER COLUMN tool_name SET DEFAULT 'unknown', ALTER COLUMN tool_name SET NOT NULL,
-    ALTER COLUMN tool_call_id SET DEFAULT 'unknown', ALTER COLUMN tool_call_id SET NOT NULL,
-    ALTER COLUMN charge_lane SET DEFAULT 'unknown', ALTER COLUMN charge_lane SET NOT NULL,
-    ALTER COLUMN charge_surface SET DEFAULT 'unknown', ALTER COLUMN charge_surface SET NOT NULL,
-    ALTER COLUMN charge_event_id SET DEFAULT 'unknown', ALTER COLUMN charge_event_id SET NOT NULL,
-    ALTER COLUMN charge_run_id SET DEFAULT 'unknown', ALTER COLUMN charge_run_id SET NOT NULL,
-    ALTER COLUMN charge_root_run_id SET DEFAULT 'unknown', ALTER COLUMN charge_root_run_id SET NOT NULL,
-    ALTER COLUMN charge_parent_run_id SET DEFAULT 'unknown', ALTER COLUMN charge_parent_run_id SET NOT NULL,
-    ALTER COLUMN shard_id SET DEFAULT 'unknown', ALTER COLUMN shard_id SET NOT NULL,
-    ALTER COLUMN subagent_id SET DEFAULT 'unknown', ALTER COLUMN subagent_id SET NOT NULL,
-    ALTER COLUMN conversation_id SET DEFAULT 'unknown', ALTER COLUMN conversation_id SET NOT NULL,
-    ALTER COLUMN root_initiation_id SET DEFAULT 'unknown', ALTER COLUMN root_initiation_id SET NOT NULL,
-    ALTER COLUMN workload_type SET DEFAULT 'unknown', ALTER COLUMN workload_type SET NOT NULL,
-    ALTER COLUMN workload_id SET DEFAULT 'unknown', ALTER COLUMN workload_id SET NOT NULL,
-    ALTER COLUMN slot_key SET DEFAULT 'unknown', ALTER COLUMN slot_key SET NOT NULL,
-    ALTER COLUMN requested_provider SET DEFAULT 'unknown', ALTER COLUMN requested_provider SET NOT NULL,
-    ALTER COLUMN requested_model SET DEFAULT 'unknown', ALTER COLUMN requested_model SET NOT NULL,
+    ${eachAttributionColumn(column => (
+      `ALTER COLUMN ${column} SET DEFAULT 'unknown', ALTER COLUMN ${column} SET NOT NULL`
+    ), ',\n    ')},
     ALTER COLUMN attribution_schema_version SET DEFAULT 1,
     ALTER COLUMN attribution_schema_version SET NOT NULL;
   `,

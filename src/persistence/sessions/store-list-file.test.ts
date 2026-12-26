@@ -186,3 +186,22 @@ describe('several processes with the same list', () => {
     expect(entry.archiveFingerprint).not.toBe(fingerprintArchivePaths([filePath]));
   });
 });
+
+describe('a list that cannot be read', () => {
+  it.each([
+    ['is gone', (listPath: string) => { rmSync(listPath); }],
+    ['is cut off', (listPath: string) => { writeFileSync(listPath, readFileSync(listPath, 'utf8').slice(0, 200)); }],
+    ['is empty', (listPath: string) => { writeFileSync(listPath, ''); }],
+    ['is of an unknown version', (listPath: string) => { writeFileSync(listPath, '{"version":99,"channels":{}}'); }],
+  ])('does not make a running process forget its conversations when it %s', (_state, spoil) => {
+    const { store, listPath, readList, journalNames } = openFolder();
+    spoil(listPath);
+
+    expect(store.getRecent(room(0), 5).map(entry => entry.content)).toEqual(['first']);
+    say(store, room(1), 'second', 5_000);
+
+    expect(store.getRecent(room(1), 5).map(entry => entry.content)).toEqual(['first', 'second']);
+    expect(journalNames()).toHaveLength(2);
+    expect(Object.keys(readList())).toEqual([room(0), room(1)]);
+  });
+});

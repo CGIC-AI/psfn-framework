@@ -120,12 +120,14 @@ export function parseChannelIndexEntry(raw: unknown): ChannelIndexEntry | null {
   return entry;
 }
 
+/** Whether there was a file that could be read. */
 export function loadChannelIndex(
   channelIndexPath: string,
   channelIndex: Map<string, ChannelIndexEntry>,
   options: { persistMigration?: boolean } = {},
-): void {
-  if (!existsSync(channelIndexPath)) return;
+): boolean {
+  if (!existsSync(channelIndexPath)) return false;
+  let isRead = false;
   try {
     const parsed = JSON.parse(readFileSync(channelIndexPath, 'utf-8')) as ChannelIndexFile;
     const version = (parsed as { version?: unknown }).version;
@@ -134,12 +136,13 @@ export function loadChannelIndex(
       || typeof parsed.channels !== 'object'
     ) {
       log.warn('Ignoring invalid channel index payload', { path: channelIndexPath, version });
-      return;
+      return false;
     }
     for (const [channelId, rawEntry] of Object.entries(parsed.channels)) {
       const entry = parseChannelIndexEntry(rawEntry);
       if (entry) channelIndex.set(channelId, entry);
     }
+    isRead = true;
     if (version !== CHANNEL_INDEX_VERSION && options.persistMigration !== false) {
       changeChannelIndex(channelIndexPath, channelIndex, () => true);
     }
@@ -149,6 +152,7 @@ export function loadChannelIndex(
       error: toErrorMessage(error),
     });
   }
+  return isRead;
 }
 
 /** Brings a list in memory up to date. Reads the file only when it is not the one already known. */
@@ -160,8 +164,9 @@ export function refreshChannelIndex(
   const state = readFileState(channelIndexPath);
   if (knownFileStates.get(channelIndex) === state) return;
   const latest = new Map<string, ChannelIndexEntry>();
-  loadChannelIndex(channelIndexPath, latest);
-  replaceLocalIndex(channelIndex, latest);
+  // A lost list is no reason to forget the conversations: the next message of
+  // each would start a second file, without what was said before.
+  if (loadChannelIndex(channelIndexPath, latest)) replaceLocalIndex(channelIndex, latest);
   knownFileStates.set(channelIndex, state);
 }
 
@@ -186,8 +191,8 @@ function writeChannelIndexFile(
 
 /**
  * Changes what stands in the file now, not what this process remembers of it:
- * other processes write the list too. `change` says whether there is anything
- * to write.
+ * other processes write the list too. Only a list that is lost is written back
+ * from memory. `change` says whether there is anything to write.
  */
 function changeChannelIndex(
   channelIndexPath: string,
@@ -197,7 +202,9 @@ function changeChannelIndex(
   withChannelIndexWriteLock(channelIndexPath, () => {
     let state = readFileState(channelIndexPath);
     const latest = new Map<string, ChannelIndexEntry>();
-    loadChannelIndex(channelIndexPath, latest, { persistMigration: false });
+    if (!loadChannelIndex(channelIndexPath, latest, { persistMigration: false })) {
+      replaceLocalIndex(latest, channelIndex);
+    }
     if (change(latest)) {
       writeChannelIndexFile(channelIndexPath, latest);
       state = readFileState(channelIndexPath);

@@ -56,7 +56,7 @@ export interface ToolUsageAggregate {
 
 export interface ToolUsageAggregateSource {
   readonly sourceId: 'turn_records';
-  aggregate(nowMs: number): ToolUsageAggregate;
+  aggregate(nowMs: number): Promise<ToolUsageAggregate>;
 }
 
 export interface TurnRecordToolUsageSourceDeps {
@@ -67,14 +67,14 @@ export interface TurnRecordToolUsageSourceDeps {
    * Tombstone-aware reads are preferred (deleted turns excluded). The source
    * only reads — it never mutates the stream.
    */
-  readRecentTurnRecords: (channelKey: string, limit: number) => readonly TurnRecordUsageRecord[];
+  readRecentTurnRecords: (channelKey: string, limit: number) => Promise<readonly TurnRecordUsageRecord[]>;
   /** Durable window the ranking is computed over. */
   usageWindow: ToolUsageWindow;
   /** IANA timezone for calendar-range resolution; defaults to UTC. */
   timezone?: string;
-  /** Max turn records read from any single channel per run (bounds fs work). */
+  /** Max turn records read from any single channel per run. */
   maxTurnRecordsPerChannel?: number;
-  /** Max turn records read across all channels per run (bounds fs work). */
+  /** Max turn records read across all channels per run. */
   maxTurnRecordsTotal?: number;
 }
 
@@ -109,7 +109,7 @@ export function createTurnRecordToolUsageSource(
 
   return {
     sourceId: 'turn_records',
-    aggregate(nowMs: number): ToolUsageAggregate {
+    async aggregate(nowMs: number): Promise<ToolUsageAggregate> {
       const resolved = resolveModelUsageRange(
         {
           range: deps.usageWindow,
@@ -136,7 +136,7 @@ export function createTurnRecordToolUsageSource(
         }
         channelsScanned += 1;
         const limit = Math.min(maxPerChannel, remainingBudget);
-        const page = deps.readRecentTurnRecords(channelKey, limit);
+        const page = await deps.readRecentTurnRecords(channelKey, limit);
         turnRecordsScanned += page.length;
         remainingBudget -= page.length;
 

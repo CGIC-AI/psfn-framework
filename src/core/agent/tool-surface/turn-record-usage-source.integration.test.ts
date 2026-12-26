@@ -1,22 +1,22 @@
 // Integration: a deterministic tool invocation recorded in a durable turn record
 // must reach the tool-usage ranking (psfn-framework-b0yl.5 remediation).
 //
-// This drives the REAL filesystem turn-record store — the same durable JSONL
-// path the runtime writes on every completed turn — then aggregates over it and
-// runs the full evaluator, proving the actual-invocation signal (memory, repo)
-// now feeds the ordering, which the old `model_usage_events` source never did.
+// This drives the REAL session store — the same durable JSONL path the runtime
+// writes on every completed turn — then aggregates over it and runs the full
+// evaluator, proving the actual-invocation signal (memory, repo) now feeds the
+// ordering, which the old `model_usage_events` source never did.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createFilesystemTurnRecordStorePort } from '../../../persistence/sessions/turn-records.js';
-import type { TurnRecordStorePort } from '../../../persistence/sessions/turn-record-store-port.js';
+import { SessionStore } from '../../../persistence/sessions/store.js';
 import type { ToolCallOutcome, TurnRecord } from '../../../shared/contracts/runtime.js';
 import {
   DUPLICATE_TOOL_CALL_SKIP_RESULT,
   SEQUENTIAL_DEPENDENCY_SKIP_RESULT,
 } from '../../../shared/contracts/tool-call-outcome.js';
+import { createInMemoryTurnRecordStore } from '../../../test-support/in-memory-turn-record-rows.js';
 import { createTurnRecordToolUsageSource } from './turn-record-usage-source.js';
 import { createToolUsageEvaluator, type ToolUsageEvaluatorEvent } from './usage-evaluator.js';
 
@@ -58,29 +58,29 @@ function buildTurnRecord(input: {
 
 describe('turn-record tool usage source (durable, real store)', () => {
   let dir: string;
-  let store: TurnRecordStorePort;
+  let store: SessionStore;
 
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), 'tool-usage-src-'));
-    store = createFilesystemTurnRecordStorePort(dir);
+    store = new SessionStore(dir, { turnRecordStore: createInMemoryTurnRecordStore(dir) });
   });
 
   afterEach(() => {
     rmSync(dir, { recursive: true, force: true });
   });
 
-  it('aggregates actual per-tool invocations from durable turn records, windowed and canonical-filtered', () => {
+  it('aggregates actual per-tool invocations from durable turn records, windowed and canonical-filtered', async () => {
     const now = Date.UTC(2026, 6, 15, 18, 0, 0);
     const todayStart = Date.UTC(2026, 6, 15, 1, 0, 0);
     const longAgo = now - 40 * 24 * 60 * 60 * 1000;
 
     // In-window: a deterministic tool (memory) + projects success + projects failure.
-    store.appendTurnRecord(buildTurnRecord({
+    await store.appendTurnRecord(buildTurnRecord({
       startedAt: todayStart,
       requestId: 'req-in-1',
       tools: [{ toolName: 'memory' }, { toolName: 'projects', isError: false }],
     }));
-    store.appendTurnRecord(buildTurnRecord({
+    await store.appendTurnRecord(buildTurnRecord({
       startedAt: todayStart + 5,
       requestId: 'req-in-2',
       // Non-canonical must be filtered; projects failure is the correction signal.
@@ -101,7 +101,7 @@ describe('turn-record tool usage source (durable, real store)', () => {
       ],
     }));
     // Out-of-window record must not count.
-    store.appendTurnRecord(buildTurnRecord({
+    await store.appendTurnRecord(buildTurnRecord({
       startedAt: longAgo,
       requestId: 'req-old',
       tools: [{ toolName: 'memory' }, { toolName: 'memory' }],
@@ -109,12 +109,12 @@ describe('turn-record tool usage source (durable, real store)', () => {
 
     const source = createTurnRecordToolUsageSource({
       listChannelKeys: () => [CHANNEL_ID],
-      readRecentTurnRecords: (key, limit) => store.readRecentTurnRecords(key, limit),
+      readRecentTurnRecords: (key, limit) => store.getRecentTurnRecordUsage(key, limit),
       usageWindow: 'today',
       timezone: 'UTC',
     });
 
-    const aggregate = source.aggregate(now);
+    const aggregate = await source.aggregate(now);
     const byName = new Map(aggregate.stats.map(stat => [stat.toolName, stat]));
 
     expect(aggregate.sourceId).toBe('turn_records');
@@ -135,7 +135,7 @@ describe('turn-record tool usage source (durable, real store)', () => {
     const todayStart = Date.UTC(2026, 6, 15, 1, 0, 0);
 
     for (let i = 0; i < 6; i++) {
-      store.appendTurnRecord(buildTurnRecord({
+      await store.appendTurnRecord(buildTurnRecord({
         startedAt: todayStart + i,
         requestId: `req-${i}`,
         tools: [{ toolName: 'memory' }, { toolName: 'projects' }],
@@ -144,7 +144,7 @@ describe('turn-record tool usage source (durable, real store)', () => {
 
     const source = createTurnRecordToolUsageSource({
       listChannelKeys: () => [CHANNEL_ID],
-      readRecentTurnRecords: (key, limit) => store.readRecentTurnRecords(key, limit),
+      readRecentTurnRecords: (key, limit) => store.getRecentTurnRecordUsage(key, limit),
       usageWindow: 'today',
       timezone: 'UTC',
     });
@@ -186,11 +186,11 @@ describe('turn-record tool usage source (durable, real store)', () => {
     expect(result.suggestions.map(s => s.toolName)).toContain('projects');
   });
 
-  it('flags truncation when the per-channel scan cap is smaller than the in-window history', () => {
+  it('flags truncation when the per-channel scan cap is smaller than the in-window history', async () => {
     const now = Date.UTC(2026, 6, 15, 18, 0, 0);
     const todayStart = Date.UTC(2026, 6, 15, 1, 0, 0);
     for (let i = 0; i < 5; i++) {
-      store.appendTurnRecord(buildTurnRecord({
+      await store.appendTurnRecord(buildTurnRecord({
         startedAt: todayStart + i,
         requestId: `req-${i}`,
         tools: [{ toolName: 'projects' }],
@@ -199,21 +199,21 @@ describe('turn-record tool usage source (durable, real store)', () => {
 
     const source = createTurnRecordToolUsageSource({
       listChannelKeys: () => [CHANNEL_ID],
-      readRecentTurnRecords: (key, limit) => store.readRecentTurnRecords(key, limit),
+      readRecentTurnRecords: (key, limit) => store.getRecentTurnRecordUsage(key, limit),
       usageWindow: 'today',
       timezone: 'UTC',
       maxTurnRecordsPerChannel: 2,
     });
 
-    const aggregate = source.aggregate(now);
+    const aggregate = await source.aggregate(now);
     // Only the newest 2 records read, all in-window → possibly more older → truncated.
     expect(aggregate.turnRecordsScanned).toBe(2);
     expect(aggregate.truncated).toBe(true);
     expect(aggregate.stats.find(s => s.toolName === 'projects')?.successes).toBe(2);
   });
 
-  it('keeps the implicit synchronous scan inside the agent readiness budget', () => {
-    const readRecentTurnRecords = vi.fn((): TurnRecord[] => []);
+  it('looks at a bounded number of turns per channel when nothing else is said', async () => {
+    const readRecentTurnRecords = vi.fn(() => Promise.resolve([]));
     const source = createTurnRecordToolUsageSource({
       listChannelKeys: () => ['one'],
       readRecentTurnRecords,
@@ -221,7 +221,7 @@ describe('turn-record tool usage source (durable, real store)', () => {
       timezone: 'UTC',
     });
 
-    source.aggregate(Date.UTC(2026, 6, 15, 18, 0, 0));
+    await source.aggregate(Date.UTC(2026, 6, 15, 18, 0, 0));
 
     expect(readRecentTurnRecords).toHaveBeenCalledExactlyOnceWith('one', 32);
   });

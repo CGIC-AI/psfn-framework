@@ -1023,7 +1023,7 @@ export class ShardManager implements ShardExecutionPort {
         // compaction between turns so the next turn sees a committed summary
         // and compression-guideline review retains the exact shard trajectory.
         const recordedTurn = response.metadata.turnId
-          ? sessionManager.findRecordedTurn(channelId, response.metadata.turnId)
+          ? await sessionManager.findRecordedTurn(channelId, response.metadata.turnId)
           : null;
         const autoCompactionEligible = recordedTurn?.observability
           ?.snapshot?.sessionContext?.autoCompactionEligible === true;

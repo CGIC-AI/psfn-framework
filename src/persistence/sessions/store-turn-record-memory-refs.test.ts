@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import type { TurnRecord } from '../../shared/contracts/runtime.js';
 import type { ObservedMemory, ObservedScoredMemory } from '../../core/turns/observability.js';
 import { createTurnId } from '../../core/turns/id.js';
+import { createInMemoryTurnRecordStore } from '../../test-support/in-memory-turn-record-rows.js';
 import { SessionStore } from './store.js';
 import {
   MEMORY_CANDIDATES_REF_FIELD,
@@ -104,13 +105,13 @@ function readSnapshotMemory(record: TurnRecord): Record<string, unknown> {
 }
 
 describe('turn-record retrieved-memory diet (psfn-framework-jsi9)', () => {
-  it('erases verbatim memory text from disk and keeps ids+scores; hot-path read stays slim', () => {
+  it('erases verbatim memory text from disk and keeps ids+scores; the captured record stays slim', async () => {
     const dir = makeDir();
-    const store = new SessionStore(dir);
+    const store = new SessionStore(dir, { turnRecordStore: createInMemoryTurnRecordStore(dir) });
     const channelId = 'api:mem-diet';
     store.append({ channelId, role: 'user', content: 'hello', timestamp: 1_000 });
 
-    void store.appendTurnRecord(buildTurnRecord(channelId, fullMemory()));
+    await store.appendTurnRecord(buildTurnRecord(channelId, fullMemory()));
 
     const persisted = readTurnRecordFile(dir);
     // Every verbatim memory body is gone from disk...
@@ -123,9 +124,9 @@ describe('turn-record retrieved-memory diet (psfn-framework-jsi9)', () => {
     expect(persisted).toContain('mem-sem');
     expect(persisted).toContain('0.91');
 
-    // The live-agent hot path (getRecentTurnRecords) does NOT resolve memory:
-    // it returns the slim record with the ref and no candidate arrays.
-    const [read] = store.getRecentTurnRecords(channelId, 10);
+    // getRecentTurnRecords does NOT resolve memory: it returns the slim record
+    // with the ref and no candidate arrays.
+    const [read] = await store.getRecentTurnRecords(channelId, 10);
     const memory = readSnapshotMemory(read!);
     expect(memory[MEMORY_CANDIDATES_REF_FIELD]).toBeDefined();
     expect(memory.semanticCandidates).toBeUndefined();

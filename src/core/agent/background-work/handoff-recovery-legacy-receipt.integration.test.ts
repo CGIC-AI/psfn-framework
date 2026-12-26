@@ -13,11 +13,11 @@ import { buildSessionHmacKeyring } from '../../../persistence/journals/journal-u
 import { createPostgresPool } from '../../../persistence/postgres.js';
 import { PostgresBackgroundWorkStore } from '../../../persistence/postgres/background-work-store.js';
 import { createBackgroundWorkHandoffRecoveryDisposition } from '../../../persistence/repair/background-work-handoff-recovery-disposition.js';
-import { SessionStore } from '../../../persistence/sessions/store.js';
 import {
   createKeyringIntegrityProvider,
 } from '../../../persistence/sessions/store-primitives.js';
 import type { TurnRecordEligibilityFencePort } from '../../../persistence/sessions/turn-record-eligibility-fence-port.js';
+import { openSessionStore } from '../../../test-support/in-memory-turn-record-rows.js';
 import {
   DEFAULT_POSTGRES_TEST_IMAGE,
   startPostgresTestHarness,
@@ -307,7 +307,7 @@ describe('legacy background-work receipt recovery', () => {
     const root = mkdtempSync(join(tmpdir(), 'legacy-receipt-transient-retry-'));
     rootsToDelete.push(root);
     const sessionsDir = join(root, 'sessions');
-    const manager = new SessionManager(new SessionStore(sessionsDir, {
+    const manager = new SessionManager(openSessionStore(sessionsDir, {
       turnRecordEligibilityFence: createSerialTurnRecordEligibilityFence(),
     }), makeConfig(root));
     const legacy = makeLegacyFourJobRecord('api:legacy-transient-owner', 1_775_100_000_000);
@@ -370,7 +370,7 @@ describe('legacy background-work receipt recovery', () => {
       activeVersion: 'v1',
     })!;
     const integrityProvider = createKeyringIntegrityProvider(keyring)!;
-    const makeManager = () => new SessionManager(new SessionStore(sessionsDir, {
+    const makeManager = () => new SessionManager(openSessionStore(sessionsDir, {
       integrityKeyring: keyring,
       turnRecordEligibilityFence: createSerialTurnRecordEligibilityFence(),
       backgroundWorkHandoffRecoveryDisposition: createBackgroundWorkHandoffRecoveryDisposition({

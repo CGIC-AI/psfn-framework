@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import { Agent, type AgentTool } from '../../boundary/pi-agent/index.js';
 import { Type } from '@sinclair/typebox';
 import { EventBus } from '../../shared/event-bus.js';
-import { SessionStore } from '../../persistence/sessions/store.js';
+import type { SessionStore } from '../../persistence/sessions/store.js';
 import { SessionManager } from '../../core/session/manager.js';
 import { createShardAgentRuntime } from './agent-runtime.js';
 import { getRequestContext, runWithRequestContext } from '../../primitives/llm/request-context.js';
@@ -38,6 +38,7 @@ import type { SubstrateConfig } from '../../system/config/runtime-config-contrac
 import type { LLMResponse } from '../../shared/contracts/runtime.js';
 import { createTurnId } from '../../core/turns/id.js';
 import { makeTestFatiguePolicyConfig } from '../../test-support/charge-policy.js';
+import { openSessionStore } from '../../test-support/in-memory-turn-record-rows.js';
 import { resetCompletionHandoffDedupeForTests } from '../../core/agent/completion-handoff.js';
 import type { CompletionHandoffRecord } from '../../shared/contracts/completion-handoff.js';
 import { createCompressionGuidelineEvolution } from '../../core/session/compression-guideline-evolution.js';
@@ -281,7 +282,7 @@ describe('ShardManager', () => {
   beforeEach(() => {
     process.env.LITELLM_BASE_URL = 'http://localhost:4000/v1';
     dir = mkdtempSync(join(tmpdir(), 'psfn-worker-'));
-    sessionStore = new SessionStore(dir);
+    sessionStore = openSessionStore(dir);
     eventBus = new EventBus();
     // Reset per-test mock state
     mockShardContent = 'shard response';

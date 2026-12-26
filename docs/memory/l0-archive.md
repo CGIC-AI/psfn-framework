@@ -46,6 +46,32 @@ listing — higher numbers are newer, there is **no manifest**, and scanners cla
 file identity (`dev:ino`) so a rotated file fails closed
 (`src/persistence/jsonl-segments.ts`).
 
+### Turn records
+
+Beside the chat, each finished turn is appended to
+`state/sessions/_turn_records/<channel>.jsonl` with everything that was captured
+for it: prompt, tool definitions, context
+(`src/persistence/sessions/turn-records.ts`). These files are only written.
+Whatever asks about recorded turns — the jobs after an answer, a start looking
+for work that was never handed over, the app's history, Garden — reads their copy
+in the companion's schema: `session_turn_records` has one row per line without
+the captured parts, `session_turn_record_files` says how much of each file the
+rows cover (`src/persistence/sessions/turn-record-store.ts`).
+
+- The row is written right after the line, before a background job is queued. If
+  that fails, the file is longer than what the database covers, and the next
+  question has the difference read before it is answered.
+- Every question compares the files' names, sizes and times with what is covered.
+  That opens none of them. A helper process reads what is missing
+  (`src/persistence/sessions/turn-record-catch-up.ts`): everything once when a
+  companion first starts with these tables, or what an older database backup
+  lacks. A file that was replaced or shortened is read again from its beginning.
+- A row holds a text only where the chat does not hold the same one. Texts leave
+  the table in the transaction that takes their message out of the chat.
+- One line of a file is read for what its row does not have: the captured prompt
+  of a turn that somebody opens in Garden, and the texts of an old record that
+  does not say which messages are its own.
+
 ## Memory mutation ledger
 
 Every L2 mutation also appends to `state/notes/memories.jsonl` through

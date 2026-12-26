@@ -660,7 +660,7 @@ async function surfaceReturnNote(
 
   // Route AND destination from the same source: `route.destination` feeds the
   // projection content gate; `route.targetSessionId` is the append target.
-  const route = routeReturnNote(requestedDestination, {
+  const route = await routeReturnNote(requestedDestination, {
     privateSelfSessionId,
     workspaceSessionId: freeTimeChannel,
     ...(options.resolveContactDmSessionId

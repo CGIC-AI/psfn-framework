@@ -276,10 +276,11 @@ export async function resolveReflectionContactContextBundle(input: {
     ? await runtimeOptions.contactStore.getById(reflectionCanonicalContactId) as Contact | undefined
     : undefined;
   const contactChannelId = resolveReflectionContactChannelId(contact ?? null, reflectionChannelId);
-  const primarySessionId = runtimeOptions.sessionManager?.resolveSessionOfSourceChannel(contactChannelId)
+  const primarySessionId = await runtimeOptions.sessionManager?.resolveSessionOfSourceChannel(contactChannelId)
     ?? contactChannelId;
 
-  const recentSessionEntries = runtimeOptions.sessionManager?.getRecentSourceMessages(contactChannelId, 12) ?? [];
+  const recentSessionEntries = await runtimeOptions.sessionManager
+    ?.getRecentSourceMessages(contactChannelId, 12) ?? [];
   const recentLiveActivityTimestamps = recentSessionEntries
     .map(entry => normalizeFiniteTimestamp((entry as { timestamp?: unknown }).timestamp))
     .filter((timestamp): timestamp is number => timestamp !== undefined);

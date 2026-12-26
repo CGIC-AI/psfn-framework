@@ -452,7 +452,7 @@ export class AgentApiBackend {
       if (compiled.frame.resource !== 'conversation.history') throw new Error('browser shard action denied');
       return {
         ok: true,
-        response: readCompanionUiThreadHistory(
+        response: await readCompanionUiThreadHistory(
           this.sessionManager,
           params.browserAttachment.channel.id,
           this.unsettledMessages,
@@ -502,7 +502,7 @@ export class AgentApiBackend {
         // The same derivation the key principal's chat turns are written to.
         return {
           ok: true,
-          response: readCompanionUiThreadHistory(
+          response: await readCompanionUiThreadHistory(
             this.sessionManager,
             this.deriveChannelId({}, params.principal),
             this.unsettledMessages,

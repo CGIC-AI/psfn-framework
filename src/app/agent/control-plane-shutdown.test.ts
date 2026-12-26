@@ -1,18 +1,11 @@
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  rmSync,
-} from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BackgroundWorkHandoffRecoveryRuntime } from '../../core/agent/background-work/handoff-recovery-runtime.js';
 import { SubstrateAgent } from '../../core/agent/substrate-agent.js';
 import { Scheduler } from '../../core/scheduler/scheduler.js';
-import { createFilesystemTurnRecordStorePort } from '../../persistence/sessions/turn-records.js';
-import { sanitizeChannelId } from '../../persistence/sessions/store-file-contracts.js';
+import { appendTurnRecordWithRotation, TURN_RECORD_SEGMENT_MAX_BYTES } from '../../persistence/sessions/turn-records.js';
 import { EventBus } from '../../shared/event-bus.js';
 import {
   ExternalCommunicationRateLimiter,
@@ -20,52 +13,12 @@ import {
 } from '../../system/capabilities/safeguards.js';
 import type { SubstrateConfig } from '../../system/config/runtime-config-contracts.js';
 import { lifecycleKubernetesSettingsFixture } from '../../test-support/lifecycle-kubernetes-settings.js';
+import { createInMemoryTurnRecordStore } from '../../test-support/in-memory-turn-record-rows.js';
+import { recordedTurn } from '../../test-support/recorded-turns.js';
 import {
   buildAgentControlPlane,
   type BuildAgentControlPlaneOptions,
 } from './control-plane.js';
-
-const RECOVERY_SCRATCH_PREFIX = 'turn-record-recovery-';
-
-function deferred(): { promise: Promise<void>; resolve: () => void } {
-  let resolve!: () => void;
-  const promise = new Promise<void>((settle) => {
-    resolve = settle;
-  });
-  return { promise, resolve };
-}
-
-async function waitFor<T>(
-  probe: () => T | undefined,
-  timeoutMs = 2_000,
-): Promise<T> {
-  const deadline = Date.now() + timeoutMs;
-  for (;;) {
-    const result = probe();
-    if (result !== undefined) return result;
-    if (Date.now() >= deadline) {
-      throw new Error(`Condition was not met within ${timeoutMs}ms`);
-    }
-    await new Promise<void>(resolve => setTimeout(resolve, 10));
-  }
-}
-
-function listRecoveryScratchNames(): Set<string> {
-  return new Set(
-    readdirSync(tmpdir(), { withFileTypes: true })
-      .filter(entry => entry.isDirectory() && entry.name.startsWith(RECOVERY_SCRATCH_PREFIX))
-      .map(entry => entry.name),
-  );
-}
-
-function findNewRecoveryScratch(baseline: ReadonlySet<string>): string | undefined {
-  for (const name of listRecoveryScratchNames()) {
-    if (baseline.has(name)) continue;
-    const path = join(tmpdir(), name);
-    if (existsSync(join(path, 'snapshot.sqlite'))) return path;
-  }
-  return undefined;
-}
 
 function createAgentLoopDouble(properties: Record<string, unknown> = {}): SubstrateAgent {
   return Object.assign(
@@ -152,24 +105,33 @@ describe('agent control-plane recovery shutdown', () => {
   it('aborts an in-flight recovery before scheduler drain and still drains the supervisor', async () => {
     const sessionsDir = mkdtempSync(join(tmpdir(), 'psfn-control-plane-shutdown-'));
     const sourceChannelId = 'api:shutdown-recovery';
-    const turnRecordsDir = join(sessionsDir, '_turn_records');
-    const activePath = join(turnRecordsDir, `${sanitizeChannelId(sourceChannelId)}.jsonl`);
-    mkdirSync(turnRecordsDir, { recursive: true });
-    mkdirSync(`${activePath}.rotate-lock`);
-
-    const scratchBaseline = listRecoveryScratchNames();
+    appendTurnRecordWithRotation(
+      sessionsDir,
+      recordedTurn(1, { channelId: sourceChannelId }),
+      TURN_RECORD_SEGMENT_MAX_BYTES,
+    );
     const eventBus = new EventBus();
     const scheduler = new Scheduler(eventBus);
-    const supervisorDrain = deferred();
+    const supervisorDrain = Promise.withResolvers<void>();
     const order: string[] = [];
     let abortEvents = 0;
-    const store = createFilesystemTurnRecordStorePort(sessionsDir);
+    const reading = Promise.withResolvers<void>();
+    const store = createInMemoryTurnRecordStore(sessionsDir, {
+      reading: {
+        async *read() {
+          reading.resolve();
+          await new Promise(() => undefined); // More to read than there is time for.
+          yield* [];
+        },
+        close: () => undefined,
+      },
+    });
     const recoveryRuntime = new BackgroundWorkHandoffRecoveryRuntime({
       streamRecoverableBackgroundWorkTurnRecords: (signal) => {
         signal?.addEventListener('abort', () => {
           abortEvents += 1;
         });
-        return store.streamTurnRecordsForRecovery!([sourceChannelId], { signal });
+        return store.streamTurnRecordsForRecovery([sourceChannelId], signal);
       },
       deferWorkerValidatedBackgroundWorkHandoffRecovery: () => undefined,
       recoverPendingBackgroundWorkHandoffs: async () => 0,
@@ -206,13 +168,11 @@ describe('agent control-plane recovery shutdown', () => {
 
     let tickPromise: Promise<void> | undefined;
     let stopPromise: Promise<void> | undefined;
-    let scratchPath: string | undefined;
     try {
       tickPromise = scheduler.tick();
-      scratchPath = await waitFor(() => findNewRecoveryScratch(scratchBaseline));
+      await reading.promise;
 
       let stopCompleted = false;
-      const shutdownStartedAt = Date.now();
       stopPromise = buildShutdownControlPlane(scheduler, agentLoop, eventBus, {
         healthDetectorScheduler: {
           stop: async () => { order.push('health-watchdog-stop'); },
@@ -222,8 +182,7 @@ describe('agent control-plane recovery shutdown', () => {
         stopCompleted = true;
       });
 
-      await waitFor(() => !existsSync(scratchPath!) ? true : undefined);
-      expect(Date.now() - shutdownStartedAt).toBeLessThan(1_000);
+      await vi.waitFor(() => { expect(order).toContain('supervisor-drain:start'); });
       expect(stopCompleted).toBe(false);
       expect(abortEvents).toBe(1);
       expect(order.indexOf('abort-recovery')).toBeLessThan(order.indexOf('scheduler-stop:start'));
@@ -246,9 +205,6 @@ describe('agent control-plane recovery shutdown', () => {
         ...(tickPromise ? [tickPromise] : []),
         ...(stopPromise ? [stopPromise] : []),
       ]);
-      if (scratchPath) {
-        expect(existsSync(scratchPath)).toBe(false);
-      }
       rmSync(sessionsDir, { recursive: true, force: true });
     }
   }, 10_000);

@@ -154,6 +154,49 @@ export const POSTGRES_TRANSCRIPT_MIGRATIONS = [
     event_hash TEXT NOT NULL, after_entry BIGINT NOT NULL, journal_entry BIGINT,
     PRIMARY KEY (channel_id, source_hash), UNIQUE (channel_id, sequence)
   );`,
+  // What the files under _turn_records/ hold, minus the captured prompts, so that
+  // nothing has to read them again. A row stands for one line; its text columns
+  // hold a JSON string only where the chat does not say the same (`true`: it
+  // does; NULL: the file has to be asked). A NULL record is a damaged line, a
+  // NULL turn_id one that does not say whose it is.
+  `
+  CREATE TABLE IF NOT EXISTS session_turn_record_files (
+    source_channel_id TEXT NOT NULL,
+    segment BIGINT NOT NULL,
+    inode TEXT NOT NULL,
+    covered_bytes BIGINT NOT NULL,
+    line_start BIGINT NOT NULL,
+    modified_ns TEXT NOT NULL,
+    tail TEXT NOT NULL,
+    PRIMARY KEY (source_channel_id, segment)
+  );
+  `,
+  `
+  CREATE TABLE IF NOT EXISTS session_turn_records (
+    source_channel_id TEXT NOT NULL,
+    segment BIGINT NOT NULL,
+    row_offset BIGINT NOT NULL,
+    row_bytes BIGINT NOT NULL,
+    turn_id TEXT,
+    logical_session_id TEXT,
+    completed_at DOUBLE PRECISION,
+    record JSON,
+    chat_channel_id TEXT,
+    user_entry_id BIGINT,
+    assistant_entry_id BIGINT,
+    user_text JSON,
+    assistant_text JSON,
+    handoff_fingerprint TEXT,
+    handoff_original_fingerprint TEXT,
+    repaired_handoff JSON,
+    PRIMARY KEY (source_channel_id, segment, row_offset)
+  );
+  `,
+  `CREATE INDEX IF NOT EXISTS idx_session_turn_records_turn
+    ON session_turn_records(source_channel_id, turn_id);`,
+  `CREATE INDEX IF NOT EXISTS idx_session_turn_records_own_text
+    ON session_turn_records(chat_channel_id)
+    WHERE json_typeof(user_text) = 'string' OR json_typeof(assistant_text) = 'string';`,
 ];
 
 export const POSTGRES_INTERNAL_STATE_MIGRATIONS = [

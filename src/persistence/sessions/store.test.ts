@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { createInMemoryTranscriptProjection } from '../../test-support/in-memory-transcript-projection.js';
+import { createInMemoryTurnRecordStore, openSessionStore } from '../../test-support/in-memory-turn-record-rows.js';
 import {
   appendFileSync,
   existsSync,
@@ -19,7 +20,6 @@ import { createFilesystemSessionArchivePort } from '../journals/journal/port.js'
 import { runSessionIntegrityRepair } from '../repair/integrity-repair.js';
 import { createTurnId, isTurnId } from '../../core/turns/id.js';
 import type { TranscriptProjectionPort } from './transcript-projection-port.js';
-import { createFilesystemTurnRecordStorePort } from './turn-records.js';
 import type { TurnRecord } from '../../shared/contracts/runtime.js';
 import type {
   TurnRecordRecoveryScanStats,
@@ -94,18 +94,23 @@ function findSessionJournalPath(rootDir: string, filenameFragment: string): stri
 }
 
 function createRecoveryCandidateStore(records: readonly TurnRecord[]): TurnRecordStorePort {
+  const forbidden = vi.fn(() => {
+    throw new Error('a start asks for work that was never handed over and for nothing else');
+  });
   return {
-    appendTurnRecord: vi.fn(),
-    readRecentTurnRecords: vi.fn(() => {
-      throw new Error('bulk TurnRecord reads are forbidden during startup recovery');
-    }),
+    appendTurnRecord: forbidden,
+    awaitCovered: forbidden,
+    lookupTurnRecordOwners: forbidden,
+    lookupTurnRecord: forbidden,
+    assertNoFileMissing: forbidden,
+    readTurnRecordsBackwards: forbidden,
+    readFullTurnRecord: forbidden,
     streamTurnRecordsForRecovery: async function* (sourceChannelIds) {
       const sources = new Set(sourceChannelIds);
       for (const record of records) {
         if (sources.has(record.channelId)) yield record;
       }
     },
-    findTurnRecord: vi.fn(() => null),
   };
 }
 
@@ -130,7 +135,7 @@ describe('SessionStore', () => {
 
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), 'psfn-session-'));
-    store = new SessionStore(dir);
+    store = openSessionStore(dir);
   });
 
   afterEach(() => {
@@ -196,9 +201,9 @@ describe('SessionStore', () => {
     expect(Object.keys(index.channels).sort()).toEqual(['ch-index-a', 'ch-index-b']);
   });
 
-  it('persists canonical turn records in channel-scoped L0 streams', () => {
+  it('persists canonical turn records in channel-scoped L0 streams', async () => {
     const turnId = createTurnId();
-    void store.appendTurnRecord({
+    await store.appendTurnRecord({
       schemaVersion: 1,
       turnId,
       requestId: 'req-turn-record',
@@ -316,7 +321,7 @@ describe('SessionStore', () => {
     const turnFile = join(dir, '_turn_records', `${sanitizeChannelId('api:turn-record')}.jsonl`);
     expect(existsSync(turnFile)).toBe(true);
 
-    const records = store.getRecentTurnRecords('api:turn-record', 5);
+    const records = await store.getRecentTurnRecords('api:turn-record', 5);
     expect(records).toHaveLength(1);
     expect(records[0]).toMatchObject({
       turnId,
@@ -410,7 +415,7 @@ describe('SessionStore', () => {
   });
 
   it('fails closed when a current snapshot entry has an explicit TurnID but no TurnRecord', async () => {
-    const fencedStore = new SessionStore(join(dir, 'missing-current-record'), {
+    const fencedStore = openSessionStore(join(dir, 'missing-current-record'), {
       turnRecordEligibilityFence: {
         withTurnRecordEligibilityFence: async (_key, operation) => operation(),
         withTurnRecordEligibilityFences: async (_keys, operation) => operation(),
@@ -480,7 +485,7 @@ describe('SessionStore', () => {
   });
 
   it('does not let observed provenance mask a missing locally owned TurnRecord', async () => {
-    const fencedStore = new SessionStore(join(dir, 'mixed-shared-room-provenance'), {
+    const fencedStore = openSessionStore(join(dir, 'mixed-shared-room-provenance'), {
       turnRecordEligibilityFence: {
         withTurnRecordEligibilityFence: async (_key, operation) => operation(),
         withTurnRecordEligibilityFences: async (_keys, operation) => operation(),
@@ -531,7 +536,7 @@ describe('SessionStore', () => {
   });
 
   it('omits an orphaned non-required surrounding entry whose TurnRecord is missing while preserving the eligible required turn', async () => {
-    const fencedStore = new SessionStore(join(dir, 'orphaned-context-entry'), {
+    const fencedStore = openSessionStore(join(dir, 'orphaned-context-entry'), {
       turnRecordEligibilityFence: {
         withTurnRecordEligibilityFence: async (_key, operation) => operation(),
         withTurnRecordEligibilityFences: async (_keys, operation) => operation(),
@@ -630,10 +635,10 @@ describe('SessionStore', () => {
     )).resolves.toEqual({ kind: 'ineligible' });
   });
 
-  it('accepts system-attributed turn records for internal scheduler prompts', () => {
+  it('accepts system-attributed turn records for internal scheduler prompts', async () => {
     const turnId = createTurnId();
 
-    void store.appendTurnRecord({
+    await store.appendTurnRecord({
       schemaVersion: 1,
       turnId,
       requestId: 'reflection-whisper-1',
@@ -662,13 +667,13 @@ describe('SessionStore', () => {
       provenanceRefs: [],
     });
 
-    const records = store.getRecentTurnRecords('internal:reflection:whisper', 5);
+    const records = await store.getRecentTurnRecords('internal:reflection:whisper', 5);
     expect(records).toHaveLength(1);
     expect(records[0].userMessage.role).toBe('system');
     expect(records[0].userMessage.authorId).toBe('scheduler');
   });
 
-  it('backfills deterministic TurnID values for legacy turn records missing turnId', () => {
+  it('backfills deterministic TurnID values for legacy turn records missing turnId', async () => {
     const channelId = 'api:legacy-turn-record';
     const turnDir = join(dir, '_turn_records');
     mkdirSync(turnDir, { recursive: true });
@@ -701,8 +706,8 @@ describe('SessionStore', () => {
       provenanceRefs: [],
     })}\n`);
 
-    const firstRead = store.getRecentTurnRecords(channelId, 1);
-    const secondRead = store.getRecentTurnRecords(channelId, 1);
+    const firstRead = await store.getRecentTurnRecords(channelId, 1);
+    const secondRead = await store.getRecentTurnRecords(channelId, 1);
 
     expect(firstRead).toHaveLength(1);
     expect(secondRead).toHaveLength(1);
@@ -711,11 +716,10 @@ describe('SessionStore', () => {
     expect(readFileSync(turnFile, 'utf-8').trim().split('\n')).toHaveLength(1);
   });
 
-  it('quarantines malformed turn records loudly instead of failing the whole read', () => {
-    // Policy (bead hgw3.4): a malformed line is preserved as evidence in the
-    // .quarantine sidecar and warned about, while surrounding valid records
-    // stay readable — reported, never silently skipped, never bricking the
-    // channel's records.
+  it('reports malformed turn records loudly instead of failing the whole read', async () => {
+    // Policy (bead hgw3.4): a malformed line stays in its file as evidence and
+    // is reported, while surrounding valid records stay readable — never
+    // silently skipped, never bricking the channel's records.
     const channelId = 'api:bad-turn-record';
     const turnDir = join(dir, '_turn_records');
     mkdirSync(turnDir, { recursive: true });
@@ -744,9 +748,10 @@ describe('SessionStore', () => {
       provenanceRefs: [],
     })}\n`);
 
-    expect(store.getRecentTurnRecords(channelId, 10)).toEqual([]);
-    const quarantine = readFileSync(`${turnFile}.quarantine`, 'utf-8').trim();
-    expect(JSON.parse(quarantine)).toMatchObject({ channelId });
+    clearDiagnosticLogRingBufferForTests();
+    await expect(store.getRecentTurnRecords(channelId, 10)).resolves.toEqual([]);
+    expect(getRecentDiagnosticLogRecords().map(({ level, message }) => [level, message]))
+      .toContainEqual(['error', 'turn_record_line_quarantined']);
   });
 
   it('applies append-only turn tombstones to session reads and supports deterministic restore', async () => {
@@ -875,7 +880,7 @@ describe('SessionStore', () => {
     const firstTurnId = createTurnId();
     const secondTurnId = createTurnId();
 
-    void store.appendTurnRecord({
+    await store.appendTurnRecord({
       schemaVersion: 1,
       turnId: firstTurnId,
       requestId: 'req-1',
@@ -893,7 +898,7 @@ describe('SessionStore', () => {
       versionPointers: { model: 'test/model' },
       provenanceRefs: [],
     });
-    void store.appendTurnRecord({
+    await store.appendTurnRecord({
       schemaVersion: 1,
       turnId: secondTurnId,
       requestId: 'req-2',
@@ -916,18 +921,18 @@ describe('SessionStore', () => {
       actor: 'admin:test',
       reason: 'privacy request',
     });
-    expect(store.getRecentTurnRecords(channelId, 10).map(record => record.turnId)).toEqual([secondTurnId]);
-    expect(store.getRecentSourceTurnRecords(channelId, 10).map(record => record.turnId)).toEqual([secondTurnId]);
+    expect((await store.getRecentTurnRecords(channelId, 10)).map(record => record.turnId)).toEqual([secondTurnId]);
+    expect((await store.getRecentSourceTurnRecords(channelId, 10)).map(record => record.turnId)).toEqual([secondTurnId]);
 
     await store.restoreTurn(channelId, firstTurnId, {
       actor: 'admin:test',
       reason: 'undo',
     });
-    expect(store.getRecentTurnRecords(channelId, 10).map(record => record.turnId)).toEqual([
+    expect((await store.getRecentTurnRecords(channelId, 10)).map(record => record.turnId)).toEqual([
       firstTurnId,
       secondTurnId,
     ]);
-    expect(store.getRecentSourceTurnRecords(channelId, 10).map(record => record.turnId)).toEqual([
+    expect((await store.getRecentSourceTurnRecords(channelId, 10)).map(record => record.turnId)).toEqual([
       firstTurnId,
       secondTurnId,
     ]);
@@ -949,7 +954,7 @@ describe('SessionStore', () => {
       [redactedTurnId, 'req-redacted', 1_700_000_000_010],
       [visibleTurnId, 'req-visible', 1_700_000_000_110],
     ] as const) {
-      void store.appendTurnRecord({
+      await store.appendTurnRecord({
         schemaVersion: 1,
         turnId,
         requestId,
@@ -970,27 +975,27 @@ describe('SessionStore', () => {
       });
     }
 
-    expect(store.getRecentSourceTurnRecords(sourceChannelId, 10).map(record => record.sessionId))
+    expect((await store.getRecentSourceTurnRecords(sourceChannelId, 10)).map(record => record.sessionId))
       .toEqual([logicalSessionId, logicalSessionId]);
-    expect(store.findSourceTurnRecord(sourceChannelId, logicalSessionId, visibleTurnId)?.turnId)
-      .toBe(visibleTurnId);
-    expect(store.findSourceTurnRecord(sourceChannelId, 'session:wrong-owner', visibleTurnId))
-      .toBeNull();
+    await expect(store.findEligibleSourceTurnRecord(sourceChannelId, logicalSessionId, visibleTurnId))
+      .resolves.toMatchObject({ turnId: visibleTurnId });
+    await expect(store.findEligibleSourceTurnRecord(sourceChannelId, 'session:wrong-owner', visibleTurnId))
+      .resolves.toBeNull();
     await expect(store.isSourceTurnRecordEligible(sourceChannelId, logicalSessionId, redactedTurnId))
       .resolves.toBe(true);
     await store.redactTurn(logicalSessionId, redactedTurnId, {
       actor: 'admin:test',
       reason: 'privacy request',
     });
-    expect(store.getRecentSourceTurnRecords(sourceChannelId, 10).map(record => record.turnId))
+    expect((await store.getRecentSourceTurnRecords(sourceChannelId, 10)).map(record => record.turnId))
       .toEqual([visibleTurnId]);
     await expect(store.isSourceTurnRecordEligible(sourceChannelId, logicalSessionId, redactedTurnId))
       .resolves.toBe(false);
     await expect(store.isSourceTurnRecordEligible(sourceChannelId, logicalSessionId, visibleTurnId))
       .resolves.toBe(true);
 
-    const reloaded = new SessionStore(dir);
-    expect(reloaded.getRecentSourceTurnRecords(sourceChannelId, 10).map(record => record.turnId))
+    const reloaded = openSessionStore(dir);
+    expect((await reloaded.getRecentSourceTurnRecords(sourceChannelId, 10)).map(record => record.turnId))
       .toEqual([visibleTurnId]);
     await expect(reloaded.isSourceTurnRecordEligible(sourceChannelId, logicalSessionId, redactedTurnId))
       .resolves.toBe(false);
@@ -1016,8 +1021,8 @@ describe('SessionStore', () => {
       ...buildTurnRecordFixture(sourceChannelId, 2, tombstonedTurnId),
       sessionId: logicalSessionId,
     };
-    void store.appendTurnRecord(unique);
-    void store.appendTurnRecord(tombstoned);
+    await store.appendTurnRecord(unique);
+    await store.appendTurnRecord(tombstoned);
 
     await expect(store.findUniqueSourceTurnRecord(sourceChannelId, uniqueTurnId))
       .resolves.toEqual(unique);
@@ -1036,84 +1041,6 @@ describe('SessionStore', () => {
       logicalSessionId,
       uniqueTurnId,
     )).resolves.toBe(false);
-  });
-
-  it('uses one content-free exact identity snapshot for recovered inbound delivery and eligibility', async () => {
-    const sourceChannelId = 'api:exact-identity';
-    const turnId = createTurnId(1_700_000_001_500);
-    store.append({
-      channelId: sourceChannelId,
-      role: 'user',
-      content: 'durable owner',
-      timestamp: 1_700_000_001_500,
-      turnId,
-    });
-    const record = buildTurnRecordFixture(sourceChannelId, 1, turnId);
-    const lookupTurnRecordIdentity = vi.fn(async () => ({
-      kind: 'unique' as const,
-      record,
-    }));
-    const findTurnRecord = vi.fn(() => record);
-    const exactStore = new SessionStore(dir, {
-      turnRecordStore: {
-        appendTurnRecord: vi.fn(),
-        readRecentTurnRecords: vi.fn(() => {
-          throw new Error('old-fat bulk read must not run for exact identity');
-        }),
-        lookupTurnRecordIdentity,
-        findTurnRecord,
-      },
-    });
-
-    await expect(exactStore.findUniqueSourceTurnRecord(sourceChannelId, turnId))
-      .resolves.toEqual(record);
-    await expect(exactStore.isSourceTurnRecordEligible(sourceChannelId, sourceChannelId, turnId))
-      .resolves.toBe(true);
-    await expect(exactStore.isSourceTurnRecordEligible(
-      sourceChannelId,
-      'session:wrong-owner',
-      turnId,
-    )).resolves.toBe(false);
-    expect(lookupTurnRecordIdentity).toHaveBeenCalledTimes(3);
-    expect(findTurnRecord).not.toHaveBeenCalled();
-  });
-
-  it('consumes exact snapshot candidates without old-fat bulk reads', async () => {
-    const sourceChannelId = 'api:streamed-recovery';
-    const uniqueTurnId = createTurnId(1_700_000_002_000);
-    store.append({
-      channelId: sourceChannelId,
-      role: 'user',
-      content: 'recovery owner',
-      timestamp: 1_700_000_002_000,
-      turnId: uniqueTurnId,
-    });
-    const handoff = (turnId: TurnRecord['turnId'], index: number): TurnRecord => ({
-      ...buildTurnRecordFixture(sourceChannelId, index, turnId),
-      backgroundWorkHandoff: { schemaVersion: 1, jobs: [] },
-    });
-    const unique = handoff(uniqueTurnId, 1);
-    const scanStore = new SessionStore(dir, {
-      turnRecordStore: {
-        appendTurnRecord: vi.fn(),
-        readRecentTurnRecords: vi.fn(() => {
-          throw new Error('bulk TurnRecord reads are forbidden during startup recovery');
-        }),
-        streamTurnRecordsForRecovery: async function* () {
-          yield unique;
-        },
-        findTurnRecord: vi.fn(() => null),
-      },
-    });
-
-    const recovered: TurnRecord[] = [];
-    for await (const record of scanStore.streamRecoverableBackgroundWorkTurnRecords([
-      sourceChannelId,
-    ])) {
-      recovered.push(record);
-    }
-
-    expect(recovered.map(record => record.turnId)).toEqual([uniqueTurnId]);
   });
 
   it('keeps large multi-owner L0 authority off-primary and bounded', async () => {
@@ -1145,15 +1072,7 @@ describe('SessionStore', () => {
       },
     });
     fullReadSpy.mockClear();
-    const stats: TurnRecordRecoveryScanStats = {
-      bytesRead: 0,
-      rowsScanned: 0,
-      filesScanned: 0,
-      candidatesYielded: 0,
-      peakIdentityRowsInMemory: 0,
-      sqliteCacheBytes: 0,
-      maxRowBytes: 0,
-    };
+    const stats: TurnRecordRecoveryScanStats = {};
 
     const recovered = await collectRecoverableRecords(scanStore, owners, stats);
 
@@ -1315,15 +1234,7 @@ describe('SessionStore', () => {
     const scanStore = new SessionStore(dir, {
       turnRecordStore: createRecoveryCandidateStore([record]),
     });
-    const stats: TurnRecordRecoveryScanStats = {
-      bytesRead: 0,
-      rowsScanned: 0,
-      filesScanned: 0,
-      candidatesYielded: 0,
-      peakIdentityRowsInMemory: 0,
-      sqliteCacheBytes: 0,
-      maxRowBytes: 0,
-    };
+    const stats: TurnRecordRecoveryScanStats = {};
 
     expect((await collectRecoverableRecords(scanStore, [channelId], stats))
       .map(candidate => candidate.turnId)).toEqual([turnId]);
@@ -1735,170 +1646,48 @@ describe('SessionStore', () => {
       .map(record => record.turnId)).toEqual([changingTurnId]);
   });
 
-  it('preserves global chronological recovery order across source streams', async () => {
-    const sources = ['api:recovery-order-a', 'discord:recovery-order-b'];
-    const records = new Map(sources.map((sourceChannelId, sourceIndex) => {
-      store.append({
-        channelId: sourceChannelId,
-        role: 'user',
-        content: 'recovery owner',
-        timestamp: 1_700_000_002_500 + sourceIndex,
-        turnId: createTurnId(1_700_000_002_500 + sourceIndex),
-      });
-      return [sourceChannelId, [0, 2].map(offset => ({
-        ...buildTurnRecordFixture(
-          sourceChannelId,
-          offset,
-          createTurnId(1_700_000_002_500 + sourceIndex + offset * 2),
-        ),
-        completedAt: 1_700_000_002_500 + sourceIndex + offset * 2,
-        backgroundWorkHandoff: { schemaVersion: 1 as const, jobs: [] },
-      }))] as const;
-    }));
-    const scanStore = new SessionStore(dir, {
-      turnRecordStore: {
-        appendTurnRecord: vi.fn(),
-        readRecentTurnRecords: vi.fn(),
-        streamTurnRecordsForRecovery: async function* (sourceChannelIds) {
-          const ordered = sourceChannelIds
-            .flatMap(sourceChannelId => records.get(sourceChannelId) ?? [])
-            .sort((left, right) => (
-              left.completedAt - right.completedAt
-              || left.turnId.localeCompare(right.turnId)
-            ));
-          yield* ordered;
-        },
-        findTurnRecord: vi.fn(() => null),
-      },
-    });
-
-    const completedAt: number[] = [];
-    for await (const record of scanStore.streamRecoverableBackgroundWorkTurnRecords(sources)) {
-      completedAt.push(record.completedAt);
-    }
-
-    expect(completedAt).toEqual([...completedAt].sort((left, right) => left - right));
-  });
-
-  it('does not rebuild million-identity snapshot state above the persistence boundary', async () => {
-    const sourceChannelId = 'api:old-fat-recovery';
-    const stats = {
-      bytesRead: 0,
-      rowsScanned: 0,
-      filesScanned: 0,
-      candidatesYielded: 0,
-      peakIdentityRowsInMemory: 0,
-      sqliteCacheBytes: 0,
-      maxRowBytes: 0,
-    };
-    store.append({
-      channelId: sourceChannelId,
-      role: 'user',
-      content: 'recovery owner',
-      timestamp: 1_700_000_003_000,
-      turnId: createTurnId(1_700_000_003_000),
-    });
-    const scanStore = new SessionStore(dir, {
-      turnRecordStore: {
-        appendTurnRecord: vi.fn(),
-        readRecentTurnRecords: vi.fn(() => {
-          throw new Error('bulk TurnRecord reads are forbidden during startup recovery');
-        }),
-        streamTurnRecordsForRecovery: async function* (_sources, options) {
-          Object.assign(options?.stats ?? {}, {
-            rowsScanned: 1_000_000,
-            candidatesYielded: 1,
-            peakIdentityRowsInMemory: 1,
-            sqliteCacheBytes: 4 * 1024 * 1024,
-          });
-          const record = {
-            ...buildTurnRecordFixture(
-              sourceChannelId,
-              0,
-              createTurnId(1_700_000_003_000),
-            ),
-            backgroundWorkHandoff: { schemaVersion: 1 as const, jobs: [] },
-          };
-          yield record;
-        },
-        findTurnRecord: vi.fn(() => null),
-      },
-    });
-
-    let recovered = 0;
-    for await (const _record of scanStore.streamRecoverableBackgroundWorkTurnRecords([
-      sourceChannelId,
-    ], { stats })) {
-      recovered += 1;
-    }
-
-    expect(recovered).toBe(1);
-    expect(stats).toMatchObject({
-      rowsScanned: 1_000_000,
-      candidatesYielded: 1,
-      peakIdentityRowsInMemory: 1,
-      sqliteCacheBytes: 4 * 1024 * 1024,
-    });
-  });
-
-  it('bounds tombstone-filtered turn-record reads with iterative overscan instead of scanning the full archive', async () => {
-    const channelId = 'api:tombstone-overscan';
-    const requestedLimits: number[] = [];
-    const basePort = createFilesystemTurnRecordStorePort(dir);
-    const countingStore = new SessionStore(dir, {
-      turnRecordStore: {
-        appendTurnRecord: record => basePort.appendTurnRecord(record),
-        readRecentTurnRecords: (channel, limit) => {
-          requestedLimits.push(limit);
-          return basePort.readRecentTurnRecords(channel, limit);
-        },
-        findTurnRecord: (channel, turnId) => basePort.findTurnRecord(channel, turnId),
-      },
-    });
+  it('goes on to older turn records page by page while withdrawn ones leave the answer short', async () => {
+    const channelId = 'api:tombstone-paging';
+    const basePort = createInMemoryTurnRecordStore(dir);
+    const readBackwards = vi.spyOn(basePort, 'readTurnRecordsBackwards');
+    const pagingStore = openSessionStore(dir, { turnRecordStore: basePort });
 
     const turnIds = Array.from({ length: 12 }, () => createTurnId());
-    turnIds.forEach((turnId, index) => {
-      void countingStore.appendTurnRecord(buildTurnRecordFixture(channelId, index, turnId));
-    });
-
-    // One tombstoned turn near the tail: a single bounded overscan pass must
-    // satisfy the read without touching the whole archive (and never anything
-    // like Number.MAX_SAFE_INTEGER).
-    await countingStore.redactTurn(channelId, turnIds[11], { actor: 'admin:test', reason: 'privacy request' });
-    requestedLimits.length = 0;
-    expect(countingStore.getRecentTurnRecords(channelId, 2).map(record => record.turnId))
-      .toEqual([turnIds[9], turnIds[10]]);
-    expect(requestedLimits).toEqual([8]);
-
-    // Enough tombstones that the first pass yields nothing: the overscan
-    // doubles once, then stops as soon as the archive is exhausted.
-    for (const turnId of turnIds.slice(3, 11)) {
-      await countingStore.redactTurn(channelId, turnId, { actor: 'admin:test', reason: 'privacy request' });
+    for (const [index, turnId] of turnIds.entries()) {
+      await pagingStore.appendTurnRecord(buildTurnRecordFixture(channelId, index, turnId));
     }
-    requestedLimits.length = 0;
-    expect(countingStore.getRecentTurnRecords(channelId, 2).map(record => record.turnId))
+
+    await pagingStore.redactTurn(channelId, turnIds[11], { actor: 'admin:test', reason: 'privacy request' });
+    expect((await pagingStore.getRecentTurnRecords(channelId, 2)).map(record => record.turnId))
+      .toEqual([turnIds[9], turnIds[10]]);
+    expect(readBackwards).toHaveBeenCalledTimes(2);
+
+    for (const turnId of turnIds.slice(3, 11)) {
+      await pagingStore.redactTurn(channelId, turnId, { actor: 'admin:test', reason: 'privacy request' });
+    }
+    expect((await pagingStore.getRecentTurnRecords(channelId, 2)).map(record => record.turnId))
       .toEqual([turnIds[1], turnIds[2]]);
-    expect(requestedLimits).toEqual([8, 16]);
+    expect(readBackwards.mock.calls.every(([, limit]) => limit === 2)).toBe(true);
   });
 
   it('sees a sibling store instance\'s new turn tombstones without restart (fingerprint-gated fast path)', async () => {
     const channelId = 'api:cross-process-tombstones';
     const firstTurnId = createTurnId();
     const secondTurnId = createTurnId();
-    const storeA = new SessionStore(dir);
+    const storeA = openSessionStore(dir);
     storeA.append({ channelId, role: 'user', content: 'seed message', timestamp: 1_000 });
-    void storeA.appendTurnRecord(buildTurnRecordFixture(channelId, 0, firstTurnId));
-    void storeA.appendTurnRecord(buildTurnRecordFixture(channelId, 1, secondTurnId));
+    await storeA.appendTurnRecord(buildTurnRecordFixture(channelId, 0, firstTurnId));
+    await storeA.appendTurnRecord(buildTurnRecordFixture(channelId, 1, secondTurnId));
 
     // A second process attaches to the same sessions dir and serves a read
     // first, caching "no tombstones" plus the journal fingerprint.
-    const storeB = new SessionStore(dir);
-    expect(storeB.getRecentTurnRecords(channelId, 10)).toHaveLength(2);
+    const storeB = openSessionStore(dir);
+    await expect(storeB.getRecentTurnRecords(channelId, 10)).resolves.toHaveLength(2);
 
     // A (another process in production) tombstones a turn. B's cached zero is
     // now stale; the fingerprint gate must force a reload before trusting it.
     await storeA.redactTurn(channelId, firstTurnId, { actor: 'admin:test', reason: 'privacy request', timestamp: 2_000 });
-    expect(storeB.getRecentTurnRecords(channelId, 10).map(record => record.turnId))
+    expect((await storeB.getRecentTurnRecords(channelId, 10)).map(record => record.turnId))
       .toEqual([secondTurnId]);
   });
 

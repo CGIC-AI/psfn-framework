@@ -93,7 +93,6 @@ export interface TurnSessionIdentity {
 export type TurnSessionManager = Pick<
   SessionManager,
   | 'findUniqueSourceRecordedTurn'
-  | 'findSourceRecordedTurn'
   | 'recordTurn'
   | 'deferBackgroundWorkHandoffRecovery'
   | 'appendSystemNote'

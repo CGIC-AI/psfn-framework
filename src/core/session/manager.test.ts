@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { fromPartial } from '@total-typescript/shoehorn';
 import { createInMemoryTranscriptProjection } from '../../test-support/in-memory-transcript-projection.js';
+import { openSessionStore } from '../../test-support/in-memory-turn-record-rows.js';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -294,7 +295,7 @@ describe('SessionManager', () => {
     expect(boundedStore.getLoadedChannelCount()).toBeLessThanOrEqual(3);
   });
 
-  it('collects bounded conversation evidence after filtering tool rows and reports saturation', () => {
+  it('collects bounded conversation evidence after filtering tool rows and reports saturation', async () => {
     const mgr = new SessionManager(store, makeConfig());
     const nowMs = 1_800_000_000_000;
     mgr.recordUserMessage('api:daily-evidence', 'Recorded conversation marker', 'partner', 'Partner');
@@ -315,8 +316,8 @@ describe('SessionManager', () => {
         timestamp: nowMs - 51 + index,
       });
     }
-    const reloaded = new SessionManager(new SessionStore(dir), makeConfig());
-    const evidence = reloaded.getConversationEvidenceWindow('api:daily-evidence', {
+    const reloaded = new SessionManager(openSessionStore(dir), makeConfig());
+    const evidence = await reloaded.getConversationEvidenceWindow('api:daily-evidence', {
       fromMs: 0,
       toMs: nowMs,
       limit: 50,
@@ -325,7 +326,7 @@ describe('SessionManager', () => {
     expect(evidence.entries.map(entry => entry.content)).toEqual(['Recorded conversation marker']);
     expect(evidence.saturated).toBe(false);
 
-    const saturated = reloaded.getConversationEvidenceWindow('api:daily-evidence-saturated', {
+    const saturated = await reloaded.getConversationEvidenceWindow('api:daily-evidence-saturated', {
       fromMs: 0,
       toMs: nowMs,
       limit: 50,
@@ -337,7 +338,7 @@ describe('SessionManager', () => {
   });
 
   it('retries deferred record-first handoffs in bounded same-process batches', async () => {
-    const fencedStore = new SessionStore(dir, {
+    const fencedStore = openSessionStore(dir, {
       turnRecordEligibilityFence: createSerialTurnRecordEligibilityFence(),
     });
     const mgr = new SessionManager(fencedStore, makeConfig());
@@ -375,7 +376,7 @@ describe('SessionManager', () => {
   });
 
   it('deduplicates concurrent pending-handoff recovery and drops revoked sources before enqueue', async () => {
-    const fencedStore = new SessionStore(dir, {
+    const fencedStore = openSessionStore(dir, {
       turnRecordEligibilityFence: createSerialTurnRecordEligibilityFence(),
     });
     const mgr = new SessionManager(fencedStore, makeConfig());
@@ -435,7 +436,7 @@ describe('SessionManager', () => {
   });
 
   it('bounds a real startup worker outage without mutating or losing the durable archive', async () => {
-    const fencedStore = new SessionStore(dir, {
+    const fencedStore = openSessionStore(dir, {
       turnRecordEligibilityFence: createSerialTurnRecordEligibilityFence(),
     });
     const mgr = new SessionManager(fencedStore, makeConfig({ dataDir: dir }));
@@ -474,11 +475,7 @@ describe('SessionManager', () => {
     expect(attempted).toBe(BACKGROUND_WORK_HANDOFF_RECOVERY_BATCH_SIZE + 1);
     expect(readFileSync(archivePath)).toEqual(archiveBefore);
     for (const record of records) {
-      expect(mgr.findSourceRecordedTurn(
-        record.channelId,
-        record.sessionId!,
-        record.turnId,
-      )).not.toBeNull();
+      await expect(mgr.findRecordedTurn(record.channelId, record.turnId)).resolves.not.toBeNull();
     }
 
     await expect(mgr.recoverPendingBackgroundWorkHandoffs(
@@ -2242,7 +2239,7 @@ describe('SessionManager', () => {
   });
 
   it('keeps stable background reads and compaction on the captured API owner', async () => {
-    const fencedStore = new SessionStore(dir, {
+    const fencedStore = openSessionStore(dir, {
       turnRecordEligibilityFence: createSerialTurnRecordEligibilityFence(),
     });
     const mgr = new SessionManager(fencedStore, makeConfig({

@@ -27,7 +27,7 @@ function fakeAggregate(stats: ToolUsageStat[]): ToolUsageAggregate {
 function fakeSource(stats: ToolUsageStat[]): ToolUsageAggregateSource {
   return {
     sourceId: 'turn_records',
-    aggregate: vi.fn(() => fakeAggregate(stats)),
+    aggregate: vi.fn(async () => fakeAggregate(stats)),
   };
 }
 

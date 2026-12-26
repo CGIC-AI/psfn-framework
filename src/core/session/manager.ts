@@ -512,12 +512,12 @@ export class SessionManager implements SessionManagerTypeSurface {
    * turn counts once its reply is out). A reset is a fresh start: a retired
    * session never answers for the channel.
    */
-  resolveSessionOfSourceChannel(sourceChannelId: string): string {
+  async resolveSessionOfSourceChannel(sourceChannelId: string): Promise<string> {
     this.assertMutableSessionReadAllowed('SessionManager.resolveSessionOfSourceChannel');
     const routedSessionId = this.sessionRouteStore.resolve(sourceChannelId);
     if (routedSessionId) return routedSessionId;
     if (!this.followsActiveContext(sourceChannelId)) return sourceChannelId;
-    const latestSessionId = this.store.getRecentSourceTurnRecords(sourceChannelId, 1).at(-1)?.sessionId;
+    const latestSessionId = await this.store.findLatestSessionOfSource(sourceChannelId);
     return latestSessionId && !this.isSessionRetiredOrQuarantined(latestSessionId)
       ? latestSessionId
       : sourceChannelId;
@@ -1412,16 +1412,9 @@ export class SessionManager implements SessionManagerTypeSurface {
     return this.backgroundWorkHandoffRecovery.recover(limit, operation, signal);
   }
 
-  hasRecordedTurn(channelId: string, turnId: string): boolean {
+  async findRecordedTurn(channelId: string, turnId: string): Promise<TurnRecord | null> {
     const resolvedChannelId = this.resolveStoredSessionId(channelId);
-    // Recovery markers must not age out behind an arbitrary recent-turn cap:
-    // an old lost acknowledgement can replay after any number of newer turns.
-    return this.store.findTurnRecord(resolvedChannelId, turnId)?.status === 'completed';
-  }
-
-  findRecordedTurn(channelId: string, turnId: string): TurnRecord | null {
-    const resolvedChannelId = this.resolveStoredSessionId(channelId);
-    return this.store.findTurnRecord(resolvedChannelId, turnId);
+    return await this.store.findTurnRecord(resolvedChannelId, turnId);
   }
 
   /**
@@ -1431,19 +1424,11 @@ export class SessionManager implements SessionManagerTypeSurface {
    * logical session), so a caller authorized for one source channel never
    * reads another channel's transcript; tombstoned turns are excluded.
    */
-  getSourceTurnRecordsInHistoryWindow(sourceChannelId: string): TurnRecord[] {
-    return this.store.getRecentSourceTurnRecords(
+  async getSourceTurnRecordsInHistoryWindow(sourceChannelId: string): Promise<TurnRecord[]> {
+    return await this.store.getRecentSourceTurnRecords(
       sourceChannelId,
       resolveSessionHistoryBudget(this.config).estimatedCount,
     );
-  }
-
-  findSourceRecordedTurn(
-    sourceChannelId: string,
-    logicalSessionId: string,
-    turnId: string,
-  ): TurnRecord | null {
-    return this.store.findSourceTurnRecord(sourceChannelId, logicalSessionId, turnId);
   }
 
   async findUniqueSourceRecordedTurn(
@@ -1451,18 +1436,6 @@ export class SessionManager implements SessionManagerTypeSurface {
     turnId: string,
   ): Promise<TurnRecord | null> {
     return await this.store.findUniqueSourceTurnRecord(sourceChannelId, turnId);
-  }
-
-  async findEligibleSourceRecordedTurn(
-    sourceChannelId: string,
-    logicalSessionId: string,
-    turnId: string,
-  ): Promise<TurnRecord | null> {
-    return await this.store.findEligibleSourceTurnRecord(
-      sourceChannelId,
-      logicalSessionId,
-      turnId,
-    );
   }
 
   async lookupSourceRecordedTurnEligibility(
@@ -1477,18 +1450,6 @@ export class SessionManager implements SessionManagerTypeSurface {
       turnId,
       undefined,
       purpose,
-    );
-  }
-
-  async isSourceRecordedTurnEligible(
-    sourceChannelId: string,
-    logicalSessionId: string,
-    turnId: string,
-  ): Promise<boolean> {
-    return await this.store.isSourceTurnRecordEligible(
-      sourceChannelId,
-      logicalSessionId,
-      turnId,
     );
   }
 
@@ -2321,9 +2282,9 @@ export class SessionManager implements SessionManagerTypeSurface {
    * the session may hold other people's words too, so every entry is checked
    * for the channel it came in on, before the limit applies.
    */
-  getRecentSourceMessages(sourceChannelId: string, limit: number): SessionEntry[] {
+  async getRecentSourceMessages(sourceChannelId: string, limit: number): Promise<SessionEntry[]> {
     return this.findLatestSourceMessages(
-      this.resolveSessionOfSourceChannel(sourceChannelId),
+      await this.resolveSessionOfSourceChannel(sourceChannelId),
       sourceChannelId,
       limit,
     ).reverse();
@@ -2361,14 +2322,14 @@ export class SessionManager implements SessionManagerTypeSurface {
    * stops at the requested time boundary, returns at most `limit` rows, and
    * reports a sentinel match as saturation instead of implying an exact count.
    */
-  getConversationEvidenceWindow(
+  async getConversationEvidenceWindow(
     sourceChannelId: string,
     options: { fromMs: number; toMs: number; limit: number },
-  ): {
+  ): Promise<{
     entries: SessionEntry[];
     saturated: boolean;
     promptAssemblyGate: PromptAssemblyGateSummary;
-  } {
+  }> {
     this.assertMutableSessionReadAllowed('SessionManager.getConversationEvidenceWindow');
     if (!Number.isFinite(options.fromMs) || !Number.isFinite(options.toMs)) {
       throw new Error('Conversation evidence window bounds must be finite');
@@ -2380,7 +2341,7 @@ export class SessionManager implements SessionManagerTypeSurface {
       throw new Error('Conversation evidence window limit must be a positive safe integer');
     }
 
-    const sessionId = this.resolveSessionOfSourceChannel(sourceChannelId);
+    const sessionId = await this.resolveSessionOfSourceChannel(sourceChannelId);
     const matched = this.findLatestSourceMessages(sessionId, sourceChannelId, options.limit + 1, options);
     const saturated = matched.length > options.limit;
     const boundedEntries = matched

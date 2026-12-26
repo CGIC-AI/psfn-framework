@@ -13,21 +13,30 @@ import { readTurnTombstoneAuthoritySnapshot } from '../turn-tombstone-authority.
 import { createCorruptTurnRecordRecoveryEvidence } from '../background-work-handoff-recovery-owner-evidence.js';
 import { fingerprintJournalArchiveGenerationIdentity } from './journal-chain-runtime.js';
 import {
+  isRedactedContent,
   slimTurnRecordSessionEntriesForAppend,
   resolveTurnRecordSessionEntries,
+  type SessionEntryRangeResolver,
 } from '../turn-record-session-refs.js';
+import { turnRecordChatChannelId } from '../turn-record-rows.js';
 import { slimTurnRecordMemoryCandidatesForAppend } from '../turn-record-memory-refs.js';
 import type {
+  StoredTurnRecord,
+  TurnRecordChat,
+  TurnRecordIdentityLookup,
   TurnRecordPage,
   TurnRecordPageCursor,
+  TurnRecordPlace,
   TurnRecordRecoveryScanOptions,
   TurnRecordStorePort,
+  TurnRecordText,
   TurnRecordUsageRecord,
 } from '../turn-record-store-port.js';
 import type { TurnRecordEligibilityFencePort } from '../turn-record-eligibility-fence-port.js';
 import {
   selectEligibleTurnRecordSnapshotEntries,
   sessionEntrySnapshotMatches,
+  sourceChannelsToLookUp,
   TurnRecordEligibilitySnapshotChangedError,
   TurnRecordEligibilitySnapshotInvalidError,
   type SourceTurnRecordEligibility,
@@ -41,7 +50,6 @@ import {
 } from '../store-primitives.js';
 import type { ResolvedIndexedSession } from './channel-index.js';
 import type { SessionJournalRuntime } from './journal-runtime.js';
-import { syncLightweightSessionCacheFromIndex } from './session-chain-cache.js';
 import {
   TurnRecordReadTelemetryWindow,
   type TurnRecordReadWindowProvenance,
@@ -49,8 +57,6 @@ import {
 
 const log = createComponentLogger('SessionStore');
 
-/** Initial overscan multiplier for tombstone-filtered turn-record reads. */
-const TURN_RECORD_TOMBSTONE_OVERSCAN_FACTOR = 4;
 /** Hard bound preventing a post-turn effect from turning one session into an unbounded lock set. */
 export const MAX_TURN_RECORD_ELIGIBILITY_SNAPSHOT_FENCES = 512;
 
@@ -81,26 +87,13 @@ export interface SessionTurnRecordOperationsContext {
   resolveSessionId(channelId: string): string | null;
   resolveExistingSession(channelId: string): ResolvedIndexedSession | null;
   getChannelIndexEntry(sessionId: string): ChannelIndexEntry | undefined;
-  ensureChannelIndexEntry(
-    sessionId: string,
-    channelId: string,
-    filePaths: readonly string[],
-  ): ChannelIndexEntry;
   getLoadedCache(channelId: string): ChannelCache | undefined;
-  loadExistingChannelCache(channelId: string): ChannelCache | null;
-  ensureChannelFullyLoaded(channelId: string): ChannelCache | null;
   resolveJournalAuthoritativeTurnTombstones(params: {
     sessionId: string;
     channelId: string;
     filePaths: readonly string[];
     cache?: ChannelCache;
   }): ReadonlySet<string>;
-  syncTranscriptProjectionForChannel(
-    channelId: string,
-    entries: readonly SessionEntry[],
-    options?: { redaction?: boolean },
-  ): void;
-  upsertChannelIndex(sessionId: string, entry: ChannelIndexEntry): void;
   getEntriesInRange(channelId: string, startId: number, endId: number): SessionEntry[];
   refreshChannelIndexFromDisk(): void;
   assertSessionWritable(sessionId: string, channelId: string): void;
@@ -121,13 +114,59 @@ export class SessionTurnRecordOperations {
       record.turnId,
       async () => {
         this.context.assertSessionWritable(record.sessionId ?? record.channelId, record.channelId);
-        this.context.turnRecordStore.appendTurnRecord(
+        await this.context.turnRecordStore.appendTurnRecord(
           slimTurnRecordMemoryCandidatesForAppend(
             slimTurnRecordSessionEntriesForAppend(record),
           ),
+          () => this.readChatOf(record),
         );
       },
     );
+  }
+
+  /** What the chat holds of a turn's messages at this moment. */
+  private readChatOf(record: TurnRecord): TurnRecordChat {
+    const chatChannelId = turnRecordChatChannelId(record);
+    const live = this.readChatAround([record]);
+    return {
+      channelId: this.context.resolveExistingSession(chatChannelId)?.channelId ?? null,
+      texts: new Map(messageEntryIds(record)
+        .flatMap(id => live(chatChannelId, id, id))
+        .filter(entry => !isRedactedContent(entry.content))
+        .map(entry => [entry.id, entry.content])),
+    };
+  }
+
+  /**
+   * The chat around the messages of these turns, read once for all of them and
+   * without the rest of the conversation.
+   */
+  private readChatAround(records: readonly TurnRecord[]): SessionEntryRangeResolver {
+    const idsByChannel = new Map<string, number[]>();
+    for (const record of records) {
+      const channelId = turnRecordChatChannelId(record);
+      idsByChannel.set(channelId, [...idsByChannel.get(channelId) ?? [], ...messageEntryIds(record)]);
+    }
+    const chats = new Map([...idsByChannel].map(([channelId, ids]) => [
+      channelId,
+      ids.length === 0 ? [] : this.context.getEntriesInRange(channelId, Math.min(...ids), Math.max(...ids)),
+    ]));
+    return (channelId, minId, maxId) => (
+      (chats.get(channelId) ?? []).filter(({ id }) => id >= minId && id <= maxId)
+    );
+  }
+
+  /**
+   * The turns withdrawn from a session, without reading its conversation. Null
+   * when there is no such session.
+   */
+  private withdrawnTurnsOf(sessionId: string): ReadonlySet<string> | null {
+    this.context.refreshChannelIndexFromDisk();
+    const session = this.context.resolveExistingSession(sessionId);
+    return session && this.context.resolveJournalAuthoritativeTurnTombstones({
+      ...session,
+      cache: this.context.getLoadedCache(sessionId),
+    });
   }
 
   async withSourceTurnRecordEligibilityFence<T>(
@@ -143,6 +182,7 @@ export class SessionTurnRecordOperations {
     if (!this.context.turnRecordEligibilityFence) {
       throw new Error('TurnRecord eligibility fence is not configured');
     }
+    await this.context.turnRecordStore.awaitCovered([sourceChannelId], signal);
     return this.context.turnRecordEligibilityFence.withTurnRecordEligibilityFence({
       logicalSessionId,
       turnId,
@@ -174,10 +214,6 @@ export class SessionTurnRecordOperations {
     }
 
     const initial = readSnapshot();
-    const consumed = initial.map((entry) => ({
-      sourceChannelId: entry.originChannelId?.trim() || entry.channelId,
-      turnId: resolveSessionEntryTurnContext(entry).turnId,
-    }));
     const normalizedRequiredTurnIds: string[] = [];
     const turnIds = new Set<string>();
     for (const turnId of requiredTurnIds) {
@@ -190,7 +226,7 @@ export class SessionTurnRecordOperations {
       normalizedRequiredTurnIds.push(normalized);
       turnIds.add(normalized);
     }
-    for (const reference of consumed) turnIds.add(reference.turnId);
+    for (const entry of initial) turnIds.add(resolveSessionEntryTurnContext(entry).turnId);
     if (turnIds.size === 0) {
       throw new TurnRecordEligibilitySnapshotInvalidError(
         'TurnRecord eligibility snapshot must contain at least one TurnID',
@@ -202,6 +238,7 @@ export class SessionTurnRecordOperations {
       );
     }
 
+    await this.context.turnRecordStore.awaitCovered(sourceChannelsToLookUp(initial), signal);
     return this.context.turnRecordEligibilityFence.withTurnRecordEligibilityFences(
       [...turnIds].map(turnId => ({ logicalSessionId: normalizedSessionId, turnId })),
       async () => {
@@ -212,14 +249,9 @@ export class SessionTurnRecordOperations {
 
         const eligibleEntries = await selectEligibleTurnRecordSnapshotEntries({
           entries: current,
-          logicalSessionId: normalizedSessionId,
           requiredTurnIds: normalizedRequiredTurnIds,
-          lookupEligibility: (sourceChannelId, logicalOwnerSessionId, consumedTurnIds) => (
-            this.lookupSourceTurnRecordEligibilityWindow(
-              sourceChannelId,
-              logicalOwnerSessionId,
-              consumedTurnIds,
-            )
+          lookupEligibility: turnIdsBySource => (
+            this.lookupSourceTurnRecordEligibilityWindow(turnIdsBySource, normalizedSessionId, signal)
           ),
         });
         return operation(eligibleEntries);
@@ -249,24 +281,16 @@ export class SessionTurnRecordOperations {
    * structured telemetry via emitRecentEntryHealDrop. The captured provider wire
    * body is withheld here if a source L0 entry it embedded was redacted/removed
    * (bead psfn-framework-eb14), emitting telemetry via emitWireBodyWithheld.
-   */
-  private resolveTurnRecordSessionRefs(
-    record: TurnRecord,
-    provenance: TurnRecordReadWindowProvenance,
-  ): TurnRecord {
-    return this.resolveTurnRecordSessionRefsInWindow([record], provenance)[0]!;
-  }
-
-  /**
-   * Resolves every record of ONE bounded read under a single telemetry window
-   * (bead psfn-framework-ylu4i), so a page that legitimately touches thousands
-   * of old-fat / ref-missing rows emits O(1) truthful aggregates instead of one
-   * info event per row. Resolution itself is unchanged: the same resolver, the
-   * same per-record decisions, and any thrown resolver error propagates
-   * untouched after the partial window is flushed as `windowCompleted: false`.
+   *
+   * All records of ONE bounded read share a single telemetry window (bead
+   * psfn-framework-ylu4i), so a page that legitimately touches thousands of
+   * old-fat / ref-missing rows emits O(1) truthful aggregates instead of one
+   * info event per row. Any thrown resolver error propagates untouched after
+   * the partial window is flushed as `windowCompleted: false`.
    */
   private resolveTurnRecordSessionRefsInWindow(
     records: readonly TurnRecord[],
+    live: SessionEntryRangeResolver,
     provenance: TurnRecordReadWindowProvenance,
     outcome?: { readonly exhausted?: boolean },
   ): TurnRecord[] {
@@ -276,7 +300,7 @@ export class SessionTurnRecordOperations {
       const resolved = records.map((record) => {
         const next = resolveTurnRecordSessionEntries(
           record,
-          (channelId, minId, maxId) => this.context.getEntriesInRange(channelId, minId, maxId),
+          live,
           window.onHealDrop,
           window.onWireBodyWithheld,
           window.onMessageWithheld,
@@ -295,36 +319,74 @@ export class SessionTurnRecordOperations {
     }
   }
 
-  findTurnRecord(channelId: string, turnId: string): TurnRecord | null {
-    const sessionId = this.context.resolveSessionId(channelId) ?? channelId;
-    const record = this.context.turnRecordStore.findTurnRecord(sessionId, turnId);
-    return record
-      ? this.resolveTurnRecordSessionRefs(record, {
-        readOperation: 'findTurnRecord',
-        channelId,
-      })
-      : null;
+  /**
+   * Turns out of the database with their texts, those the chat holds taken from
+   * there. A message that is no longer in the chat is masked by the same gate as
+   * ever; where neither the table nor the chat may answer, the one line of the
+   * file does.
+   */
+  private async resolveStoredTurnRecords(
+    stored: readonly StoredTurnRecord[],
+    provenance: TurnRecordReadWindowProvenance,
+    outcome?: { readonly exhausted?: boolean },
+  ): Promise<TurnRecord[]> {
+    const turns = stored.map(({ record }) => record);
+    let live = this.readChatAround(turns);
+    const fromFile = new Map<StoredTurnRecord, TurnRecord>();
+    for (const turn of stored) {
+      // A recorded message is never empty: this one is unknown, and not withheld.
+      const gated = resolveTurnRecordSessionEntries(withTexts(turn, live), live);
+      if (gated.userMessage.content !== '' && gated.assistantMessage?.content !== '') continue;
+      fromFile.set(turn, await this.context.turnRecordStore.readFullTurnRecord(turn.record.channelId, turn));
+    }
+    // A message may have been taken out of the chat while a file was read.
+    if (fromFile.size > 0) live = this.readChatAround(turns);
+    return this.resolveTurnRecordSessionRefsInWindow(
+      stored.map(turn => withTexts(turn, live, fromFile.get(turn))),
+      live,
+      provenance,
+      outcome,
+    );
   }
 
-  /**
-   * Find one canonical turn by its physical source channel while proving that
-   * it belongs to the expected logical session. Background work uses this
-   * exact scope so a later route reset cannot redirect an old durable job to a
-   * newer logical session on the same transport channel.
-   */
-  findSourceTurnRecord(
+  /** The record of a turn with its texts. Null when there is none, or more than one. */
+  async findTurnRecord(channelId: string, turnId: string): Promise<TurnRecord | null> {
+    const sessionId = this.context.resolveSessionId(channelId) ?? channelId;
+    const lookup = await this.context.turnRecordStore.lookupTurnRecord(sessionId, turnId);
+    if (lookup.kind !== 'unique') return null;
+    const [found] = await this.resolveStoredTurnRecords(
+      [lookup.record],
+      { readOperation: 'findTurnRecord', channelId },
+    );
+    return found!;
+  }
+
+  private async resolveEligibleSourceTurnRecord(
     sourceChannelId: string,
-    logicalSessionId: string,
-    turnId: string,
-  ): TurnRecord | null {
-    const record = this.context.turnRecordStore.findTurnRecord(sourceChannelId, turnId);
-    if (!record || record.channelId !== sourceChannelId) return null;
-    return (record.sessionId ?? sourceChannelId) === logicalSessionId
-      ? this.resolveTurnRecordSessionRefs(record, {
-        readOperation: 'findSourceTurnRecord',
-        channelId: sourceChannelId,
-      })
-      : null;
+    ownerSessionId: string | null,
+    stored: StoredTurnRecord,
+    purpose?: 'scratch_reflection_intention',
+  ): Promise<TurnRecord | null> {
+    const { record } = stored;
+    const declaredOwnerSessionId = record.sessionId ?? sourceChannelId;
+    if (ownerSessionId !== null && declaredOwnerSessionId !== ownerSessionId.trim()) return null;
+    const withdrawn = this.withdrawnTurnsOf(declaredOwnerSessionId);
+    if (withdrawn?.has(record.turnId)) return null;
+    // Scratch intention hooks consume their durable TurnRecord without an L0 window.
+    if (withdrawn === null && (
+      purpose !== 'scratch_reflection_intention'
+      || shouldPersistSessionChannel(declaredOwnerSessionId)
+      || this.context.getChannelIndexEntry(declaredOwnerSessionId) !== undefined
+      || declaredOwnerSessionId !== sourceChannelId
+      || record.status !== 'completed'
+      || record.userMessage.sessionEntryId !== undefined
+      || record.assistantMessage?.sessionEntryId !== undefined
+    )) return null;
+    const [eligible] = await this.resolveStoredTurnRecords(
+      [stored],
+      { readOperation: 'resolveEligibleSourceTurnRecord', channelId: sourceChannelId },
+    );
+    return eligible!;
   }
 
   /**
@@ -334,75 +396,17 @@ export class SessionTurnRecordOperations {
    * and tombstone fences used by background work. Null means no record exists;
    * an existing ambiguous or ineligible source fails closed.
    */
-  private async lookupSourceTurnRecordIdentity(
-    sourceChannelId: string,
-    turnId: string,
-    signal?: AbortSignal,
-  ) {
-    const normalizedSourceChannelId = sourceChannelId.trim();
-    const normalizedTurnId = turnId.trim();
-    if (!normalizedSourceChannelId || !normalizedTurnId) {
-      throw new Error('Source TurnRecord lookup requires a physical channel and turn id');
-    }
-    const lookup = this.context.turnRecordStore.lookupTurnRecordIdentity;
-    if (!lookup) {
-      throw new Error('TurnRecord store does not support snapshot-consistent exact identity lookup');
-    }
-    return await lookup.call(
-      this.context.turnRecordStore,
-      normalizedSourceChannelId,
-      normalizedTurnId,
-      { signal },
-    );
-  }
-
-  private resolveEligibleSourceTurnRecord(
-    sourceChannelId: string,
-    ownerSessionId: string | null,
-    turnId: string,
-    record: TurnRecord,
-    purpose?: 'scratch_reflection_intention',
-  ): TurnRecord | null {
-    const normalizedSourceChannelId = sourceChannelId.trim();
-    const normalizedTurnId = turnId.trim();
-    const declaredOwnerSessionId = record.sessionId ?? normalizedSourceChannelId;
-    if (record.channelId !== normalizedSourceChannelId
-      || (ownerSessionId !== null && declaredOwnerSessionId !== ownerSessionId.trim())) {
-      return null;
-    }
-    const owner = this.context.ensureChannelFullyLoaded(declaredOwnerSessionId);
-    if (owner?.turnTombstones.has(normalizedTurnId)) return null;
-    // Scratch intention hooks consume their durable TurnRecord without an L0 window.
-    if (owner === null && (
-      purpose !== 'scratch_reflection_intention'
-      || shouldPersistSessionChannel(declaredOwnerSessionId)
-      || this.context.getChannelIndexEntry(declaredOwnerSessionId) !== undefined
-      || declaredOwnerSessionId !== normalizedSourceChannelId
-      || record.status !== 'completed'
-      || record.userMessage.sessionEntryId !== undefined
-      || record.assistantMessage?.sessionEntryId !== undefined
-    )) return null;
-    return this.resolveTurnRecordSessionRefs(record, {
-      readOperation: 'resolveEligibleSourceTurnRecord',
-      channelId: normalizedSourceChannelId,
-    });
-  }
-
   async findUniqueSourceTurnRecord(
     sourceChannelId: string,
     turnId: string,
   ): Promise<TurnRecord | null> {
-    const lookup = await this.lookupSourceTurnRecordIdentity(sourceChannelId, turnId);
+    const source = requireSourceTurn(sourceChannelId, turnId);
+    const lookup = await this.context.turnRecordStore.lookupTurnRecord(source.channelId, source.turnId);
     if (lookup.kind === 'missing') return null;
     if (lookup.kind === 'duplicated') {
       throw new Error('Source TurnRecord is duplicated and cannot establish a recovery identity');
     }
-    const eligible = this.resolveEligibleSourceTurnRecord(
-      sourceChannelId,
-      null,
-      turnId,
-      lookup.record,
-    );
+    const eligible = await this.resolveEligibleSourceTurnRecord(source.channelId, null, lookup.record);
     if (!eligible) {
       throw new Error('Source TurnRecord is tombstoned, missing its owner, or belongs to another source');
     }
@@ -434,14 +438,22 @@ export class SessionTurnRecordOperations {
     if (!ownerSessionId.trim()) {
       throw new Error('Source TurnRecord eligibility requires an owner session id');
     }
-    const lookup = await this.lookupSourceTurnRecordIdentity(sourceChannelId, turnId, signal);
+    const source = requireSourceTurn(sourceChannelId, turnId);
+    const lookup = await this.context.turnRecordStore.lookupTurnRecord(
+      source.channelId,
+      source.turnId,
+      signal,
+    );
     signal?.throwIfAborted();
-    if (lookup.kind === 'missing') return this.resolveMissingSourceTurnRecord(ownerSessionId, turnId);
+    if (lookup.kind === 'missing') {
+      // A turn without a record stays ineligible when its owner journal tombstoned it.
+      const withdrawn = this.withdrawnTurnsOf(ownerSessionId.trim())?.has(source.turnId) ?? false;
+      return { kind: withdrawn ? 'ineligible' : 'missing' };
+    }
     if (lookup.kind === 'duplicated') return { kind: 'ineligible' };
-    const record = this.resolveEligibleSourceTurnRecord(
-      sourceChannelId,
+    const record = await this.resolveEligibleSourceTurnRecord(
+      source.channelId,
       ownerSessionId,
-      turnId,
       lookup.record,
       purpose,
     );
@@ -450,107 +462,104 @@ export class SessionTurnRecordOperations {
       : { kind: 'ineligible' };
   }
 
-  /** A turn without a record stays ineligible when its owner journal tombstoned it. */
-  private resolveMissingSourceTurnRecord(
+  /**
+   * The verdicts of {@link lookupSourceTurnRecordEligibility} for the turns of a
+   * whole window, of whichever source channels, from one question. Nothing of
+   * the records but their owner is needed for that.
+   */
+  private async lookupSourceTurnRecordEligibilityWindow(
+    turnIdsBySource: ReadonlyMap<string, readonly string[]>,
+    ownerSessionId: string,
+    signal?: AbortSignal,
+  ): Promise<ReadonlyMap<string, ReadonlyMap<string, SourceTurnRecordEligibilityKind>>> {
+    const owners = await this.context.turnRecordStore.lookupTurnRecordOwners(turnIdsBySource, signal);
+    const withdrawn = this.withdrawnTurnsOf(ownerSessionId);
+    const verdict = (turnId: string, lookup: TurnRecordIdentityLookup<string>): SourceTurnRecordEligibilityKind => {
+      if (lookup.kind === 'duplicated' || withdrawn?.has(turnId)) return 'ineligible';
+      if (lookup.kind === 'missing') return 'missing';
+      return withdrawn !== null && lookup.record === ownerSessionId ? 'eligible' : 'ineligible';
+    };
+    return new Map([...owners].map(([sourceChannelId, lookups]) => [
+      sourceChannelId,
+      new Map([...lookups].map(([turnId, lookup]) => [turnId, verdict(turnId, lookup)])),
+    ]));
+  }
+
+  async isSourceTurnRecordEligible(
+    sourceChannelId: string,
     ownerSessionId: string,
     turnId: string,
-  ): { readonly kind: 'missing' | 'ineligible' } {
-    const owner = this.context.ensureChannelFullyLoaded(ownerSessionId.trim());
-    return { kind: owner?.turnTombstones.has(turnId.trim()) ? 'ineligible' : 'missing' };
+  ): Promise<boolean> {
+    const source = requireSourceTurn(sourceChannelId, turnId);
+    const verdicts = await this.lookupSourceTurnRecordEligibilityWindow(
+      new Map([[source.channelId, [source.turnId]]]),
+      ownerSessionId.trim(),
+    );
+    return verdicts.get(source.channelId)?.get(source.turnId) === 'eligible';
   }
 
   /**
-   * The verdicts of {@link lookupSourceTurnRecordEligibility} for all TurnIDs of
-   * one source channel, from one pass over its records. Each record is judged as
-   * the scan finds it and then dropped: a window can hold hundreds of them.
+   * The latest `limit` turns that `isEligible`, oldest first. Turns that are not
+   * do not count: a page made shorter by them would hide older ones.
    */
-  private async lookupSourceTurnRecordEligibilityWindow(
-    sourceChannelId: string,
-    ownerSessionId: string,
-    turnIds: readonly string[],
-  ): Promise<ReadonlyMap<string, SourceTurnRecordEligibilityKind>> {
-    const store = this.context.turnRecordStore;
-    if (!store.lookupTurnRecordIdentities) {
-      throw new Error('TurnRecord store does not support snapshot-consistent window identity lookup');
-    }
-    const lookups = await store.lookupTurnRecordIdentities(
-      sourceChannelId,
-      turnIds,
-      record => this.resolveEligibleSourceTurnRecord(
-        sourceChannelId,
-        ownerSessionId,
-        record.turnId,
-        record,
-      ) !== null,
-    );
-    return new Map([...lookups].map(([turnId, lookup]) => {
-      if (lookup.kind === 'missing') {
-        return [turnId, this.resolveMissingSourceTurnRecord(ownerSessionId, turnId).kind];
-      }
-      return [turnId, lookup.kind === 'unique' && lookup.record ? 'eligible' : 'ineligible'];
-    }));
-  }
-
-  getRecentTurnRecords(channelId: string, limit: number): TurnRecord[] {
-    if (limit <= 0) return [];
-    this.context.refreshChannelIndexFromDisk();
-    const sessionId = this.context.resolveSessionId(channelId) ?? channelId;
-    const cached = this.context.getLoadedCache(channelId)
-      ?? this.context.loadExistingChannelCache(channelId);
-    const resolved = this.context.resolveExistingSession(channelId) ?? (cached
-      ? {
-        sessionId,
-        channelId: cached.channelId,
-        filePaths: cached.archivePaths,
-      }
-      : null);
-    if (!resolved) {
-      return this.resolveRecentTurnRecordWindow(
-        channelId,
-        limit,
-        this.context.turnRecordStore.readRecentTurnRecords(sessionId, limit),
-      );
-    }
-    const indexEntry = this.context.ensureChannelIndexEntry(
-      resolved.sessionId,
-      resolved.channelId,
-      resolved.filePaths,
-    );
-    if (cached) {
-      syncLightweightSessionCacheFromIndex({
-        cache: cached,
-        indexEntry,
-        sessionsDir: this.context.sessionsDir,
-      });
-    }
-    const tombstones = this.context.resolveJournalAuthoritativeTurnTombstones({
-      sessionId: resolved.sessionId,
-      channelId: resolved.channelId,
-      filePaths: resolved.filePaths,
-      cache: cached ?? undefined,
-    });
-    if (tombstones.size === 0) {
-      return this.resolveRecentTurnRecordWindow(
-        channelId,
-        limit,
-        this.context.turnRecordStore.readRecentTurnRecords(sessionId, limit),
-      );
-    }
-    return this.resolveRecentTurnRecordWindow(
-      channelId,
-      limit,
-      this.readTombstoneFilteredTurnRecords(sessionId, limit, tombstones),
-    );
-  }
-
-  /** One bounded `getRecentTurnRecords` page shares one telemetry window. */
-  private resolveRecentTurnRecordWindow(
+  private async readRecentStoredTurnRecords(
     channelId: string,
     limit: number,
-    records: readonly TurnRecord[],
-  ): TurnRecord[] {
+    isEligible: (record: TurnRecord) => boolean,
+  ): Promise<StoredTurnRecord[]> {
+    const newestFirst: StoredTurnRecord[] = [];
+    let before: TurnRecordPlace | undefined;
+    for (;;) {
+      const lines = await this.context.turnRecordStore.readTurnRecordsBackwards(channelId, limit, before);
+      for (const line of lines) {
+        const { record } = line;
+        if (newestFirst.length < limit && record && isEligible(record)) newestFirst.push({ ...line, record });
+      }
+      if (newestFirst.length === limit || lines.length < limit) return newestFirst.reverse();
+      before = lines.at(-1)!.place;
+    }
+  }
+
+  /** The latest turns of a session that were not withdrawn. */
+  private async readRecentSessionTurnRecords(channelId: string, limit: number): Promise<StoredTurnRecord[]> {
+    if (limit <= 0) return [];
+    const withdrawn = this.withdrawnTurnsOf(channelId);
+    return this.readRecentStoredTurnRecords(
+      this.context.resolveSessionId(channelId) ?? channelId,
+      limit,
+      record => !withdrawn?.has(record.turnId),
+    );
+  }
+
+  /** The latest turns of a session as they were captured, prompts and all: each is read from its file. */
+  async getRecentTurnRecords(channelId: string, limit: number): Promise<TurnRecord[]> {
+    const stored = await this.readRecentSessionTurnRecords(channelId, limit);
+    return this.readFullTurnRecords(channelId, limit, stored);
+  }
+
+  /** One of the latest `limit` turns of a session as it was captured; only that one is read from its file. */
+  async findRecentTurnRecord(channelId: string, limit: number, turnId: string): Promise<TurnRecord | null> {
+    const stored = await this.readRecentSessionTurnRecords(channelId, limit);
+    const [found] = await this.readFullTurnRecords(
+      channelId,
+      limit,
+      stored.filter(({ record }) => record.turnId === turnId).slice(0, 1),
+    );
+    return found ?? null;
+  }
+
+  private async readFullTurnRecords(
+    channelId: string,
+    limit: number,
+    stored: readonly StoredTurnRecord[],
+  ): Promise<TurnRecord[]> {
+    const records: TurnRecord[] = [];
+    for (const turn of stored) {
+      records.push(await this.context.turnRecordStore.readFullTurnRecord(turn.record.channelId, turn));
+    }
     return this.resolveTurnRecordSessionRefsInWindow(
       records,
+      (chatChannelId, minId, maxId) => this.context.getEntriesInRange(chatChannelId, minId, maxId),
       { readOperation: 'getRecentTurnRecords', channelId, limit },
       { exhausted: records.length < limit },
     );
@@ -562,133 +571,57 @@ export class SessionTurnRecordOperations {
    * so a metadata-only background task cannot resurrect, retain, or repeatedly
    * heal historical conversation content.
    */
-  getRecentTurnRecordUsage(channelId: string, limit: number): TurnRecordUsageRecord[] {
+  async getRecentTurnRecordUsage(channelId: string, limit: number): Promise<TurnRecordUsageRecord[]> {
+    const stored = await this.readRecentSessionTurnRecords(channelId, limit);
+    return stored.map(({ record }) => ({
+      turnId: record.turnId,
+      startedAt: record.startedAt,
+      toolCalls: record.toolCalls.map(({ toolName, outcome, isError }) => ({
+        toolName,
+        ...(outcome ? { outcome } : {}),
+        ...(isError === undefined ? {} : { isError }),
+      })),
+    }));
+  }
+
+  /** Tells whether the session a turn of this source channel belongs to still stands behind it. */
+  private isSourceTurnLive(sourceChannelId: string): (record: TurnRecord) => boolean {
+    const withdrawn = new Map<string, ReadonlySet<string> | null>();
+    return ({ sessionId = sourceChannelId, turnId }) => {
+      if (!withdrawn.has(sessionId)) withdrawn.set(sessionId, this.withdrawnTurnsOf(sessionId));
+      const turns = withdrawn.get(sessionId);
+      return turns != null && !turns.has(turnId);
+    };
+  }
+
+  /**
+   * Reads the turn records of an exact source channel without resolving it
+   * through a logical-session alias. Introspection consent is channel-exact, so
+   * routed sessions must use this path instead of widening a source-channel
+   * decision to the whole logical session.
+   */
+  async getRecentSourceTurnRecords(sourceChannelId: string, limit: number): Promise<TurnRecord[]> {
     if (limit <= 0) return [];
-    const readUsage = this.context.turnRecordStore.readRecentTurnRecordUsage;
-    if (!readUsage) {
-      throw new Error('TurnRecord store does not support the content-free usage projection');
-    }
-    this.context.refreshChannelIndexFromDisk();
-    const sessionId = this.context.resolveSessionId(channelId) ?? channelId;
-    const cached = this.context.getLoadedCache(channelId)
-      ?? this.context.loadExistingChannelCache(channelId);
-    const resolved = this.context.resolveExistingSession(channelId) ?? (cached
-      ? {
-        sessionId,
-        channelId: cached.channelId,
-        filePaths: cached.archivePaths,
-      }
-      : null);
-    if (!resolved) {
-      return readUsage.call(this.context.turnRecordStore, sessionId, limit);
-    }
-    const indexEntry = this.context.ensureChannelIndexEntry(
-      resolved.sessionId,
-      resolved.channelId,
-      resolved.filePaths,
-    );
-    if (cached) {
-      syncLightweightSessionCacheFromIndex({
-        cache: cached,
-        indexEntry,
-        sessionsDir: this.context.sessionsDir,
-      });
-    }
-    const tombstones = this.context.resolveJournalAuthoritativeTurnTombstones({
-      sessionId: resolved.sessionId,
-      channelId: resolved.channelId,
-      filePaths: resolved.filePaths,
-      cache: cached ?? undefined,
-    });
-    if (tombstones.size === 0) {
-      return readUsage.call(this.context.turnRecordStore, sessionId, limit);
-    }
-    return this.readTombstoneFilteredTurnRecordUsage(
-      sessionId,
+    const stored = await this.readRecentStoredTurnRecords(
+      sourceChannelId,
       limit,
-      tombstones,
-      readUsage,
+      this.isSourceTurnLive(sourceChannelId),
+    );
+    return this.resolveStoredTurnRecords(
+      stored,
+      { readOperation: 'getRecentSourceTurnRecords', channelId: sourceChannelId, limit },
+      { exhausted: stored.length < limit },
     );
   }
 
-  /**
-   * Bounded iterative overscan for tombstone-filtered turn-record reads:
-   * request a small multiple of the limit, filter tombstoned turns, and only
-   * widen (doubling) while the segment files still have older records to
-   * offer. Exactness wins when an unusually dense tombstone window requires
-   * reading farther back: returning a partial logical window would violate
-   * the public limit contract.
-   */
-  private readTombstoneFilteredTurnRecords(
-    sessionId: string,
-    limit: number,
-    tombstones: ReadonlySet<string>,
-  ): TurnRecord[] {
-    let requested = Math.max(limit, limit * TURN_RECORD_TOMBSTONE_OVERSCAN_FACTOR);
-    for (;;) {
-      const records = this.context.turnRecordStore.readRecentTurnRecords(sessionId, requested);
-      const filtered = records.filter(record => !tombstones.has(record.turnId));
-      // Fewer records than requested means the whole archive is already read.
-      const exhaustedHistory = records.length < requested;
-      if (filtered.length >= limit || exhaustedHistory) {
-        return filtered.length > limit ? filtered.slice(-limit) : filtered;
-      }
-      requested = Math.min(Number.MAX_SAFE_INTEGER, requested * 2);
-    }
-  }
-
-  private readTombstoneFilteredTurnRecordUsage(
-    sessionId: string,
-    limit: number,
-    tombstones: ReadonlySet<string>,
-    readUsage: NonNullable<TurnRecordStorePort['readRecentTurnRecordUsage']>,
-  ): TurnRecordUsageRecord[] {
-    let requested = Math.max(limit, limit * TURN_RECORD_TOMBSTONE_OVERSCAN_FACTOR);
-    for (;;) {
-      const records = readUsage.call(this.context.turnRecordStore, sessionId, requested);
-      const filtered = records.filter(record => !tombstones.has(record.turnId));
-      const exhaustedHistory = records.length < requested;
-      if (filtered.length >= limit || exhaustedHistory) {
-        return filtered.length > limit ? filtered.slice(-limit) : filtered;
-      }
-      requested = Math.min(Number.MAX_SAFE_INTEGER, requested * 2);
-    }
-  }
-
-  /**
-   * Reads the physical turn-record stream for an exact source channel without
-   * resolving it through a logical-session alias. Introspection consent is
-   * channel-exact, so routed sessions must use this path instead of widening a
-   * source-channel decision to the whole logical session.
-   */
-  getRecentSourceTurnRecords(sourceChannelId: string, limit: number): TurnRecord[] {
-    if (limit <= 0) return [];
-    const target = limit;
-    let requested = Math.min(
-      Number.MAX_SAFE_INTEGER,
-      Math.max(target, target * TURN_RECORD_TOMBSTONE_OVERSCAN_FACTOR),
+  /** The logical session that the latest turn of a source channel belongs to. */
+  async findLatestSessionOfSource(sourceChannelId: string): Promise<string | undefined> {
+    const [latest] = await this.readRecentStoredTurnRecords(
+      sourceChannelId,
+      1,
+      this.isSourceTurnLive(sourceChannelId),
     );
-    for (;;) {
-      const records = this.context.turnRecordStore.readRecentTurnRecords(
-        sourceChannelId,
-        requested,
-      );
-      const filtered = records.filter((record) => {
-        const ownerSessionId = record.sessionId ?? sourceChannelId;
-        const owner = this.context.ensureChannelFullyLoaded(ownerSessionId);
-        if (!owner) return false;
-        return !owner.turnTombstones.has(record.turnId);
-      });
-      const exhaustedHistory = records.length < requested;
-      if (filtered.length >= target || exhaustedHistory) {
-        return this.resolveTurnRecordSessionRefsInWindow(
-          filtered.slice(-limit),
-          { readOperation: 'getRecentSourceTurnRecords', channelId: sourceChannelId, limit },
-          { exhausted: exhaustedHistory },
-        );
-      }
-      requested = Math.min(Number.MAX_SAFE_INTEGER, requested * 2);
-    }
+    return latest?.record.sessionId;
   }
 
   private async isRecoveryTurnEligible(
@@ -950,53 +883,46 @@ export class SessionTurnRecordOperations {
     limit: number,
     cursor?: TurnRecordPageCursor,
   ): Promise<TurnRecordPage> {
-    const readPage = this.context.turnRecordStore.readTurnRecordPage;
-    if (!readPage) {
-      throw new Error('TurnRecord store does not support bounded cursor paging');
+    if (!Number.isSafeInteger(limit) || limit <= 0) {
+      throw new Error('TurnRecord page limit must be a positive safe integer');
     }
-    const page = await readPage.call(this.context.turnRecordStore, sourceChannelId, limit, cursor);
-    const records = this.resolveTurnRecordSessionRefsInWindow(
-      page.records.filter((record) => {
-        if (record.channelId !== sourceChannelId) return false;
-        const ownerSessionId = record.sessionId ?? sourceChannelId;
-        const owner = this.context.ensureChannelFullyLoaded(ownerSessionId);
-        return owner !== null && !owner.turnTombstones.has(record.turnId);
-      }),
-      { readOperation: 'readSourceTurnRecordPage', channelId: sourceChannelId, limit },
-      { exhausted: page.exhausted },
+    this.context.turnRecordStore.assertNoFileMissing([sourceChannelId]);
+    const lines = await this.context.turnRecordStore.readTurnRecordsBackwards(
+      sourceChannelId,
+      limit + 1,
+      cursor && placeOfCursor(cursor),
     );
+    const isLive = this.isSourceTurnLive(sourceChannelId);
+    const page = lines.slice(0, limit).reverse()
+      .flatMap(({ record, ...line }) => (record && isLive(record) ? [{ ...line, record }] : []));
+    const exhausted = lines.length <= limit;
     return {
-      records,
-      exhausted: page.exhausted,
-      ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
+      records: await this.resolveStoredTurnRecords(
+        page,
+        { readOperation: 'readSourceTurnRecordPage', channelId: sourceChannelId, limit },
+        { exhausted },
+      ),
+      exhausted,
+      ...(exhausted ? {} : { nextCursor: cursorOfPlace(lines[limit - 1]!.place) }),
     };
   }
 
   /**
-   * One process-lifetime historical handoff snapshot. The filesystem adapter
-   * proves physical uniqueness and global order in one disk-backed pass, so no
-   * per-identity state or old-fat archive is retained on the main thread.
-   *
-   * Owner/tombstone state is re-read from the authoritative L0 journal before a
-   * candidate is returned. No history is truncated or accepted on partial
-   * evidence.
+   * The turns of these channels whose work was never handed over, by completion
+   * time. The database answers that; only then is the owner's tombstone state
+   * read again from the authoritative L0 journal, before a turn is returned.
+   * No history is truncated or accepted on partial evidence.
    */
   async *streamRecoverableBackgroundWorkTurnRecords(
     sourceChannelIds: readonly string[],
     options: TurnRecordRecoveryScanOptions = {},
   ): AsyncGenerator<TurnRecord> {
-    const streamSource = this.context.turnRecordStore.streamTurnRecordsForRecovery;
-    if (!streamSource) {
-      throw new Error('TurnRecord store does not support bounded background-work recovery scans');
-    }
-    const uniqueSourceSet = new Set(sourceChannelIds);
-    const uniqueSources = [...uniqueSourceSet];
+    const uniqueSources = [...new Set(sourceChannelIds)];
     const evidenceBlockedOwners = new Set<string>();
     const retiredEvidenceChecks = new Map<string, boolean>();
-    for await (const record of streamSource.call(this.context.turnRecordStore, uniqueSources, options)) {
-      const sourceChannelId = record.channelId;
-      if (!uniqueSourceSet.has(sourceChannelId)) continue;
-      const logicalSessionId = record.sessionId ?? sourceChannelId;
+    const open = this.context.turnRecordStore.streamTurnRecordsForRecovery(uniqueSources, options.signal);
+    for await (const record of open) {
+      const logicalSessionId = record.sessionId ?? record.channelId;
       if (evidenceBlockedOwners.has(logicalSessionId)) continue;
       try {
         if (!await this.isRecoveryTurnEligible(
@@ -1027,18 +953,55 @@ export class SessionTurnRecordOperations {
       yield record;
     }
   }
+}
 
-  async isSourceTurnRecordEligible(
-    sourceChannelId: string,
-    ownerSessionId: string,
-    turnId: string,
-  ): Promise<boolean> {
-    return await this.findEligibleSourceTurnRecord(
-      sourceChannelId,
-      ownerSessionId,
-      turnId,
-    ) !== null;
+/** The chat entries that a turn's messages were kept as. */
+function messageEntryIds({ userMessage, assistantMessage }: TurnRecord): number[] {
+  return [userMessage.sessionEntryId, assistantMessage?.sessionEntryId].filter(id => id !== undefined);
+}
+
+/** A stored turn with the texts of the full record, or those that are known without it; others are empty. */
+function withTexts(
+  { record, userText, assistantText }: StoredTurnRecord,
+  live: SessionEntryRangeResolver,
+  full?: TurnRecord,
+): TurnRecord {
+  const textOf = (text: TurnRecordText, id = 0): string => (
+    text === true ? live(turnRecordChatChannelId(record), id, id)[0]?.content.trim() ?? '' : text ?? ''
+  );
+  const { userMessage, assistantMessage } = record;
+  return {
+    ...record,
+    userMessage: full?.userMessage
+      ?? { ...userMessage, content: textOf(userText, userMessage.sessionEntryId) },
+    ...(assistantMessage ? {
+      assistantMessage: full?.assistantMessage
+        ?? { ...assistantMessage, content: textOf(assistantText, assistantMessage.sessionEntryId) },
+    } : {}),
+  };
+}
+
+function requireSourceTurn(
+  sourceChannelId: string,
+  turnId: string,
+): { readonly channelId: string; readonly turnId: string } {
+  const source = { channelId: sourceChannelId.trim(), turnId: turnId.trim() };
+  if (!source.channelId || !source.turnId) {
+    throw new Error('Source TurnRecord lookup requires a physical channel and turn id');
   }
+  return source;
+}
+
+function cursorOfPlace({ segment, offset }: TurnRecordPlace): TurnRecordPageCursor {
+  return `${String(segment)}:${String(offset)}` as TurnRecordPageCursor;
+}
+
+function placeOfCursor(cursor: TurnRecordPageCursor): Pick<TurnRecordPlace, 'segment' | 'offset'> {
+  const [segment, offset] = cursor.split(':').map(Number);
+  if (!Number.isSafeInteger(segment) || !Number.isSafeInteger(offset)) {
+    throw new Error('TurnRecord page cursor is not one of this store');
+  }
+  return { segment: segment!, offset: offset! };
 }
 
 export {

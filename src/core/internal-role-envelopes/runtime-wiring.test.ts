@@ -17,8 +17,8 @@ vi.mock('../../persistence/sessions/postgres-adapters.js', async () => {
   const journalPort = await vi.importActual<typeof import('../../persistence/journals/journal/port.js')>(
     '../../persistence/journals/journal/port.js',
   );
-  const turnRecords = await vi.importActual<typeof import('../../persistence/sessions/turn-records.js')>(
-    '../../persistence/sessions/turn-records.js',
+  const turnRecords = await vi.importActual<typeof import('../../test-support/in-memory-turn-record-rows.js')>(
+    '../../test-support/in-memory-turn-record-rows.js',
   );
   const createTranscriptProjection = () => ({
     upsertSessionEntry: vi.fn(),
@@ -41,7 +41,7 @@ vi.mock('../../persistence/sessions/postgres-adapters.js', async () => {
         sessionArchivePort: journalPort.createFilesystemSessionArchivePort(),
         transcriptProjection,
         transcriptSearch: transcriptProjection,
-        turnRecordStore: turnRecords.createFilesystemTurnRecordStorePort(options.sessionsDir),
+        turnRecordStore: turnRecords.createInMemoryTurnRecordStore(options.sessionsDir),
         turnRecordEligibilityFence: {
           withTurnRecordEligibilityFence: async (_key: unknown, operation: () => Promise<unknown>) => operation(),
           withTurnRecordEligibilityFences: async (_keys: readonly unknown[], operation: () => Promise<unknown>) => operation(),

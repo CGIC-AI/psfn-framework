@@ -121,20 +121,29 @@ export const POSTGRES_PARITY_MATRIX = [
     ],
     postgresArtifacts: [
       'session_messages_projection is rebuildable search state, never L0 authority',
+      'session_turn_records with session_turn_record_files is the copy of the turn-record journals that is read in their place, never L0 authority',
     ],
     codeReferences: [
       'src/persistence/sessions/store.ts',
       'src/persistence/sessions/store/journal-runtime.ts',
       'src/persistence/sessions/turn-records.ts',
+      'src/persistence/sessions/turn-record-store.ts',
     ],
     integrityContract: [
       'Keep signed JSONL as authoritative autobiographical history.',
       'Projection rebuild and repair must not mutate L0 history.',
+      'A turn-record journal is only appended to; it is read where its copy ends before the journal does.',
     ],
     validation: {
-      countParity: ['Count journal entries and turn records per channel before and after projection rebuild.'],
+      countParity: [
+        'Count journal entries and turn records per channel before and after projection rebuild.',
+        'Compare the covered bytes of every turn-record journal to its size.',
+      ],
       checksumParity: ['Checksum each journal by canonical relative path and ordered signed lines.'],
-      semanticParity: ['SessionStore recent reads and projection repair return the same active messages.'],
+      semanticParity: [
+        'SessionStore recent reads and projection repair return the same active messages.',
+        'The copy written with a turn equals the copy read from its journal.',
+      ],
     },
     gaps: [],
   },

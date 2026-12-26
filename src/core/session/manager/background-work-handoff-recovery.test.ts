@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import type { TurnRecord } from '../../../shared/contracts/runtime.js';
 import { createTurnId } from '../../turns/id.js';
@@ -8,8 +11,8 @@ import {
   type MemoryExtractionBackgroundPayload,
 } from '../../agent/background-work/types.js';
 import { BackgroundWorkHandoffRecovery } from './background-work-handoff-recovery.js';
-import { projectTurnRecordRecoveryCandidate } from '../../../persistence/sessions/turn-records.js';
 import { BackgroundWorkHandoffRetryCapacityError } from '../../agent/background-work/recovery-contract.js';
+import { createInMemoryTurnRecordStore, withoutChat } from '../../../test-support/in-memory-turn-record-rows.js';
 
 function makeRecord(index: number): TurnRecord {
   const completedAt = 1_742_000_000_000 + index;
@@ -66,6 +69,19 @@ function makeRecord(index: number): TurnRecord {
     }],
   };
   return record;
+}
+
+/** What a start is told of a recorded turn whose work was never handed over. */
+async function projectionOf(record: TurnRecord): Promise<TurnRecord> {
+  const sessionsDir = mkdtempSync(join(tmpdir(), 'psfn-handoff-projection-'));
+  try {
+    const store = createInMemoryTurnRecordStore(sessionsDir);
+    await store.appendTurnRecord(record, withoutChat);
+    for await (const projection of store.streamTurnRecordsForRecovery([record.channelId])) return projection;
+    throw new Error('Expected work that was never handed over');
+  } finally {
+    rmSync(sessionsDir, { recursive: true, force: true });
+  }
 }
 
 describe('BackgroundWorkHandoffRecovery', () => {
@@ -251,9 +267,9 @@ describe('BackgroundWorkHandoffRecovery', () => {
     expect(await recovery.recover(1, operation)).toBe(0);
   });
 
-  it('accepts only content-free worker-validated projections and revalidates their surviving bindings', () => {
+  it('accepts only content-free worker-validated projections and revalidates their surviving bindings', async () => {
     const valid = makeRecord(20);
-    const projection = projectTurnRecordRecoveryCandidate(valid);
+    const projection = await projectionOf(valid);
     const recordsByTurn = new Map([[valid.turnId, valid]]);
     const recovery = new BackgroundWorkHandoffRecovery({
       findEligibleSourceTurnRecord: async (_sourceChannelId, _logicalSessionId, turnId) => (
@@ -267,7 +283,7 @@ describe('BackgroundWorkHandoffRecovery', () => {
     recovery.deferWorkerValidatedProjection(projection);
     expect(recovery.hasPending()).toBe(true);
 
-    const poisoned = projectTurnRecordRecoveryCandidate(makeRecord(21));
+    const poisoned = await projectionOf(makeRecord(21));
     poisoned.backgroundWorkHandoff!.jobs[0]!.payloadFingerprint = '0'.repeat(64);
     expect(() => recovery.deferWorkerValidatedProjection(poisoned)).toThrow(
       expect.objectContaining({ name: 'TurnRecordRecoveryEvidenceError' }),

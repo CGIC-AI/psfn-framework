@@ -2,6 +2,7 @@ import { isRecord } from '../../shared/utils/types.js';
 import { normalizeRuntimeFallbackProvenance } from '../../shared/runtime-fallback-provenance.js';
 import { join } from 'node:path';
 import {
+  appendFileSync,
   existsSync,
   linkSync,
   mkdirSync,
@@ -9,9 +10,7 @@ import {
   unlinkSync,
 } from 'node:fs';
 import { TURN_CALL_OFF_REASONS } from '../../shared/contracts/turn-call-off.js';
-import { appendJsonLine } from '../jsonl.js';
 import { withCrossProcessWriteLock } from './cross-process-write-lock.js';
-import { toErrorMessage } from '../../shared/utils/errors.js';
 import { createComponentLogger } from '../../shared/logger.js';
 import {
   CHANNEL_TYPES,
@@ -44,57 +43,19 @@ import type {
   TurnStageTelemetryRecord,
 } from '../../core/turns/observability.js';
 import { cloneUnknownValue } from '../../core/turns/observability.js';
-import type {
-  TurnRecordPage,
-  TurnRecordPageCursor,
-  TurnRecordIdentityLookup,
-  TurnRecordStorePort,
-  TurnRecordUsageRecord,
-} from './turn-record-store-port.js';
-import {
-  lookupTurnRecordIdentitySnapshot,
-  type TurnRecordIdentityLookupStats,
-} from './turn-record-identity.js';
-import { streamTurnRecordRecoverySnapshot } from './turn-record-recovery.js';
 import { parseIcpConversationCorrelation } from '../../shared/contracts/icp-autonomy.js';
 import { parseIntakeEnvelopeSnapshot } from '../../shared/contracts/intake-envelope.js';
 import { validateToolResultCustodyEdge } from '../../shared/contracts/tool-result-custody.js';
-import { resolveToolCallOutcome } from '../../shared/contracts/tool-call-outcome.js';
-import {
-  createTurnRecordSharedStore,
-  resolveTurnRecordStaticPrompt,
-  resolveTurnRecordToolDefinitions,
-  resolveTurnRecordWirePayload,
-  slimTurnRecordStaticPromptForAppend,
-  slimTurnRecordToolDefinitionsForAppend,
-  slimTurnRecordWirePayloadForAppend,
-} from './turn-record-shared-store.js';
 import {
   fileIdentityKey,
   listNumberedJsonlSegments,
-  scanJsonlFileBackward,
   type NumberedJsonlSegment,
 } from '../jsonl-segments.js';
-import {
-  readJsonlSnapshotPage,
-  type JsonlSnapshotPageStats,
-} from '../jsonl-snapshot-cursor.js';
 
 const log = createComponentLogger('TurnRecords');
 
 const TURN_RECORDS_DIR = '_turn_records';
 const TURN_RECORD_SCHEMA_VERSION = 1;
-const identityLookupCache = {
-  maxEntries: 256,
-  maxRecordBytes: 256 * 1024,
-  maxRetainedBytes: 16 * 1024 * 1024,
-  retainedBytes: 0,
-  entries: new Map<string, {
-    generation: string;
-    lookup: TurnRecordIdentityLookup;
-    retainedBytes: number;
-  }>(),
-};
 
 /**
  * Size cap for a single active turn-record segment file. When an append notices
@@ -104,24 +65,6 @@ const identityLookupCache = {
  * holds roughly ~100 turns per segment before rotation.
  */
 export const TURN_RECORD_SEGMENT_MAX_BYTES = 64 * 1024 * 1024;
-
-/**
- * Chunk size for the bounded backward tail scan. A single turn record can exceed
- * 600 KiB, but the byte-level scanner accumulates fragments across chunks so any
- * line length is handled correctly regardless of this value — it only affects
- * how many syscalls a tail read costs.
- */
-const TURN_RECORD_TAIL_SCAN_CHUNK_BYTES = 256 * 1024;
-
-/**
- * Request-time introspection never retains a physical row beyond this bound.
- * Larger legacy rows fail loudly rather than being truncated or copied onto
- * the primary heap. Historical repair/recovery uses its separate streaming
- * path and is intentionally unaffected.
- */
-const TURN_RECORD_CURSOR_ROW_LIMITS = Object.freeze({
-  maxBytes: 2 * 1024 * 1024,
-});
 
 /**
  * Rotation lock parameters. Rotation shares the mkdir-based cross-process lock
@@ -134,12 +77,6 @@ const ROTATION_LOCK_STALE_MS = 30_000;
 const ROTATION_LOCK_TIMEOUT_MS = 5_000;
 /** Attempts to claim a free segment number before rotation fails loudly. */
 const ROTATION_SEGMENT_CLAIM_ATTEMPTS = 100;
-/**
- * Restarts a tail read is allowed after losing a race with a concurrent
- * rotation (a listed file vanished between listing and open) before the read
- * fails loudly.
- */
-const TAIL_READ_ROTATION_RETRIES = 3;
 
 /** Serialize a boundary capture or rotation through the canonical channel lock. */
 export function withTurnRecordRotationLock<T>(
@@ -155,14 +92,6 @@ export function withTurnRecordRotationLock<T>(
   }, operation);
 }
 
-/** Process-lifetime count of quarantined turn-record lines (finding: the
- * quarantine warn alone was easy to miss; this backs a stable counter event). */
-let quarantinedTurnRecordLineCount = 0;
-
-/** Test/observability hook: process-lifetime quarantined-line counter. */
-export function getQuarantinedTurnRecordLineCount(): number {
-  return quarantinedTurnRecordLineCount;
-}
 const VALID_CHANNEL_TYPES = new Set<ChannelType>(CHANNEL_TYPES);
 const VALID_TURN_STATUSES = new Set<TurnRecord['status']>(['completed', 'failed']);
 const VALID_BACKGROUND_WORK_KINDS = new Set<TurnRecordBackgroundWorkKind>([
@@ -716,7 +645,7 @@ function parseTurnObservability(
   };
 }
 
-function parseTurnIdOrBackfill(raw: Record<string, unknown>, channelId: string): TurnID {
+export function parseTurnIdOrBackfill(raw: Record<string, unknown>, channelId: string): TurnID {
   const parsed = parseTurnId(raw.turnId, 'turnId');
   if (parsed) return parsed;
 
@@ -980,40 +909,7 @@ export function normalizeTurnRecord(raw: unknown, expectedChannelId: string): Tu
   };
 }
 
-/**
- * Project a worker-validated handoff into the identity-only TurnRecord shape
- * needed by startup replay and its bounded retry index. Raw user/assistant
- * content and old observability/tool/shared-store payloads never cross IPC.
- */
-export function projectTurnRecordRecoveryCandidate(record: TurnRecord): TurnRecord {
-  return {
-    schemaVersion: record.schemaVersion,
-    turnId: record.turnId,
-    requestId: record.requestId,
-    ...(record.sessionId ? { sessionId: record.sessionId } : {}),
-    channelId: record.channelId,
-    channelType: record.channelType,
-    startedAt: record.startedAt,
-    completedAt: record.completedAt,
-    status: record.status,
-    userMessage: {
-      role: 'user',
-      content: '',
-      timestamp: record.userMessage.timestamp,
-    },
-    toolCalls: [],
-    extractedMemoryIds: [],
-    concernDeltaRefs: [],
-    contactDeltaRefs: [],
-    versionPointers: record.versionPointers,
-    provenanceRefs: [],
-    ...(record.backgroundWorkHandoff
-      ? { backgroundWorkHandoff: record.backgroundWorkHandoff }
-      : {}),
-  };
-}
-
-function turnRecordsDir(sessionsDir: string): string {
+export function turnRecordsDir(sessionsDir: string): string {
   return join(sessionsDir, TURN_RECORDS_DIR);
 }
 
@@ -1138,560 +1034,29 @@ function maybeRotateActiveSegmentLocked(
   rotateActiveSegmentLocked(dir, sanitizedChannelId, activePath);
 }
 
-/**
- * Report a line that failed to parse/normalize during a tail read. Consistent
- * with the L0 journal reader: the offending line is quarantined to a sidecar and
- * logged loudly, then the scan continues so a single interrupted append (or a
- * damaged line) never blocks reads of the surrounding valid records. The raw
- * bytes are not copied into the sidecar (they already live in the source file
- * and can carry conversation content) — only the length and reason are recorded.
- */
-function quarantineTurnRecordLine(
-  path: string,
-  channelId: string,
-  rawLine: string | number,
-  error: unknown,
-): void {
-  const rawLength = typeof rawLine === 'number' ? rawLine : rawLine.length;
-  const reason = toErrorMessage(error);
-  log.warn('quarantined unparseable turn-record line', {
-    path,
-    channelId,
-    rawLength,
-    reason,
-  });
-  // Stable counter event: quarantining keeps reads alive but makes the served
-  // window incomplete, which must be observable beyond the warn line above.
-  // The error-level record lands in the diagnostic log ring (Garden-visible);
-  // no telemetry port is reachable from this layer, so this is the emission.
-  quarantinedTurnRecordLineCount += 1;
-  log.error('turn_record_line_quarantined', {
-    channelId,
-    path,
-    reason,
-    quarantinedLinesThisProcess: quarantinedTurnRecordLineCount,
-  });
-  try {
-    appendJsonLine(`${path}.quarantine`, {
-      quarantinedAt: Date.now(),
-      channelId,
-      rawLength,
-      reason,
-    });
-  } catch (sidecarError) {
-    // A quarantine-sidecar write failure must not mask the records we did read.
-    log.warn('failed to persist turn-record quarantine sidecar', {
-      path,
-      error: toErrorMessage(sidecarError),
-    });
-  }
+/** What tells a record file, and any change to it, without opening it. */
+export interface TurnRecordFileState {
+  readonly inode: string;
+  readonly bytes: number;
+  readonly modifiedNs: string;
 }
 
-export interface TurnRecordTailStats {
-  bytesRead: number;
+export function turnRecordFileState(path: string): TurnRecordFileState {
+  const { ino, size, mtimeNs } = statSync(path, { bigint: true });
+  return { inode: String(ino), bytes: Number(size), modifiedNs: String(mtimeNs) };
 }
 
-/**
- * Read up to `limit` turn records from the end of a single segment file without
- * parsing the whole file. Returns records newest-first. Splitting is done at the
- * byte level — a newline (0x0a) can never appear inside a multi-byte UTF-8
- * sequence — so line boundaries and unicode content survive chunk boundaries
- * intact. Lines longer than `chunkBytes` are reassembled across chunks.
- */
-function scanSegmentBackward<T>(
-  path: string,
-  channelId: string,
-  limit: number,
-  chunkBytes: number,
-  stats: TurnRecordTailStats | undefined,
-  scannedFileIdentities: Set<string>,
-  project: (record: TurnRecord) => T,
-): T[] {
-  const collected: T[] = [];
-  if (limit <= 0) return collected;
-
-  scanJsonlFileBackward(path, {
-    chunkBytes,
-    stats,
-    scannedFileIdentities,
-  }, (line) => {
-    const text = line.trim();
-    if (text.length === 0) return false;
-    try {
-      const parsed = JSON.parse(text) as unknown;
-      collected.push(project(normalizeTurnRecord(parsed, channelId)));
-    } catch (error) {
-      quarantineTurnRecordLine(path, channelId, text, error);
-      return false;
-    }
-    return collected.length >= limit;
-  });
-
-  return collected;
-}
-
-export interface ReadRecentTurnRecordsOptions {
-  scanChunkBytes?: number;
-  stats?: TurnRecordTailStats;
-}
-
-export interface TurnRecordPageStats extends TurnRecordTailStats, JsonlSnapshotPageStats {
-  /** Rows that normalized successfully before shared-reference resolution. */
-  normalizedRecords: number;
-}
-
-export interface ReadTurnRecordPageOptions {
-  scanChunkBytes?: number;
-  stats?: TurnRecordPageStats;
-}
-
-/**
- * Read one bounded physical page from a fixed active+rotated segment snapshot.
- *
- * Page order matches the historical recent-read contract (oldest-to-newest
- * within each page), while continuation advances from newest toward older
- * rows. Exactly `limit` physical JSONL rows at most are parsed per call.
- */
-export async function readTurnRecordPageAcrossSegments(
-  sessionsDir: string,
-  channelId: string,
-  limit: number,
-  cursor?: TurnRecordPageCursor,
-  options: ReadTurnRecordPageOptions = {},
-): Promise<TurnRecordPage> {
-  if (!Number.isSafeInteger(limit) || limit <= 0) {
-    throw new Error('TurnRecord page limit must be a positive safe integer');
-  }
-  const sanitized = sanitizeChannelId(channelId);
-  const dir = turnRecordsDir(sessionsDir);
-  const page = await readJsonlSnapshotPage(
-    join(dir, `${sanitized}.jsonl`),
-    channelId,
-    limit,
-    cursor,
-    {
-      chunkBytes: options.scanChunkBytes ?? TURN_RECORD_TAIL_SCAN_CHUNK_BYTES,
-      maxLineBytes: TURN_RECORD_CURSOR_ROW_LIMITS.maxBytes,
-      rotationRetries: TAIL_READ_ROTATION_RETRIES,
-      stats: options.stats,
-    },
-  );
-  const newestFirst: TurnRecord[] = [];
-  for (const raw of page.lines) {
-    const text = raw.line.trim();
-    if (!text) continue;
-    try {
-      newestFirst.push(normalizeTurnRecord(JSON.parse(text) as unknown, channelId));
-      if (options.stats) options.stats.normalizedRecords += 1;
-    } catch (error) {
-      quarantineTurnRecordLine(
-        raw.path,
-        channelId,
-        text,
-        error,
-      );
-    }
-  }
-  return {
-    records: newestFirst.reverse(),
-    exhausted: page.exhausted,
-    ...(page.nextCursor
-      ? { nextCursor: page.nextCursor as TurnRecordPageCursor }
-      : {}),
-  };
-}
-
-/**
- * One full tail pass over the active file plus rotated segments, newest first.
- * Throws ENOENT if a listed file vanished before it could be opened (a
- * concurrent rotation won the race); the caller restarts from a fresh listing.
- */
-function readRecentTurnRecordProjectionOnce<T>(
-  dir: string,
-  sanitized: string,
-  channelId: string,
-  limit: number,
-  chunkBytes: number,
-  project: (record: TurnRecord) => T,
-  stats?: TurnRecordTailStats,
-): T[] {
-  const collectedNewestFirst: T[] = [];
-  const scannedFileIdentities = new Set<string>();
-
-  const scanOne = (path: string): void => {
-    if (collectedNewestFirst.length >= limit) return;
-    if (!existsSync(path)) return;
-    const remaining = limit - collectedNewestFirst.length;
-    const records = scanSegmentBackward(
-      path,
-      channelId,
-      remaining,
-      chunkBytes,
-      stats,
-      scannedFileIdentities,
-      project,
-    );
-    for (const record of records) collectedNewestFirst.push(record);
-  };
-
-  scanOne(join(dir, `${sanitized}.jsonl`));
-
-  const rotated = listRotatedSegments(dir, sanitized).sort(
-    (a, b) => b.segmentNumber - a.segmentNumber,
-  );
-  for (const segment of rotated) {
-    if (collectedNewestFirst.length >= limit) break;
-    scanOne(segment.path);
-  }
-
-  return collectedNewestFirst.slice(0, limit).reverse();
-}
-
-/**
- * Read the most recent `limit` turn records for a channel across all segments,
- * newest segment first, until the limit is satisfied. Returns records in
- * ascending (oldest-first) order to match the historical contract.
- *
- * Coherent against concurrent rotation: a file that disappears between the
- * existence check and the open (ENOENT) restarts the whole scan from a fresh
- * segment listing (bounded retries, then a loud error), and files already
- * scanned in this read are skipped by (dev, ino) so a rotated active file is
- * never counted twice.
- */
-export function readRecentTurnRecordsAcrossSegments(
-  sessionsDir: string,
-  channelId: string,
-  limit: number,
-  options: ReadRecentTurnRecordsOptions = {},
-): TurnRecord[] {
-  if (limit <= 0) return [];
-
-  const sanitized = sanitizeChannelId(channelId);
-  const dir = turnRecordsDir(sessionsDir);
-  const chunkBytes = options.scanChunkBytes ?? TURN_RECORD_TAIL_SCAN_CHUNK_BYTES;
-
-  for (let attempt = 0; ; attempt++) {
-    try {
-      return readRecentTurnRecordProjectionOnce(
-        dir,
-        sanitized,
-        channelId,
-        limit,
-        chunkBytes,
-        record => record,
-        options.stats,
-      );
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-      if (attempt >= TAIL_READ_ROTATION_RETRIES) {
-        throw new Error(
-          `Turn-record tail read for channel ${channelId} kept losing races with segment rotation `
-          + `after ${TAIL_READ_ROTATION_RETRIES} restarts: ${toErrorMessage(error)}`,
-        );
-      }
-      log.warn('turn-record tail read raced a rotation; restarting from a fresh segment listing', {
-        channelId,
-        attempt: attempt + 1,
-        error: toErrorMessage(error),
-      });
-    }
-  }
-}
-
-/**
- * Read the content-free projection consumed by the deterministic tool-usage
- * evaluator. Each full JSON row is normalized and immediately projected while
- * scanning; only the small projection is retained across rows. Session-context
- * references and captured bodies are deliberately not resolved because this
- * caller neither observes nor returns them.
- */
-export function readRecentTurnRecordUsageAcrossSegments(
-  sessionsDir: string,
-  channelId: string,
-  limit: number,
-  options: ReadRecentTurnRecordsOptions = {},
-): TurnRecordUsageRecord[] {
-  if (limit <= 0) return [];
-
-  const sanitized = sanitizeChannelId(channelId);
-  const dir = turnRecordsDir(sessionsDir);
-  const chunkBytes = options.scanChunkBytes ?? TURN_RECORD_TAIL_SCAN_CHUNK_BYTES;
-
-  for (let attempt = 0; ; attempt++) {
-    try {
-      return readRecentTurnRecordProjectionOnce(
-        dir,
-        sanitized,
-        channelId,
-        limit,
-        chunkBytes,
-        record => ({
-          turnId: record.turnId,
-          startedAt: record.startedAt,
-          toolCalls: record.toolCalls.map((toolCall) => {
-            const outcome = resolveToolCallOutcome(toolCall);
-            return {
-              toolName: toolCall.toolName,
-              ...(outcome ? { outcome } : {}),
-              ...(typeof toolCall.isError === 'boolean'
-                ? { isError: toolCall.isError }
-                : {}),
-            };
-          }),
-        }),
-        options.stats,
-      );
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-      if (attempt >= TAIL_READ_ROTATION_RETRIES) {
-        throw new Error(
-          `Turn-record usage tail read for channel ${channelId} kept losing races with segment rotation `
-          + `after ${TAIL_READ_ROTATION_RETRIES} restarts: ${toErrorMessage(error)}`,
-        );
-      }
-      log.warn('turn-record usage tail read raced a rotation; restarting from a fresh segment listing', {
-        channelId,
-        attempt: attempt + 1,
-        error: toErrorMessage(error),
-      });
-    }
-  }
-}
-
-function findTurnRecordOnce(
-  dir: string,
-  sanitized: string,
-  channelId: string,
-  turnId: string,
-  chunkBytes: number,
-): TurnRecord | null {
-  const scannedFileIdentities = new Set<string>();
-  const scanOne = (path: string): TurnRecord | null => {
-    if (!existsSync(path)) return null;
-    let found: TurnRecord | null = null;
-    scanJsonlFileBackward(path, {
-      chunkBytes,
-      scannedFileIdentities,
-    }, (rawLine) => {
-      const line = rawLine.trim();
-      if (line.length === 0) return false;
-      try {
-        const record = normalizeTurnRecord(JSON.parse(line) as unknown, channelId);
-        if (record.turnId !== turnId) return false;
-        found = record;
-        return true;
-      } catch (error) {
-        quarantineTurnRecordLine(path, channelId, line, error);
-        return false;
-      }
-    });
-    return found;
-  };
-
-  const activeMatch = scanOne(join(dir, `${sanitized}.jsonl`));
-  if (activeMatch) return activeMatch;
-  const rotated = listRotatedSegments(dir, sanitized).sort(
-    (left, right) => right.segmentNumber - left.segmentNumber,
-  );
-  for (const segment of rotated) {
-    const match = scanOne(segment.path);
-    if (match) return match;
-  }
-  return null;
-}
-
-function findTurnRecordAcrossSegments(
-  sessionsDir: string,
-  channelId: string,
-  turnId: string,
-  chunkBytes: number,
-): TurnRecord | null {
-  const sanitized = sanitizeChannelId(channelId);
-  const dir = turnRecordsDir(sessionsDir);
-  for (let attempt = 0; ; attempt += 1) {
-    try {
-      return findTurnRecordOnce(dir, sanitized, channelId, turnId, chunkBytes);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-      if (attempt >= TAIL_READ_ROTATION_RETRIES) {
-        throw new Error(
-          `Turn-record lookup for channel ${channelId} kept losing races with segment rotation `
-          + `after ${TAIL_READ_ROTATION_RETRIES} restarts: ${toErrorMessage(error)}`,
-        );
-      }
-      log.warn('turn-record lookup raced a rotation; restarting from a fresh segment listing', {
-        channelId,
-        turnId,
-        attempt: attempt + 1,
-        error: toErrorMessage(error),
-      });
-    }
-  }
-}
-
-export { type TurnRecordIdentityLookupStats } from './turn-record-identity.js';
-
-export interface LookupTurnRecordIdentityOptions {
-  signal?: AbortSignal;
-  stats?: TurnRecordIdentityLookupStats;
-}
-
-function cloneIdentityLookup(lookup: TurnRecordIdentityLookup): TurnRecordIdentityLookup {
-  return lookup.kind === 'unique'
-    ? { kind: 'unique', record: structuredClone(lookup.record) }
-    : lookup;
-}
-
-function boundedRetainedBytes(
-  value: unknown,
-  limit: number,
-  seen = new Set<object>(),
-): number | null {
-  if (value === null || value === undefined) return 0;
-  if (typeof value === 'string') {
-    const bytes = Buffer.byteLength(value, 'utf8');
-    return bytes <= limit ? bytes : null;
-  }
-  if (typeof value === 'number' || typeof value === 'boolean') return 8;
-  if (typeof value !== 'object' || seen.has(value)) return 0;
-  seen.add(value);
-  let total = 0;
-  const entries = Array.isArray(value)
-    ? value.map((entry, index) => [String(index), entry] as const)
-    : Object.entries(value);
-  for (const [key, entry] of entries) {
-    const keyBytes = Buffer.byteLength(key, 'utf8');
-    const entryBytes = boundedRetainedBytes(entry, limit - total - keyBytes, seen);
-    if (entryBytes === null || total + keyBytes + entryBytes > limit) return null;
-    total += keyBytes + entryBytes;
-  }
-  return total;
-}
-
-function removeCachedIdentityLookup(key: string): void {
-  const existing = identityLookupCache.entries.get(key);
-  if (!existing) return;
-  identityLookupCache.retainedBytes -= existing.retainedBytes;
-  identityLookupCache.entries.delete(key);
-}
-
-function identityLookupGeneration(
-  dir: string,
-  sanitizedChannelId: string,
-): string | null {
-  const activePath = join(dir, `${sanitizedChannelId}.jsonl`);
-  const paths = [
-    activePath,
-    ...listRotatedSegments(dir, sanitizedChannelId)
-      .sort((left, right) => right.segmentNumber - left.segmentNumber)
-      .map(segment => segment.path),
-  ];
-  const identities: string[] = [];
-  for (const path of paths) {
-    try {
-      const stats = statSync(path);
-      identities.push([
-        path,
-        fileIdentityKey(stats),
-        stats.size,
-        stats.mtimeMs,
-        stats.ctimeMs,
-      ].join(':'));
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-      if (path !== activePath) return null;
-      identities.push(`${activePath}:missing`);
-    }
-  }
-  return identities.join('|');
-}
-
-function cacheIdentityLookup(
-  key: string,
-  generation: string,
-  lookup: TurnRecordIdentityLookup,
-): void {
-  const retainedBytes = lookup.kind === 'unique'
-    ? boundedRetainedBytes(lookup.record, identityLookupCache.maxRecordBytes)
-    : 0;
-  removeCachedIdentityLookup(key);
-  if (retainedBytes === null) return;
-  identityLookupCache.entries.set(key, {
-    generation,
-    lookup: cloneIdentityLookup(lookup),
-    retainedBytes,
-  });
-  identityLookupCache.retainedBytes += retainedBytes;
-  while (
-    identityLookupCache.entries.size > identityLookupCache.maxEntries
-    || identityLookupCache.retainedBytes > identityLookupCache.maxRetainedBytes
-  ) {
-    const oldest = identityLookupCache.entries.keys().next().value as string | undefined;
-    if (oldest === undefined) break;
-    removeCachedIdentityLookup(oldest);
-  }
-}
-
-export async function lookupTurnRecordIdentityAcrossSegments(
-  sessionsDir: string,
-  channelId: string,
-  turnId: string,
-  options: LookupTurnRecordIdentityOptions = {},
-): Promise<TurnRecordIdentityLookup> {
-  options.signal?.throwIfAborted();
-  const sanitized = sanitizeChannelId(channelId);
-  const dir = turnRecordsDir(sessionsDir);
-  const cacheKey = `${dir}\0${channelId}\0${turnId}`;
-  const generationBefore = identityLookupGeneration(dir, sanitized);
-  const cached = identityLookupCache.entries.get(cacheKey);
-  if (generationBefore !== null && cached?.generation === generationBefore) {
-    if (options.stats) options.stats.cacheHits += 1;
-    removeCachedIdentityLookup(cacheKey);
-    identityLookupCache.entries.set(cacheKey, cached);
-    identityLookupCache.retainedBytes += cached.retainedBytes;
-    return cloneIdentityLookup(cached.lookup);
-  }
-  const lookups = await lookupTurnRecordIdentitiesAcrossSegments(
-    sessionsDir,
-    channelId,
-    [turnId],
-    record => record,
-    options,
-  );
-  const lookup = lookups.get(turnId)!;
-  options.signal?.throwIfAborted();
-  const generationAfter = identityLookupGeneration(dir, sanitized);
-  if (generationBefore !== null && generationAfter === generationBefore) {
-    cacheIdentityLookup(cacheKey, generationAfter, lookup);
-  }
-  return lookup;
-}
-
-/** Resolves every given TurnID of one channel in a single pass over its segments. */
-async function lookupTurnRecordIdentitiesAcrossSegments<T>(
-  sessionsDir: string,
-  channelId: string,
-  turnIds: readonly string[],
-  project: (record: TurnRecord) => T,
-  options: LookupTurnRecordIdentityOptions = {},
-): Promise<ReadonlyMap<string, TurnRecordIdentityLookup<T>>> {
-  const sanitized = sanitizeChannelId(channelId);
-  const dir = turnRecordsDir(sessionsDir);
-  return await lookupTurnRecordIdentitySnapshot({
-    activePath: join(dir, `${sanitized}.jsonl`),
-    channelId,
-    turnIds,
-    project,
-    listRotatedPaths: () => listRotatedSegments(dir, sanitized)
-      .sort((left, right) => right.segmentNumber - left.segmentNumber)
-      .map(segment => segment.path),
-    normalizeMatch: raw => normalizeTurnRecord(raw, channelId),
-    onMalformedLine: (path, line, error) => {
-      quarantineTurnRecordLine(path, channelId, line, error);
-    },
-    ...(options.signal ? { signal: options.signal } : {}),
-    ...(options.stats ? { stats: options.stats } : {}),
-  });
+/** The line a record became. */
+export interface AppendedTurnRecordLine {
+  /** The record exactly as it was written. */
+  readonly record: TurnRecord;
+  /** Its bytes, with the newline. */
+  readonly line: Buffer;
+  /** The number the file will get when it is full. */
+  readonly segment: number;
+  /** The file around the append. Null before it when the file begins with this line. */
+  readonly before: TurnRecordFileState | null;
+  readonly after: TurnRecordFileState;
 }
 
 /**
@@ -1706,155 +1071,26 @@ export function appendTurnRecordWithRotation(
   record: TurnRecord,
   segmentMaxBytes: number,
   assertWritable?: (record: TurnRecord) => void,
-): void {
+): AppendedTurnRecordLine {
   const normalized = normalizeTurnRecord(record, record.channelId);
+  const line = Buffer.from(`${JSON.stringify(normalized)}\n`);
   const sanitized = sanitizeChannelId(record.channelId);
   const dir = turnRecordsDir(sessionsDir);
   const activePath = join(dir, `${sanitized}.jsonl`);
   mkdirSync(dir, { recursive: true });
 
-  withTurnRecordRotationLock(activePath, () => {
+  return withTurnRecordRotationLock(activePath, () => {
     assertWritable?.(normalized);
     maybeRotateActiveSegmentLocked(dir, sanitized, activePath, segmentMaxBytes);
-    appendJsonLine(activePath, normalized);
+    const found = existsSync(activePath) ? turnRecordFileState(activePath) : null;
+    const before = found?.bytes ? found : null;
+    appendFileSync(activePath, line);
+    return {
+      record: normalized,
+      line,
+      segment: nextFreeSegmentNumber(dir, sanitized),
+      before,
+      after: turnRecordFileState(activePath),
+    };
   });
-}
-
-export interface FilesystemTurnRecordStoreOptions {
-  segmentMaxBytes?: number;
-  scanChunkBytes?: number;
-  recoveryMaxRowBytes?: number;
-  /** Deterministic concurrency seam used by snapshot/rotation tests. */
-  recoverySnapshotHook?: (sourceChannelId: string) => void | Promise<void>;
-  /** Runs under the channel rotation lock immediately before durable append. */
-  assertWritable?: (record: TurnRecord) => void;
-}
-
-export function createFilesystemTurnRecordStorePort(
-  sessionsDir: string,
-  options: FilesystemTurnRecordStoreOptions = {},
-): TurnRecordStorePort {
-  const segmentMaxBytes = options.segmentMaxBytes ?? TURN_RECORD_SEGMENT_MAX_BYTES;
-  const scanChunkBytes = options.scanChunkBytes ?? TURN_RECORD_TAIL_SCAN_CHUNK_BYTES;
-  const recoveryMaxRowBytes = options.recoveryMaxRowBytes ?? TURN_RECORD_SEGMENT_MAX_BYTES * 2;
-  const sharedStore = createTurnRecordSharedStore(turnRecordsDir(sessionsDir));
-  const resolveStoredTurnRecord = (record: TurnRecord): TurnRecord => (
-    resolveTurnRecordStaticPrompt(
-      resolveTurnRecordWirePayload(
-        resolveTurnRecordToolDefinitions(record, sharedStore),
-        sharedStore,
-      ),
-      sharedStore,
-    )
-  );
-  return {
-    appendTurnRecord: (record) => {
-      // Content-address duplicated tool definitions (bead hgw3.3), captured
-      // wire bodies (bead hgw3-80f6), and the session-stable static system
-      // prompt prefix (bead auiu) before the rotation-aware append (bead
-      // hgw3.4). Each projection touches an independent field, so ordering is
-      // irrelevant. Slimming runs on the normalized record; every ref
-      // round-trips normalizeTurnRecord, so the re-normalize inside
-      // appendTurnRecordWithRotation preserves them.
-      const slimmed = slimTurnRecordStaticPromptForAppend(
-        slimTurnRecordWirePayloadForAppend(
-          slimTurnRecordToolDefinitionsForAppend(
-            normalizeTurnRecord(record, record.channelId),
-            sharedStore,
-          ),
-          sharedStore,
-        ),
-        sharedStore,
-      );
-      appendTurnRecordWithRotation(
-        sessionsDir,
-        slimmed,
-        segmentMaxBytes,
-        options.assertWritable,
-      );
-    },
-    readRecentTurnRecords: (channelId, limit) => {
-      if (limit <= 0) return [];
-      const rows = readRecentTurnRecordsAcrossSegments(
-        sessionsDir,
-        channelId,
-        limit,
-        { scanChunkBytes },
-      );
-      // Refs resolve at the read boundary — only for records actually
-      // returned — so every consumer above persistence sees fully inline
-      // records. Fail closed: a dangling ref is a loud error (hgw3.3).
-      return rows.map(resolveStoredTurnRecord);
-    },
-    readTurnRecordPage: async (channelId, limit, cursor) => {
-      const page = await readTurnRecordPageAcrossSegments(
-        sessionsDir,
-        channelId,
-        limit,
-        cursor,
-        { scanChunkBytes },
-      );
-      return {
-        ...page,
-        records: page.records.map(resolveStoredTurnRecord),
-      };
-    },
-    readRecentTurnRecordUsage: (channelId, limit) => (
-      readRecentTurnRecordUsageAcrossSegments(
-        sessionsDir,
-        channelId,
-        limit,
-        { scanChunkBytes },
-      )
-    ),
-    streamTurnRecordsForRecovery: (channelIds, recoveryOptions = {}) => (
-      streamTurnRecordRecoverySnapshot(
-        sessionsDir,
-        channelIds,
-        recoveryOptions,
-        {
-          maxRowBytes: recoveryMaxRowBytes,
-          scanChunkBytes,
-          sqliteCacheBytes: 4 * 1024 * 1024,
-          onSourceSnapshot: options.recoverySnapshotHook,
-        },
-      )
-    ),
-    lookupTurnRecordIdentity: async (channelId, turnId, lookupOptions = {}) => {
-      const lookup = await lookupTurnRecordIdentityAcrossSegments(
-        sessionsDir,
-        channelId,
-        turnId,
-        lookupOptions,
-      );
-      if (lookup.kind !== 'unique') return lookup;
-      return { kind: 'unique', record: resolveStoredTurnRecord(lookup.record) };
-    },
-    lookupTurnRecordIdentities: (channelId, turnIds, project, lookupOptions = {}) => (
-      lookupTurnRecordIdentitiesAcrossSegments(
-        sessionsDir,
-        channelId,
-        turnIds,
-        record => project(resolveStoredTurnRecord(record)),
-        lookupOptions,
-      )
-    ),
-    findTurnRecord: (channelId, turnId) => {
-      const record = findTurnRecordAcrossSegments(
-        sessionsDir,
-        channelId,
-        turnId,
-        scanChunkBytes,
-      );
-      return record
-        ? resolveTurnRecordStaticPrompt(
-          resolveTurnRecordWirePayload(
-            resolveTurnRecordToolDefinitions(record, sharedStore),
-            sharedStore,
-          ),
-          sharedStore,
-        )
-        : null;
-    },
-  };
 }

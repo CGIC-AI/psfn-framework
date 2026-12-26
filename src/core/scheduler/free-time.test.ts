@@ -624,7 +624,7 @@ describe('registerFreeTimeTasks', () => {
       });
       runtime.summarizeActivity = summarizeActivity;
       runtime.resolveReturnDestination = () => ({ kind: 'contact_dm', contactId: 'contact-a' });
-      runtime.resolveContactDmSessionId = (id) => (id === 'contact-a' ? 'discord:dm-a' : null);
+      runtime.resolveContactDmSessionId = async (id) => (id === 'contact-a' ? 'discord:dm-a' : null);
       const lineages = new Map<number, DisclosureLineage>([
         [10, disclosureLineage({ ref: 'mem:a', permittedContactId: 'contact-a' })],
         [11, disclosureLineage({ ref: 'mem:b', permittedContactId: 'contact-b' })],
@@ -668,7 +668,7 @@ describe('registerFreeTimeTasks', () => {
       // → projection collapse. The content-free note must land on private/self,
       // NEVER in contact A's DM.
       runtime.resolveReturnDestination = () => ({ kind: 'contact_dm', contactId: 'contact-a' });
-      runtime.resolveContactDmSessionId = (id) => (id === 'contact-a' ? 'discord:dm-a' : null);
+      runtime.resolveContactDmSessionId = async (id) => (id === 'contact-a' ? 'discord:dm-a' : null);
       runtime.resolveEntryDisclosureLineage = () =>
         disclosureLineage({ ref: 'mem:b', permittedContactId: 'contact-b' });
 
@@ -1298,7 +1298,7 @@ describe('workspace-resolved return-note routing', () => {
       workspace,
       transcript: [entry({ id: 10, role: 'assistant', timestamp: 1, content: 'made for contact A' })],
       configure: (runtime) => {
-        runtime.resolveContactDmSessionId = (id) => (id === 'contact-a' ? 'discord:dm-a' : null);
+        runtime.resolveContactDmSessionId = async (id) => (id === 'contact-a' ? 'discord:dm-a' : null);
         runtime.resolveEntryDisclosureLineage = () => disclosureLineage({ ref: 'mem:a', permittedContactId: 'contact-a' });
       },
     });

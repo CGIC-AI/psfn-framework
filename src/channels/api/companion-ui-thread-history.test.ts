@@ -11,6 +11,7 @@ import { createCompanionId } from '../../shared/routing/companion-id.js';
 import type { SubstrateMessage, TurnRecord } from '../../shared/contracts/runtime.js';
 import type { SubstrateConfig } from '../../system/config/runtime-config-contracts.js';
 import { COMPANION_UI_PROTOCOL_LIMITS } from '../../boundary/fleet-auth/companion-ui-action.js';
+import { createInMemoryTurnRecordStore } from '../../test-support/in-memory-turn-record-rows.js';
 import { AgentApiBackend } from './agent-backend.js';
 import { readCompanionUiThreadHistory, type UnsettledThreadMessage } from './companion-ui-thread-history.js';
 
@@ -100,7 +101,10 @@ describe('Companion UI main-thread history (jtr6e)', () => {
 
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), 'psfn-ui-history-'));
-    manager = new SessionManager(new SessionStore(dir), config());
+    manager = new SessionManager(
+      new SessionStore(dir, { turnRecordStore: createInMemoryTurnRecordStore(dir) }),
+      config(),
+    );
   });
 
   afterEach(() => {
@@ -116,13 +120,13 @@ describe('Companion UI main-thread history (jtr6e)', () => {
     await record(manager, turn('api:operator-key-a', 1_800_000_000_200, 'A asks again', 'A reply two'));
     expect(manager.resolveSessionChannelId('api:operator-key-a')).toBe('api:shared-room');
 
-    expect(readCompanionUiThreadHistory(manager, 'api:operator-key-a', [])).toEqual([
+    expect(await readCompanionUiThreadHistory(manager, 'api:operator-key-a', [])).toEqual([
       { role: 'user', content: 'A asks first', createdAt: 1_800_000_000_000 },
       { role: 'assistant', content: 'A reply one', createdAt: 1_800_000_000_005 },
       { role: 'user', content: 'A asks again', createdAt: 1_800_000_000_200 },
       { role: 'assistant', content: 'A reply two', createdAt: 1_800_000_000_205 },
     ]);
-    expect(JSON.stringify(readCompanionUiThreadHistory(manager, 'api:operator-key-a', [])))
+    expect(JSON.stringify(await readCompanionUiThreadHistory(manager, 'api:operator-key-a', [])))
       .not.toContain('B private');
   });
 
@@ -132,7 +136,7 @@ describe('Companion UI main-thread history (jtr6e)', () => {
     await record(manager, turn(channel, 1_800_000_001_100, 'silent ask', undefined));
     await record(manager, turn(channel, 1_800_000_001_200, 'huge ask', 'x'.repeat(65_537)));
 
-    expect(readCompanionUiThreadHistory(manager, channel, [])).toEqual([
+    expect(await readCompanionUiThreadHistory(manager, channel, [])).toEqual([
       { role: 'user', content: 'silent ask', createdAt: 1_800_000_001_100 },
       { role: 'user', content: 'huge ask', createdAt: 1_800_000_001_200 },
     ]);
@@ -152,7 +156,7 @@ describe('Companion UI main-thread history (jtr6e)', () => {
     // Nobody ended this one: it is a failure, and the page said so.
     await ended(400, 'and then?', undefined, 'timeout');
 
-    expect(readCompanionUiThreadHistory(manager, channel, []).map(({ role, content }) => [role, content])).toEqual([
+    expect((await readCompanionUiThreadHistory(manager, channel, [])).map(({ role, content }) => [role, content])).toEqual([
       ['user', 'I was thinking that'],
       ['user', 'we could go to the sea'],
       ['assistant', 'Yes, let us go!'],
@@ -171,7 +175,7 @@ describe('Companion UI main-thread history (jtr6e)', () => {
     await record(manager, turn(channel, at, 'answered', 'the answer', 'completed', 'message-1'));
     await record(manager, turn(channel, at + 100, 'failed', undefined, 'failed', 'message-2'));
 
-    expect(readCompanionUiThreadHistory(manager, channel, [
+    expect(await readCompanionUiThreadHistory(manager, channel, [
       // Both are on record already; their turns are only cleaning up.
       unsettled('message-1', 'answered', 0),
       unsettled('message-2', 'failed', 100),
@@ -191,9 +195,9 @@ describe('Companion UI main-thread history (jtr6e)', () => {
     ['two-byte letters', '\u0436'.repeat(20_000)],
     ['text that JSON escapes', '"\n'.repeat(15_000)],
     ['many short messages', 'hi'],
-  ])('fills one result frame with %s and never more', (_what, content) => {
+  ])('fills one result frame with %s and never more', async (_what, content) => {
     const { maxFrameBytes } = COMPANION_UI_PROTOCOL_LIMITS;
-    const messages = readCompanionUiThreadHistory(manager, 'api:operator-key-a', Array.from({ length: 20_000 }, (_, index) => ({
+    const messages = await readCompanionUiThreadHistory(manager, 'api:operator-key-a', Array.from({ length: 20_000 }, (_, index) => ({
       id: `message-${index}`, channelId: 'api:operator-key-a', content, timestamp: new Date(1_800_000_001_550 + index),
     })));
     const frame = Buffer.byteLength(JSON.stringify({
@@ -211,7 +215,7 @@ describe('Companion UI main-thread history (jtr6e)', () => {
     const fitting = COMPANION_UI_PROTOCOL_LIMITS.maxFrameBytes / big.length - 1;
     await record(manager, turn(channel, 1_800_000_001_600, 'old', 'old reply'));
 
-    const messages = readCompanionUiThreadHistory(manager, channel, Array.from({ length: fitting + 1 }, (_, index) => ({
+    const messages = await readCompanionUiThreadHistory(manager, channel, Array.from({ length: fitting + 1 }, (_, index) => ({
       id: `message-${index}`, channelId: channel, content: big, timestamp: new Date(1_800_000_001_700 + index),
     })));
     expect(messages.map(message => message.createdAt))

@@ -26,27 +26,22 @@ export interface TurnRecordUsageRecord {
   readonly toolCalls: readonly TurnRecordUsageToolCall[];
 }
 
-/**
- * Opaque continuation for a fixed physical TurnRecord snapshot.
- *
- * Callers may persist this value only for the lifetime of the backing store.
- * Supplying no cursor explicitly starts a fresh snapshot.
- */
+/** Opaque continuation of a page. Turns recorded after the first page never show up in a later one. */
 export type TurnRecordPageCursor = string & {
   readonly __turnRecordPageCursor: unique symbol;
 };
 
 export interface TurnRecordPage {
-  /** Physical rows in ascending (oldest-first) order within this page. */
+  /** Recorded turns in ascending (oldest-first) order within this page. */
   readonly records: TurnRecord[];
-  /** Present only while unread rows remain in the fixed snapshot. */
+  /** Present only while older turns remain. */
   readonly nextCursor?: TurnRecordPageCursor;
-  /** True only when this page consumed the complete fixed snapshot. */
+  /** True only when nothing older than this page is on record. */
   readonly exhausted: boolean;
 }
 
 /**
- * One generation-stable answer for an exact physical-channel + TurnID lookup.
+ * One answer for an exact physical-channel + TurnID lookup.
  *
  * Callers must not reconstruct this result with separate count/find operations:
  * doing so admits a mutation between the two observations. `duplicated` is a
@@ -57,22 +52,43 @@ export type TurnRecordIdentityLookup<T = TurnRecord> =
   | { readonly kind: 'duplicated' }
   | { readonly kind: 'unique'; readonly record: T };
 
-export interface TurnRecordIdentityLookupOptions {
-  signal?: AbortSignal;
+/** The line of a record file that holds one turn. Newer lines have the higher segment, then offset. */
+export interface TurnRecordPlace {
+  readonly segment: number;
+  readonly offset: number;
+  readonly bytes: number;
 }
 
+/**
+ * A message's text as the table keeps it: its own copy, `true` where the chat
+ * holds exactly the same, null where neither may answer and the file has to.
+ */
+export type TurnRecordText = string | true | null;
+
+/** One turn as it comes back out of the database. */
+export interface StoredTurnRecord {
+  readonly place: TurnRecordPlace;
+  /** Texts are empty and the captured prompt is missing: never a record to write or to validate. */
+  readonly record: TurnRecord;
+  readonly userText: TurnRecordText;
+  readonly assistantText: TurnRecordText;
+}
+
+/** A line read back: `record` is null when it is damaged. */
+export type StoredTurnRecordLine = Omit<StoredTurnRecord, 'record'> & {
+  readonly turnId: string | null;
+  readonly record: TurnRecord | null;
+};
+
+/** What the chat holds now of the messages a record is about. */
+export interface TurnRecordChat {
+  /** Null for a session that keeps no chat. */
+  readonly channelId: string | null;
+  readonly texts: ReadonlyMap<number, string>;
+}
+
+/** What reading the tombstone authority for a recovery cost. */
 export interface TurnRecordRecoveryScanStats {
-  bytesRead: number;
-  rowsScanned: number;
-  filesScanned: number;
-  candidatesYielded: number;
-  peakIdentityRowsInMemory: number;
-  sqliteCacheBytes: number;
-  maxRowBytes: number;
-  /** Exact pre-drift emotion appraisal jobs validated and retired during live-alpha repair. */
-  legacyEmotionAppraisalJobsRetired?: number;
-  /** Structurally invalid TurnRecord rows skipped after durable content-free quarantine. */
-  quarantinedTurnRecordRows?: number;
   authorityActionsReturned?: number;
   authorityBytesRead?: number;
   authorityFilesScanned?: number;
@@ -92,59 +108,50 @@ export interface TurnRecordRecoveryScanOptions {
   stats?: TurnRecordRecoveryScanStats;
 }
 
+/**
+ * Recorded turns: written to their file, read from the database. Every answer
+ * is about all that the files hold. Where the database lacks something, the
+ * answer waits until it has been read into it.
+ */
 export interface TurnRecordStorePort {
-  appendTurnRecord(record: TurnRecord): void;
-  /** Reads the bounded newest tail ordered oldest-to-newest. */
-  readRecentTurnRecords(channelId: string, limit: number): TurnRecord[];
   /**
-   * Reads at most `limit` physical rows from a fixed newest-to-oldest snapshot.
-   * Optional for narrow test adapters; introspection fails closed when absent.
+   * Writes the record to its file and then its row. Only the file has to
+   * succeed: a row that is missing is found and added by the next question.
+   * `readChat` tells what the chat holds of the turn's messages right now.
    */
-  readTurnRecordPage?(
-    channelId: string,
-    limit: number,
-    cursor?: TurnRecordPageCursor,
-  ): Promise<TurnRecordPage>;
+  appendTurnRecord(record: TurnRecord, readChat: () => TurnRecordChat): Promise<void>;
   /**
-   * Reads only the content-free fields needed by tool-usage aggregation.
-   * Optional for narrow test adapters; production callers fail closed when the
-   * backing store cannot provide the projection.
+   * Waits until these channels have been read into the database once. Call it
+   * before taking fences: the first reading of a long history takes a while.
    */
-  readRecentTurnRecordUsage?(
-    channelId: string,
-    limit: number,
-  ): TurnRecordUsageRecord[];
-  /**
-   * Streams exact-unique recovery candidates from one physical snapshot,
-   * globally ordered by completedAt/turnId. Before yielding, implementations
-   * must validate every semantic handoff binding against the complete source
-   * row, then strip user/assistant content from the returned TurnRecord.
-   * Identity state stays out of process memory and cancellation closes the
-   * snapshot promptly.
-   */
-  streamTurnRecordsForRecovery?(
-    channelIds: readonly string[],
-    options?: TurnRecordRecoveryScanOptions,
-  ): AsyncIterable<TurnRecord>;
-  /**
-   * Resolves an exact identity from one snapshot without retaining or
-   * normalizing unrelated historical bodies.
-   */
-  lookupTurnRecordIdentity?(
+  awaitCovered(channelIds: readonly string[], signal?: AbortSignal): Promise<void>;
+  /** The logical session that each turn's one record names, by channel and TurnID as given. */
+  lookupTurnRecordOwners(
+    turnIdsByChannel: ReadonlyMap<string, readonly string[]>,
+    signal?: AbortSignal,
+  ): Promise<ReadonlyMap<string, ReadonlyMap<string, TurnRecordIdentityLookup<string>>>>;
+  lookupTurnRecord(
     channelId: string,
     turnId: string,
-    options?: TurnRecordIdentityLookupOptions,
-  ): Promise<TurnRecordIdentityLookup>;
-  /**
-   * Resolves a window of exact identities from one snapshot in one pass, keyed
-   * by the given TurnIDs. `project` reduces each record as it is found, so the
-   * records themselves are never held together.
-   */
-  lookupTurnRecordIdentities?<T>(
+    signal?: AbortSignal,
+  ): Promise<TurnRecordIdentityLookup<StoredTurnRecord>>;
+  /** Refuses channels with a file missing between others: what it held would be left out unnoticed. */
+  assertNoFileMissing(channelIds: readonly string[]): void;
+  /** At most `limit` lines, newest first, beginning before `before`. */
+  readTurnRecordsBackwards(
     channelId: string,
-    turnIds: readonly string[],
-    project: (record: TurnRecord) => T,
-    options?: TurnRecordIdentityLookupOptions,
-  ): Promise<ReadonlyMap<string, TurnRecordIdentityLookup<T>>>;
-  findTurnRecord(channelId: string, turnId: string): TurnRecord | null;
+    limit: number,
+    before?: Pick<TurnRecordPlace, 'segment' | 'offset'>,
+  ): Promise<readonly StoredTurnRecordLine[]>;
+  /**
+   * Turns whose work was never handed over, by completion time. Each handoff
+   * has been checked against the complete record; the record returned with it
+   * carries no texts.
+   */
+  streamTurnRecordsForRecovery(
+    channelIds: readonly string[],
+    signal?: AbortSignal,
+  ): AsyncIterable<TurnRecord>;
+  /** The record as it was captured, prompt and all. This one is read from its file. */
+  readFullTurnRecord(channelId: string, stored: StoredTurnRecord): Promise<TurnRecord>;
 }

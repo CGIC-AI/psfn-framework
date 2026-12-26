@@ -8,6 +8,7 @@ import { EventBus } from '../../shared/event-bus.js';
 import { createCompanionId } from '../../shared/routing/companion-id.js';
 import { createProviderRuntimeServices } from '../../system/config/provider-runtime-factory.js';
 import { sanitizeCoreSubstrateConfig } from '../../system/config/runtime-config-contracts.js';
+import { createInMemoryTurnRecordStore } from '../../test-support/in-memory-turn-record-rows.js';
 import { makeReasoningWireConfig } from '../../test-support/reasoning-wire.js';
 import { AgentApiBackend, type AgentApiBackendConfig } from './agent-backend.js';
 
@@ -46,7 +47,9 @@ export function createApiTurnHarness(
   };
   const coreConfig = sanitizeCoreSubstrateConfig(config);
   const eventBus = new EventBus();
-  const sessionStore = new SessionStore(config.dataDir);
+  const sessionStore = new SessionStore(config.dataDir, {
+    turnRecordStore: createInMemoryTurnRecordStore(config.dataDir),
+  });
   const sessionManager = new SessionManager(sessionStore, coreConfig, eventBus);
   const { runtime, llmClient } = createProviderRuntimeServices({
     config,

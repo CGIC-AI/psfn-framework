@@ -139,7 +139,7 @@ export function createToolUsageEvaluator(deps: ToolUsageEvaluatorDeps): ToolUsag
       // Durable aggregate over the turn-record stream: actual per-tool
       // invocations for ALL catalog tools (the source already filters to
       // canonical first-party tools and windows by turn start time).
-      const aggregate = source.aggregate(now());
+      const aggregate = await source.aggregate(now());
 
       const ranking = buildToolUsageRanking(aggregate.stats, now());
       deps.applyRanking(ranking);

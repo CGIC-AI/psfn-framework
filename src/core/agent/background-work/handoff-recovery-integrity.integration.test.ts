@@ -16,7 +16,6 @@ import {
   createBackgroundWorkHandoffRecoveryDisposition,
 } from '../../../persistence/repair/background-work-handoff-recovery-disposition.js';
 import type { TurnRecordEligibilityFencePort } from '../../../persistence/sessions/turn-record-eligibility-fence-port.js';
-import { SessionStore } from '../../../persistence/sessions/store.js';
 import { BackgroundWorkHandoffRecoveryDispositionStore } from '../../../persistence/repair/background-work-handoff-recovery-disposition-store.js';
 import { readCorruptTurnRecordRecoveryEvidence } from '../../../persistence/sessions/background-work-handoff-recovery-owner-evidence.js';
 import {
@@ -29,6 +28,11 @@ import {
 } from '../../../shared/logger.js';
 import type { TurnRecord } from '../../../shared/contracts/runtime.js';
 import type { JournalEntry } from '../../session/types.js';
+import {
+  createInMemoryTurnRecordStore,
+  InMemoryTurnRecordRows,
+  openSessionStore,
+} from '../../../test-support/in-memory-turn-record-rows.js';
 import type { SubstrateConfig } from '../../../system/config/runtime-config-contracts.js';
 import { SessionManager } from '../../session/manager.js';
 import { createTurnId } from '../../turns/id.js';
@@ -248,7 +252,7 @@ function createExactLineageFixture(rowOwner: 'logical' | 'sibling' | 'foreign' =
   entries.at(-1)!._hmac = '0'.repeat(64);
   const journalPath = join(sessionsDir, filename);
   writeFileSync(journalPath, `${entries.map(entry => JSON.stringify(entry)).join('\n')}\n`);
-  const store = new SessionStore(sessionsDir, {
+  const store = openSessionStore(sessionsDir, {
     integrityKeyring: keyring,
     turnRecordEligibilityFence: createSerialTurnRecordEligibilityFence(),
   });
@@ -307,7 +311,7 @@ describe('background-work handoff integrity recovery', () => {
     ledger.retire(skip);
     const ledgerPath = join(backupRootDir, 'background-work-handoff-recovery-dispositions.jsonl');
     const beforeLedger = readFileSync(ledgerPath, 'utf8');
-    const store = new SessionStore(join(fixture.root, 'sessions'), {
+    const store = openSessionStore(join(fixture.root, 'sessions'), {
       integrityKeyring: fixture.keyring,
       turnRecordEligibilityFence: createSerialTurnRecordEligibilityFence(),
       backgroundWorkHandoffRecoveryDisposition: createBackgroundWorkHandoffRecoveryDisposition({
@@ -353,7 +357,7 @@ describe('background-work handoff integrity recovery', () => {
         append: (event, details) => { auditRecords.push({ event, details }); },
       },
     });
-    const store = new SessionStore(sessionsDir, {
+    const store = openSessionStore(sessionsDir, {
       integrityKeyring: keyring,
       turnRecordEligibilityFence: createSerialTurnRecordEligibilityFence(),
       backgroundWorkHandoffRecoveryDisposition: disposition,
@@ -428,7 +432,7 @@ describe('background-work handoff integrity recovery', () => {
       }),
     });
 
-    const restartedStore = new SessionStore(sessionsDir, {
+    const restartedStore = openSessionStore(sessionsDir, {
       integrityKeyring: keyring,
       turnRecordEligibilityFence: createSerialTurnRecordEligibilityFence(),
       backgroundWorkHandoffRecoveryDisposition: createBackgroundWorkHandoffRecoveryDisposition({
@@ -460,7 +464,7 @@ describe('background-work handoff integrity recovery', () => {
     }, mismatchedEntry._hmac ?? null);
     appendFileSync(journalPath, `${JSON.stringify(laterEntry)}\n`);
     const laterRawOwner = readFileSync(journalPath, 'utf8');
-    const changedStore = new SessionStore(sessionsDir, {
+    const changedStore = openSessionStore(sessionsDir, {
       integrityKeyring: keyring,
       turnRecordEligibilityFence: createSerialTurnRecordEligibilityFence(),
       backgroundWorkHandoffRecoveryDisposition: createBackgroundWorkHandoffRecoveryDisposition({
@@ -533,7 +537,7 @@ describe('background-work handoff integrity recovery', () => {
       backupRootDir,
       integrityProvider,
     });
-    const store = new SessionStore(sessionsDir, {
+    const store = openSessionStore(sessionsDir, {
       integrityKeyring: keyring,
       turnRecordEligibilityFence: createSerialTurnRecordEligibilityFence(),
       backgroundWorkHandoffRecoveryDisposition: disposition,
@@ -589,7 +593,7 @@ describe('background-work handoff integrity recovery', () => {
       return false;
     });
     const quarantine = vi.fn(async () => undefined);
-    const store = new SessionStore(sessionsDir, {
+    const store = openSessionStore(sessionsDir, {
       integrityKeyring: keyring,
       turnRecordEligibilityFence: createSerialTurnRecordEligibilityFence(),
       backgroundWorkHandoffRecoveryDisposition: {
@@ -645,7 +649,7 @@ describe('background-work handoff integrity recovery', () => {
     expect(readFileSync(journalPath, 'utf8')).toContain('generation B replacement evidence');
   });
 
-  it('quarantines a structurally invalid TurnRecord row and continues healthy handoffs', async () => {
+  it('reports a structurally invalid TurnRecord row once and continues healthy handoffs', async () => {
     const root = mkdtempSync(join(tmpdir(), 'handoff-turn-record-quarantine-'));
     rootsToDelete.push(root);
     const sessionsDir = join(root, 'sessions');
@@ -659,10 +663,18 @@ describe('background-work handoff integrity recovery', () => {
       healthyChannelId,
       1_775_100_000_100,
     );
-    const store = new SessionStore(sessionsDir, {
-      turnRecordEligibilityFence: createSerialTurnRecordEligibilityFence(),
-    });
-    const manager = new SessionManager(store, makeConfig(root));
+    // What a companion keeps of the files in its database, across a restart.
+    const rows = new InMemoryTurnRecordRows();
+    const startManager = (): SessionManager => new SessionManager(
+      openSessionStore(sessionsDir, {
+        turnRecordStore: createInMemoryTurnRecordStore(sessionsDir, { rows }),
+        turnRecordEligibilityFence: createSerialTurnRecordEligibilityFence(),
+      }),
+      makeConfig(root),
+    );
+    const reports = (): unknown[] => getRecentDiagnosticLogRecords()
+      .filter(({ message }) => message.includes('turn_record_line_quarantined'));
+    const manager = startManager();
     for (const record of [corruptRecord, healthyRecord]) {
       manager.recordUserMessage(
         record.channelId,
@@ -689,22 +701,10 @@ describe('background-work handoff integrity recovery', () => {
     expect(enqueue.mock.calls.flatMap(call => call[0].jobs).map(job => job.sourceChannelId).sort())
       .toEqual([corruptChannelId, healthyChannelId].sort());
 
-    const quarantinePath = `${turnRecordPath}.quarantine`;
-    const firstEvidence = readFileSync(quarantinePath, 'utf8');
-    expect(firstEvidence).not.toContain('{not-a-turn-record}');
-    expect(firstEvidence.trim().split('\n').map(line => JSON.parse(line)))
-      .toEqual([expect.objectContaining({
-        channelId: corruptChannelId,
-        rawLength: '{not-a-turn-record}'.length,
-        reason: 'invalid_turn_record_recovery_row',
-      })]);
+    expect(reports()).toHaveLength(1);
+    expect(JSON.stringify(reports())).not.toContain('{not-a-turn-record}');
 
-    const restartedManager = new SessionManager(
-      new SessionStore(sessionsDir, {
-        turnRecordEligibilityFence: createSerialTurnRecordEligibilityFence(),
-      }),
-      makeConfig(root),
-    );
+    const restartedManager = startManager();
     const restartedEnqueue = vi.fn(async () => undefined);
     await expect(new BackgroundWorkHandoffRecoveryRuntime(restartedManager)
       .recover(restartedEnqueue)).resolves.toBeUndefined();
@@ -712,7 +712,7 @@ describe('background-work handoff integrity recovery', () => {
     expect(restartedEnqueue.mock.calls.flatMap(call => call[0].jobs)
       .map(job => job.sourceChannelId).sort())
       .toEqual([corruptChannelId, healthyChannelId].sort());
-    expect(readFileSync(quarantinePath, 'utf8')).toBe(firstEvidence);
+    expect(reports()).toHaveLength(1);
   });
 
   it('quarantines the exact malformed owner and resumes handoff recovery after restart', async () => {
@@ -732,7 +732,7 @@ describe('background-work handoff integrity recovery', () => {
       healthyChannelId,
       1_775_000_000_100,
     );
-    const store = new SessionStore(sessionsDir, {
+    const store = openSessionStore(sessionsDir, {
       integrityKeyring: keyring,
       turnRecordEligibilityFence: createSerialTurnRecordEligibilityFence(),
       backgroundWorkHandoffRecoveryDisposition: createBackgroundWorkHandoffRecoveryDisposition({
@@ -782,7 +782,7 @@ describe('background-work handoff integrity recovery', () => {
       expect.objectContaining({ phase: 'completed', rowCount: 1 }),
     ]);
 
-    const restartedStore = new SessionStore(sessionsDir, {
+    const restartedStore = openSessionStore(sessionsDir, {
       integrityKeyring: keyring,
       turnRecordEligibilityFence: createSerialTurnRecordEligibilityFence(),
       backgroundWorkHandoffRecoveryDisposition: createBackgroundWorkHandoffRecoveryDisposition({

@@ -206,7 +206,7 @@ interface RecentEntriesRef {
   items: RecentEntryRefItem[];
 }
 
-function isRedactedContent(content: unknown): boolean {
+export function isRedactedContent(content: unknown): boolean {
   return typeof content === 'string'
     && (isCogSecTombstoneContent(content) || isCogSecInvalidatedSummaryContent(content));
 }

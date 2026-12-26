@@ -3,11 +3,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { SessionManager } from '../../core/session/manager.js';
-import { SessionStore } from '../../persistence/sessions/store.js';
 import type { TurnRecordPageCursor } from '../../persistence/sessions/turn-record-store-port.js';
 import type { TurnRecord } from '../../shared/contracts/runtime.js';
 import type { SubstrateConfig } from '../../system/config/runtime-config-contracts.js';
 import { DEFAULT_INTROSPECTION_AUDIT_CONFIG } from '../../system/config/scheduler-config.js';
+import { openSessionStore } from '../../test-support/in-memory-turn-record-rows.js';
 import { IntrospectionConsentStore } from './consent-store.js';
 import { IntrospectionAuditRuntime } from './runtime.js';
 import { createTurnRecordIntrospectionSource } from './source.js';
@@ -248,7 +248,7 @@ describe('turn-record introspection source', () => {
       try {
         const sessionsDir = join(root, 'sessions');
         const config = makeConfig(root);
-        const store = new SessionStore(sessionsDir);
+        const store = openSessionStore(sessionsDir);
         const manager = new SessionManager(store, config);
         const sourceChannelId = 'discord:guild:public-room';
         const oldPoisonedSentinel = 'OLD_POISONED_TRANSCRIPT_SENTINEL';
@@ -264,7 +264,7 @@ describe('turn-record introspection source', () => {
           userMessage: { role: 'user', content: oldPoisonedSentinel, timestamp: 1_700_000_000_000 },
           completedAt: 1_700_000_000_100,
         });
-        void store.appendTurnRecord(oldTurn);
+        await store.appendTurnRecord(oldTurn);
 
         const reset = manager.resetSourceChannelSession({
           sourceChannelId,
@@ -281,7 +281,7 @@ describe('turn-record introspection source', () => {
           userMessage: { role: 'user', content: freshSentinel, timestamp: 1_700_000_000_200 },
           completedAt: 1_700_000_000_300,
         });
-        void store.appendTurnRecord(freshTurn);
+        await store.appendTurnRecord(freshTurn);
         const missingOwnerTurn = record({
           turnId: '019d2326-d9e1-701d-bcee-250d2cbb0e42',
           requestId: 'request-missing-owner',
@@ -290,11 +290,11 @@ describe('turn-record introspection source', () => {
           userMessage: { role: 'user', content: missingOwnerSentinel, timestamp: 1_700_000_000_400 },
           completedAt: 1_700_000_000_500,
         });
-        void store.appendTurnRecord(missingOwnerTurn);
+        await store.appendTurnRecord(missingOwnerTurn);
 
-        const reloadedStore = new SessionStore(sessionsDir);
+        const reloadedStore = openSessionStore(sessionsDir);
         const reloadedManager = new SessionManager(reloadedStore, config);
-        expect(reloadedStore.getRecentSourceTurnRecords(sourceChannelId, 10).map(entry => entry.turnId))
+        expect((await reloadedStore.getRecentSourceTurnRecords(sourceChannelId, 10)).map(entry => entry.turnId))
           .toEqual([oldTurn.turnId, freshTurn.turnId]);
         await expect(reloadedStore.isSourceTurnRecordEligible(
           sourceChannelId,

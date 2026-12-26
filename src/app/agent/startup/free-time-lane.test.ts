@@ -120,7 +120,7 @@ describe('registerFreeTimeLane production composition', () => {
       append(channelId, 'system', note);
     });
     const sessionManager: FreeTimeLaneDeps['sessionManager'] = {
-      resolveSessionOfSourceChannel: channelId => (
+      resolveSessionOfSourceChannel: async channelId => (
         channelId === CONTACT_DM_CHANNEL ? CONTACT_DM_SESSION : channelId
       ),
       listRecentlyActiveChannels: () => [],
@@ -302,7 +302,7 @@ describe('registerFreeTimeLane production composition', () => {
     registerFreeTimeLane({
       scheduler,
       sessionManager: {
-        resolveSessionOfSourceChannel: channelId => channelId,
+        resolveSessionOfSourceChannel: async channelId => channelId,
         listRecentlyActiveChannels: () => [],
         getRecentMessages: () => [],
         getRecentSessionEntries: () => [],

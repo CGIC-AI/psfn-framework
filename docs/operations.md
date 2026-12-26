@@ -842,6 +842,19 @@ exists — it never writes. The sanctioned L0 re-sign path
 (`session:repair:attribution`, `session:repair:transcript-projection`), and
 exact-session purge are documented on the maintenance scripts inventory page.
 
+### Turn records and their copy in the database
+
+Turn records are appended to `state/sessions/_turn_records/` and read from
+`session_turn_records` in the companion's schema. The agent keeps the two
+together by itself: the first start with these tables, and a start on a database
+restored from an older backup, read what the tables lack in a helper process and
+log `read turn records into the database` per channel. Chat goes on meanwhile; a
+question about a channel waits until that channel is read. A line that cannot be
+read is logged once as `turn_record_line_quarantined` with its place and stays in
+the file. Files that a maintenance script rewrites are read again. A release from
+before these tables runs on the same files and database; what it appends is read
+when the newer one starts again.
+
 ## Recovery: stuck background work
 
 The agent's durable post-turn lane (`companion_<id>.agent_background_work_jobs`:

@@ -16,7 +16,11 @@ import {
 import { rebuildProviderWireMessagesForPrompt } from './turn-execution/prompt-invocation-history.js';
 import { contextMessagesToPiMessages } from '../../../primitives/llm/message-conversion.js';
 import { createDmConversationScope } from '../../session/conversation-scope.js';
-import { createFilesystemTurnRecordStorePort } from '../../../persistence/sessions/turn-records.js';
+import {
+  createInMemoryTurnRecordStore,
+  readCapturedTurnRecords,
+  withoutChat,
+} from '../../../test-support/in-memory-turn-record-rows.js';
 import { buildPromptLoomData } from '../../../operator/garden/services/session-turn-observability.js';
 import type {
   ContextMessage,
@@ -274,12 +278,12 @@ describe('turn-record slimming (bead hgw3.3)', () => {
     expect(record.observability?.snapshot?.toolContext?.activeTools).toHaveLength(1);
   });
 
-  it('round-trips through the filesystem store: ref on disk, resolved on read, Loom views identical', () => {
+  it('round-trips through the filesystem store: ref on disk, resolved on read, Loom views identical', async () => {
     const sessionsDir = mkdtempSync(join(tmpdir(), 'psfn-turn-record-slimming-'));
     const { fatSnapshot, record } = buildPlainDmFixture();
-    const store = createFilesystemTurnRecordStorePort(sessionsDir);
+    const store = createInMemoryTurnRecordStore(sessionsDir);
 
-    store.appendTurnRecord(record);
+    await store.appendTurnRecord(record, withoutChat);
 
     const rawLine = readFileSync(join(sessionsDir, '_turn_records', 'api%3Adm-fixture.jsonl'), 'utf-8');
     expect(rawLine).toContain('"toolDefinitionsRef"');
@@ -288,7 +292,7 @@ describe('turn-record slimming (bead hgw3.3)', () => {
     // Inline defs are gone from the record line (the name only lives in the sidecar).
     expect(rawLine).not.toContain('fixture_tool_0');
 
-    const [readBack] = store.readRecentTurnRecords(CHANNEL_ID, 5);
+    const [readBack] = await readCapturedTurnRecords(store, CHANNEL_ID, 5);
     expect(readBack).toEqual(record);
 
     // Garden derives views deep-equal to the fat-record equivalents.
@@ -301,12 +305,12 @@ describe('turn-record slimming (bead hgw3.3)', () => {
       .toEqual(fatSnapshot.plan!.toolDefinitions.map(tool => tool.name));
   });
 
-  it('persists a slim DM record at under 40% of its fat equivalent', () => {
+  it('persists a slim DM record at under 40% of its fat equivalent', async () => {
     const sessionsDir = mkdtempSync(join(tmpdir(), 'psfn-turn-record-size-'));
     const { fatSnapshot, record } = buildPlainDmFixture();
-    const store = createFilesystemTurnRecordStorePort(sessionsDir);
+    const store = createInMemoryTurnRecordStore(sessionsDir);
 
-    store.appendTurnRecord(record);
+    await store.appendTurnRecord(record, withoutChat);
 
     const slimBytes = readFileSync(join(sessionsDir, '_turn_records', 'api%3Adm-fixture.jsonl'), 'utf-8').length;
     const fatBytes = JSON.stringify(buildFatEquivalentRecord(record, fatSnapshot)).length + 1;

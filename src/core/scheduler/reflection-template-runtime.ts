@@ -1039,7 +1039,7 @@ export function createReflectionTemplateRuntime(
       dailyReviewEvidenceScope = {
         kind: 'group',
         channelId,
-        sessionId: runtimeOptions.sessionManager?.resolveSessionOfSourceChannel(channelId) ?? channelId,
+        sessionId: await runtimeOptions.sessionManager?.resolveSessionOfSourceChannel(channelId) ?? channelId,
       };
     } else if (reflectionGroundingContactId && reflectionContactResolution.contactSession) {
       dailyReviewEvidenceScope = {

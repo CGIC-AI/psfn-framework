@@ -30,7 +30,6 @@ import {
 } from '../../test-support/postgres-test-harness.js';
 import { PostgresBackgroundWorkStore } from './background-work-store.js';
 import { PostgresTurnRecordEligibilityFence } from './turn-record-eligibility-fence.js';
-import { SessionStore } from '../sessions/store.js';
 import { createTurnId } from '../../core/turns/id.js';
 import type { TurnRecord } from '../../shared/contracts/runtime.js';
 import { buildSessionMetadataWithTurn } from '../../core/session/turn-provenance.js';
@@ -53,6 +52,7 @@ import { buildSubsystemOutputRef } from '../../shared/contracts/subsystem-output
 import { schedulePostTurnWork } from '../../core/agent/substrate-agent/turn-execution/post-turn-scheduling.js';
 import { executePostTurnBackgroundWork } from '../../core/agent/background-work/post-turn-runtime.js';
 import { InMemoryMemoryStore } from '../../test-support/in-memory-memory-store.js';
+import { openSessionStore } from '../../test-support/in-memory-turn-record-rows.js';
 import { createTestPostgresContactStore } from '../../test-support/postgres-contact-store.js';
 import { createTestPostgresIntentionPorts } from '../../test-support/postgres-intention-ports.js';
 import { createAutomatedConcernRuntime } from '../../core/intention/concern-candidates.js';
@@ -1774,9 +1774,9 @@ describe('PostgresBackgroundWorkStore', () => {
     const sessionsDir = mkdtempSync(join(tmpdir(), 'psfn-background-source-fence-'));
     const firstFence = new PostgresTurnRecordEligibilityFence(firstFencePool, 'companion_a');
     const secondFence = new PostgresTurnRecordEligibilityFence(secondFencePool, 'companion_a');
-    const reader = new SessionStore(sessionsDir, { turnRecordEligibilityFence: firstFence });
-    const writer = new SessionStore(sessionsDir, { turnRecordEligibilityFence: secondFence });
-    const unfencedWriter = new SessionStore(sessionsDir);
+    const reader = openSessionStore(sessionsDir, { turnRecordEligibilityFence: firstFence });
+    const writer = openSessionStore(sessionsDir, { turnRecordEligibilityFence: secondFence });
+    const unfencedWriter = openSessionStore(sessionsDir);
 
     const prepareClaim = async (logicalSessionId: string, turnId: TurnRecord['turnId']) => {
       reader.append({
@@ -1978,9 +1978,9 @@ describe('PostgresBackgroundWorkStore', () => {
     const sessionsDir = mkdtempSync(join(tmpdir(), 'psfn-background-consumed-fence-'));
     const consumerFence = new PostgresTurnRecordEligibilityFence(consumerPool, 'companion_a');
     const writerFence = new PostgresTurnRecordEligibilityFence(writerPool, 'companion_a');
-    const consumer = new SessionStore(sessionsDir, { turnRecordEligibilityFence: consumerFence });
-    const writer = new SessionStore(sessionsDir, { turnRecordEligibilityFence: writerFence });
-    const unfencedWriter = new SessionStore(sessionsDir);
+    const consumer = openSessionStore(sessionsDir, { turnRecordEligibilityFence: consumerFence });
+    const writer = openSessionStore(sessionsDir, { turnRecordEligibilityFence: writerFence });
+    const unfencedWriter = openSessionStore(sessionsDir);
     const logicalSessionId = 'api:cross-turn-consumed-fence';
     const olderTurnId = createTurnId();
     const sourceTurnId = createTurnId();
@@ -2172,10 +2172,10 @@ describe('PostgresBackgroundWorkStore', () => {
     const sessionsDir = mkdtempSync(join(tmpdir(), 'psfn-background-icp-projected-fence-'));
     const consumerFence = new PostgresTurnRecordEligibilityFence(consumerPool, 'companion_a');
     const writerFence = new PostgresTurnRecordEligibilityFence(writerPool, 'companion_a');
-    const consumerStore = new SessionStore(sessionsDir, {
+    const consumerStore = openSessionStore(sessionsDir, {
       turnRecordEligibilityFence: consumerFence,
     });
-    const writerStore = new SessionStore(sessionsDir, {
+    const writerStore = openSessionStore(sessionsDir, {
       turnRecordEligibilityFence: writerFence,
     });
     const config = {
@@ -2377,13 +2377,13 @@ describe('PostgresBackgroundWorkStore', () => {
       max: 2,
     });
     const sessionsDir = mkdtempSync(join(tmpdir(), 'psfn-background-empty-snapshot-'));
-    const consumer = new SessionStore(sessionsDir, {
+    const consumer = openSessionStore(sessionsDir, {
       turnRecordEligibilityFence: new PostgresTurnRecordEligibilityFence(
         consumerPool,
         'companion_a',
       ),
     });
-    const writer = new SessionStore(sessionsDir, {
+    const writer = openSessionStore(sessionsDir, {
       turnRecordEligibilityFence: new PostgresTurnRecordEligibilityFence(
         writerPool,
         'companion_a',
@@ -2538,7 +2538,7 @@ describe('PostgresBackgroundWorkStore', () => {
       max: 2,
     });
     const sessionsDir = mkdtempSync(join(tmpdir(), 'psfn-background-noncontiguous-'));
-    const consumerStore = new SessionStore(sessionsDir, {
+    const consumerStore = openSessionStore(sessionsDir, {
       turnRecordEligibilityFence: new PostgresTurnRecordEligibilityFence(
         consumerPool,
         'companion_a',
@@ -2645,7 +2645,7 @@ describe('PostgresBackgroundWorkStore', () => {
       max: 2,
     });
     const sessionsDir = mkdtempSync(join(tmpdir(), 'psfn-background-interval-reach-'));
-    const consumerStore = new SessionStore(sessionsDir, {
+    const consumerStore = openSessionStore(sessionsDir, {
       turnRecordEligibilityFence: new PostgresTurnRecordEligibilityFence(
         consumerPool,
         'companion_a',
@@ -2785,7 +2785,7 @@ describe('PostgresBackgroundWorkStore', () => {
       max: 2,
     });
     const sessionsDir = mkdtempSync(join(tmpdir(), 'psfn-output-projection-e2e-'));
-    const sessionStore = new SessionStore(sessionsDir, {
+    const sessionStore = openSessionStore(sessionsDir, {
       turnRecordEligibilityFence: new PostgresTurnRecordEligibilityFence(
         fencePool,
         'companion_a',
@@ -3041,14 +3041,14 @@ describe('PostgresBackgroundWorkStore', () => {
         },
       });
 
-      const persisted = sessionManager.findSourceRecordedTurn(channelId, channelId, turnId)!;
+      const persisted = (await sessionManager.findRecordedTurn(channelId, turnId))!;
       expect(persisted.extractedMemoryIds).toHaveLength(1);
       expect(persisted.concernDeltaRefs).toHaveLength(1);
       expect(persisted.contactDeltaRefs).toHaveLength(1);
       expect(JSON.stringify(persisted)).not.toContain('felt worried and asked');
-      expect(sessionStore.getRecentTurnRecords(channelId, 10).map(record => record.turnId))
+      expect((await sessionStore.getRecentTurnRecords(channelId, 10)).map(record => record.turnId))
         .toEqual([turnId]);
-      await expect(sessionManager.isSourceRecordedTurnEligible(
+      await expect(sessionStore.isSourceTurnRecordEligible(
         channelId,
         channelId,
         turnId,

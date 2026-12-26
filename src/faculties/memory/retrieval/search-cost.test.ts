@@ -463,6 +463,40 @@ describe('loading the memories for an answer', () => {
     }
   });
 
+  it.each(['search by meaning', 'reading of the other memories'])('reads nothing more once the %s has failed', async (failing) => {
+    const kept = makeMemory('kept');
+    const store = makeStore(kept);
+    summarize(store, [kept.id]);
+    const embed = vi.fn(embeddingService.embed);
+    const episodicStore = makeEpisodicStore([makeEpisode('evening')]);
+    const retriever = makeRetriever({ store, episodicStore, embeddings: { ...embeddingService, embed } });
+    await refresh(retriever, question);
+
+    // One half fails while the other waits for its first answer.
+    const summary = store.getRecentContactShape(CONTACT);
+    const firstRead = vi.spyOn(store, 'getRecentContactShape');
+    const answered = Promise.withResolvers<undefined>();
+    if (failing === 'search by meaning') {
+      embed.mockRejectedValue(new Error('no answer'));
+      firstRead.mockReturnValue(answered.promise.then(() => summary) as never);
+    } else {
+      embed.mockReturnValue(answered.promise.then(() => vectorFor(question)));
+      firstRead.mockRejectedValue(new Error('no answer') as never);
+    }
+    const reads = [
+      vi.spyOn(store, 'queryAuthorizedMemorySubjects'),
+      vi.spyOn(store, 'aggregateAuthorizedMemorySubjects'),
+      vi.spyOn(episodicStore, 'listEpisodes'),
+    ];
+    expect(await search(retriever, `${question}?`)).toMatchObject({
+      refreshStatus: 'degraded',
+      lastRefreshError: 'no answer',
+    });
+    answered.resolve(undefined);
+    await new Promise(resolve => setImmediate(resolve));
+    for (const read of reads) expect(read).not.toHaveBeenCalled();
+  });
+
   it('keeps the last good memories when both halves of the loading fail, one after the other', async () => {
     const unhandled = vi.fn();
     process.on('unhandledRejection', unhandled);

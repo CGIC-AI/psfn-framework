@@ -177,6 +177,18 @@ export async function captureTurnMemorySnapshot(
   const memoryRetrievalPolicy = deps.resolveMemoryRetrievalPolicy();
   const episodicQuarantine = createEpisodicQuarantineWithheldCollector();
 
+  // The loading runs in two lanes, see below. When one of them has failed,
+  // nobody looks at what the other finds: it starts no further read.
+  const loading = new AbortController();
+  const next = async <T>(read: () => T | Promise<T>): Promise<T> => {
+    loading.signal.throwIfAborted();
+    return await read();
+  };
+  const stopLoading = (error: unknown): never => {
+    loading.abort(error);
+    throw error;
+  };
+
   const searchByMeaning = async (): Promise<RetrievedMemoryCandidate[]> => {
     if (!hasContextText) return [];
     const embedding = input.retrievalQueryEmbedding
@@ -190,7 +202,7 @@ export async function captureTurnMemorySnapshot(
         provenance: deps.embeddingProvenance!,
       })
       : await deps.embeddingService.embed(contextText);
-    return await deps.memoryStore.searchByEmbedding(
+    return await next(() => deps.memoryStore.searchByEmbedding(
       embedding,
       deps.retrievalThreshold,
       candidateLimit,
@@ -199,7 +211,7 @@ export async function captureTurnMemorySnapshot(
       // it was configured with. In production `deps.memoryStore` is the subject-
       // authorized projection and the stance is 'subject-enforced'.
       deps.embeddingSearchAuthorization,
-    );
+    ));
   };
 
   const searchByText = async (): Promise<RetrievedMemoryCandidate[]> => {
@@ -209,30 +221,30 @@ export async function captureTurnMemorySnapshot(
   };
 
   const readEverythingElse = async () => {
-    const shapeAccess = await deps.resolveRecentContactShapeAccess(
-      canonicalContactId ? await deps.memoryStore.getRecentContactShape(canonicalContactId) : undefined,
-      access,
-    );
+    const storedShape = canonicalContactId
+      ? await deps.memoryStore.getRecentContactShape(canonicalContactId)
+      : undefined;
+    const shapeAccess = await next(() => deps.resolveRecentContactShapeAccess(storedShape, access));
     const emotionalSnapshot = canonicalContactId
-      ? await deps.resolveEmotionalSnapshot(canonicalContactId)
+      ? await next(() => deps.resolveEmotionalSnapshot(canonicalContactId))
       : undefined;
     // As many as the proactive recall takes; the emotional continuity looks at the first of them.
     const contactMemories = canonicalContactId
-      ? await deps.memoryStore.getMemoriesByContact(canonicalContactId, 24)
+      ? await next(() => deps.memoryStore.getMemoriesByContact(canonicalContactId, 24))
       : [];
     return {
       shapeAccess,
       emotionalSnapshot,
       contactMemories,
-      byText: await searchByText(),
-      recentMatches: await matchRecentMemoriesByWords({
+      byText: await next(searchByText),
+      recentMatches: await next(() => matchRecentMemoriesByWords({
         memoryStore: deps.memoryStore,
         contextText,
         scopeQuery: normalizedScopeQuery,
         memoryRetrievalPolicy,
-      }),
-      proactive: await collectProactiveRecallCandidates(deps.memoryStore, channelId, contactMemories),
-      episodicChains: deps.filterQuarantinedEpisodicChains(await deps.resolveEpisodicChains({
+      })),
+      proactive: await next(() => collectProactiveRecallCandidates(deps.memoryStore, channelId, contactMemories)),
+      episodicChains: deps.filterQuarantinedEpisodicChains(await next(() => deps.resolveEpisodicChains({
         contextText,
         channelId,
         audienceChannelId: access.audienceChannelId,
@@ -242,14 +254,17 @@ export async function captureTurnMemorySnapshot(
         canonicalContactId,
         scopeQuery: normalizedScopeQuery,
         onQuarantineWithheld: withheld => episodicQuarantine.record(withheld),
-      })),
+      }))),
     };
   };
 
   // Nothing else has to wait for the embedding. Two lanes and no more, each with
   // one query at a time: the stores share three connections, and one of them may
   // be busy with work that outlasts this turn.
-  const [byMeaning, read] = await Promise.all([searchByMeaning(), readEverythingElse()]);
+  const [byMeaning, read] = await Promise.all([
+    searchByMeaning().catch(stopLoading),
+    readEverythingElse().catch(stopLoading),
+  ]);
 
   const { shapeAccess, emotionalSnapshot, episodicChains } = read;
   const recentContactShape = shapeAccess.recentContactShape;

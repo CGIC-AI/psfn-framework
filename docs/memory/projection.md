@@ -191,9 +191,10 @@ error).
 `captureTurnMemorySnapshot` (`src/faculties/memory/retrieval/turn-snapshot.ts`)
 loads in two lanes: the embedding and the search by meaning in one, all other
 reads one after the other in the second, so a refresh uses at most two database
-connections at once. The optional `memory.query_intent` decision is asked beside
-the loading. Retrieval telemetry reports the loading as the `loading` stage;
-`total` covers the retrieval after it.
+connections at once. When one lane fails, the other starts no further read. The
+optional `memory.query_intent` decision is asked beside the loading. Retrieval
+telemetry reports the loading as the `loading` stage; `total` covers the
+retrieval after it.
 
 ### Retention with miss decay, and ranked capped selection
 

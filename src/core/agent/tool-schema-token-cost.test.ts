@@ -138,13 +138,15 @@ describe('full callable catalog schema token cost', () => {
       // hour: +836 bytes / +205 tokens before, +981 bytes / +243 tokens after.
       // Its guidance asks for words and movement in one message:
       // +148 bytes / +31 tokens after.
-      beforeTokens: 18_899,
-      afterTokens: 23_080,
-      deltaTokens: 4_181,
-      beforeBytes: 88_320,
-      afterBytes: 104_833,
-      providerSchemaHash: 'a1ba9a47f8122488d6382c8b235cbfec90bdf5d8f0918dfeb757484c8ac784f7',
-      parameterSchemaHash: '0f40b0b7a9c3d3a4403b58631fc6b03f59693f680e80d74adb8b75e292681a35',
+      // psfn-framework-efgd5 describes current photo handles on generate_image.
+      // +98 bytes / +20 tokens before, +300 bytes / +65 tokens after.
+      beforeTokens: 18_919,
+      afterTokens: 23_145,
+      deltaTokens: 4_226,
+      beforeBytes: 88_418,
+      afterBytes: 105_133,
+      providerSchemaHash: '5049b819e141d1799495f80ff7b1db7ece7ee5d1c5d96c1a532538762ff60d5a',
+      parameterSchemaHash: 'f080635135864e8d8d0866215d50d3598aa4aa24951bc591ee89d4c7b9271c29',
     });
 
     // The additional description tokens affect an uncached request. A stable

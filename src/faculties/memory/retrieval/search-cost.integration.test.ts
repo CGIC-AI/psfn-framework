@@ -4,7 +4,7 @@
 import type { Pool } from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createPostgresContactStore } from '../../../core/contacts/postgres-adapter.js';
-import { createDmConversationScope } from '../../../core/session/conversation-scope.js';
+import { createDmConversationScope, createGroupConversationScope } from '../../../core/session/conversation-scope.js';
 import { createPostgresPool } from '../../../persistence/postgres.js';
 import {
   startPostgresTestHarness,
@@ -49,10 +49,11 @@ async function withDatabase(max: number, handler: (pool: Pool, databaseUrl: stri
 }
 
 /**
- * Memories with one person, `memory-1` the newest. Every tenth is about
- * somebody else, so the person may not read it.
+ * Memories with these people in turn, `memory-1` the newest, all of them also
+ * about the first one. Only every tenth is about somebody else, so the first
+ * one may not read it.
  */
-async function remember(pool: Pool, contactId: string, count: number): Promise<MemoryStorePort> {
+async function remember(pool: Pool, contactIds: readonly string[], count: number): Promise<MemoryStorePort> {
   await createPostgresMemoryStoreFromPool(pool, DIMS, { subjectBackfill: false, awaitAnnIndexBuild: true });
   await pool.query(`
     INSERT INTO l2_memories (
@@ -61,10 +62,12 @@ async function remember(pool: Pool, contactId: string, count: number): Promise<M
     )
     SELECT 'memory-' || g, 'The lighthouse keeper prefers lantern ' || g || ' in the harbour',
       CASE WHEN g % 3 = 0 THEN 'emotional' ELSE 'semantic' END, 0.8, 0.9, 0, 0.8, 'seed:harbour', 'unknown',
-      $2::text, jsonb_build_object('subjectContactId', CASE WHEN g % 10 = 0 THEN 'somebody-else' ELSE $2::text END),
+      person.id, jsonb_build_object('channelId', $4::text, 'subjectContactIds', CASE WHEN g % 10 = 0
+        THEN jsonb_build_array('somebody-else') ELSE jsonb_build_array(($2::text[])[1], person.id) END),
       $3::bigint - g, $3::bigint - g, 0, 'public', '[1,0,0,0]'::vector
-    FROM generate_series(1, $1::integer) g
-  `, [count, contactId, NEWEST]);
+    FROM generate_series(1, $1::integer) g,
+      LATERAL (SELECT ($2::text[])[1 + g % cardinality($2::text[])] AS id) person
+  `, [count, contactIds, NEWEST, CHANNEL]);
   // Opening the store classifies the subjects of what was inserted.
   const store = await createPostgresMemoryStoreFromPool(pool, DIMS, { awaitAnnIndexBuild: true });
   await pool.query('VACUUM ANALYZE');
@@ -72,15 +75,21 @@ async function remember(pool: Pool, contactId: string, count: number): Promise<M
 }
 
 describe('one memory search on real Postgres', () => {
-  it('sends the same statements for few and for many memories, over two connections at most', async () => {
+  it.each([
+    ['a private chat', ['Mira'], ['Mira looks after the lighthouse.', 'prefers lantern']],
+    ['a room', ['Mira', 'Ines', 'Noor', 'Theo'], ['Ines [', 'Noor [', 'Theo [']],
+  ])('sends the same statements for few and for many memories in %s, over two connections at most', async (_place, names, texts) => {
     const search = async (memoryCount: number): Promise<{ statements: string[]; connections: number }> => {
       let sent: string[] = [];
       let connections = 0;
       await withDatabase(CONNECTIONS, async (pool, databaseUrl) => {
         const statements = recordStatements(pool);
         const contacts = await createPostgresContactStore(databaseUrl, undefined, { pool });
-        const { id: contactId } = await contacts.upsert({ displayName: 'Mira', trustLevel: 'trusted' });
-        const store = await remember(pool, contactId, memoryCount);
+        const contactIds: string[] = [];
+        for (const displayName of names) contactIds.push((await contacts.upsert({ displayName, trustLevel: 'trusted' })).id);
+        const contactId = contactIds[0]!;
+        const isDirectMessage = names.length === 1;
+        const store = await remember(pool, contactIds, memoryCount);
         await store.upsertRecentContactShape({
           schemaVersion: 1,
           contactId,
@@ -124,13 +133,17 @@ describe('one memory search on real Postgres', () => {
           channelId: CHANNEL,
           sessionChannelId: CHANNEL,
           trustLevel: 'trusted',
-          channelMeta: { isDirectMessage: true, privacyLevel: 'private_dm' },
+          channelMeta: { isDirectMessage, privacyLevel: isDirectMessage ? 'private_dm' : 'invite_only' },
           canonicalContactId: contactId,
-          conversationScope: createDmConversationScope({ channelId: CHANNEL, contact: { contactId } }),
+          conversationScope: isDirectMessage
+            ? createDmConversationScope({ channelId: CHANNEL, contact: { contactId } })
+            : createGroupConversationScope({
+              channelId: CHANNEL,
+              recentSpeakers: contactIds.map((authorId, index) => ({ authorId, name: names[index]! })),
+            }),
         });
         expect(found?.refreshStatus).toBe('ready');
-        expect(found?.contextBlock).toContain('Mira looks after the lighthouse.');
-        expect(found?.contextBlock).toContain('prefers lantern');
+        for (const text of texts) expect(found?.contextBlock).toContain(text);
         sent = statements.slice(before).map(statement => statement.replace(/\s+/g, ' ').trim()).sort();
       });
       return { statements: sent, connections };
@@ -145,7 +158,7 @@ describe('one memory search on real Postgres', () => {
   it('reads the newest memories with a person without checking the older ones', async () => {
     // One connection, because a backend reports only its own reads.
     await withDatabase(1, async (pool) => {
-      const store = await remember(pool, 'contact-mira', 1_000);
+      const store = await remember(pool, ['contact-mira'], 1_000);
       const authorized = createSubjectAuthorizedMemoryStore(store, { viewerContactId: 'contact-mira' });
       const checked = async (): Promise<number> => {
         await pool.query('SELECT pg_stat_force_next_flush()');

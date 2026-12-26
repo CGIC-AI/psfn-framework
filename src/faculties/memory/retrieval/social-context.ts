@@ -214,15 +214,19 @@ export async function applySocialContextRankingAdjustments(
   if (!socialContext) return [...candidates];
 
   const queryTokens = new Set(tokenizeForExplicitMatch(contextText));
-  const adjusted = await Promise.all(candidates.map(async candidate => ({
-    ...candidate,
-    score: candidate.score * await resolveSocialContextScoreMultiplier(
-      contactStore,
-      candidate.memory,
-      queryTokens,
-      socialContext,
-    ),
-  })));
+  // Many memories belong to a few people. Each of them is read once, and one after the other: a
+  // search takes no more than two of the connections that everybody shares.
+  const multipliers = new Map<string | undefined, number>();
+  const adjusted: ScoredMemory[] = [];
+  for (const candidate of candidates) {
+    const contactId = candidate.memory.contactId?.trim();
+    let multiplier = multipliers.get(contactId);
+    if (multiplier === undefined) {
+      multiplier = await resolveSocialContextScoreMultiplier(contactStore, contactId, queryTokens, socialContext);
+      multipliers.set(contactId, multiplier);
+    }
+    adjusted.push({ ...candidate, score: candidate.score * multiplier });
+  }
   return adjusted.sort((left, right) => right.score - left.score);
 }
 
@@ -321,11 +325,10 @@ function buildRelatedContactContext(
 
 async function resolveSocialContextScoreMultiplier(
   contactStore: ContactStorePort | null,
-  memory: Pick<PurrMemory, 'contactId'>,
+  contactId: string | undefined,
   queryTokens: ReadonlySet<string>,
   socialContext: RetrievalSocialContext,
 ): Promise<number> {
-  const contactId = memory.contactId?.trim();
   if (!contactId) return 1;
   if (contactId === socialContext.canonicalContactId) return 1.1;
 

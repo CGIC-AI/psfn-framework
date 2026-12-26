@@ -1,5 +1,7 @@
+import { fromPartial } from '@total-typescript/shoehorn';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createDmConversationScope } from '../../../core/session/conversation-scope.js';
+import type { ContactStorePort } from '../../../core/contacts/contact-store-port.js';
+import { createDmConversationScope, createGroupConversationScope } from '../../../core/session/conversation-scope.js';
 import { createDecisionRuntime } from '../../../primitives/llm/decision/decide.js';
 import type { LocalDecisionBackend } from '../../../primitives/llm/decision/local-backend.js';
 import type { DecisionOutcome } from '../../../primitives/llm/decision/types.js';
@@ -120,6 +122,7 @@ const DECISION_SITES = {
 function makeRetriever(input: {
   store: InMemoryMemoryStore;
   embeddings?: EmbeddingProviderPort;
+  contacts?: ContactStorePort;
   episodes?: Episode[];
   episodicStore?: EpisodicRetrievalStore;
   filter?: MemorySessionQuarantineFilter;
@@ -137,7 +140,7 @@ function makeRetriever(input: {
       recordMemoryRetrieval: async telemetry => input.onTelemetry?.(telemetry),
       recordTurnUsage: async () => undefined,
     },
-    null,
+    input.contacts ?? null,
     null,
     input.episodicStore ?? makeEpisodicStore(input.episodes ?? []),
     input.filter ?? null,
@@ -202,8 +205,12 @@ async function search(
   });
 }
 
-async function refresh(retriever: MemoryRetriever, contextText: string): Promise<ActiveMemoryContextSnapshot> {
-  const snapshot = await search(retriever, contextText);
+async function refresh(
+  retriever: MemoryRetriever,
+  contextText: string,
+  overrides: Partial<ActiveMemoryContextRequest> = {},
+): Promise<ActiveMemoryContextSnapshot> {
+  const snapshot = await search(retriever, contextText, overrides);
   expect(snapshot?.refreshStatus).toBe('ready');
   return snapshot!;
 }
@@ -243,6 +250,41 @@ describe('cost of one memory search', () => {
     };
 
     expect(await questions(600)).toEqual(await questions(80));
+  });
+
+  it('looks up the people of a room one after the other, equally often for few and for many memories', async () => {
+    const people = ['contact-ines', 'contact-noor', 'contact-theo'];
+    const lookUps = async (memoryCount: number): Promise<{ ids: string[]; atOnce: number }> => {
+      const store = makeStore(...numbered(memoryCount, 'memory').map((id, index) => {
+        const contactId = people[index % people.length]!;
+        return makeMemory(id, { contactId, provenance: { channelId: CHANNEL, subjectContactIds: [CONTACT, contactId] } });
+      }));
+      const ids: string[] = [];
+      let waiting = 0;
+      let atOnce = 0;
+      const contacts = fromPartial<ContactStorePort>({
+        getEmotionalSnapshot: async () => undefined,
+        getSocialGraphEntityByContactId: async () => undefined,
+        getById: async (id) => {
+          ids.push(id);
+          waiting += 1;
+          atOnce = Math.max(atOnce, waiting);
+          await new Promise(resolve => setImmediate(resolve));
+          waiting -= 1;
+          return fromPartial({ id, displayName: `Friend ${id}`, trustLevel: 'trusted', relationshipType: 'friend' });
+        },
+      });
+      const found = await refresh(makeRetriever({ store, contacts }), 'which lantern does the lighthouse keeper like', {
+        channelMeta: { isDirectMessage: false, privacyLevel: 'invite_only' },
+        conversationScope: createGroupConversationScope({ channelId: CHANNEL }),
+      });
+      for (const contactId of people) expect(found.contextBlock).toContain(`Friend ${contactId}`);
+      return { ids: ids.sort(), atOnce };
+    };
+
+    const few = await lookUps(6);
+    expect(await lookUps(60)).toEqual(few);
+    expect(few.atOnce).toBe(1);
   });
 
   it('looks up the retired conversations five times, whatever it finds', async () => {

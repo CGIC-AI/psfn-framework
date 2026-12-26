@@ -597,7 +597,7 @@ export class ToolRuntimeFacade {
   /**
    * Compact Hybrid Code Mode provider wire projection for the exact async turn.
    * When `execute` is active on this turn, ships only the minimal wire set
-   * (`tool_search`, `execute`, permit-bound egress tools, plus any active tool
+   * (`tool_search`, `execute`, `selfie_create`, permit-bound egress tools, plus any active tool
    * explicitly demanded by the participant message, plus her body while the
    * participant sees it) while keeping the full gated active tool set executable
    * inside `execute`'s `sdk` namespace and via the scheduler.

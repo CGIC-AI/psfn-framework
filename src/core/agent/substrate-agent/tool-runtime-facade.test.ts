@@ -1686,6 +1686,7 @@ describe('ToolRuntimeFacade maintenance core tool policy', () => {
     facade.registerTool(makeTool('wiki'), 'core');
     facade.registerTool(makeTool('response_control'), 'core');
     facade.registerTool(makeTool('embody'), 'core');
+    facade.registerTool(makeTool('selfie_create'), 'core');
     facade.registerTool(facade.createToolSearchTool(), 'core');
     facade.registerTool(facade.createCodeModeExecuteTool(), 'core');
     facade.registerTool(makeTool('notify'), 'extended');
@@ -1714,7 +1715,7 @@ describe('ToolRuntimeFacade maintenance core tool policy', () => {
       const ownedNames = facade.resolveOwnedTurnTools()?.map(t => t.name) ?? [];
       const wireNames = facade.resolveOwnedTurnProviderWireTools()?.map(t => t.name) ?? [];
       expect(ownedNames).toEqual(expect.arrayContaining(['memory', 'journal', 'wiki', 'execute', 'tool_search', 'notify', 'mcp', 'response_control']));
-      expect(wireNames.sort()).toEqual(['execute', 'mcp', 'notify', 'response_control', 'tool_search']);
+      expect(wireNames.sort()).toEqual(['execute', 'mcp', 'notify', 'response_control', 'selfie_create', 'tool_search']);
     });
 
     const explicitMessage = {
@@ -1730,7 +1731,7 @@ describe('ToolRuntimeFacade maintenance core tool policy', () => {
     await facade.runWithTurnToolContext(explicitMessage, async () => {
       facade.applyActiveToolsToAgentForTurn(explicitMessage, undefined, 'chat', correlation, { intent: null });
       const wireNames = facade.resolveOwnedTurnProviderWireTools()?.map(t => t.name) ?? [];
-      expect(wireNames.sort()).toEqual(['execute', 'mcp', 'memory', 'notify', 'response_control', 'tool_search']);
+      expect(wireNames.sort()).toEqual(['execute', 'mcp', 'memory', 'notify', 'response_control', 'selfie_create', 'tool_search']);
     });
 
     // Somebody looks at her: she can move without searching for the tool first.
@@ -1738,16 +1739,17 @@ describe('ToolRuntimeFacade maintenance core tool policy', () => {
       satellite: { claimType: 'room-display', capabilities: { effective, policyDenied: [] }, telemetryScopes: [] },
     });
     for (const [where, routing, expected] of [
-      ['page-shown', { companionUiPage: { heard: true, seen: true } }, ['embody']],
-      ['page-chat', { companionUiPage: { heard: true, seen: false } }, []],
-      ['device-avatar', device('text', 'avatar'), ['embody']],
+      ['page-shown', { companionUiPage: { heard: true, seen: true } }, ['embody', 'selfie_create']],
+      ['page-chat', { companionUiPage: { heard: true, seen: false } }, ['selfie_create']],
+      ['device-avatar', device('text', 'avatar'), ['embody', 'selfie_create']],
       ['device-voice', device('text', 'audio_input'), []],
     ] as const) {
       const message = { ...(ordinaryMessage as object), id: `msg-hcm-${where}`, routing } as never;
       await facade.runWithTurnToolContext(message, async () => {
         facade.applyActiveToolsToAgentForTurn(message, undefined, 'chat', correlation, { intent: null });
         const wireNames = facade.resolveOwnedTurnProviderWireTools()?.map(t => t.name) ?? [];
-        expect(wireNames.sort()).toEqual([...expected, 'execute', 'mcp', 'notify', 'response_control', 'tool_search']);
+        // A device that shows no pictures has no selfie_create at all.
+        expect(wireNames.sort()).toEqual([...expected, 'execute', 'mcp', 'notify', 'response_control', 'tool_search'].sort());
       });
     }
   });

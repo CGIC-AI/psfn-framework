@@ -203,27 +203,51 @@ const IMAGE_GENERATION_TOOL_NAMES = new Set([
   'image_edit',
 ]);
 
-const SELFIE_WORD_MATCH = /\bselfies?\b/iu;
-const NEGATED_SELFIE_REQUEST_MATCH =
-  /\b(?:do not|don't|never|stop|not asking(?: you)? (?:to|for)|no need (?:to|for)|no)\s+(?:\w+\s+){0,3}selfies?\b/iu;
+// People ask for a selfie in many words. A picture of something else passes too:
+// only a reply that acts out taking or sending one is ever corrected.
+const PICTURE_WORD = String.raw`(?:selfie|pic|photo|picture)s?`;
+const PICTURE_REQUEST_WORD_MATCH = new RegExp(
+  String.raw`\b(?:${PICTURE_WORD}|another\s+one|one\s+more)\b`,
+  'iu',
+);
+const NEGATED_SELFIE_REQUEST_MATCH = new RegExp(
+  String.raw`\b(?:do not|don't|never|stop|not asking(?: you)? (?:to|for)|no need (?:to|for)|no)\s+(?:\w+\s+){0,3}${PICTURE_WORD}\b`,
+  'iu',
+);
 const SELFIE_HOW_TO_MATCH =
   /\b(?:tell|explain|show)\s+me\s+how\s+to\b|\bhow\s+do\s+(?:i|you)\s+take\b/iu;
+const PICTURE_REQUEST_VERB = String.raw`(?:send|take|snap|share|show|give|post|make|generate|create|shoot|grab|drop)`;
+// "I'll send you a pic" offers one. Asked at a verb only, or a long word would be read again at each letter.
+const NOT_THE_PARTICIPANT = String.raw`(?=${PICTURE_REQUEST_VERB}\b)(?<!\b(?:i|we|i'll|we'll|i'm|i've|let me)\s+(?:\w+\s+){0,2})`;
 const EXPLICIT_SELFIE_REQUEST_MATCH = new RegExp(
   [
-    String.raw`\b(?:send|take|snap|share|show|give|post|make|generate|create|shoot|grab|drop)\s+(?:me\s+)?(?:a\s+|an\s+|another\s+|one\s+more\s+|one\s+|your\s+|the\s+)?(?:\w+\s+){0,3}selfies?\b`,
-    String.raw`\b(?:can\s+i|could\s+i|may\s+i|i(?:'d| would)?\s+(?:love|like|want|need))\s+(?:to\s+)?(?:get|have|see)?\s*(?:a\s+|an\s+|another\s+|one\s+more\s+)?(?:\w+\s+){0,3}selfies?\b`,
-    String.raw`(?:^\s*selfies?\s*(?:please|pls|[!?])?\s*$|\bselfies?\s+(?:please|pls)\b|\b(?:another|one\s+more|how\s+about\s+a|got\s+a)\s+(?:\w+\s+){0,2}selfies?\b)`,
+    String.raw`\b${NOT_THE_PARTICIPANT}${PICTURE_REQUEST_VERB}\s+(?:me\s+)?(?:a\s+|an\s+|another\s+|one\s+more\s+|one\s+|your\s+|the\s+)?(?:\w+\s+){0,3}${PICTURE_WORD}\b`,
+    String.raw`\b(?:can\s+i|could\s+i|may\s+i|i(?:'d| would)?\s+(?:love|like|want|need))\s+(?:to\s+)?(?:get|have|see)?\s*(?:a\s+|an\s+|another\s+|one\s+more\s+)?(?:\w+\s+){0,3}${PICTURE_WORD}\b`,
+    String.raw`(?:^\s*${PICTURE_WORD}\s*(?:please|pls|[!?])?\s*$|\b${PICTURE_WORD}\s+(?:please|pls)\b|\b(?:another|one\s+more|how\s+about\s+a|got\s+a)\s+(?:\w+\s+){0,2}${PICTURE_WORD}\b)`,
+    String.raw`(?:^|[.!?,]\s*|\b(?:send|take|snap|share|show|give|post|shoot|want|need)\s+(?:me\s+)?)(?:another\s+one|one\s+more)(?=\s*(?:please|pls)?\s*(?:[.!?,]|$))`,
   ].join('|'),
   'iu',
 );
+const PICTURE_ACT = String.raw`(?:snaps?|snapping|takes?|taking|sends?|sending|shoots?|shooting|captures?|capturing|poses?|posing|clicks?|clicking|holds?|holding|lifts?|lifting|raises?|raising|angles?|angling|tilts?|tilting|attaches|attaching)`;
+const PICTURE_THING = String.raw`(?:selfies?|photos?|pics?|pictures?|shot|camera|shutter|phone|mirror|lens)`;
+const PICTURE_ARRIVES = String.raw`(?:selfie|photo|pic|picture)\s+(?:is\s+)?(?:sent|attached|taken|incoming|delivered)`;
 const SELFIE_ROLEPLAY_EMOTE_MATCH = new RegExp(
   [
     String.raw`(?:\*|_)\s*(?:(?:a|an)\s+)?(?:(?:quick|candid|mirror|new|fresh|cute|cozy)\s+){0,2}selfie\b[^\n*_]{0,120}(?:\*|_)`,
-    String.raw`(?:\*|_)[^\n*_]{0,80}\b(?:snaps?|snapping|takes?|taking|sends?|sending|shoots?|shooting|captures?|capturing|poses?|posing|clicks?|clicking)\b[^\n*_]{0,60}\b(?:selfie|photo|pic|picture|shot|camera|shutter)\b[^\n*_]{0,80}(?:\*|_)`,
-    String.raw`\[\s*(?:(?:(?:a|an)\s+)?(?:(?:quick|candid|mirror|new|fresh|cute|cozy)\s+){0,2}selfie\b[^\n\]]{0,120}|[^\n\]]{0,60}\b(?:snaps?|snapping|takes?|taking|sends?|sending|shoots?|shooting|captures?|capturing|poses?|posing|clicks?|clicking)\b[^\n\]]{0,60}\b(?:selfie|photo|pic|picture|shot|camera|shutter)\b[^\n\]]{0,60})\]`,
+    String.raw`(?:\*|_)[^\n*_]{0,80}\b${PICTURE_ACT}\b[^\n*_]{0,60}\b${PICTURE_THING}\b[^\n*_]{0,80}(?:\*|_)`,
+    String.raw`(?:\*|_)[^\n*_]{0,80}\b${PICTURE_ARRIVES}\b[^\n*_]{0,80}(?:\*|_)`,
+    String.raw`\[\s*(?:(?:(?:a|an)\s+)?(?:(?:quick|candid|mirror|new|fresh|cute|cozy)\s+){0,2}selfie\b[^\n\]]{0,120}|[^\n\]]{0,60}\b${PICTURE_ACT}\b[^\n\]]{0,60}\b${PICTURE_THING}\b[^\n\]]{0,60}|[^\n\]]{0,60}\b${PICTURE_ARRIVES}\b[^\n\]]{0,60})\]`,
   ].join('|'),
   'iu',
 );
+
+/** `execute` lists what its script called; a selfie that failed there was still tried. */
+function isSelfieMadeInScript(toolName: string, details: unknown): boolean {
+  return toolName === 'execute'
+    && isRecord(details)
+    && Array.isArray(details.innerCalls)
+    && details.innerCalls.some(call => isRecord(call) && call.tool === 'selfie_create');
+}
 
 function isAnalyzeOnlyImageToolCall(name: string, args: unknown): boolean {
   if (name !== 'generate_image' && name !== 'media') return false;
@@ -283,6 +307,7 @@ export function hasImageGenerationToolCallInTurn(
       continue;
     }
     if (record.role === 'toolResult' && typeof record.toolName === 'string') {
+      if (isSelfieMadeInScript(record.toolName, record.details)) return true;
       if (!IMAGE_GENERATION_TOOL_NAMES.has(record.toolName)) continue;
       if (isAnalyzeOnlyImageToolResult({
         toolName: record.toolName,
@@ -305,7 +330,7 @@ export function detectsUnbackedSelfieRoleplay(input: {
 }): boolean {
   if (!input.requestAuthoredByUser) return false;
   const requestText = input.requestText.trim();
-  if (!requestText || !SELFIE_WORD_MATCH.test(requestText)) return false;
+  if (!requestText || !PICTURE_REQUEST_WORD_MATCH.test(requestText)) return false;
   if (NEGATED_SELFIE_REQUEST_MATCH.test(requestText) || SELFIE_HOW_TO_MATCH.test(requestText)) {
     return false;
   }

@@ -351,6 +351,18 @@ describe('hasImageGenerationToolCallInTurn', () => {
       }),
     ])).toBe(true);
   });
+
+  it('counts a selfie that a script tried, and no other script', () => {
+    const script = (...tools: string[]) => fromAny({
+      role: 'toolResult',
+      toolCallId: 'script-1',
+      toolName: 'execute',
+      content: [{ type: 'text', text: 'done' }],
+      details: { durationMs: 5, withheldCount: 0, innerCalls: tools.map(tool => ({ tool, ok: false })) },
+    });
+    expect(hasImageGenerationToolCallInTurn([script('memory', 'selfie_create')])).toBe(true);
+    expect(hasImageGenerationToolCallInTurn([script('memory')])).toBe(false);
+  });
 });
 
 describe('detectsUnbackedSelfieRoleplay', () => {
@@ -360,6 +372,11 @@ describe('detectsUnbackedSelfieRoleplay', () => {
     ['Another selfie please?', '*selfie in soft afternoon light*'],
     ['Could I get a selfie?', '[selfie] Here you go!'],
     ['Show me a selfie', '[sends a selfie]'],
+    ['send me a pic of you', '*holds the phone at arm\'s length and smiles*\nThere.'],
+    ['Can you send a new photo?', '*tilts the camera down a little*'],
+    ['pics please', '*photo sent*'],
+    ['another one!', '*snaps one more picture*'],
+    ['send me one more', '*poses for the camera*'],
   ])('detects explicit selfie request paired with roleplay action: %s', (requestText, responseText) => {
     expect(detectsUnbackedSelfieRoleplay({
       requestText,
@@ -374,6 +391,10 @@ describe('detectsUnbackedSelfieRoleplay', () => {
     ["Don't take a selfie right now.", '*snaps a quick selfie*', true],
     ['Can you tell me how to take a selfie?', '*takes a quick selfie*', true],
     ['Send me a selfie!', 'I cannot take a selfie right now.', true],
+    ["I'll send you a pic of the garden later", '*holds up her phone and waits*', true],
+    ["Don't send me any more pics", '*lowers the camera*', true],
+    ['That one more thing you said was funny', '*takes a photo of the moment*', true],
+    ['Send me a pic!', '*laughs* Not before my coffee.', true],
     ['Send me a selfie!', '*snaps a quick selfie*', false],
   ])('does not false-positive on past selfies, negated/how-to requests, prose, or system turns: %s', (
     requestText,

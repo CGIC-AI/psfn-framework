@@ -48,10 +48,14 @@ const CODE_MODE_META_EXCLUDED_TOOLS: ReadonlySet<string> = new Set([
  * Mode (`execute`) is active on a turn: progressive discovery (`tool_search`),
  * the sandboxed SDK REPL (`execute`), and the direct permit-bound egress /
  * turn-disposition tools (`notify`, `mcp`, `publication`, `response_control`).
+ * `selfie_create` is with them because she is told to use it: where it had to be
+ * searched for and scripted first, she described the picture instead of taking
+ * it. No wording decides this, since a follow-up often names no picture at all.
  */
 export const HYBRID_CODE_MODE_DIRECT_WIRE_TOOLS: ReadonlySet<string> = new Set([
   'tool_search',
   'execute',
+  'selfie_create',
   ...CODE_MODE_DIRECT_WIRE_ONLY_TOOLS,
 ]);
 

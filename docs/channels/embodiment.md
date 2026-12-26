@@ -350,6 +350,17 @@ deletes them when they sign out. A picture of their own lies in the browser's ca
 storage (`companion-ui.picture`), is never sent anywhere, and goes at the same
 moment. The Garden forgets these choices with the page.
 
+**XR passthrough.** On HTTPS in a browser that supports immersive WebXR AR,
+open **Room and light** in the Companion UI or use the room controls in Garden
+Presence. Choose **XR passthrough** and grant the headset permission. She stands
+on the tracked floor two metres ahead. Look in a new direction and use the
+headset's select action to place her there again. Use the headset's exit control
+or **Exit XR** to return to the usual camera and backdrop.
+
+The session needs floor tracking and video passthrough. The headset combines the
+room with the avatar. The page never requests camera frames or sends the room
+to the companion. Starting XR is a local choice each time.
+
 **Between her movements** she is never quite still, and no event is needed for
 it. She breathes, tips her head, and a small smile comes and goes. Her ears flick
 and turn, and prick up while somebody talks to her. Her tail swings with how she

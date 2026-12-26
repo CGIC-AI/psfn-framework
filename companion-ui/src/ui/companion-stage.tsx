@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { showAvatar } from '../lib/embodiment/avatar-source.js';
 import type { BodyRegion, EmbodimentStage, TurnState } from '../lib/embodiment/index.js';
+import type { PassthroughState } from '../lib/embodiment/passthrough.js';
 import { AvatarModelError } from '../lib/embodiment/model-file.js';
 import { leftOf, type ArrivedMovement } from '../lib/embodiment/movements.js';
 import { BACKDROP_NAMES, type StageFraming, type StageScene } from '../lib/embodiment/scene.js';
@@ -48,6 +49,7 @@ export function CompanionStage({
   tell.current = { onFramed, onTouch };
   const [stage, setStage] = useState<EmbodimentStage | null>(null);
   const [status, setStatus] = useState<Status>({ phase: 'loading', percent: 0 });
+  const [xr, setXr] = useState<PassthroughState | null>(null);
   const [attempt, setAttempt] = useState(0);
   const [problem, setProblem] = useState<string | null>(null);
   const { shot, backdrop, light, look, quality } = scene;
@@ -73,6 +75,7 @@ export function CompanionStage({
     const fail = (error: unknown): void => {
       report({ phase: 'failed', message: error instanceof AvatarModelError ? error.message : `${label} could not be shown in 3D.` });
     };
+    setXr(null);
     report({ phase: 'loading', percent: 0 });
     // Keeps three.js out of the bundle that opens the chat.
     import('../lib/embodiment/index.js').then(async ({ createEmbodimentStage }) => {
@@ -86,6 +89,7 @@ export function CompanionStage({
           report(now ? { phase: 'interrupted' } : shown ? { phase: 'ready' } : { phase: 'loading', percent: 100 });
         },
         onFailed: fail,
+        onPassthrough: setXr,
       });
       setStage(created);
       if (avatar instanceof File) await created.load({ data: avatar }, life.signal);
@@ -125,14 +129,14 @@ export function CompanionStage({
   useEffect(() => {
     if (!ready || !active) return;
     // Behind another page or a locked screen nobody sees her.
-    const look = (): void => { onShown(!document.hidden); };
+    const look = (): void => { onShown(xr?.visible ?? !document.hidden); };
     look();
     document.addEventListener('visibilitychange', look);
     return () => {
       document.removeEventListener('visibilitychange', look);
       onShown(false);
     };
-  }, [ready, active, onShown]);
+  }, [ready, active, onShown, xr?.visible]);
   // The stage ignores what it has acted out before.
   useEffect(() => { if (ready) for (const action of leftOf(movements)) stage?.act(action); }, [stage, movements, ready]);
   useEffect(() => { if (ready && touch) stage?.react(TOUCH_REACTIONS[touch.kind]); }, [stage, touch, ready]);
@@ -172,7 +176,7 @@ export function CompanionStage({
         </div>
       )}
       {ready && (
-        <StageControls scene={scene} hasPicture={Boolean(picture)} problem={problem} onScene={onScene}
+        <StageControls scene={scene} xr={xr} onXR={() => { stage?.togglePassthrough(); }} hasPicture={Boolean(picture)} problem={problem} onScene={onScene}
           onShot={(next) => { if (next === shot) stage?.resetView(); else onScene({ shot: next }); }}
           onPicture={(file) => {
             setProblem(null);

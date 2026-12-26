@@ -2,6 +2,7 @@
   import { untrack } from 'svelte';
   import { AvatarSource, showAvatar } from '$companion/embodiment/avatar-source.js';
   import type { TurnState } from '$companion/embodiment/director.js';
+  import type { PassthroughState } from '$companion/embodiment/passthrough.js';
   import type { EmbodimentStage } from '$companion/embodiment/index.js';
   import { STAGE_SHOTS } from '$companion/embodiment/framing.js';
   import { AvatarModelError } from '$companion/embodiment/model-file.js';
@@ -39,6 +40,7 @@
   let stage = $state.raw<EmbodimentStage | null>(null);
   let status = $state.raw<Status>({ phase: 'loading', percent: 0 });
   let attempt = $state(0);
+  let xr = $state.raw<PassthroughState | null>(null);
   let pageVisible = $state(document.visibilityState === 'visible');
   let scene = $state({ ...FIRST_SCENE });
   /** How the picture shows her, also after somebody has moved the camera or asked for less motion. */
@@ -67,6 +69,7 @@
         message: error instanceof AvatarModelError ? error.message : `${label} could not be shown in 3D.`,
       });
     };
+    xr = null;
     report({ phase: 'loading', percent: 0 });
     try {
       const manifest = await source.manifest(signal);
@@ -91,6 +94,7 @@
             report(now ? { phase: 'interrupted' } : shown ? { phase: 'ready' } : { phase: 'loading', percent: 100 });
           },
           onFailed: fail,
+          onPassthrough: next => { xr = next; },
           onFramed: (next) => { framing = next; },
         });
       } catch {
@@ -137,7 +141,7 @@
   });
   $effect(() => { onScreen(describeScreen({ ...framing, backdrop, light, figure: 'own' })); });
   $effect(() => {
-    if (!ready || !pageVisible) return;
+    if (!ready || !(xr?.visible ?? pageVisible)) return;
     onShown(true);
     return () => { onShown(false); };
   });
@@ -188,6 +192,15 @@
       <select aria-label="Look" bind:value={scene.look}>
         {#each STAGE_LOOKS as word (word)}<option value={word}>{LOOK_NAMES[word]}</option>{/each}
       </select>
+      {#if xr}
+        <button type="button" class="presence-xr" aria-pressed={xr.phase === 'active'}
+          disabled={xr.phase === 'starting' || xr.phase === 'ending'}
+          title="Look ahead and select to recenter. Exit with your headset controls."
+          onclick={() => { stage?.togglePassthrough(); }}>
+          {xr.phase === 'active' ? 'Exit XR' : xr.phase === 'starting' ? 'Starting XR…' : xr.phase === 'ending' ? 'Leaving XR…' : 'XR passthrough'}
+        </button>
+        {#if xr.problem}<p class="presence-xr" role="alert">{xr.problem}</p>{/if}
+      {/if}
     </div>
   {/if}
 </div>
@@ -284,6 +297,15 @@
       var(--stage-glass);
     padding: 0.4rem 1.9rem 0.4rem 0.9rem;
     color: inherit;
+    backdrop-filter: blur(16px);
+  }
+  .presence-xr {
+    min-height: 2.75rem;
+    padding: 0.4rem 0.9rem;
+    color: inherit;
+    border: 1px solid var(--stage-line);
+    border-radius: 1.4rem;
+    background: var(--stage-glass);
     backdrop-filter: blur(16px);
   }
   .presence-place option { background: Canvas; color: CanvasText; }

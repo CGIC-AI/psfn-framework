@@ -1,5 +1,6 @@
-import { Camera, ImagePlus, LampFloor, Moon, Sofa, Sparkles, Spotlight, Sun, Sunset, X, type LucideIcon } from 'lucide-react';
+import { Camera, Glasses, ImagePlus, LampFloor, Moon, Sofa, Sparkles, Spotlight, Sun, Sunset, X, type LucideIcon } from 'lucide-react';
 import { useId, useRef, useState, type ReactNode } from 'react';
+import type { PassthroughState } from '../lib/embodiment/passthrough.js';
 import { STAGE_SHOTS, type StageShot } from '../lib/embodiment/framing.js';
 import {
   BACKDROP_NAMES, FIGURE_PATH, LIGHT_NAMES, LOOK_NAMES, SHOT_BUTTONS, STAGE_BACKDROPS, STAGE_LIGHTS, STAGE_LOOKS,
@@ -50,10 +51,12 @@ function Choice<Word extends string>({ title, words, names, icons, chosen, onCho
 }
 
 /** What she stands in: the room, its light, and how she is drawn. */
-function PlacePanel({ scene, hasPicture, problem, onScene, onPicture }: {
+function PlacePanel({ scene, hasPicture, problem, xr, onXR, onScene, onPicture }: {
   scene: StageScene;
   hasPicture: boolean;
   problem: string | null;
+  xr: PassthroughState | null;
+  onXR: () => void;
   onScene: (change: Partial<StageScene>) => void;
   onPicture: (file: File) => void;
 }): ReactNode {
@@ -74,6 +77,16 @@ function PlacePanel({ scene, hasPicture, problem, onScene, onPicture }: {
           if (file) onPicture(file);
         }} />
       {problem && <p role="alert">{problem}</p>}
+      {xr && (
+        <div className="stage-xr">
+          <button type="button" onClick={onXR} aria-pressed={xr.phase === 'active'}
+            disabled={xr.phase === 'starting' || xr.phase === 'ending'}>
+            <Glasses aria-hidden />
+            {xr.phase === 'active' ? 'Exit XR' : xr.phase === 'starting' ? 'Starting XR…' : xr.phase === 'ending' ? 'Leaving XR…' : 'XR passthrough'}
+          </button>
+          {xr.problem ? <p role="alert">{xr.problem}</p> : <p>Look ahead and select to recenter. Exit with your headset controls.</p>}
+        </div>
+      )}
       <Choice title="Light" words={STAGE_LIGHTS} names={LIGHT_NAMES} icons={LIGHT_ICONS} chosen={light} onChoose={(next) => { onScene({ light: next }); }} />
       <Choice title="Look" words={STAGE_LOOKS} names={LOOK_NAMES} icons={LOOK_ICONS} chosen={look} onChoose={(next) => { onScene({ look: next }); }} />
     </div>
@@ -87,6 +100,8 @@ export function StageControls({ scene, onShot, ...place }: {
   hasPicture: boolean;
   /** Why the last choice of a room did not work. */
   problem: string | null;
+  xr: PassthroughState | null;
+  onXR: () => void;
   /** Also called with the shot that is chosen already: the camera then finds its way back to it. */
   onShot: (shot: StageShot) => void;
   onScene: (change: Partial<StageScene>) => void;

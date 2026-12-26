@@ -271,3 +271,89 @@ test('is sharp although the graphics card went away while she was loading', asyn
   });
   expect(size.drawn).toEqual(size.shown);
 });
+
+test('composites the avatar over a transparent tracked floor and restores the flat camera on headset exit', async ({ page }) => {
+  const complaints = await open(page);
+  const seen = await page.evaluate(async () => {
+    // Supply headset poses and a drawing surface. Three still owns session
+    // binding, stereo rendering and frame scheduling on the real WebGL context.
+    const { fixture } = window;
+    const space = new EventTarget();
+    let across = 3;
+    let calls = 0;
+    const session = Object.assign(new EventTarget(), {
+      visibilityState: 'visible', environmentBlendMode: 'alpha-blend',
+      updateRenderState() {},
+      requestReferenceSpace: async (type: string) => {
+        if (type !== 'local-floor') throw new Error(type);
+        return space;
+      },
+      end: async () => { session.dispatchEvent(new Event('end')); },
+      cancelAnimationFrame: (id: number) => cancelAnimationFrame(id),
+      requestAnimationFrame: (tick: (time: number, frame: unknown) => void) => requestAnimationFrame(time => {
+        const views = [-0.03, 0.03].map((offset, index) => ({
+          index,
+          transform: { matrix: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, across + offset, 1.5, 4, 1] },
+          projectionMatrix: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, -1.0025, -1, 0, 0, -0.100125, 0],
+        }));
+        const transform = { position: { x: across, y: 1.5, z: 4 }, orientation: { x: 0, y: 0, z: 0, w: 1 } };
+        tick(time, { getViewerPose: () => ({ views, transform }) });
+      }),
+    });
+    Object.defineProperty(navigator, 'xr', { value: {
+      isSessionSupported: async (mode: string) => mode === 'immersive-ar',
+      requestSession: async (mode: string, init: XRSessionInit) => {
+        if (mode !== 'immersive-ar' || !init.requiredFeatures?.includes('local-floor')) throw new Error(mode);
+        calls++;
+        return session;
+      },
+    } });
+    Object.defineProperty(window, 'XRWebGLBinding', { value: undefined });
+    Object.defineProperty(window, 'XRWebGLLayer', { value: class {
+      framebufferWidth = 800;
+      framebufferHeight = 400;
+      framebuffer = null;
+      getViewport(view: { index: number }) { return { x: view.index * 400, y: 0, width: 400, height: 400 }; }
+    } });
+    WebGL2RenderingContext.prototype.makeXRCompatible = async () => {};
+    const phases: string[] = [];
+    let started!: () => void;
+    const active = new Promise<void>(resolve => { started = resolve; });
+    const { canvas, stage } = fixture.open({ onPassthrough: state => {
+      phases.push(state.phase);
+      if (state.phase === 'active' || state.problem) started();
+    } });
+    await stage.load({ data: fixture.companionModel() });
+    const before = await fixture.look(canvas);
+    const originalHeight = canvas.height;
+    stage.togglePassthrough();
+    stage.togglePassthrough();
+    await active;
+    const gl = fixture.graphics(canvas);
+    const corner = new Uint8Array(4);
+    const inRoom = await fixture.look(canvas);
+    gl.readPixels(1, 1, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, corner);
+    const xrHeight = canvas.height;
+    across += 5;
+    const away = await fixture.look(canvas);
+    session.dispatchEvent(new Event('select'));
+    const centered = await fixture.look(canvas);
+    await session.end();
+    const after = await fixture.look(canvas);
+    const height = canvas.height;
+    stage.dispose();
+    return { phases, calls, before, after, originalHeight, height, inRoom, away, centered, alpha: corner[3], xrHeight };
+  });
+  expect(seen.calls).toBe(1);
+  expect(seen.phases).toContain('active');
+  expect(seen.phases.at(-1)).toBe('ready');
+  expect(seen.xrHeight).toBe(400);
+  expect(seen.alpha).toBe(0);
+  expect(seen.inRoom.purple).toBeGreaterThan(0.005);
+  expect(seen.away.purple).toBe(0);
+  expect(seen.centered.purple).toBeGreaterThan(0.005);
+  expect(seen.height).toBe(seen.originalHeight);
+  expect(seen.after.purple).toBeGreaterThan(0.02);
+  expect(seen.after.corner).toEqual(seen.before.corner);
+  expect(complaints).toEqual([]);
+});

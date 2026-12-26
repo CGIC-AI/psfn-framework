@@ -7,6 +7,7 @@ import type { Figure, StageInsets, StageShot } from './framing.js';
 import { loadModel } from './load-model.js';
 import { AvatarModelError } from './model-file.js';
 import type { SpeechSource } from './mouth.js';
+import { Passthrough, type PassthroughState } from './passthrough.js';
 import { Picture } from './picture.js';
 import { chooseDeviceClass, PictureGovernor, readDevice, type DeviceClass, type QualityChoice } from './quality.js';
 import { disposeScenes } from './resources.js';
@@ -32,6 +33,8 @@ export interface StageOptions {
   readonly onFramed?: (framing: StageFraming) => void;
   /** The graphics card took the picture away (true) or gave it back (false). */
   readonly onInterrupted?: (interrupted: boolean) => void;
+  /** Available only on devices that support immersive AR. */
+  readonly onPassthrough?: (next: PassthroughState) => void;
   /** The stage has stopped for good and waits to be disposed. */
   readonly onFailed?: (error: unknown) => void;
 }
@@ -56,6 +59,8 @@ export interface EmbodimentStage {
   /** `insets` are the parts of the canvas that the page covers with its own controls. */
   setShot: (shot: StageShot, insets?: StageInsets) => void;
   resetView: () => void;
+  /** Start from a user gesture or return to the regular camera. */
+  togglePassthrough: () => void;
   setPaused: (paused: boolean) => void;
   /** Keeps one pose and changes only the face, ears and tail, as it does for people who prefer reduced motion. */
   setStill: (still: boolean) => void;
@@ -88,7 +93,7 @@ const pause = (ms = 0): Promise<void> => new Promise((resolve) => { setTimeout(r
 export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageOptions = {}): EmbodimentStage {
   let renderer: WebGLRenderer;
   try {
-    renderer = new WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+    renderer = new WebGLRenderer({ canvas, alpha: true, antialias: true, powerPreference: 'high-performance' });
   } catch {
     throw new AvatarModelError('3D rendering is unavailable on this device. You can still use sprites or chat.');
   }
@@ -118,13 +123,31 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
   /** What `onFramed` has told last. */
   let framed: StageFraming | null = null;
 
+  const passthrough = new Passthrough(renderer, (next) => {
+    options.onPassthrough?.(next);
+    if (next.phase === 'ready' && wasPresenting) {
+      picture.refresh();
+      resize();
+    } else if (passthrough.presenting) run();
+    wasPresenting = passthrough.presenting;
+  }, (elapsed, camera, eye) => {
+    if (!performer || lost || paused) return;
+    const calm = still || lessMotion.matches;
+    reportFraming('full', calm);
+    studio.advance(elapsed);
+    performer.advance(elapsed, eye, calm);
+    studio.ground(performer.companion?.feet() ?? [], performer.figure.floor);
+    picture.drawPassthrough(camera);
+  });
+  let wasPresenting = false;
+
   const visible = (): boolean => !lost && canvas.clientWidth > 0 && canvas.clientHeight > 0;
 
   /** Draws only while somebody can see it. */
   function run(): void {
     cancelAnimationFrame(frame);
     last = 0;
-    if (performer && !paused && !document.hidden && visible()) frame = requestAnimationFrame(tick);
+    if (!passthrough.presenting && performer && !paused && !document.hidden && visible()) frame = requestAnimationFrame(tick);
   }
 
   function tick(now: number): void {
@@ -138,6 +161,11 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
     try { if (performer) play(performer, elapsed); } catch (error) { fail(error); }
   }
 
+  function reportFraming(shot: StageShot, calm: boolean): void {
+    const drawn = calm ? 'still' : 'moving';
+    if (shot !== framed?.shot || drawn !== framed.drawn) options.onFramed?.(framed = { shot, drawn });
+  }
+
   function play(current: Performer, elapsed: number): void {
     const { companion, governor } = current;
     const calm = still || lessMotion.matches;
@@ -145,8 +173,7 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
     if (!calm && governor.frame(elapsed)) sharpen(governor);
     const expressing = (): boolean => companion?.expressing ?? false;
     const moved = view.advance(elapsed, companion?.headMoved ?? new Vector3(), companion?.liftedHands() ?? null);
-    const [shot, drawn] = [view.visible, calm ? 'still' : 'moving'] as const;
-    if (shot !== framed?.shot || drawn !== framed.drawn) options.onFramed?.(framed = { shot, drawn });
+    reportFraming(view.visible, calm);
     const relit = studio.advance(elapsed);
     if (relit) picture.refresh();
     const changing = [moved, stale, !calm, expressing(), relit, picture.advance(view.camera, elapsed)];
@@ -165,7 +192,7 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
   }
 
   function resize(): void {
-    if (performer && visible()) {
+    if (!passthrough.presenting && performer && visible()) {
       sharpen(performer.governor);
       renderer.setSize(canvas.clientWidth, canvas.clientHeight, false);
       view.resize(canvas.clientWidth / canvas.clientHeight);
@@ -177,6 +204,7 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
   }
 
   function fail(error: unknown): void {
+    void passthrough.leave();
     performer?.dispose();
     performer = null;
     run();
@@ -281,6 +309,7 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
   canvas.addEventListener('webglcontextlost', (event) => {
     event.preventDefault();
     lost = true;
+    void passthrough.leave();
     run();
     options.onInterrupted?.(true);
     giveUp = setTimeout(() => { fail(new AvatarModelError('The 3D view was interrupted. Reload the model to continue.')); }, GIVE_UP_MS);
@@ -327,7 +356,13 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
     setLook(look) { studio.set({ look }); },
     setShot(next, insets = NO_INSETS) { view.setShot(next, insets); },
     resetView() { view.reset(); },
-    setPaused(next) { if (next !== paused) { paused = next; run(); } },
+    togglePassthrough() { if (performer && !lost && !paused) passthrough.toggle(performer.figure); },
+    setPaused(next) {
+      if (next === paused) return;
+      paused = next;
+      if (paused) void passthrough.leave();
+      run();
+    },
     setStill(next) { still = next; stale = true; },
     dispose() {
       if (ended.aborted) return;
@@ -338,7 +373,7 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
       paused = true;
       run();
       // Shaders that are still being compiled have to finish before their materials may go.
-      void working.then(() => {
+      void Promise.all([working, passthrough.dispose()]).then(() => {
         performer?.dispose();
         performer = null;
         picture.dispose();

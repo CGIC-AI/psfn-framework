@@ -129,6 +129,13 @@ void main() {
     output.render(renderer, sheet, sheet, 0, false);
   }
 
+  /** Leave the space around her transparent for the headset compositor. */
+  drawPassthrough(camera: PerspectiveCamera): void {
+    this.wall.visible = false;
+    try { this.renderer.render(this.scene, camera); }
+    finally { this.wall.visible = true; }
+  }
+
   /** Shaders differ between canvas and film, so they have to be prepared for the one they will draw on. */
   compile(scene: Scene, camera: PerspectiveCamera, behind = false): void {
     const { renderer } = this;

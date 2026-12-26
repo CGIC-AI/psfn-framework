@@ -15,7 +15,7 @@ const show = vi.mocked(showAvatar);
 const stageHandle = () => ({
   deviceClass: 'phone' as const, load: vi.fn(async () => undefined), addMotions: vi.fn(async () => undefined),
   setTurn: vi.fn(), act: vi.fn(() => true), react: vi.fn(() => true), setSpeech: vi.fn(), setShot: vi.fn(),
-  resetView: vi.fn(),
+  resetView: vi.fn(), togglePassthrough: vi.fn(),
   setBackdrop: vi.fn(async () => undefined), setLight: vi.fn(), setLook: vi.fn(),
   setPaused: vi.fn(), setStill: vi.fn(), dispose: vi.fn(),
 }) satisfies EmbodimentStage;
@@ -82,6 +82,28 @@ describe('her body on the page', () => {
     expect(engine.create).toHaveBeenCalledOnce();
     view.unmount();
     expect(stage.dispose).toHaveBeenCalledOnce();
+  });
+
+  it('offers passthrough after the headset check and restores the room controls on exit or denial', async () => {
+    const { stage, tell } = nextStage();
+    const view = render(<CompanionStage {...props} />);
+    fireEvent.click(await view.findByRole('button', { name: 'Room and light' }));
+    expect(view.queryByRole('button', { name: 'XR passthrough' })).toBeNull();
+    act(() => { tell().onPassthrough?.({ phase: 'ready' }); });
+    fireEvent.click(view.getByRole('button', { name: 'XR passthrough' }));
+    expect(stage.togglePassthrough).toHaveBeenCalledOnce();
+    act(() => { tell().onPassthrough?.({ phase: 'starting' }); });
+    expect(view.getByRole('button', { name: 'Starting XR…' }).hasAttribute('disabled')).toBe(true);
+    act(() => { tell().onPassthrough?.({ phase: 'active', visible: true }); });
+    expect(props.onShown).toHaveBeenLastCalledWith(true);
+    act(() => { tell().onPassthrough?.({ phase: 'active', visible: false }); });
+    expect(props.onShown).toHaveBeenLastCalledWith(false);
+    fireEvent.click(view.getByRole('button', { name: 'Exit XR' }));
+    expect(stage.togglePassthrough).toHaveBeenCalledTimes(2);
+    act(() => { tell().onPassthrough?.({ phase: 'ready', problem: 'Try again.' }); });
+    expect(view.getByRole('alert').textContent).toBe('Try again.');
+    expect(view.getByRole('button', { name: 'Apartment', pressed: true })).toBeTruthy();
+    expect(props.onScene).not.toHaveBeenCalled();
   });
 
   it('puts her into the room and the light that were chosen, and offers the others', async () => {

@@ -1396,6 +1396,72 @@ describe('ImageService', () => {
     });
   });
 
+  it('stores a PNG the provider labels as JPEG as the PNG it is', async () => {
+    const companionDataDir = mkdtempSync(join(tmpdir(), 'psfn-image-companion-'));
+    const personalFilesDir = mkdtempSync(join(tmpdir(), 'psfn-image-personal-'));
+    tempDirs.push(companionDataDir, personalFilesDir);
+    const imageBytes = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 2]);
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === 'https://queue.fal.run/xai/grok-imagine-image') {
+        return jsonResponse({ request_id: 'fal-req-label-1' });
+      }
+      if (url === 'https://queue.fal.run/xai/grok-imagine-image/requests/fal-req-label-1/status') {
+        return jsonResponse({
+          status: 'COMPLETED',
+          response_url: 'https://queue.fal.run/xai/grok-imagine-image/requests/fal-req-label-1',
+        });
+      }
+      if (url === 'https://queue.fal.run/xai/grok-imagine-image/requests/fal-req-label-1') {
+        return jsonResponse({
+          images: [
+            {
+              url: 'https://cdn.example.test/output-label.jpg',
+              content_type: 'image/jpeg',
+              file_name: 'output-label.jpg',
+            },
+          ],
+        });
+      }
+      if (url === 'https://cdn.example.test/output-label.jpg') {
+        return binaryResponse(imageBytes);
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+
+    const service = new ImageService(
+      fromAny({
+        falApiKey: 'fal-key',
+        companionDataDir,
+        systemDataDir: join(companionDataDir, '..', 'system-data'),
+        webFetchDnsResolver: async () => ({ address: '93.184.216.34', family: 4 }),
+      }),
+      fetchMock as typeof fetch,
+      { personalFilesDir },
+    );
+
+    const result = await service.create({
+      prompt: 'a lighthouse at dusk',
+      sourceToolName: 'image_create',
+    });
+
+    expect(result.images[0]?.contentType).toBe('image/png');
+    expect(result.images[0]?.localPath).toContain(join(personalFilesDir, 'images'));
+    expect(existsSync(result.images[0]!.localPath!)).toBe(true);
+    expect(readFileSync(result.images[0]!.localPath!)).toEqual(Buffer.from(imageBytes));
+    const metadata = JSON.parse(readFileSync(`${result.images[0]!.localPath!}.image-meta.json`, 'utf-8')) as Record<string, unknown>;
+    expect(metadata).toMatchObject({
+      schemaVersion: 1,
+      provider: 'fal',
+      mode: 'create',
+      model: 'xai/grok-imagine-image',
+      requestId: 'fal-req-label-1',
+      prompt: 'a lighthouse at dusk',
+      sourceToolName: 'image_create',
+      sourceImageCount: 0,
+    });
+  });
+
   it('maps Flux 2 generation options to the FAL payload', async () => {
     const fetchMock = createCompletedFalGenerationFetchMock(
       'fal-ai/flux-2',

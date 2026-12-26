@@ -1,4 +1,5 @@
 import { Type } from '@sinclair/typebox';
+import { fromPartial } from '@total-typescript/shoehorn';
 import { describe, expect, it, vi } from 'vitest';
 import type { AgentTool } from '../../boundary/pi-agent/index.js';
 import { getRequestContext, runWithRequestContext } from '../../primitives/llm/request-context.js';
@@ -323,5 +324,16 @@ describe('createCodeModeExecuteTool (Hybrid Code Mode REPL)', () => {
     expect(result.details?.isError).toBe(true);
     const text = result.content[0]?.type === 'text' ? result.content[0].text : '';
     expect(text).toContain('Invalid arguments for sdk.memory');
+  });
+
+  it('gives a script that makes a picture the time a picture takes', async () => {
+    const executeCode = vi.fn(async () => ({ output: [], finalAnswer: 'ok', error: null }));
+    const executeTool = createCodeModeExecuteTool({
+      getCallableTools: () => [],
+      executionPort: fromPartial({ kind: 'process', executeCode }),
+    });
+    await executeTool.execute('plain', { code: 'return 1;' });
+    await executeTool.execute('picture', { code: 'return await sdk.selfie_create({ prompt: "a garden" });', timeout_ms: 5_000 });
+    expect(executeCode.mock.calls.map(([request]: any[]) => request.timeoutMs)).toEqual([30_000, 180_000]);
   });
 });

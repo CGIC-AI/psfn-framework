@@ -1,3 +1,4 @@
+import { toErrorMessage } from '../../shared/utils/errors.js';
 import { isRecord } from '../../shared/utils/types.js';
 import { readFile } from 'node:fs/promises';
 import { basename } from 'node:path';
@@ -569,10 +570,11 @@ export async function collectGeneratedImageAttachments(params: {
         ...entry,
         result: { ...entry.result, images },
       });
-    } catch {
-      log.warn('Generated image result failed validation and was withheld', {
+    } catch (error) {
+      log.error('Generated image result failed validation and was withheld', {
         requestId: entry.result.requestId,
         provider: entry.result.provider,
+        error: toErrorMessage(error),
       });
     }
   }

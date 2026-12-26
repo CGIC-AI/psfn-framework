@@ -1,4 +1,5 @@
 import type { UrlPolicyConfig } from '../../boundary/gateway/url-policy.js';
+import { inferRasterContentTypeFromBytes } from '../../shared/utils/raster-signature.js';
 import { fetchRemoteResource } from '../../channels/backplane/safe-remote-fetch.js';
 import { WEB_FETCH_TIMEOUT_MS } from '../../system/security/policy-constants.js';
 import type { ImageRuntimeConfig } from './types.js';
@@ -56,9 +57,10 @@ export async function fetchRemoteImageBinary(
   signal?: AbortSignal,
 ): Promise<RemoteImageBinary> {
   signal?.throwIfAborted();
-  if (url.startsWith('data:')) {
-    return decodeInlineImageDataUrl(url);
-  }
-
-  return await fetchValidatedBinary(url, config, fetchImpl, signal);
+  const image = url.startsWith('data:')
+    ? decodeInlineImageDataUrl(url)
+    : await fetchValidatedBinary(url, config, fetchImpl, signal);
+  // Providers serve PNG files labelled as JPEG. The bytes decide, or the picture
+  // that was paid for is refused later for carrying the wrong label.
+  return { ...image, contentType: inferRasterContentTypeFromBytes(image.bytes) ?? image.contentType };
 }

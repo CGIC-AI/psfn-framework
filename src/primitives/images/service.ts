@@ -663,12 +663,6 @@ export class ImageService implements ImageOperations {
         ? `inline:${result.requestId ?? 'image'}#${index}`
         : preparedSourceUrl;
       const remote = await fetchRemoteImageBinary(asset.url, this.config, this.fetchImpl);
-      if (asset.contentType && asset.contentType !== remote.contentType) {
-        throw new ImageProviderResponseError(
-          'IMAGE_PROVIDER_RESPONSE_INVALID',
-          'Image provider returned an invalid image asset',
-        );
-      }
       const bytes = Buffer.from(remote.bytes);
       if (bytes.length === 0) {
         throw new ImageProviderResponseError(

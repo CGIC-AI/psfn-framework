@@ -19,6 +19,7 @@ interface TestResponse {
   url: string;
   arrayBuffer(): Promise<ArrayBuffer>;
   clone(): TestResponse;
+  text(): Promise<string>;
 }
 
 interface ServiceWorkerHarnessOptions {
@@ -60,6 +61,7 @@ function testResponse(
     redirected: options.redirected ?? false,
     url: options.url ?? APP_URL,
     clone: () => testResponse(body, headers, options),
+    text: () => new Response(body).text(),
   };
 }
 
@@ -431,6 +433,17 @@ describe('companion-ui production service worker', () => {
     expect(update.storedResponses().size).toBe(appShell.size);
     for (const [url, response] of update.storedResponses()) {
       expect(response === (loaded.includes(url) ? served : kept).get(url), url).toBe(true);
+    }
+  });
+
+  it('waits with an update whose page still comes from the release before it', async () => {
+    const served = await servedResponses(changed);
+    for (const url of [APP_URL, `${APP_URL}index.html`]) {
+      const bothPods = new Map(served).set(url, testResponse(built.indexHtml, {}, { url }));
+      const harness = createServiceWorkerHarness(changed.serviceWorker, { servedResponses: bothPods });
+
+      await expect(harness.dispatchInstall()).rejects.toThrow('a page of another release');
+      expect(harness.cache.put).not.toHaveBeenCalled();
     }
   });
 

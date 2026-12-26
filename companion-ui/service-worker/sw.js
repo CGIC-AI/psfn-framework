@@ -31,6 +31,12 @@ async function digestOf(response) {
   return btoa(String.fromCharCode(...new Uint8Array(digest)));
 }
 
+/** The page names the files it starts with. One of another release names some that this one does not have. */
+async function isPageOfThisRelease(response) {
+  const named = (await response.text()).match(new RegExp(`${APP_SCOPE}assets/[^"]+`, 'gu'));
+  return named?.every((path) => APP_SHELL.has(path)) ?? false;
+}
+
 async function precacheAppShell() {
   const entries = await Promise.all([...APP_SHELL].map(async ([path, digest]) => {
     // The gateway hands these files only to somebody who is signed in, so they are
@@ -49,6 +55,10 @@ async function precacheAppShell() {
     const response = await fetch(request);
     if (!isCacheableStaticResponse(request, response)) {
       throw new Error(`Refusing to precache non-public companion-ui asset: ${path}`);
+    }
+    // While a release is rolled out, the page can still come from the one before it.
+    if (SHELL_PATHS.has(path) && !await isPageOfThisRelease(response.clone())) {
+      throw new Error(`Refusing to precache a page of another release: ${path}`);
     }
     return { request, response };
   }));

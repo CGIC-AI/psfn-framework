@@ -757,8 +757,10 @@ charges shows only in its own account.
 
 **What an operator sets.** The gateway needs `sttProvider` to listen and
 `ttsProvider` to speak, both in `settings.json`, and the companion the
-eligibility token `external.web`. Restart the gateway afterwards. The settings
-of each provider are on the
+eligibility token `external.web`. Restart the gateway afterwards. Where it
+serves several companions, each may
+[choose for herself](./voice.md#what-each-companion-of-a-gateway-chooses), and
+her page offers what she can do. The settings of each provider are on the
 [voice page](./voice.md#your-own-speech-server):
 
 - your own speech server: `speech_server` for both, `speechServerUrl`,

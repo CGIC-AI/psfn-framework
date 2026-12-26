@@ -169,7 +169,9 @@ flowchart TD
 `hydrateJsonBackedRuntimeConfig` (`src/system/config/runtime-config.ts`) is the
 owner-file pass that replaces the bootstrap defaults: it loads
 `settings.json` from system-data, merges the per-companion
-`settings.overlay.json` (whitelist-only, see below), applies `models.json`
+`settings.overlay.json` (whitelist-only, see below; the gateway of several
+companions leaves it out and looks up each companion's choices on its own),
+applies `models.json`
 (validating every per-companion model-purpose selection against the hydrated
 registry **at startup, never at first call**), applies `providers.json`, and
 then roots `scheduler.json`, `capability-tier.json`, and `charge-policy.json`

@@ -239,6 +239,22 @@ describe('the app and the private messages of one person', () => {
     expect(conversationOf(world.wire.at(-1))[0]).toEqual(['user', '[via Discord] the kettle is on']);
   });
 
+  it('tell her also in the other one what she answered with a movement alone', async () => {
+    world = await createTwoChannelWorld();
+    await bondDiscord();
+    await world.onDiscord('the kettle is on');
+    world.replyWith({ content: '', toolCall: { name: 'embody', arguments: { gesture: 'wave' } } });
+    world.replyWith({ content: '', toolCall: { name: 'response_control', arguments: { action: 'no_reply' } } });
+    await world.inTheApp('conversation.interact', { content: 'wave at me' });
+    await world.onDiscord('back on my phone');
+    expect(conversationOf(world.wire.at(-1))).toEqual([
+      ['user', 'the kettle is on'],
+      ['assistant', 'I hear you.'],
+      ['user', '[via the app] wave at me\n[You answered this with a movement, without words.]'],
+      ['user', 'back on my phone'],
+    ]);
+  });
+
   it('go back equally far when the message names a time', async () => {
     const morning = Date.parse('2026-12-01T06:00:00Z');
     vi.useFakeTimers({ toFake: ['Date'], now: morning });

@@ -94,8 +94,10 @@ function sourceEntryMatchesContinuity(
 
 function withSourceContent(copy: SessionEntry, source: SessionEntry): SessionEntry {
   const marker = parseChannelBondEntryMarker(copy.metadata);
-  // Of a line of a bonded channel no more is kept than where it was said.
-  return (marker && toForeignEntry(source, marker.sourceChannelId))
+  if (!marker) return { ...copy, content: source.content };
+  // Of a line of a bonded channel no more is kept than its marker.
+  const { sourceChannelId, answeredByMovement } = marker;
+  return toForeignEntry(source, sourceChannelId, answeredByMovement ? { answeredByMovement } : {})
     ?? { ...copy, content: source.content };
 }
 

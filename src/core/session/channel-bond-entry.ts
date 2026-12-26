@@ -14,6 +14,8 @@ export interface ChannelBondEntryMarker {
   sourceVisibility: ChannelPrivacy;
   /** Not a line of that channel, but the summary of what was said before the lines that are shown. */
   isSummary?: true;
+  /** She answered this message with a movement alone. The line of the tool that says so stays in its channel. */
+  answeredByMovement?: true;
 }
 
 function parseMetadataObject(metadata?: string): Record<string, unknown> | null {
@@ -46,6 +48,7 @@ export function parseChannelBondEntryMarker(metadata?: string): ChannelBondEntry
     sourceChannelId: marker.sourceChannelId,
     sourceVisibility,
     ...(marker.isSummary === true ? { isSummary: true } : {}),
+    ...(marker.answeredByMovement === true ? { answeredByMovement: true } : {}),
   };
 }
 
@@ -83,7 +86,7 @@ function buildMetadataWithBondMarker(
 export function toForeignEntry(
   entry: SessionEntry,
   sourceChannelId: string,
-  mark: Pick<ChannelBondEntryMarker, 'isSummary'> = {},
+  mark: Pick<ChannelBondEntryMarker, 'isSummary' | 'answeredByMovement'> = {},
 ): SessionEntry | null {
   const sourceVisibility = parseChannelVisibility(entry.channelVisibility);
   if (sourceVisibility === undefined) return null;

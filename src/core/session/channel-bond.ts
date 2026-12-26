@@ -12,12 +12,13 @@ import {
 import type { TrustLevel } from '../../system/trust/types.js';
 import type { ContactChannelIdentity } from '../contacts/types.js';
 import { wrapCompactionSummaryAsUntrustedContext } from '../identity/prompt-composer.js';
+import { turnIdOf, turnsAnsweredByMovement } from './body-movement.js';
 import { isBondedForeignEntry, parseChannelBondEntryMarker, toForeignEntry } from './channel-bond-entry.js';
 import type { CrossChannelContinuityPort } from './cross-channel-continuity-contract.js';
 import {
   applyTemporalSessionHistoryWindow,
   collectRecentEntriesWithinHistorySpan,
-  isNonConversationalSessionEntry,
+  isConversationalDialogueEntry,
   parseChannelVisibility,
   parseMirrorMetadata,
   type RecentEntryStoreLike,
@@ -185,15 +186,6 @@ export function sortBondedTimelineEntries(entries: SessionEntry[]): SessionEntry
   });
 }
 
-function readConversationalLines(
-  params: Parameters<typeof collectRecentEntriesWithinHistorySpan>[0],
-): SessionEntry[] {
-  return collectRecentEntriesWithinHistorySpan(params).entries.filter(entry => (
-    (entry.role === 'user' || entry.role === 'assistant')
-    && !isNonConversationalSessionEntry(entry)
-  ));
-}
-
 /**
  * The newest lines of the person's other own channels, as many as the current
  * channel shows of itself. Whose they are was proven when the set was built.
@@ -216,14 +208,23 @@ export function readOwnChannelLines(params: {
       (latest, candidate) => (latest && latest.coveredUpTo > candidate.coveredUpTo ? latest : candidate),
       undefined,
     );
-    const entries = readConversationalLines({
+    const newest = collectRecentEntriesWithinHistorySpan({
       ...params,
       channelId: sessionId,
       store: {
         getRecent: (id, limit) => ownChannels.getRecent(id, limit)
           .filter(entry => !summary || entry.id > summary.coveredUpTo),
       },
-    }).flatMap(entry => toForeignEntry(entry, channelId) ?? []);
+    }).entries;
+    // The lines of tools stay there, and with them what tells a silent answer from none.
+    const answeredByMovement = turnsAnsweredByMovement(newest);
+    const entries = newest.filter(isConversationalDialogueEntry).flatMap(entry => toForeignEntry(
+      entry,
+      channelId,
+      entry.role === 'user' && answeredByMovement.size > 0 && answeredByMovement.has(turnIdOf(entry))
+        ? { answeredByMovement: true }
+        : {},
+    ) ?? []);
     return [{ channelId, entries, ...(summary ? { summary } : {}) }];
   });
 }
@@ -279,13 +280,13 @@ function readBondedRooms(params: {
     const authorizedUserIds = platformKey ? params.bondedUserIds.get(platformKey) : undefined;
     if (!authorizedUserIds) return [];
 
-    const lines = readConversationalLines({
+    const lines = collectRecentEntriesWithinHistorySpan({
       store: params.reads.rooms,
       channelId: params.reads.resolveCurrentSessionId(channelId),
       estimatedCount: CHANNEL_BOND_MEMBER_ENTRY_LIMIT,
       maxHistorySpanMs: params.maxHistorySpanMs,
       nowMs: params.nowMs,
-    });
+    }).entries.filter(isConversationalDialogueEntry);
     // A physical channel joins only when every user speaker in its retained
     // history is one of the exact bonded identities for that platform. This
     // rejects same-platform alternate accounts and mixed group logs. An

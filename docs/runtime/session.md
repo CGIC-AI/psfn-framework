@@ -266,7 +266,7 @@ wired port:
   of the same `api:`/`telegram:`/`discord:` base) is rejected
   (`cross-channel-continuity-port.ts#L88-L153`);
 - resolves frozen continuity copies against their immutable L0 origin rows:
-  `resolveContinuityEntryContent` (`continuity-redaction.ts#L122-L198`) re-reads
+  `resolveContinuityEntryContent` (`continuity-redaction.ts#L124-L200`) re-reads
   the exact source entries by id range and serves the LIVE content; every
   unprovable state — missing source ref, resolver error, absent source, identity
   mismatch, or a redacted source — heals to the `[redacted: source entry removed
@@ -393,17 +393,19 @@ each time that subagent runs. A shard has a chat of its own and gets none.
 
 - **What is read.** From an own channel the newest lines, as many as the history
   budget of the current channel estimates for itself, and never more than fit into
-  the token budget. Lines that the channel's latest compaction summary covers are
-  left out. That summary stands directly in front of the first of its lines that is
-  shown, as untrusted derived context. A bonded channel that is not an own one,
-  such as an invite-only room only this person wrote in, is found among the
+  the token budget. Tool lines stay where they are, but a message that she answered
+  with a movement alone says so. Lines that the channel's latest compaction summary
+  covers are left out. That summary stands directly in front of the first of its
+  lines that is shown, as untrusted derived context. A bonded channel that is not an
+  own one, such as an invite-only room only this person wrote in, is found among the
   Partner's recent activity (§4) if its last line is at most 7 days old, and
-  contributes at most 40 lines. Both reach back as far as the history of the current
-  channel does: 36 hours by default, or the newest five lines if fewer are that
-  young. Of an own channel nothing older than 7 days is shown even then. Search and
-  episodes have no such limit. A word of time in the message (§5, step 3) narrows the
-  own conversation as a whole: all of its channels begin at the same point, and the
-  floor of 12 entries counts the entries of all of them.
+  contributes at most 40 lines.
+- **How far back.** Both reach back as far as the history of the current channel does:
+  36 hours by default, or the newest five lines if fewer are that young. Of an own
+  channel nothing older than 7 days is shown even then. Search and episodes have no
+  such limit. A word of time in the message (§5, step 3) narrows the own conversation
+  as a whole: all of its channels begin at the same point, and the floor of 12 entries
+  counts the entries of all of them.
 - **Privacy.** Every line is judged on its own, by its persisted label against the
   current channel. A line of higher privacy never renders in a channel of lower
   privacy, and a line without a readable label never crosses. One room or one

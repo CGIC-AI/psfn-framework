@@ -1,4 +1,6 @@
+import { RESPONSE_CONTROL_TOOL_NAME } from '../../shared/agent-response-disposition.js';
 import { parseToolObservationMetadata, type ToolObservationMetadata } from './tool-observation.js';
+import { resolveSessionEntryTurnContext } from './turn-provenance.js';
 import type { SessionEntry } from './types.js';
 
 export const EMBODY_TOOL_NAME = 'embody';
@@ -39,4 +41,34 @@ export function newestWithBodyMovements(entries: readonly SessionEntry[], limit:
     start -= 1;
   }
   return entries.slice(start);
+}
+
+/** One damaged row must not end the conversation, so it belongs to no turn. */
+export function turnIdOf(entry: SessionEntry): string | null {
+  try {
+    return resolveSessionEntryTurnContext(entry).turnId;
+  } catch {
+    return null;
+  }
+}
+
+/** The turns in which she moved and wrote nothing, on purpose. Words of hers in the same turn were an answer. */
+export function turnsAnsweredByMovement(entries: readonly SessionEntry[]): ReadonlySet<string | null> {
+  const moved = new Set<string | null>();
+  const silent = new Set<string | null>();
+  for (const entry of entries) {
+    if (entry.role === 'assistant') {
+      if (silent.size > 0) silent.delete(turnIdOf(entry));
+    } else if (bodyMovementLine(entry) !== null) {
+      moved.add(turnIdOf(entry));
+    } else if (
+      entry.role === 'tool'
+      && entry.authorName === RESPONSE_CONTROL_TOOL_NAME
+      && parseToolObservationMetadata(entry.metadata)?.isError === false
+    ) {
+      silent.add(turnIdOf(entry));
+    }
+  }
+  silent.delete(null);
+  return new Set([...silent].filter(turnId => moved.has(turnId)));
 }

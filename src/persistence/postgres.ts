@@ -240,11 +240,12 @@ const WAIT_BRIEFLY_FOR_TABLES_SQL = "SET LOCAL lock_timeout = '1500ms'";
 const LOCK_NOT_AVAILABLE_SQLSTATE = '55P03';
 
 /**
- * Pauses between the tries of a schema change. Together about a minute: more
- * than the dump of a backup keeps the tables, less than a starting process may
- * stay silent before it is restarted.
+ * Pauses between the tries of a schema change. None is long, because a start
+ * may sleep through one of them after its table is free. Together about a
+ * minute: more than the dump of a backup keeps the tables, less than a starting
+ * process may stay silent before it is restarted.
  */
-const SCHEMA_CHANGE_PAUSES_MS = [1_000, 2_000, 4_000, 8_000, 15_000, 30_000] as const;
+const SCHEMA_CHANGE_PAUSES_MS = [1_000, 2_000, 3_000, ...Array.from({ length: 10 }, () => 4_000)];
 
 /**
  * One schema change in one transaction that nobody waits long behind.

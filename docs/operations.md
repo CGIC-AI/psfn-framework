@@ -1001,8 +1001,10 @@ Every start runs the schema migrations again, and some of them need a table to
 themselves for a moment. If another transaction keeps that table, for example the
 dump of a backup, the start waits 1.5 seconds and then lets go, so that nobody
 queues behind it. It logs `Another transaction keeps a table of this schema change;
-trying again` and starts over after a pause. After seven tries, about 70 seconds,
-it gives up with an error.
+trying again` and starts over after a pause of at most four seconds. After 14 tries,
+a little more than a minute, it gives up with an error. If that happens to a store
+the process needs, the start ends. An optional one, such as the wiki's semantic
+search, stays off until the next restart, and `/health` lists it as degraded.
 
 A dump ends by itself. To find anything else that keeps a table:
 

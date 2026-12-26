@@ -515,6 +515,14 @@ describe('schema changes on tables that another transaction keeps', () => {
     expect(clientsOut()).toBe(0);
   });
 
+  it.each([23_000, 40_000])('goes on soon after a table that was kept for %i ms is free', async (keptMs) => {
+    const freeAt = Date.now() + keptMs;
+    const { pool } = poolRefusingTheChange(() => (Date.now() < freeAt ? lockRefused() : null));
+    const changedAt = ensurePostgresSchema(pool, [CHANGE]).then(() => Date.now());
+    await vi.runAllTimersAsync();
+    expect(await changedAt - freeAt).toBeLessThanOrEqual(4_000);
+  });
+
   it('waits for another start of the same chain without a limit, for tables only with one', async () => {
     const { pool, sent } = poolRefusingTheChange(() => null);
     await ensurePostgresSchemaWithAdvisoryLock(pool, [CHANGE], [1, 2]);

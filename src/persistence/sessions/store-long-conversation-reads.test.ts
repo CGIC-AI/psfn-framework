@@ -151,10 +151,13 @@ function openCountingStore(dir: string, duringFirstCheck: () => void = () => {})
 }
 
 describe('reading a range of a long conversation', () => {
-  it('reads the newest lines without going back to the first one', () => {
+  it.each([
+    ['is open at its end', OPEN_END],
+    ['ends exactly at the newest line', 5_000],
+  ])('reads the newest lines without going back to the first one when the range %s', (_case, endId) => {
     const { store, measure } = openCountingStore(writeLongTalk(5_000));
 
-    const { result, cost } = measure(() => store.getEntriesInRange(CHANNEL, 4_971, OPEN_END));
+    const { result, cost } = measure(() => store.getEntriesInRange(CHANNEL, 4_971, endId));
 
     expect(result.map(entry => entry.id)).toEqual(
       Array.from({ length: 30 }, (_, index) => 4_971 + index).filter(id => id !== 4_975),

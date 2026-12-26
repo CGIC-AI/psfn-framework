@@ -554,7 +554,7 @@ export function readEntriesInRangeFromJournalArchiveChain(
   newestId: number,
   tombstones: ReadonlySet<string> = new Set(),
 ): SessionEntry[] {
-  const newest = endId > newestId ? readNewestEntries(context, archives, startId, newestId) : null;
+  const newest = endId >= newestId ? readNewestEntries(context, archives, startId, newestId) : null;
   if (newest) return applyTurnTombstones(newest, tombstones);
   return readEntriesInRangeFromJournalArchiveChainAttempt(
     context,

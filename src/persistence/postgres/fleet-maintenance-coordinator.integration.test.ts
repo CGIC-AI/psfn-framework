@@ -474,7 +474,9 @@ describe('Postgres fleet maintenance coordinator', () => {
           }
           if (pending.size > 0) await delay(20);
         }
-        expect(served).toEqual(fleet);
+        // Whoever asks while nobody waits is first, and the order goes on from there.
+        // The manifest order itself is covered by the first test of this file.
+        expect(served.toSorted()).toEqual(fleet);
       } finally {
         await Promise.all(processes.map(process => process.shutdown()));
       }

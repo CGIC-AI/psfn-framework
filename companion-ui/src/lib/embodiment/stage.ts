@@ -59,7 +59,7 @@ export interface EmbodimentStage {
   /** `insets` are the parts of the canvas that the page covers with its own controls. */
   setShot: (shot: StageShot, insets?: StageInsets) => void;
   resetView: () => void;
-  /** Start from a user gesture or return to the regular camera. */
+  /** Enter from the button press or return to the regular camera. */
   togglePassthrough: () => void;
   setPaused: (paused: boolean) => void;
   /** Keeps one pose and changes only the face, ears and tail, as it does for people who prefer reduced motion. */

@@ -10266,13 +10266,6 @@
       "note": "Existing mutable policy candidate previousArchiveHmac.tail.messageLimit; explicitly baselined as named migration debt by psfn-framework-7qeo1.18 and not approved as immutable code ownership."
     },
     {
-      "file": "src/persistence/sessions/store/journal-chain-runtime.ts",
-      "name": "readRecentEntriesFromJournalArchiveChainAttempt.context.archivePort.readJournalTailEntries.arg1.messageLimit",
-      "value": "1",
-      "form": "object-member",
-      "note": "Existing mutable policy candidate readRecentEntriesFromJournalArchiveChainAttempt.context.archivePort.readJournalTailEntries.arg1.messageLimit; explicitly baselined as named migration debt by psfn-framework-7qeo1.18 and not approved as immutable code ownership."
-    },
-    {
       "file": "src/persistence/sessions/store/journal-runtime.ts",
       "name": "SessionJournalRuntime.readTurnTombstoneAuthorityFromChain.previousArchiveHmac.messageLimit",
       "value": "1",

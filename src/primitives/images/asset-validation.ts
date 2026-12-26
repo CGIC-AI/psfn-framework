@@ -1,6 +1,6 @@
 import {
-  decodeInlineImageDataUrl,
   normalizeSupportedRasterImageContentType,
+  parseInlineImageDataUrl,
 } from './inline-image.js';
 import {
   assertImageProviderResultAssetCount,
@@ -8,10 +8,13 @@ import {
 } from './provider-response.js';
 import type { ImageResultAsset } from '../../shared/contracts/image-config-contracts.js';
 
-const PREPARED_IMAGE_SOURCE_URL = Symbol('preparedImageSourceUrl');
-type PreparedImageResultAsset = ImageResultAsset & {
-  [PREPARED_IMAGE_SOURCE_URL]?: string;
-};
+/** A picture that a result names, checked and in hand. Nobody fetches, reads or decodes it again. */
+export interface PreparedImage {
+  /** As the provider named it, without a path on this machine. */
+  asset: ImageResultAsset;
+  contentType: string;
+  bytes: Uint8Array;
+}
 
 export function invalidImageAsset(): never {
   throw new ImageProviderResponseError(
@@ -20,6 +23,11 @@ export function invalidImageAsset(): never {
   );
 }
 
+/**
+ * Checks what an asset says about its picture. The picture itself, whether it
+ * came as text, lies behind an address or in a file, is checked by the asset
+ * preparer, which every result has to pass before anything is made of it.
+ */
 export function validateImageResultAsset(asset: ImageResultAsset): ImageResultAsset {
   const url = asset.url.trim();
   if (!url) invalidImageAsset();
@@ -33,7 +41,7 @@ export function validateImageResultAsset(asset: ImageResultAsset): ImageResultAs
   if (url.startsWith('data:')) {
     let inline;
     try {
-      inline = decodeInlineImageDataUrl(url);
+      inline = parseInlineImageDataUrl(url);
     } catch {
       invalidImageAsset();
     }
@@ -69,19 +77,4 @@ export function validateImageResultAssets(
 ): ImageResultAsset[] {
   assertImageProviderResultAssetCount(assets.length);
   return assets.map(validateImageResultAsset);
-}
-
-export function getPreparedImageSourceUrl(asset: ImageResultAsset): string {
-  return (asset as PreparedImageResultAsset)[PREPARED_IMAGE_SOURCE_URL] ?? asset.url;
-}
-
-export function freezePreparedImageAsset(
-  asset: ImageResultAsset,
-  sourceUrl: string,
-): ImageResultAsset {
-  Object.defineProperty(asset, PREPARED_IMAGE_SOURCE_URL, {
-    value: sourceUrl,
-    enumerable: false,
-  });
-  return Object.freeze(asset);
 }

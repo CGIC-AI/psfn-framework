@@ -759,6 +759,35 @@ describe('collectGeneratedImageAttachments', () => {
     expect(readFileSync(attachments[0]!.localPath!)).toEqual(Buffer.from('png-three'));
   });
 
+  it('never turns a stored picture into text', async () => {
+    const personalDir = mkdtempSync(join(tmpdir(), 'psfn-personal-images-'));
+    tempDirs.push(personalDir);
+    const localPath = join(resolvePersonalImagesDir(personalDir), 'lighthouse.png');
+    mkdirSync(resolvePersonalImagesDir(personalDir), { recursive: true });
+    writeFileSync(localPath, PNG_BYTES);
+
+    const from = vi.spyOn(Buffer, 'from');
+    const toString = vi.spyOn(Buffer.prototype, 'toString');
+    const attachments = await collectGeneratedImageAttachments({
+      personalFilesDir: personalDir,
+      turnMessages: [fromAny({
+        role: 'toolResult',
+        toolName: 'generate_image',
+        content: [],
+        details: {
+          imageResult: {
+            provider: 'fal', mode: 'create', images: [{ url: `file://${localPath}`, contentType: 'image/png', localPath }],
+          },
+        },
+      })],
+    });
+    const base64 = [...from.mock.calls, ...toString.mock.calls].filter(call => (call as unknown[]).includes('base64'));
+    from.mockRestore();
+    toString.mockRestore();
+    expect(attachments).toHaveLength(1);
+    expect(base64).toEqual([]);
+  });
+
   it('snapshots existing local image bytes instead of downloading them again', async () => {
     const companionDataDir = mkdtempSync(join(tmpdir(), 'psfn-generated-media-'));
     const personalDir = mkdtempSync(join(tmpdir(), 'psfn-personal-images-'));

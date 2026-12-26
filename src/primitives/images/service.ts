@@ -28,7 +28,6 @@ import type {
   ImageRuntimeConfig,
 } from './types.js';
 import { buildImageFileName } from './file-naming.js';
-import { fetchRemoteImageBinary } from './remote-fetch.js';
 import { resolveOpenRouterImageTarget, runOpenRouterImage } from './openrouter-image.js';
 import {
   buildComfyUiMcpArguments,
@@ -36,9 +35,8 @@ import {
   parseComfyUiMcpResult,
   type ComfyUiMcpInvoker,
 } from './comfyui-mcp.js';
-import { getPreparedImageSourceUrl } from './asset-validation.js';
+import type { PreparedImage } from './asset-validation.js';
 import { prepareImageResultAssets } from './asset-preparation.js';
-import { ImageProviderResponseError } from './provider-response.js';
 import {
   persistImageArtifactTransaction,
 } from './artifact-transaction.js';
@@ -249,13 +247,11 @@ function buildGeneratedImageMetadata(
     sourceImageCount,
     artifactRefs: [{
       kind: 'shared_image',
-      refId: result.requestId ?? asset.fileName ?? asset.url,
+      refId: result.requestId ?? asset.fileName ?? sourceUrl,
       url: sourceUrl,
     }],
   };
 }
-
-const INLINE_IMAGE_PATTERN = /^data:(image\/[a-z0-9.+-]+);base64,([A-Za-z0-9+/]+={0,2})$/u;
 
 export class ImageService implements ImageOperations {
   constructor(
@@ -582,18 +578,15 @@ export class ImageService implements ImageOperations {
     let settledResult: ImageGenerationResult;
     try {
       const providerResult = await operation();
-      const preparedResult: ImageGenerationResult = {
-        ...providerResult,
-        images: await prepareImageResultAssets(providerResult.images, this.config, this.fetchImpl),
-      };
+      const images = await prepareImageResultAssets(providerResult.images, this.config, this.fetchImpl);
       const attributedResult = fallbackReason
         ? {
-            ...preparedResult,
+            ...providerResult,
             fallbackUsed: true,
             fallbackReason,
           }
-        : preparedResult;
-      settledResult = await this.persistGeneratedImages(attributedResult, persistenceParams);
+        : providerResult;
+      settledResult = await this.persistGeneratedImages(attributedResult, images, persistenceParams);
     } catch (error) {
       const err = error instanceof Error ? error : new Error(String(error));
       await this.settleProviderAttempt({
@@ -629,6 +622,7 @@ export class ImageService implements ImageOperations {
 
   private async persistGeneratedImages(
     result: ImageGenerationResult,
+    prepared: readonly PreparedImage[],
     params?: ImageCreateParams | ImageEditParams,
   ): Promise<ImageGenerationResult> {
     const storageRoot = this.options.generatedImagesDir?.trim()
@@ -640,52 +634,23 @@ export class ImageService implements ImageOperations {
           || resolveConfiguredCompanionDataDirOrNull(this.config);
         return companionDataDir ? resolveGeneratedImagesDir(companionDataDir) : null;
       })();
-    if (result.images.length === 0) {
+    if (prepared.length === 0) {
       return result;
     }
     if (!storageRoot) {
       log.warn('Generated image persistence skipped: storage root unavailable', {
         requestId: result.requestId,
-        imageCount: result.images.length,
+        imageCount: prepared.length,
       });
-      return result;
-    }
-
-    const prepared = await Promise.all(result.images.map(async (asset, index) => {
-      if (asset.localPath?.trim()) {
-        return { kind: 'existing' as const, asset, index };
-      }
-      const inline = INLINE_IMAGE_PATTERN.exec(asset.url);
-      // Inline (base64) provider output is stored once; the durable file URL,
-      // not megabytes of base64, is what travels onward and into metadata.
-      const preparedSourceUrl = getPreparedImageSourceUrl(asset);
-      const sourceUrl = preparedSourceUrl.startsWith('data:')
-        ? `inline:${result.requestId ?? 'image'}#${index}`
-        : preparedSourceUrl;
-      const remote = await fetchRemoteImageBinary(asset.url, this.config, this.fetchImpl);
-      if (asset.contentType && asset.contentType !== remote.contentType) {
-        throw new ImageProviderResponseError(
-          'IMAGE_PROVIDER_RESPONSE_INVALID',
-          'Image provider returned an invalid image asset',
-        );
-      }
-      const bytes = Buffer.from(remote.bytes);
-      if (bytes.length === 0) {
-        throw new ImageProviderResponseError(
-          'IMAGE_PROVIDER_RESPONSE_INVALID',
-          'Image provider returned an invalid image asset',
-        );
-      }
       return {
-        kind: 'fetched' as const,
-        asset,
-        index,
-        inline: Boolean(inline),
-        sourceUrl,
-        contentType: remote.contentType,
-        bytes,
+        ...result,
+        images: prepared.map(({ asset, contentType, bytes }) => Object.freeze({
+          ...asset,
+          url: `data:${contentType};base64,${Buffer.from(bytes).toString('base64')}`,
+          contentType,
+        })),
       };
-    }));
+    }
 
     const now = new Date();
     const dateDirectory = [
@@ -693,22 +658,19 @@ export class ImageService implements ImageOperations {
       (now.getUTCMonth() + 1).toString().padStart(2, '0'),
       now.getUTCDate().toString().padStart(2, '0'),
     ].join('-');
-    const drafts = prepared.map((entry) => {
-      if (entry.kind === 'existing') {
-        throw new ImageProviderResponseError(
-          'IMAGE_PROVIDER_RESPONSE_INVALID',
-          'Image provider returned an invalid image asset',
-        );
-      }
-      const { asset, index, sourceUrl, contentType, bytes, inline } = entry;
-      const fileName = buildImageFileName(asset, result.requestId, index);
+    const drafts = prepared.map(({ asset, contentType, bytes }, index) => {
+      // Inline (base64) provider output is stored once; the durable file URL,
+      // not megabytes of base64, is what travels onward and into metadata.
+      const sourceUrl = asset.url.startsWith('data:')
+        ? `inline:${result.requestId ?? 'image'}#${index}`
+        : asset.url;
       return {
-        fileName,
+        fileName: buildImageFileName({ ...asset, contentType }, result.requestId, index),
         bytes,
         metadata: buildGeneratedImageMetadata(result, params, asset, index, contentType, sourceUrl),
         complete: (localPath: string): ImageResultAsset => ({
           ...asset,
-          ...(inline ? { url: pathToFileURL(localPath).href } : {}),
+          url: pathToFileURL(localPath).href,
           contentType,
           localPath,
         }),

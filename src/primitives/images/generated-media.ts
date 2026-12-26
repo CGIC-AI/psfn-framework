@@ -27,11 +27,10 @@ import {
   buildImageFileName,
 } from './file-naming.js';
 import { selectGeneratedImageAssetsForDelivery } from './delivery-selection.js';
-import { decodeInlineImageDataUrl } from './inline-image.js';
 import { IMAGE_PROVIDER_RESULT_MAX_ASSETS } from './provider-response.js';
 import {
-  getPreparedImageSourceUrl,
   validateImageResultAssets,
+  type PreparedImage,
 } from './asset-validation.js';
 import {
   GENERATED_IMAGE_META_SUFFIX,
@@ -58,15 +57,15 @@ export interface GeneratedImageGalleryContext {
 }
 
 /**
- * Host capability that validates every provider image asset and snapshots its
- * exact bytes as a data URL before delivery. DNS-pinned remote fetching and
- * contained Personal Workspace reads stay host-owned; core only decodes the
- * prepared inline bytes, so persistence and delivery never refetch.
+ * Host capability that validates every provider image asset and hands over its
+ * exact bytes before delivery. DNS-pinned remote fetching and contained
+ * Personal Workspace reads stay host-owned, so persistence and delivery never
+ * refetch.
  */
 export type GeneratedImageAssetPreparer = (
   images: readonly ImageResultAsset[],
   options: Readonly<{ localPathRoot: string }>,
-) => Promise<ImageResultAsset[]>;
+) => Promise<PreparedImage[]>;
 
 interface CollectedImageGenerationResult {
   message: AgentMessage & {
@@ -388,7 +387,7 @@ function buildGeneratedImageGalleryMetadata(params: {
     ...(result.fallbackReason ? { fallbackReason: result.fallbackReason } : {}),
     ...(result.requestId ? { requestId: result.requestId } : {}),
     imageIndex: index,
-    originalUrl: getPreparedImageSourceUrl(asset),
+    originalUrl: asset.url,
     contentType,
     ...(asset.fileName ? { providerFileName: asset.fileName } : {}),
     sourceToolName: message.toolName,
@@ -400,7 +399,7 @@ function buildGeneratedImageGalleryMetadata(params: {
       {
         kind: 'shared_image',
         refId: artifactRefId,
-        url: getPreparedImageSourceUrl(asset),
+        url: asset.url,
         localPath,
       },
     ],
@@ -559,15 +558,16 @@ export async function collectGeneratedImageAttachments(params: {
     return [];
   }
   const personalImagesRoot = resolvePersonalImagesDir(params.personalFilesDir);
-  const deliverableImageResults: CollectedImageGenerationResult[] = [];
+  const deliverableImageResults: Array<CollectedImageGenerationResult & { prepared: PreparedImage[] }> = [];
   for (const entry of imageResults) {
     try {
-      const images = await prepareAssets(entry.result.images, {
+      const prepared = await prepareAssets(entry.result.images, {
         localPathRoot: personalImagesRoot,
       });
       deliverableImageResults.push({
         ...entry,
-        result: { ...entry.result, images },
+        result: { ...entry.result, images: prepared.map(({ asset }) => asset) },
+        prepared,
       });
     } catch {
       log.warn('Generated image result failed validation and was withheld', {
@@ -594,25 +594,18 @@ export async function collectGeneratedImageAttachments(params: {
     metadata: (localPath: string) => Record<string, unknown>;
     complete: (localPath: string) => { attachment: Attachment; selected: boolean };
   }> = [];
-  for (const { message, result } of deliverableImageResults) {
-    for (const [index, asset] of result.images.entries()) {
-      if (asset.localPath?.trim()) {
-        throw new Error('Prepared generated image retained a mutable local path');
-      }
-      if (!asset.url.startsWith('data:')) {
-        throw new Error('Prepared generated image is not an owned inline snapshot');
-      }
-      const remote = decodeInlineImageDataUrl(asset.url);
-      const fileName = buildImageFileName(asset, result.requestId, index);
+  for (const { message, result, prepared } of deliverableImageResults) {
+    for (const [index, { asset, contentType, bytes }] of prepared.entries()) {
+      const fileName = buildImageFileName({ ...asset, contentType }, result.requestId, index);
       const attachment = (localPath: string): Attachment => ({
-        url: getPreparedImageSourceUrl(asset),
-        contentType: remote.contentType,
+        url: asset.url,
+        contentType,
         name: resolveAttachmentName(localPath, asset),
         localPath,
       });
       drafts.push({
         fileName,
-        bytes: remote.bytes,
+        bytes,
         metadata: localPath => buildGeneratedImageGalleryMetadata({
           localPath,
           asset,

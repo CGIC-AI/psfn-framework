@@ -2,6 +2,7 @@
   import { untrack } from 'svelte';
   import { AvatarSource, showAvatar } from '$companion/embodiment/avatar-source.js';
   import type { TurnState } from '$companion/embodiment/director.js';
+  import { AR_ICON, type QuickLookState } from '$companion/embodiment/quick-look.js';
   import type { PassthroughState } from '$companion/embodiment/passthrough.js';
   import type { EmbodimentStage } from '$companion/embodiment/index.js';
   import { STAGE_SHOTS } from '$companion/embodiment/framing.js';
@@ -40,6 +41,7 @@
   let stage = $state.raw<EmbodimentStage | null>(null);
   let status = $state.raw<Status>({ phase: 'loading', percent: 0 });
   let attempt = $state(0);
+  let ar = $state.raw<QuickLookState | null>(null);
   let xr = $state.raw<PassthroughState | null>(null);
   let pageVisible = $state(document.visibilityState === 'visible');
   let scene = $state({ ...FIRST_SCENE });
@@ -69,6 +71,7 @@
         message: error instanceof AvatarModelError ? error.message : `${label} could not be shown in 3D.`,
       });
     };
+    ar = null;
     xr = null;
     report({ phase: 'loading', percent: 0 });
     try {
@@ -94,6 +97,7 @@
             report(now ? { phase: 'interrupted' } : shown ? { phase: 'ready' } : { phase: 'loading', percent: 100 });
           },
           onFailed: fail,
+          onQuickLook: next => { ar = next; },
           onPassthrough: next => { xr = next; },
           onFramed: (next) => { framing = next; },
         });
@@ -192,6 +196,19 @@
       <select aria-label="Look" bind:value={scene.look}>
         {#each STAGE_LOOKS as word (word)}<option value={word}>{LOOK_NAMES[word]}</option>{/each}
       </select>
+      {#if ar}
+        {#if ar.href}
+          <a rel="ar" class="presence-xr" href={ar.href} aria-label="Place on floor"><img src={AR_ICON} alt="" width="24" height="24" /></a>
+        {/if}
+        <button type="button" class="presence-xr" disabled={ar.preparing} onclick={() => { stage?.prepareQuickLook(); }}>
+          {ar.preparing ? 'Preparing…' : ar.href ? 'Refresh pose' : 'Prepare AR pose'}
+        </button>
+        {#if ar.problem}
+          <p class="presence-xr" role="alert">{ar.problem}</p>
+        {:else if ar.href}
+          <p class="presence-xr">Still pose. In AR, aim at a clear patch of floor and move your phone slowly.</p>
+        {/if}
+      {/if}
       {#if xr}
         <button type="button" class="presence-xr" aria-pressed={xr.phase === 'active'}
           disabled={xr.phase === 'starting' || xr.phase === 'ending'}
@@ -299,6 +316,8 @@
     color: inherit;
     backdrop-filter: blur(16px);
   }
+  a.presence-xr { display: inline-flex; align-items: center; gap: 0.5rem; text-decoration: none; }
+  a.presence-xr::after { content: attr(aria-label); }
   .presence-xr {
     min-height: 2.75rem;
     padding: 0.4rem 0.9rem;

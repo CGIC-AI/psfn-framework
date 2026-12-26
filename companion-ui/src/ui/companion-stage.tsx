@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { showAvatar } from '../lib/embodiment/avatar-source.js';
 import type { BodyRegion, EmbodimentStage, TurnState } from '../lib/embodiment/index.js';
+import type { QuickLookState } from '../lib/embodiment/quick-look.js';
 import type { PassthroughState } from '../lib/embodiment/passthrough.js';
 import { AvatarModelError } from '../lib/embodiment/model-file.js';
 import { leftOf, type ArrivedMovement } from '../lib/embodiment/movements.js';
@@ -49,6 +50,7 @@ export function CompanionStage({
   tell.current = { onFramed, onTouch };
   const [stage, setStage] = useState<EmbodimentStage | null>(null);
   const [status, setStatus] = useState<Status>({ phase: 'loading', percent: 0 });
+  const [ar, setAR] = useState<QuickLookState | null>(null);
   const [xr, setXr] = useState<PassthroughState | null>(null);
   const [attempt, setAttempt] = useState(0);
   const [problem, setProblem] = useState<string | null>(null);
@@ -75,6 +77,7 @@ export function CompanionStage({
     const fail = (error: unknown): void => {
       report({ phase: 'failed', message: error instanceof AvatarModelError ? error.message : `${label} could not be shown in 3D.` });
     };
+    setAR(null);
     setXr(null);
     report({ phase: 'loading', percent: 0 });
     // Keeps three.js out of the bundle that opens the chat.
@@ -89,6 +92,7 @@ export function CompanionStage({
           report(now ? { phase: 'interrupted' } : shown ? { phase: 'ready' } : { phase: 'loading', percent: 100 });
         },
         onFailed: fail,
+        onQuickLook: setAR,
         onPassthrough: setXr,
       });
       setStage(created);
@@ -176,7 +180,8 @@ export function CompanionStage({
         </div>
       )}
       {ready && (
-        <StageControls scene={scene} xr={xr} onXR={() => { stage?.togglePassthrough(); }} hasPicture={Boolean(picture)} problem={problem} onScene={onScene}
+        <StageControls scene={scene} ar={ar} onAR={() => { stage?.prepareQuickLook(); }}
+          xr={xr} onXR={() => { stage?.togglePassthrough(); }} hasPicture={Boolean(picture)} problem={problem} onScene={onScene}
           onShot={(next) => { if (next === shot) stage?.resetView(); else onScene({ shot: next }); }}
           onPicture={(file) => {
             setProblem(null);

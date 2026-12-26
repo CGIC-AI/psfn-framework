@@ -350,6 +350,15 @@ deletes them when they sign out. A picture of their own lies in the browser's ca
 storage (`companion-ui.picture`), is never sent anywhere, and goes at the same
 moment. The Garden forgets these choices with the page.
 
+**iPhone.** In Safari, open **Room and light** in the 3D view (or the room
+controls in Garden Presence). Choose **Prepare AR pose**, then **Place on floor**.
+In Apple's AR Quick Look, select **AR** and move the phone slowly over a clear
+patch of floor. Aim away from tables, which are horizontal surfaces too. The
+preview holds the current pose at the model's size, with its lowest visible
+geometry on the surface. Close it to return to the live view or **Refresh pose**
+to capture a new pose. The browser creates the USDZ locally and releases it
+when the pose changes or the stage closes. No camera feed is shared.
+
 **XR passthrough.** On HTTPS in a browser that supports immersive WebXR AR,
 open **Room and light** in the Companion UI or use the room controls in Garden
 Presence. Choose **XR passthrough** and grant the headset permission. She stands

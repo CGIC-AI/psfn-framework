@@ -357,3 +357,43 @@ test('composites the avatar over a transparent tracked floor and restores the fl
   expect(seen.after.corner).toEqual(seen.before.corner);
   expect(complaints).toEqual([]);
 });
+
+test('prepares a local Quick Look archive of the skinned avatar and releases it on replacement and exit', async ({ page }) => {
+  const complaints = await open(page);
+  const seen = await page.evaluate(async () => {
+    const supports = DOMTokenList.prototype.supports;
+    DOMTokenList.prototype.supports = function (token) { return token === 'ar' || supports.call(this, token); };
+    const revoked: string[] = [];
+    const revoke = URL.revokeObjectURL;
+    URL.revokeObjectURL = url => { revoked.push(url); revoke(url); };
+    let deliver: (href: string) => void;
+    let fail: (error: Error) => void;
+    const { fixture } = window;
+    const { stage } = fixture.open({ onQuickLook: state => {
+      if (state.href) deliver(state.href);
+      if (state.problem) fail(new Error(state.problem));
+    } });
+    const prepare = () => new Promise<string>((resolve, reject) => {
+      deliver = resolve;
+      fail = reject;
+      stage.prepareQuickLook();
+    });
+    await stage.load({ data: fixture.companionModel() });
+    const first = await prepare();
+    const blob = await (await fetch(first)).blob();
+    const contents = await blob.text();
+    await stage.load({ data: fixture.companionModel() });
+    const replaced = revoked.includes(first.split('#')[0]!);
+    const second = await prepare();
+    stage.dispose();
+    return {
+      type: blob.type, scale: new URL(first).hash, plane: contents.includes('anchoring:type = "plane"'),
+      mesh: contents.includes('point3f[] points'), replaced, closed: revoked.includes(second.split('#')[0]!),
+    };
+  });
+  expect(seen).toEqual({
+    type: 'model/vnd.usdz+zip', scale: '#allowsContentScaling=0', plane: true,
+    mesh: true, replaced: true, closed: true,
+  });
+  expect(complaints).toEqual([]);
+});

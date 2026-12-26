@@ -39,10 +39,9 @@ import {
   resolvePrimarySessionId,
   sessionIdForChannelFile,
 } from './session-index-keys.js';
-import { discoverSessionFileChains } from './session-file-chains.js';
+import { discoverSessionFileChains, type NamedChannels } from './session-file-chains.js';
 import { foldStoredChannelPrivacy } from './session-cache-metadata.js';
 import {
-  deleteChannelIndexEntryIfUnchanged,
   fingerprintArchivePaths,
   upsertChannelIndex,
   upsertChannelIndexEntries,
@@ -272,7 +271,6 @@ export function ensureChannelIndexEntry(params: {
     quarantinedCount: number,
     loadedCount: number,
   ) => void;
-  onEntryRebuilt?: (sessionId: string, entry: ChannelIndexEntry) => void;
 }): ChannelIndexEntry {
   if (params.filePaths.length === 0) {
     throw new Error(`Cannot ensure L0 session index entry ${params.sessionId} without files`);
@@ -298,7 +296,6 @@ export function ensureChannelIndexEntry(params: {
     params.filePaths,
     params.warnAboutQuarantinedEntries,
   );
-  params.onEntryRebuilt?.(params.sessionId, rebuilt);
   upsertChannelIndexEntries(
     new Map([[params.sessionId, rebuilt]]),
     params.channelIndexPath,
@@ -580,18 +577,24 @@ export function migrateLegacyFilenames(params: {
   }
 }
 
+/**
+ * Brings the list in line with the folder, for one listing and one look at the
+ * state of each file. A journal is read only when the list does not describe it
+ * as it is now, and the list is written once for all that has to change.
+ * Returns the conversations whose files are there, in the order of the list.
+ */
 export function primeChannelIndexFromDisk(params: {
   sessionsDir: string;
   channelIndexPath: string;
   channelIndex: Map<string, ChannelIndexEntry>;
+  namedChannels?: NamedChannels;
   warnAboutQuarantinedEntries: (
     channelId: string,
     filePath: string,
     quarantinedCount: number,
     loadedCount: number,
   ) => void;
-  onEntryRebuilt?: (sessionId: string, entry: ChannelIndexEntry) => void;
-}): void {
+}): Map<string, ChannelIndexEntry> {
   const indexedChannelByFilename = new Map<string, string>();
   for (const [sessionId, entry] of params.channelIndex.entries()) {
     const channelId = indexedChannelId(sessionId, entry);
@@ -602,12 +605,12 @@ export function primeChannelIndexFromDisk(params: {
   const discovered = discoverSessionFileChains(
     params.sessionsDir,
     indexedChannelByFilename,
-    { includeLegacyFilenames: false },
+    { includeLegacyFilenames: false, namedChannels: params.namedChannels },
   );
   for (const incomplete of discovered.incompleteChains) {
     log.warn('Ignoring incomplete L0 session segment chain during index rebuild', incomplete);
   }
-  const groups = discovered.chains;
+  const groups = discovered.chains.filter(chain => chain.archiveFingerprint !== null);
 
   const sessionCountsByChannel = new Map<string, number>();
   for (const group of groups) {
@@ -628,7 +631,8 @@ export function primeChannelIndexFromDisk(params: {
       session.filenames.map(filename => [filename, session] as const)
     )),
   );
-  for (const [sessionId, entry] of [...params.channelIndex.entries()]) {
+  const outdated = new Map<string, ChannelIndexEntry>();
+  for (const [sessionId, entry] of params.channelIndex.entries()) {
     const expected = expectedByFilename.get(entry.filename);
     // A scratch owner index proves prior journal authority even if its file is missing.
     // Preserve that evidence across restarts instead of admitting it as journal-free.
@@ -642,15 +646,11 @@ export function primeChannelIndexFromDisk(params: {
       || expected.sessionId !== sessionId
       || indexedChannelId(sessionId, entry) !== expected.channelId
     ) {
-      deleteChannelIndexEntryIfUnchanged(
-        sessionId,
-        entry,
-        params.channelIndexPath,
-        params.channelIndex,
-      );
+      outdated.set(sessionId, entry);
     }
   }
 
+  const rebuilt = new Map<string, ChannelIndexEntry>();
   for (const session of indexedSessions) {
     const indexed = params.channelIndex.get(session.sessionId);
     if (
@@ -660,18 +660,23 @@ export function primeChannelIndexFromDisk(params: {
       && indexed.filenames.every((filename, index) => filename === session.filenames[index])
       && indexedChannelId(session.sessionId, indexed) === session.channelId
       && isIndexEntryComplete(indexed)
+      && indexed.archiveFingerprint === session.archiveFingerprint
     ) {
       continue;
     }
 
-    const entry = buildIndexEntryChain(
+    rebuilt.set(session.sessionId, buildIndexEntryChain(
       session.channelId,
       session.filePaths,
       params.warnAboutQuarantinedEntries,
-    );
-    params.onEntryRebuilt?.(session.sessionId, entry);
-    upsertChannelIndexEntries(new Map([[session.sessionId, entry]]), params.channelIndexPath, params.channelIndex);
+    ));
   }
+  upsertChannelIndexEntries(rebuilt, params.channelIndexPath, params.channelIndex, outdated);
+
+  // The list does not take an entry whose conversation has got another line
+  // since. For this answer the conversation is still what was read just now.
+  const sessionIds = new Set(indexedSessions.map(session => session.sessionId));
+  return new Map([...params.channelIndex, ...rebuilt].filter(([sessionId]) => sessionIds.has(sessionId)));
 }
 
 export {

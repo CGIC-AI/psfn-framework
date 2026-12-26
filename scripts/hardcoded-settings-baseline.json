@@ -9862,17 +9862,17 @@
     },
     {
       "file": "src/persistence/journals/journal/file-io.ts",
-      "name": "scanJournalFileMetadata.maxId@L388",
+      "name": "scanJournalFileMetadata.maxId@L421",
       "value": "0",
       "form": "object-member",
-      "note": "Algorithm state initializer scanJournalFileMetadata.maxId@L388; the literal seeds a counter/sentinel and is not a mutable tuning or policy threshold."
+      "note": "Algorithm state initializer scanJournalFileMetadata.maxId@L421; the literal seeds a counter/sentinel and is not a mutable tuning or policy threshold."
     },
     {
       "file": "src/persistence/journals/journal/file-io.ts",
-      "name": "scanJournalFileMetadata.maxId@L405",
+      "name": "scanJournalFileMetadata.maxId@L438",
       "value": "0",
       "form": "number",
-      "note": "Algorithm state initializer scanJournalFileMetadata.maxId@L404; the literal seeds a counter/sentinel and is not a mutable tuning or policy threshold. Re-keyed after bioqw moved the surrounding lines."
+      "note": "Algorithm state initializer scanJournalFileMetadata.maxId@L438; the literal seeds a counter/sentinel and is not a mutable tuning or policy threshold. Re-keyed after bioqw moved the surrounding lines."
     },
     {
       "file": "src/persistence/journals/journal/file-io.ts",

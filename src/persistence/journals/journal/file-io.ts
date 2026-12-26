@@ -6,12 +6,13 @@ import {
   openSync,
   readFileSync,
   readSync,
+  readdirSync,
   renameSync,
   statSync,
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { dirname } from 'node:path';
+import { basename, dirname, resolve } from 'node:path';
 import type { JournalEntry } from '../../../core/session/types.js';
 import { appendJsonLine } from '../../jsonl.js';
 import { createComponentLogger } from '../../../shared/logger.js';
@@ -30,6 +31,7 @@ import type {
   ScanJournalMetadataOptions,
 } from './types.js';
 import {
+  groupNumberedJsonlSegments,
   listNumberedJsonlSegments,
   readJsonlLineAtOrAfter,
   readJsonlLineBefore,
@@ -279,6 +281,29 @@ export function listJournalArchivePaths(filePath: string): string[] {
   return paths;
 }
 
+/** One look into a folder of journals. */
+export interface JournalFolderListing {
+  readonly filenames: readonly string[];
+  /** The files a journal of this folder consists of, as listJournalArchivePaths says. */
+  readonly archivePathsOf: (filePath: string) => string[];
+}
+
+export function listJournalFolder(directory: string): JournalFolderListing {
+  const filenames = readdirSync(directory);
+  const present = new Set(filenames);
+  const segmentsByActiveName = groupNumberedJsonlSegments(resolve(directory), filenames);
+  return {
+    filenames,
+    archivePathsOf: (filePath) => {
+      const name = basename(filePath);
+      const paths = [...segmentsByActiveName.get(name) ?? []]
+        .sort((left, right) => left.segmentNumber - right.segmentNumber)
+        .map(segment => segment.path);
+      return present.has(name) ? [...paths, filePath] : paths;
+    },
+  };
+}
+
 export function listContiguousJournalArchivePaths(filePath: string): string[] {
   const segments = listNumberedJsonlSegments(filePath)
     .sort((left, right) => left.segmentNumber - right.segmentNumber);
@@ -296,13 +321,18 @@ export function listContiguousJournalArchivePaths(filePath: string): string[] {
   return paths;
 }
 
-export function fingerprintJournalArchive(filePath: string): string | null {
-  const paths = listJournalArchivePaths(filePath);
-  if (paths.length === 0) return null;
-  return paths.map((path) => {
-    const stats = statSync(path);
-    return [path, stats.dev, stats.ino, stats.size, stats.mtimeMs, stats.ctimeMs].join(':');
-  }).join('|');
+/** Null when there is no such journal, or a part of it has gone since the folder was listed. */
+export function fingerprintJournalArchive(
+  filePath: string,
+  archivePathsOf: JournalFolderListing['archivePathsOf'] = listJournalArchivePaths,
+): string | null {
+  const states: string[] = [];
+  for (const path of archivePathsOf(filePath)) {
+    const stats = statSync(path, { throwIfNoEntry: false });
+    if (!stats) return null;
+    states.push([path, stats.dev, stats.ino, stats.size, stats.mtimeMs, stats.ctimeMs].join(':'));
+  }
+  return states.length > 0 ? states.join('|') : null;
 }
 
 export function persistQuarantinedEntries(
@@ -353,9 +383,12 @@ export function readJournalFile(
 
 export function readJournalFirstEntry(
   filePath: string,
-  options: { malformedRow?: 'return-null' | 'throw' } = {},
+  options: {
+    malformedRow?: 'return-null' | 'throw';
+    archivePathsOf?: JournalFolderListing['archivePathsOf'];
+  } = {},
 ): JournalEntry | null {
-  for (const path of listJournalArchivePaths(filePath)) {
+  for (const path of (options.archivePathsOf ?? listJournalArchivePaths)(filePath)) {
     let first: JournalEntry | null = null;
     const foundEntry = scanJournalLinesForward(path, (line) => {
       if (line.trim().length === 0) return false;

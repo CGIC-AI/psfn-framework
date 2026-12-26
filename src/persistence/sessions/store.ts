@@ -56,7 +56,6 @@ import {
   ensureChannelIndexEntry,
   primeChannelIndexFromDisk,
   refreshChannelIndex,
-  rehydrateLastJournalEntry,
   resolveExistingSession,
   snapshotIndexEntry,
   upsertChannelIndex,
@@ -82,6 +81,7 @@ import {
   type JournalSessionGroup,
 } from './store/session-index-keys.js';
 import { withSessionJournalWriteLock } from './store/session-journal-write-lock.js';
+import type { NamedChannels } from './store/session-file-chains.js';
 import { rollSessionArchiveIfNeeded } from './store/session-rollover.js';
 import {
   applyLastMessageMetadata,
@@ -180,6 +180,7 @@ export class SessionStore implements TranscriptSearchPort {
   private readonly maxHotChannels: number;
   private readonly channelIndex: Map<string, ChannelIndexEntry> = new Map();
   private channelIndexPath: string;
+  private readonly namedChannels: NamedChannels = new Map();
   /** What the checked lines of a session say, valid for exactly one state of its files. */
   private journalAuthority = new Map<string, {
     archiveFingerprint: string;
@@ -571,14 +572,15 @@ export class SessionStore implements TranscriptSearchPort {
   private resolveExistingSession(lookupKey: string) {
     return resolveExistingSession(this.sessionsDir, lookupKey, this.channelIndex);
   }
-  private rehydrateLastJournalEntry(channelId: string, indexEntry: ChannelIndexEntry): JournalEntry | null {
-    return rehydrateLastJournalEntry(channelId, indexEntry);
-  }
-  private primeChannelIndexFromDisk(): void {
-    primeChannelIndexFromDisk({
+  private primeChannelIndexFromDisk(): ReadonlyMap<string, ChannelIndexEntry> {
+    // The list before the folder: of a conversation that begins in between, the
+    // file is seen without its entry, and not an entry without its file.
+    this.refreshChannelIndexFromDisk();
+    return primeChannelIndexFromDisk({
       sessionsDir: this.sessionsDir,
       channelIndexPath: this.channelIndexPath,
       channelIndex: this.channelIndex,
+      namedChannels: this.namedChannels,
       warnAboutQuarantinedEntries: (channelId, filePath, quarantinedCount, loadedCount) => {
         this.journalRuntime.warnAboutQuarantinedEntries(
           channelId,
@@ -1498,10 +1500,9 @@ export class SessionStore implements TranscriptSearchPort {
   ): string[] {
     const marked: string[] = [];
     const skipChannels = options.skipChannels;
-    for (const [channelId, cache] of this.channels.entries()) {
-      if (skipChannels?.has(channelId)) {
-        continue;
-      }
+    for (const channelId of this.getUncleanShutdownChannels()) {
+      const cache = skipChannels?.has(channelId) ? null : this.loadExistingChannelCache(channelId);
+      if (!cache) continue;
 
       withSessionJournalWriteLock(cache.archivePaths[0]!, () => {
         const currentCache = this.reconcileWriteCache(cache);
@@ -1532,19 +1533,7 @@ export class SessionStore implements TranscriptSearchPort {
     return marked;
   }
   getUncleanShutdownChannels(): string[] {
-    return getUncleanShutdownChannels({
-      sessionsDir: this.sessionsDir,
-      channelIndex: this.channelIndex,
-      primeChannelIndexFromDisk: () => this.primeChannelIndexFromDisk(),
-      ensureChannelIndexEntry: (channelId, filePaths) => {
-        const indexEntry = this.channelIndex.get(channelId);
-        const logicalChannelId = indexEntry ? indexedChannelId(channelId, indexEntry) : channelId;
-        return this.ensureChannelIndexEntry(channelId, logicalChannelId, filePaths);
-      },
-      rehydrateLastJournalEntry: (channelId, indexEntry) => (
-        this.rehydrateLastJournalEntry(indexedChannelId(channelId, indexEntry), indexEntry)
-      ),
-    });
+    return getUncleanShutdownChannels(this.primeChannelIndexFromDisk());
   }
   getCrashRecoveryExtractionCandidates(): CrashRecoveryExtractionCandidate[] {
     return getCrashRecoveryExtractionCandidates({

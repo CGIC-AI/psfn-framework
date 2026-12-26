@@ -1,0 +1,188 @@
+import { appendFileSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { fileCalls } from '../../test-support/recorded-file-calls.js';
+import { CHANNEL_INDEX_FILENAME, type ChannelIndexEntry } from './store-primitives.js';
+import { SessionStore } from './store.js';
+
+vi.mock('node:fs', async (importOriginal) => {
+  const { recordFileCalls } = await import('../../test-support/recorded-file-calls.js');
+  return recordFileCalls(await importOriginal<typeof import('node:fs')>());
+});
+
+const roots: string[] = [];
+
+afterEach(() => {
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+});
+
+const room = (index: number): string => `api:room-${index}`;
+
+function say(store: SessionStore, channelId: string, content: string, timestamp: number): void {
+  store.append({ channelId, role: 'user', content, timestamp });
+}
+
+/** A line as another process adds it that comes no further than the file. */
+function sayWithoutTheList(filePath: string, channelId: string, id: number, content: string, timestamp: number): void {
+  appendFileSync(filePath, `${JSON.stringify({ type: 'message', id, channelId, role: 'user', content, timestamp })}\n`);
+}
+
+function openFolder(conversations: number) {
+  const dir = mkdtempSync(join(tmpdir(), 'psfn-list-questions-'));
+  roots.push(dir);
+  const other = new SessionStore(dir);
+  for (let index = 0; index < conversations; index += 1) say(other, room(index), `hello from ${index}`, 1_000 + index);
+  const listPath = join(dir, CHANNEL_INDEX_FILENAME);
+  const readList = (): Record<string, ChannelIndexEntry> => (
+    (JSON.parse(readFileSync(listPath, 'utf8')) as { channels: Record<string, ChannelIndexEntry> }).channels
+  );
+  return {
+    dir,
+    listPath,
+    other,
+    store: new SessionStore(dir),
+    readList,
+    writeList(channels: Record<string, ChannelIndexEntry>): void {
+      writeFileSync(listPath, JSON.stringify({ version: 5, channels }));
+    },
+    fileOf: (sessionId: string) => join(dir, readList()[sessionId]!.filename),
+  };
+}
+
+/** What a step opens and lists in the folder of the saved conversations. */
+function callsOf(step: () => void): { journals: number; list: number; listings: number } {
+  fileCalls.clear();
+  step();
+  return {
+    journals: fileCalls.opened.filter(path => path.endsWith('.jsonl')).length,
+    list: fileCalls.opened.filter(path => path.endsWith(CHANNEL_INDEX_FILENAME)).length,
+    listings: fileCalls.listed.length,
+  };
+}
+
+const QUESTIONS: Array<[string, (store: SessionStore) => unknown]> = [
+  ['the latest conversations', store => store.listSessionsByRecentActivity(5)],
+  ['the last conversation', store => store.getLatestSessionByTimestamp()],
+  ['all channels', store => store.listChannels()],
+  ['the conversations without a clean end', store => store.getUncleanShutdownChannels()],
+];
+
+describe('a question about all conversations', () => {
+  it.each(QUESTIONS)('costs one listing and no file, however many there are: %s', (_name, ask) => {
+    for (const conversations of [2, 30]) {
+      const { store } = openFolder(conversations);
+      expect(callsOf(() => { ask(store); })).toEqual({ journals: 0, list: 0, listings: 1 });
+    }
+  });
+
+  it('opens only the conversations that got a line since the last question', () => {
+    for (const conversations of [20, 40]) {
+      for (const changed of [1, 10]) {
+        const { store, other } = openFolder(conversations);
+        for (let index = 0; index < changed; index += 1) say(other, room(index), 'something new', 5_000 + index);
+
+        expect(callsOf(() => { store.listSessionsByRecentActivity(5); })).toEqual({ journals: changed, list: 1, listings: 1 });
+        expect(callsOf(() => { store.listChannels(); })).toEqual({ journals: 0, list: 0, listings: 1 });
+        expect(store.getLatestSessionByTimestamp()?.sessionId).toBe(room(changed - 1));
+      }
+    }
+  });
+
+  it('opens each saved conversation once at a start, and lists the folder once for all of them', () => {
+    const calls = [2, 30].map((conversations) => {
+      const { dir } = openFolder(conversations);
+      return callsOf(() => { new SessionStore(dir).getUncleanShutdownChannels(); });
+    });
+    // The other listings are a look for a rewrite that was cut off, and the question for unclean ends.
+    expect(calls).toEqual([{ journals: 2, list: 1, listings: 3 }, { journals: 30, list: 1, listings: 3 }]);
+  });
+
+  it('writes the list once for everything it has to correct', () => {
+    for (const changed of [1, 10]) {
+      const { store, fileOf, readList } = openFolder(20);
+      for (let index = 0; index < changed; index += 1) {
+        sayWithoutTheList(fileOf(room(index)), room(index), 2, 'said beside the list', 5_000 + index);
+      }
+
+      // Under the lock the file is read once more, and what was read is compared with the files.
+      expect(callsOf(() => { store.listChannels(); }).list).toBe(1);
+      expect(Object.values(readList()).filter(entry => entry.maxId === 2)).toHaveLength(changed);
+    }
+  });
+});
+
+describe('the answers about all conversations', () => {
+  it('count what another process wrote beside the list', () => {
+    const { store, fileOf } = openFolder(3);
+    sayWithoutTheList(fileOf(room(0)), room(0), 2, 'said beside the list', 9_000);
+
+    expect(store.listChannels().map(channel => channel.messageCount)).toEqual([2, 1, 1]);
+    expect(store.getLatestSessionByTimestamp()).toMatchObject({ sessionId: room(0), timestamp: 9_000 });
+  });
+
+  it('let a stop mark every conversation without a clean end, also those nobody has asked about', () => {
+    const { store, other, dir } = openFolder(3);
+    expect(other.markGracefulShutdownForActiveChannels(5_000)).toEqual([room(0), room(1), room(2)]);
+    say(other, room(1), 'one more', 6_000);
+
+    expect(store.markGracefulShutdownForActiveChannels(7_000)).toEqual([room(1)]);
+    expect(new SessionStore(dir).getUncleanShutdownChannels()).toEqual([]);
+  });
+
+  it('include a conversation without an entry, and go by the first line of a file, not by the list', () => {
+    const { store, readList, writeList } = openFolder(3);
+    const { [room(0)]: withoutEntry, [room(1)]: renamed, ...others } = readList();
+    writeList({ ...others, [room(1)]: { ...renamed!, channelId: 'api:somebody-else' } });
+    expect(store.count(room(2))).toBe(1);
+
+    expect(store.listChannels()).toEqual([
+      { sessionId: room(2), channelId: room(2), messageCount: 1 },
+      { sessionId: room(0), channelId: room(0), messageCount: 1 },
+      { sessionId: room(1), channelId: room(1), messageCount: 1 },
+    ]);
+    expect(readList()[room(0)]).toEqual(withoutEntry);
+  });
+
+  it('follow a file that was renamed or replaced', () => {
+    const { dir, store, fileOf } = openFolder(2);
+    store.listChannels();
+    renameSync(fileOf(room(0)), join(dir, '20260101_api-room-0_unknown_000001.jsonl'));
+    // As a tool replaces a file: written beside it and put in its place.
+    writeFileSync(join(dir, 'new-content'), `${JSON.stringify({
+      type: 'message', id: 1, channelId: 'api:room-under-a-new-name', role: 'user', content: 'moved', timestamp: 9_000,
+    })}\n`);
+    renameSync(join(dir, 'new-content'), fileOf(room(1)));
+
+    expect(store.listSessionsByRecentActivity().map(session => [session.sessionId, session.lastMessagePreview])).toEqual([
+      ['api:room-under-a-new-name', 'moved'],
+      [room(0), 'hello from 0'],
+    ]);
+    expect(store.getRecent(room(0), 5).map(entry => entry.content)).toEqual(['hello from 0']);
+  });
+
+  it('see a part of a conversation that somebody put there by hand', () => {
+    const { store, fileOf } = openFolder(2);
+    store.listChannels();
+    const [line] = readFileSync(fileOf(room(0)), 'utf8').split('\n');
+    writeFileSync(fileOf(room(0)).replace(/\.jsonl$/u, '.00001.jsonl'), `${line!}\n`);
+    writeFileSync(fileOf(room(0)), `${JSON.stringify({
+      type: 'message', id: 2, channelId: room(0), role: 'user', content: 'and more', timestamp: 9_000,
+    })}\n`);
+
+    expect(store.listChannels()[0]).toEqual({ sessionId: room(0), channelId: room(0), messageCount: 2 });
+    expect(store.getLatestSessionByTimestamp()?.timestamp).toBe(9_000);
+  });
+
+  it('leave out a conversation whose files are gone, and keep the others when the list is gone too', () => {
+    const { dir, store, listPath, fileOf, readList } = openFolder(3);
+    rmSync(fileOf(room(1)));
+    expect(store.listChannels().map(channel => channel.sessionId)).toEqual([room(0), room(2)]);
+    expect(Object.keys(readList())).toEqual([room(0), room(2)]);
+
+    rmSync(listPath);
+    expect(store.listChannels().map(channel => channel.sessionId)).toEqual([room(0), room(2)]);
+    expect(new SessionStore(dir).listChannels().map(channel => channel.sessionId)).toEqual([room(0), room(2)]);
+    expect(readdirSync(dir).filter(name => name.endsWith('.jsonl'))).toHaveLength(2);
+  });
+});

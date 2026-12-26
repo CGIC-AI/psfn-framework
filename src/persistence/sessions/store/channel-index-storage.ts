@@ -3,7 +3,11 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { createComponentLogger } from '../../../shared/logger.js';
 import { toErrorMessage } from '../../../shared/utils/errors.js';
 import { writeJsonAtomic } from '../../../shared/utils/fs.js';
-import { fingerprintJournalArchive } from '../../journals/journal-utils.js';
+import {
+  fingerprintJournalArchive,
+  listJournalFolder,
+  type JournalFolderListing,
+} from '../../journals/journal-utils.js';
 import {
   CHANNEL_INDEX_VERSION,
   channelIndexEntryEquals,
@@ -35,14 +39,20 @@ function readFileState(channelIndexPath: string): string | null {
 }
 
 /** Names the files in full, as the journal runtime does: both have to give the same text for the same files. */
-export function fingerprintArchivePaths(filePaths: readonly string[]): string | null {
-  const fingerprints: string[] = [];
-  for (const filePath of filePaths.map(path => resolve(path))) {
-    const fingerprint = fingerprintJournalArchive(filePath);
-    if (!fingerprint) return null;
-    fingerprints.push(`${filePath}=${fingerprint}`);
-  }
-  return fingerprints.length > 0 ? fingerprints.join('|') : null;
+export function fingerprintArchivePaths(
+  filePaths: readonly string[],
+  archivePathsOf?: JournalFolderListing['archivePathsOf'],
+): string | null {
+  return joinArchiveFingerprints(filePaths.map((path) => {
+    const filePath = resolve(path);
+    const fingerprint = fingerprintJournalArchive(filePath, archivePathsOf);
+    return fingerprint && `${filePath}=${fingerprint}`;
+  }));
+}
+
+/** The fingerprint of a chain from those of its files; null when there is none of one of them. */
+export function joinArchiveFingerprints(fingerprints: ReadonlyArray<string | null>): string | null {
+  return fingerprints.length > 0 && fingerprints.every(Boolean) ? fingerprints.join('|') : null;
 }
 
 export function parseChannelIndexEntry(raw: unknown): ChannelIndexEntry | null {
@@ -244,24 +254,39 @@ export function upsertChannelIndex(
 /**
  * For entries read without that lock. Somebody can have written into a
  * conversation since and put a newer entry into the list, so each one counts
- * only while its files are still as it describes them. Writes the file once for
- * all of them, and not at all when it holds them already.
+ * only while its files are still as it describes them. For the same reason an
+ * `outdated` entry leaves the list only while it stands there unchanged. Writes
+ * the file once for all of them, and not at all when there is nothing to change.
  */
 export function upsertChannelIndexEntries(
   entries: ReadonlyMap<string, ChannelIndexEntry>,
   channelIndexPath: string,
   channelIndex: Map<string, ChannelIndexEntry>,
+  outdated: ReadonlyMap<string, ChannelIndexEntry> = new Map(),
 ): void {
+  if (entries.size === 0 && outdated.size === 0) return;
   const sessionsDir = dirname(channelIndexPath);
   changeChannelIndex(channelIndexPath, channelIndex, (latest) => {
     let changed = false;
+    for (const [channelId, entry] of outdated) {
+      changed = deleteEntryIfUnchanged(latest, channelId, entry) || changed;
+    }
+    const { archivePathsOf } = listJournalFolder(sessionsDir);
     for (const [channelId, entry] of entries) {
       const filePaths = entry.filenames.map(filename => join(sessionsDir, filename));
-      if (entry.archiveFingerprint !== fingerprintArchivePaths(filePaths)) continue;
+      if (entry.archiveFingerprint !== fingerprintArchivePaths(filePaths, archivePathsOf)) continue;
       changed = putEntry(latest, channelId, entry) || changed;
     }
     return changed;
   });
+}
+
+function deleteEntryIfUnchanged(
+  channelIndex: Map<string, ChannelIndexEntry>,
+  channelId: string,
+  expected: ChannelIndexEntry,
+): boolean {
+  return channelIndexEntryEquals(channelIndex.get(channelId), expected) && channelIndex.delete(channelId);
 }
 
 export function deleteChannelIndexEntryIfUnchanged(
@@ -272,7 +297,7 @@ export function deleteChannelIndexEntryIfUnchanged(
 ): boolean {
   let deleted = false;
   changeChannelIndex(channelIndexPath, channelIndex, (latest) => {
-    deleted = channelIndexEntryEquals(latest.get(channelId), expected) && latest.delete(channelId);
+    deleted = deleteEntryIfUnchanged(latest, channelId, expected);
     return deleted;
   });
   return deleted;

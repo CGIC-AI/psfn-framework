@@ -1,5 +1,3 @@
-import { existsSync } from 'node:fs';
-import { join } from 'node:path';
 import type { SessionEntry, CompactionSummary } from '../../../core/session/types.js';
 import type { ChannelPrivacy } from '../../../shared/contracts/trust-contracts.js';
 import { inferSessionChannelType } from '../../../core/session/session-id.js';
@@ -28,7 +26,8 @@ export interface SessionCursorOperationsContext {
   readonly sessionsDir: string;
   readonly journalRuntime: SessionJournalRuntime;
   refreshChannelIndexFromDisk(): void;
-  primeChannelIndexFromDisk(): void;
+  /** The conversations whose files are there, described as they are now. */
+  primeChannelIndexFromDisk(): ReadonlyMap<string, ChannelIndexEntry>;
   resolveSessionId(channelId: string): string | null;
   resolveExistingSession(channelId: string): ResolvedIndexedSession | null;
   getLoadedCache(channelId: string): ChannelCache | undefined;
@@ -115,6 +114,31 @@ function entriesBeforeAuthorityMatches(
     && expected.archiveFingerprint === observed.archiveFingerprint
     && expected.tombstones.size === observed.tombstones.size
     && [...expected.tombstones].every(turnId => observed.tombstones.has(turnId));
+}
+
+/** Null when nobody has spoken in the conversation yet. */
+function summarizeSessionActivity(
+  sessionId: string,
+  channelId: string,
+  stored: Pick<ChannelIndexEntry,
+    | 'messageCount' | 'lastMessageTimestamp' | 'lastMessageRole' | 'lastMessageAuthorName'
+    | 'lastMessagePreview' | 'storedChannelPrivacy'>,
+): SessionActivitySummary | null {
+  const messageCount = normalizeOptionalNonNegativeNumber(stored.messageCount) ?? 0;
+  const lastActivityAt = normalizeOptionalNonNegativeNumber(stored.lastMessageTimestamp) ?? 0;
+  const lastRole = normalizeOptionalSessionEntryRole(stored.lastMessageRole);
+  if (messageCount <= 0 || lastActivityAt <= 0 || !lastRole) return null;
+  return {
+    sessionId,
+    channelId,
+    channelType: inferSessionChannelType(channelId),
+    lastActivityAt,
+    messageCount,
+    lastRole,
+    lastAuthorName: normalizeOptionalString(stored.lastMessageAuthorName),
+    lastMessagePreview: normalizeOptionalString(stored.lastMessagePreview) ?? '',
+    ...(stored.storedChannelPrivacy ? { storedChannelPrivacy: stored.storedChannelPrivacy } : {}),
+  };
 }
 
 export class SessionCursorOperations {
@@ -537,59 +561,19 @@ export class SessionCursorOperations {
   getSessionActivity(channelId: string): SessionActivitySummary | null {
     const sessionId = this.context.resolveSessionId(channelId) ?? channelId;
     const cached = this.resolveCurrentCache(channelId);
-    if (cached && cached.messageCount > 0 && cached.lastMessageTimestamp > 0 && cached.lastMessageRole) {
-      return {
-        sessionId,
-        channelId: cached.channelId,
-        channelType: inferSessionChannelType(cached.channelId),
-        lastActivityAt: cached.lastMessageTimestamp,
-        messageCount: cached.messageCount,
-        lastRole: cached.lastMessageRole,
-        lastAuthorName: cached.lastMessageAuthorName,
-        lastMessagePreview: cached.lastMessagePreview,
-        ...(cached.storedChannelPrivacy ? { storedChannelPrivacy: cached.storedChannelPrivacy } : {}),
-      };
-    }
+    const activity = cached && summarizeSessionActivity(sessionId, cached.channelId, cached);
+    if (activity) return activity;
 
     const resolved = this.context.resolveExistingSession(channelId);
     if (!resolved) return null;
     const indexEntry = this.context.ensureChannelIndexEntry(resolved.sessionId, resolved.channelId, resolved.filePaths);
-    const messageCount = normalizeOptionalNonNegativeNumber(indexEntry.messageCount) ?? 0;
-    const lastActivityAt = normalizeOptionalNonNegativeNumber(indexEntry.lastMessageTimestamp) ?? 0;
-    const lastRole = normalizeOptionalSessionEntryRole(indexEntry.lastMessageRole);
-    if (messageCount <= 0 || lastActivityAt <= 0 || !lastRole) return null;
-    return {
-      sessionId,
-      channelId: resolved.channelId,
-      channelType: inferSessionChannelType(resolved.channelId),
-      lastActivityAt,
-      messageCount,
-      lastRole,
-      lastAuthorName: normalizeOptionalString(indexEntry.lastMessageAuthorName),
-      lastMessagePreview: normalizeOptionalString(indexEntry.lastMessagePreview) ?? '',
-      ...(indexEntry.storedChannelPrivacy ? { storedChannelPrivacy: indexEntry.storedChannelPrivacy } : {}),
-    };
+    return summarizeSessionActivity(sessionId, resolved.channelId, indexEntry);
   }
   listSessionsByRecentActivity(limit = 20, offset = 0): SessionActivitySummary[] {
     if (limit <= 0 || offset < 0) return [];
-    this.context.primeChannelIndexFromDisk();
-    const sessions: SessionActivitySummary[] = [];
-
-    // Ensuring a stale entry may atomically replace the backing Map. Iterate a
-    // stable snapshot so that replacement cannot revisit already-seen rows.
-    for (const [sessionId, indexEntry] of this.context.getChannelIndexEntries()) {
-      const logicalChannelId = indexedChannelId(sessionId, indexEntry);
-      const filePaths = indexEntry.filenames.map(filename => join(this.context.sessionsDir, filename));
-      if (filePaths.some(filePath => !existsSync(filePath))) continue;
-
-      const ensured = this.context.ensureChannelIndexEntry(sessionId, logicalChannelId, filePaths);
-      const messageCount = normalizeOptionalNonNegativeNumber(ensured.messageCount) ?? 0;
-      if (messageCount <= 0) continue;
-
-      const summary = this.getSessionActivity(sessionId);
-      if (!summary) continue;
-      sessions.push(summary);
-    }
+    const sessions = [...this.context.primeChannelIndexFromDisk()]
+      .map(([sessionId, entry]) => summarizeSessionActivity(sessionId, indexedChannelId(sessionId, entry), entry))
+      .filter(summary => summary !== null);
 
     sessions.sort((left, right) => {
       if (right.lastActivityAt !== left.lastActivityAt) {
@@ -617,21 +601,10 @@ export class SessionCursorOperations {
     return resolveJournalSessionGroup(sessionId, new Map(this.context.getChannelIndexEntries()));
   }
   listChannels(): Array<{ sessionId: string; channelId: string; messageCount: number }> {
-    this.context.primeChannelIndexFromDisk();
-    const channels: Array<{ sessionId: string; channelId: string; messageCount: number }> = [];
-    // `ensureChannelIndexEntry` can replace the local Map after an index
-    // repair; snapshot iteration prevents duplicate rows in this one listing.
-    for (const [sessionId, indexEntry] of this.context.getChannelIndexEntries()) {
-      const logicalChannelId = indexedChannelId(sessionId, indexEntry);
-      const filePaths = indexEntry.filenames.map(filename => join(this.context.sessionsDir, filename));
-      if (filePaths.some(filePath => !existsSync(filePath))) continue;
-      const ensured = this.context.ensureChannelIndexEntry(sessionId, logicalChannelId, filePaths);
-      channels.push({
-        sessionId,
-        channelId: logicalChannelId,
-        messageCount: normalizeOptionalNonNegativeNumber(ensured.messageCount) ?? 0,
-      });
-    }
-    return channels;
+    return [...this.context.primeChannelIndexFromDisk()].map(([sessionId, entry]) => ({
+      sessionId,
+      channelId: indexedChannelId(sessionId, entry),
+      messageCount: normalizeOptionalNonNegativeNumber(entry.messageCount) ?? 0,
+    }));
   }
 }

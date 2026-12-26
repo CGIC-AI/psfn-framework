@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fsyncDirectorySync, fsyncTreeSync } from '../../shared/utils/fs.js';
 import type { SessionEntry, CompactionSummary, JournalEntry } from '../../core/session/types.js';
@@ -55,11 +55,12 @@ import {
   createLightweightCache,
   ensureChannelIndexEntry,
   primeChannelIndexFromDisk,
+  refreshChannelIndex,
   rehydrateLastJournalEntry,
   resolveExistingSession,
   snapshotIndexEntry,
   upsertChannelIndex,
-  loadChannelIndex,
+  upsertChannelIndexEntries,
 } from './store/channel-index.js';
 import {
   buildLegacyImportMetadata,
@@ -177,9 +178,8 @@ export class SessionStore implements TranscriptSearchPort {
   private sessionsDir: string;
   private channels: Map<string, ChannelCache> = new Map();
   private readonly maxHotChannels: number;
-  private channelIndex: Map<string, ChannelIndexEntry> = new Map();
+  private readonly channelIndex: Map<string, ChannelIndexEntry> = new Map();
   private channelIndexPath: string;
-  private channelIndexFingerprint: string | null = null;
   /** What the checked lines of a session say, valid for exactly one state of its files. */
   private journalAuthority = new Map<string, {
     archiveFingerprint: string;
@@ -292,7 +292,7 @@ export class SessionStore implements TranscriptSearchPort {
         this.journalRuntime.recoverJournalChainRewrite(rootPath);
       });
     }
-    loadChannelIndex(this.channelIndexPath, this.channelIndex);
+    this.refreshChannelIndexFromDisk();
     // Pin the floor from the persisted index before any rebuild can observe a
     // tampered journal, then widen it with whatever priming discovers on disk.
     // Both captures happen inside the constructor and add only.
@@ -300,7 +300,6 @@ export class SessionStore implements TranscriptSearchPort {
     this.primeChannelIndexFromDisk();
     this.captureStartupTurnTombstoneBaseline();
     this.backfillTranscriptProjectionFromDisk();
-    this.channelIndexFingerprint = this.fingerprintChannelIndex();
     this.cogSecOperations = new SessionCogSecOperations({
       journalRuntime: this.journalRuntime,
       bumpSessionTailEpoch: this.tailOperations.bumpSessionTailEpoch.bind(this.tailOperations),
@@ -400,27 +399,8 @@ export class SessionStore implements TranscriptSearchPort {
   getRecentDiscordMessageIds(channelId: string, limit: number): Set<string> {
     return this.cursorOperations.getRecentDiscordMessageIds(channelId, limit);
   }
-  private fingerprintChannelIndex(): string | null {
-    try {
-      const stats = statSync(this.channelIndexPath);
-      return [stats.dev, stats.ino, stats.size, stats.mtimeMs, stats.ctimeMs].join(':');
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
-      throw error;
-    }
-  }
   private refreshChannelIndexFromDisk(): void {
-    const observed = this.fingerprintChannelIndex();
-    if (observed === this.channelIndexFingerprint) return;
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      const refreshed = new Map<string, ChannelIndexEntry>();
-      loadChannelIndex(this.channelIndexPath, refreshed);
-      const afterRead = this.fingerprintChannelIndex();
-      if (afterRead !== observed && attempt === 0) continue;
-      this.channelIndex = refreshed;
-      this.channelIndexFingerprint = afterRead;
-      return;
-    }
+    refreshChannelIndex(this.channelIndexPath, this.channelIndex);
   }
   private ensureChannelIndexEntry(
     sessionId: string,
@@ -546,7 +526,6 @@ export class SessionStore implements TranscriptSearchPort {
   }
   private upsertChannelIndex(channelId: string, entry: ChannelIndexEntry): void {
     upsertChannelIndex(channelId, entry, this.channelIndexPath, this.channelIndex);
-    this.channelIndexFingerprint = this.fingerprintChannelIndex();
   }
   private resolveSessionId(lookupKey: string): string | null {
     return resolvePrimarySessionId(lookupKey, this.channelIndex);
@@ -580,7 +559,7 @@ export class SessionStore implements TranscriptSearchPort {
   }
 
   private getLoadedCache(lookupKey: string): ChannelCache | undefined {
-    loadChannelIndex(this.channelIndexPath, this.channelIndex);
+    this.refreshChannelIndexFromDisk();
     const sessionId = this.resolveSessionId(lookupKey) ?? lookupKey;
     const cache = this.channels.get(sessionId);
     const indexEntry = this.channelIndex.get(sessionId);
@@ -780,7 +759,7 @@ export class SessionStore implements TranscriptSearchPort {
    * while the archive file does not exist yet (empty new channel).
    */
   private fullyLoadedCacheIsCurrent(cache: ChannelCache): boolean {
-    loadChannelIndex(this.channelIndexPath, this.channelIndex);
+    this.refreshChannelIndexFromDisk();
     const sessionId = this.resolveCacheSessionKey(cache);
     return fullyLoadedSessionChainIsCurrent({
       cache,
@@ -806,7 +785,11 @@ export class SessionStore implements TranscriptSearchPort {
       resolved.filePaths.map(filePath => this.journalRuntime.openArchive(resolved.channelId, filePath)),
     );
     this.setChannelCache(resolved.sessionId, loaded);
-    this.upsertChannelIndex(resolved.sessionId, snapshotIndexEntry(loaded));
+    upsertChannelIndexEntries(
+      new Map([[resolved.sessionId, snapshotIndexEntry(loaded)]]),
+      this.channelIndexPath,
+      this.channelIndex,
+    );
     return loaded;
   }
   private indexSessionEntry(entry: SessionEntry): void {
@@ -915,7 +898,7 @@ export class SessionStore implements TranscriptSearchPort {
   }
   private reconcileWriteCache(cache: ChannelCache): ChannelCache {
     const sessionId = this.resolveCacheSessionKey(cache);
-    loadChannelIndex(this.channelIndexPath, this.channelIndex);
+    this.refreshChannelIndexFromDisk();
     const reconciled = reconcileSessionWriteChain({
       cache,
       indexEntry: this.channelIndex.get(sessionId),

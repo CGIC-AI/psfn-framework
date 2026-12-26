@@ -6,7 +6,6 @@ import {
   journalToSessionEntry,
   journalToTurnTombstoneEntry,
   journalToMarkerEntry,
-  fingerprintJournalArchive,
   readJournalFile,
   readJournalFirstEntry,
   readJournalMatchingEntriesBackward,
@@ -43,15 +42,20 @@ import { discoverSessionFileChains } from './session-file-chains.js';
 import { foldStoredChannelPrivacy } from './session-cache-metadata.js';
 import {
   deleteChannelIndexEntryIfUnchanged,
+  fingerprintArchivePaths,
   upsertChannelIndex,
+  upsertChannelIndexEntries,
 } from './channel-index-storage.js';
 
 export {
   deleteChannelIndexEntryIfUnchanged,
+  fingerprintArchivePaths,
   loadChannelIndex,
   parseChannelIndexEntry,
+  refreshChannelIndex,
   saveChannelIndex,
   upsertChannelIndex,
+  upsertChannelIndexEntries,
 } from './channel-index-storage.js';
 
 const log = createComponentLogger('SessionStore');
@@ -106,16 +110,6 @@ export function isIndexEntryComplete(entry: ChannelIndexEntry): boolean {
   if (type === 'marker' && !normalizeOptionalMarker(entry.lastMarker)) return false;
 
   return true;
-}
-
-export function fingerprintArchivePaths(filePaths: readonly string[]): string | null {
-  const fingerprints: string[] = [];
-  for (const filePath of filePaths) {
-    const fingerprint = fingerprintJournalArchive(filePath);
-    if (!fingerprint) return null;
-    fingerprints.push(`${filePath}=${fingerprint}`);
-  }
-  return fingerprints.length > 0 ? fingerprints.join('|') : null;
 }
 
 /**
@@ -178,6 +172,8 @@ export function buildIndexEntry(
   ) => void,
 ): ChannelIndexEntry {
   const filename = basename(filePath);
+  // Before reading: a line that arrives meanwhile then shows as a change.
+  const archiveFingerprint = fingerprintArchivePaths([filePath]) ?? undefined;
   const metadata = scanJournalFileMetadata(filePath);
   if (metadata.quarantined.length > 0) {
     warnAboutQuarantinedEntries(channelId, filePath, metadata.quarantined.length, metadata.entryCount);
@@ -193,7 +189,7 @@ export function buildIndexEntry(
     messageCount: metadata.messageCount,
     activeTurnTombstoneCount: metadata.activeTurnTombstoneCount,
     activeTurnTombstoneIds: metadata.activeTurnTombstoneIds,
-    archiveFingerprint: fingerprintArchivePaths([filePath]) ?? undefined,
+    archiveFingerprint,
     compactionFilenames: metadata.compactionCount > 0 ? [filename] : [],
     lastTimestamp: metadata.lastTimestamp,
     lastMessageTimestamp: lastMessageEntry?.timestamp ?? 0,
@@ -224,6 +220,7 @@ export function buildIndexEntryChain(
   if (filePaths.length === 0) {
     throw new Error(`Cannot index L0 session ${channelId} without at least one file`);
   }
+  const archiveFingerprint = fingerprintArchivePaths(filePaths) ?? undefined;
   const perFile = filePaths.map(filePath => (
     buildIndexEntry(channelId, filePath, warnAboutQuarantinedEntries)
   ));
@@ -274,7 +271,7 @@ export function buildIndexEntryChain(
       ?? perFile.reduce((sum, entry) => sum + (entry.messageCount ?? 0), 0),
     activeTurnTombstoneCount: activeTurnTombstones.size,
     activeTurnTombstoneIds: [...activeTurnTombstones].sort(),
-    archiveFingerprint: fingerprintArchivePaths(filePaths) ?? undefined,
+    archiveFingerprint,
     compactionFilenames: perFile
       .filter(entry => (entry.compactionFilenames?.length ?? 0) > 0)
       .map(entry => entry.filename),
@@ -335,9 +332,8 @@ export function ensureChannelIndexEntry(params: {
       isIndexEntryComplete(enriched)
       && enriched.archiveFingerprint === fingerprintArchivePaths(params.filePaths)
     ) {
-      upsertChannelIndex(
-        params.sessionId,
-        enriched,
+      upsertChannelIndexEntries(
+        new Map([[params.sessionId, enriched]]),
         params.channelIndexPath,
         params.channelIndex,
       );
@@ -351,9 +347,8 @@ export function ensureChannelIndexEntry(params: {
     params.warnAboutQuarantinedEntries,
   );
   params.onEntryRebuilt?.(params.sessionId, rebuilt);
-  upsertChannelIndex(
-    params.sessionId,
-    rebuilt,
+  upsertChannelIndexEntries(
+    new Map([[params.sessionId, rebuilt]]),
     params.channelIndexPath,
     params.channelIndex,
   );
@@ -723,7 +718,7 @@ export function primeChannelIndexFromDisk(params: {
       params.warnAboutQuarantinedEntries,
     );
     params.onEntryRebuilt?.(session.sessionId, entry);
-    upsertChannelIndex(session.sessionId, entry, params.channelIndexPath, params.channelIndex);
+    upsertChannelIndexEntries(new Map([[session.sessionId, entry]]), params.channelIndexPath, params.channelIndex);
   }
 }
 

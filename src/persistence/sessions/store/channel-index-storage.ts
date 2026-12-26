@@ -1,8 +1,9 @@
-import { existsSync, readFileSync } from 'node:fs';
-import { basename } from 'node:path';
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { basename, dirname, join, resolve } from 'node:path';
 import { createComponentLogger } from '../../../shared/logger.js';
 import { toErrorMessage } from '../../../shared/utils/errors.js';
 import { writeJsonAtomic } from '../../../shared/utils/fs.js';
+import { fingerprintJournalArchive } from '../../journals/journal-utils.js';
 import {
   CHANNEL_INDEX_VERSION,
   channelIndexEntryEquals,
@@ -20,6 +21,29 @@ import { normalizeChannelPrivacy } from '../../../system/trust/context-envelope.
 import { withChannelIndexWriteLock } from './channel-index-write-lock.js';
 
 const log = createComponentLogger('SessionStore');
+
+/**
+ * The state the file had when a list in memory was last the same as it. Kept
+ * here and not by the owner of the list, because whoever writes the file has to
+ * note its new state while the lock still keeps everybody else away.
+ */
+const knownFileStates = new WeakMap<ReadonlyMap<string, ChannelIndexEntry>, string | null>();
+
+function readFileState(channelIndexPath: string): string | null {
+  const stats = statSync(channelIndexPath, { throwIfNoEntry: false });
+  return stats ? [stats.dev, stats.ino, stats.size, stats.mtimeMs, stats.ctimeMs].join(':') : null;
+}
+
+/** Names the files in full, as the journal runtime does: both have to give the same text for the same files. */
+export function fingerprintArchivePaths(filePaths: readonly string[]): string | null {
+  const fingerprints: string[] = [];
+  for (const filePath of filePaths.map(path => resolve(path))) {
+    const fingerprint = fingerprintJournalArchive(filePath);
+    if (!fingerprint) return null;
+    fingerprints.push(`${filePath}=${fingerprint}`);
+  }
+  return fingerprints.length > 0 ? fingerprints.join('|') : null;
+}
 
 export function parseChannelIndexEntry(raw: unknown): ChannelIndexEntry | null {
   if (!raw || typeof raw !== 'object') return null;
@@ -117,12 +141,7 @@ export function loadChannelIndex(
       if (entry) channelIndex.set(channelId, entry);
     }
     if (version !== CHANNEL_INDEX_VERSION && options.persistMigration !== false) {
-      withChannelIndexWriteLock(channelIndexPath, () => {
-        const latest = new Map<string, ChannelIndexEntry>();
-        loadChannelIndex(channelIndexPath, latest, { persistMigration: false });
-        writeChannelIndexFile(channelIndexPath, latest);
-        replaceLocalIndex(channelIndex, latest);
-      });
+      changeChannelIndex(channelIndexPath, channelIndex, () => true);
     }
   } catch (error) {
     log.warn('Failed to parse channel index file; falling back to disk scan', {
@@ -130,6 +149,20 @@ export function loadChannelIndex(
       error: toErrorMessage(error),
     });
   }
+}
+
+/** Brings a list in memory up to date. Reads the file only when it is not the one already known. */
+export function refreshChannelIndex(
+  channelIndexPath: string,
+  channelIndex: Map<string, ChannelIndexEntry>,
+): void {
+  // Taken before the content, so that a change in between is seen the next time.
+  const state = readFileState(channelIndexPath);
+  if (knownFileStates.get(channelIndex) === state) return;
+  const latest = new Map<string, ChannelIndexEntry>();
+  loadChannelIndex(channelIndexPath, latest);
+  replaceLocalIndex(channelIndex, latest);
+  knownFileStates.set(channelIndex, state);
 }
 
 function replaceLocalIndex(
@@ -151,6 +184,29 @@ function writeChannelIndexFile(
   writeJsonAtomic(channelIndexPath, payload);
 }
 
+/**
+ * Changes what stands in the file now, not what this process remembers of it:
+ * other processes write the list too. `change` says whether there is anything
+ * to write.
+ */
+function changeChannelIndex(
+  channelIndexPath: string,
+  channelIndex: Map<string, ChannelIndexEntry>,
+  change: (latest: Map<string, ChannelIndexEntry>) => boolean,
+): void {
+  withChannelIndexWriteLock(channelIndexPath, () => {
+    let state = readFileState(channelIndexPath);
+    const latest = new Map<string, ChannelIndexEntry>();
+    loadChannelIndex(channelIndexPath, latest, { persistMigration: false });
+    if (change(latest)) {
+      writeChannelIndexFile(channelIndexPath, latest);
+      state = readFileState(channelIndexPath);
+    }
+    replaceLocalIndex(channelIndex, latest);
+    knownFileStates.set(channelIndex, state);
+  });
+}
+
 export function saveChannelIndex(
   channelIndexPath: string,
   channelIndex: Map<string, ChannelIndexEntry>,
@@ -158,20 +214,46 @@ export function saveChannelIndex(
   withChannelIndexWriteLock(channelIndexPath, () => writeChannelIndexFile(channelIndexPath, channelIndex));
 }
 
+function putEntry(
+  channelIndex: Map<string, ChannelIndexEntry>,
+  channelId: string,
+  entry: ChannelIndexEntry,
+): boolean {
+  if (channelIndexEntryEquals(channelIndex.get(channelId), entry)) return false;
+  channelIndex.set(channelId, entry);
+  return true;
+}
+
+/** For a caller nobody can overtake: it holds the write lock of the conversation, or has just named its first file. */
 export function upsertChannelIndex(
   channelId: string,
   entry: ChannelIndexEntry,
   channelIndexPath: string,
   channelIndex: Map<string, ChannelIndexEntry>,
 ): void {
-  withChannelIndexWriteLock(channelIndexPath, () => {
-    const latest = new Map<string, ChannelIndexEntry>();
-    loadChannelIndex(channelIndexPath, latest, { persistMigration: false });
-    if (!channelIndexEntryEquals(latest.get(channelId), entry)) {
-      latest.set(channelId, entry);
-      writeChannelIndexFile(channelIndexPath, latest);
+  changeChannelIndex(channelIndexPath, channelIndex, latest => putEntry(latest, channelId, entry));
+}
+
+/**
+ * For entries read without that lock. Somebody can have written into a
+ * conversation since and put a newer entry into the list, so each one counts
+ * only while its files are still as it describes them. Writes the file once for
+ * all of them, and not at all when it holds them already.
+ */
+export function upsertChannelIndexEntries(
+  entries: ReadonlyMap<string, ChannelIndexEntry>,
+  channelIndexPath: string,
+  channelIndex: Map<string, ChannelIndexEntry>,
+): void {
+  const sessionsDir = dirname(channelIndexPath);
+  changeChannelIndex(channelIndexPath, channelIndex, (latest) => {
+    let changed = false;
+    for (const [channelId, entry] of entries) {
+      const filePaths = entry.filenames.map(filename => join(sessionsDir, filename));
+      if (entry.archiveFingerprint !== fingerprintArchivePaths(filePaths)) continue;
+      changed = putEntry(latest, channelId, entry) || changed;
     }
-    replaceLocalIndex(channelIndex, latest);
+    return changed;
   });
 }
 
@@ -181,16 +263,10 @@ export function deleteChannelIndexEntryIfUnchanged(
   channelIndexPath: string,
   channelIndex: Map<string, ChannelIndexEntry>,
 ): boolean {
-  return withChannelIndexWriteLock(channelIndexPath, () => {
-    const latest = new Map<string, ChannelIndexEntry>();
-    loadChannelIndex(channelIndexPath, latest, { persistMigration: false });
-    let deleted = false;
-    if (channelIndexEntryEquals(latest.get(channelId), expected)) {
-      latest.delete(channelId);
-      writeChannelIndexFile(channelIndexPath, latest);
-      deleted = true;
-    }
-    replaceLocalIndex(channelIndex, latest);
+  let deleted = false;
+  changeChannelIndex(channelIndexPath, channelIndex, (latest) => {
+    deleted = channelIndexEntryEquals(latest.get(channelId), expected) && latest.delete(channelId);
     return deleted;
   });
+  return deleted;
 }

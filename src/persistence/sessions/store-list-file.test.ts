@@ -1,0 +1,188 @@
+import { appendFileSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { fileCalls } from '../../test-support/recorded-file-calls.js';
+import { createFilesystemSessionArchivePort } from '../journals/journal/port.js';
+import { CHANNEL_INDEX_FILENAME, type ChannelIndexEntry } from './store-primitives.js';
+import {
+  buildIndexEntryChain,
+  deleteChannelIndexEntryIfUnchanged,
+  fingerprintArchivePaths,
+  loadChannelIndex,
+} from './store/channel-index.js';
+import { SessionStore } from './store.js';
+
+vi.mock('node:fs', async (importOriginal) => {
+  const { recordFileCalls } = await import('../../test-support/recorded-file-calls.js');
+  return recordFileCalls(await importOriginal<typeof import('node:fs')>());
+});
+
+const roots: string[] = [];
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+});
+
+const room = (index: number): string => `api:room-${index}`;
+
+function say(store: SessionStore, channelId: string, content: string, timestamp: number): void {
+  store.append({ channelId, role: 'user', content, timestamp });
+}
+
+/** A folder with some conversations and two processes that have it open. */
+function openFolder(conversations = 2) {
+  const dir = mkdtempSync(join(tmpdir(), 'psfn-list-file-'));
+  roots.push(dir);
+  const other = new SessionStore(dir);
+  for (let index = 0; index < conversations; index += 1) say(other, room(index), 'first', 1_000 + index);
+  const listPath = join(dir, CHANNEL_INDEX_FILENAME);
+  return {
+    dir,
+    listPath,
+    other,
+    store: new SessionStore(dir),
+    readList(): Record<string, ChannelIndexEntry> {
+      return (JSON.parse(readFileSync(listPath, 'utf8')) as { channels: Record<string, ChannelIndexEntry> }).channels;
+    },
+    journalNames: () => readdirSync(dir).filter(name => name.endsWith('.jsonl')),
+    listReads(step: () => void): number {
+      fileCalls.clear();
+      step();
+      return fileCalls.opened.filter(path => path === listPath).length;
+    },
+  };
+}
+
+/** What a turn asks about its own conversation, some of it again and again. */
+function askAbout(store: SessionStore, channelId: string, times: number): void {
+  for (let time = 0; time < times; time += 1) {
+    store.getRecent(channelId, 20);
+    store.getLastEntry(channelId);
+    store.getEntriesInRange(channelId, 1, 100);
+    store.count(channelId);
+    store.getCompactionSummaries(channelId);
+    store.getSessionActivity(channelId);
+    store.getSessionStoredPrivacy(channelId);
+    store.getJournalSessionGroup(channelId);
+    store.isJournalTurnTombstoned(channelId, 'turn-that-nobody-withdrew');
+  }
+}
+
+describe('reading the list of conversations', () => {
+  it.each([2, 30])('reads the file again only after somebody wrote it (%i conversations)', (conversations) => {
+    const { store, other, listReads } = openFolder(conversations);
+    askAbout(store, room(0), 1);
+
+    expect(listReads(() => { askAbout(store, room(0), 5); })).toBe(0);
+    say(other, room(0), 'second', 5_000);
+    expect(listReads(() => { askAbout(store, room(0), 5); })).toBe(1);
+    expect(store.count(room(0))).toBe(2);
+  });
+
+  it.each([2, 30])('reads the file once to write a line into it (%i conversations)', (conversations) => {
+    const { store, listReads } = openFolder(conversations);
+    say(store, room(0), 'second', 5_000);
+
+    expect(listReads(() => { say(store, room(0), 'third', 6_000); })).toBe(1);
+    // What this process wrote itself it knows already.
+    expect(listReads(() => { askAbout(store, room(0), 5); })).toBe(0);
+  });
+});
+
+describe('several processes with the same list', () => {
+  it('sees at once what another one wrote', () => {
+    const { store, other } = openFolder();
+    askAbout(store, room(0), 1);
+
+    say(other, room(0), 'second', 5_000);
+    say(other, 'api:new-room', 'first', 6_000);
+
+    expect(store.getRecent(room(0), 5).map(entry => entry.content)).toEqual(['first', 'second']);
+    expect(store.getRecent('api:new-room', 5).map(entry => entry.content)).toEqual(['first']);
+    expect(store.getSessionActivity('api:new-room')?.lastActivityAt).toBe(6_000);
+  });
+
+  it('keeps what both of them wrote, however old the list in memory is', () => {
+    const { store, other, readList } = openFolder();
+
+    say(store, 'api:from-one', 'first', 5_000);
+    say(other, 'api:from-the-other', 'first', 5_000);
+    say(store, room(0), 'second', 6_000);
+    say(other, room(1), 'second', 6_000);
+
+    expect(Object.entries(readList()).map(([id, entry]) => [id, entry.maxId])).toEqual([
+      [room(0), 2], [room(1), 2], ['api:from-one', 1], ['api:from-the-other', 1],
+    ]);
+  });
+
+  it('forgets a conversation another one removed, and does not write it back', () => {
+    const { dir, store, listPath, readList, journalNames } = openFolder();
+    askAbout(store, room(0), 1);
+
+    const latest = new Map<string, ChannelIndexEntry>();
+    loadChannelIndex(listPath, latest);
+    const removed = latest.get(room(0))!;
+    for (const name of journalNames().filter(name => removed.filenames.includes(name))) rmSync(join(dir, name));
+    expect(deleteChannelIndexEntryIfUnchanged(room(0), removed, listPath, latest)).toBe(true);
+
+    expect(store.getRecent(room(0), 5)).toEqual([]);
+    expect(Object.keys(readList())).toEqual([room(1)]);
+    expect(store.listChannels().map(channel => channel.sessionId)).toEqual([room(1)]);
+    say(store, room(1), 'second', 5_000);
+    expect(Object.keys(readList())).toEqual([room(1)]);
+  });
+
+  it('asks the saved conversation when an older list was put back', () => {
+    const { store, other, listPath } = openFolder();
+    const older = readFileSync(listPath, 'utf8');
+    say(other, room(0), 'second', 5_000);
+    askAbout(store, room(0), 1);
+
+    writeFileSync(listPath, older);
+
+    expect(store.getRecent(room(0), 5).map(entry => entry.content)).toEqual(['first', 'second']);
+    say(store, room(0), 'third', 6_000);
+    expect(store.getLastEntry(room(0))?.id).toBe(3);
+  });
+
+  it('does not put a conversation back to where it was before another one wrote into it', async () => {
+    const { dir, other, readList } = openFolder();
+    const files = createFilesystemSessionArchivePort();
+    const store = new SessionStore(dir, { sessionArchivePort: files });
+    const lookAt = files.fingerprintArchive.bind(files);
+    const read = vi.spyOn(files, 'readJournalFile');
+    let hasArrived = false;
+    // The line arrives when this process has read the file, found it unchanged,
+    // and not yet written the list.
+    vi.spyOn(files, 'fingerprintArchive').mockImplementation((archive) => {
+      const seen = lookAt(archive);
+      if (read.mock.calls.length > 0 && !hasArrived) {
+        hasArrived = true;
+        say(other, room(0), 'second', 5_000);
+      }
+      return seen;
+    });
+
+    await store.reloadChannelFromDisk(room(0));
+
+    expect(readList()[room(0)]?.maxId).toBe(2);
+  });
+
+  it('does not take a line for read that arrived while the file was read', () => {
+    const { dir, journalNames } = openFolder(1);
+    const filePath = join(dir, journalNames()[0]!);
+    appendFileSync(filePath, '{damaged}\n');
+
+    // It is told about the damaged line right after it has read the file.
+    const entry = buildIndexEntryChain(room(0), [filePath], () => {
+      appendFileSync(filePath, `${JSON.stringify({
+        type: 'message', id: 2, channelId: room(0), role: 'user', content: 'second', timestamp: 5_000,
+      })}\n`);
+    });
+
+    expect(entry.maxId).toBe(1);
+    expect(entry.archiveFingerprint).not.toBe(fingerprintArchivePaths([filePath]));
+  });
+});

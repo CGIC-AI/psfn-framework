@@ -4,16 +4,21 @@ import type {
   AutomataWorkerRunPort,
 } from '../../automata/bus/worker-access.js';
 import type { AutomataRunRecord } from '../../automata/registry-contract.js';
-import { AUTOMATA_RUN_PROCESS_RESTART_REASON, type AutomataRunRegistry } from '../../automata/run-registry.js';
 import {
+  AUTOMATA_RUN_PROCESS_RESTART_REASON,
+  type AutomataRunRegistry,
+  type RegisterAutomataRunInput,
+} from '../../automata/run-registry.js';
+import {
+  automataLineageFromRun,
   readCommittedAutomataTerminalHandoff,
   type AutomataTerminalLifecyclePort,
-  type AutomataWorkerLineage,
 } from '../../automata/terminal-lifecycle.js';
 import type { ExtractionTriggerReason } from './types.js';
 
-const MEMORY_EXTRACTION_WORKER_ID = 'memory-extraction';
-const MEMORY_EXTRACTION_TASK_LABEL = 'Memory extraction';
+/** Worker id of a run the extractor opened for itself, with no background-work job behind it. */
+export const MEMORY_EXTRACTION_WORKER_ID = 'memory-extraction';
+export const MEMORY_EXTRACTION_TASK_LABEL = 'Memory extraction';
 const MEMORY_EXTRACTION_COMPLETED_REASON = 'memory_extraction_completed';
 const MEMORY_EXTRACTION_FAILED_REASON = 'memory_extraction_failed';
 const MEMORY_EXTRACTION_TURN_RUN_SUFFIX = ':memory-extraction';
@@ -38,27 +43,52 @@ export function memoryExtractionTurnIdFromRunId(runId: string): string | undefin
   return turnId.length > 0 ? turnId : undefined;
 }
 
+function memoryExtractionRetryRunId(sourceRunId: string): string {
+  return `memory-extraction-retry:${createHash('sha256').update(sourceRunId).digest('hex')}`;
+}
+
+/**
+ * The latest attempt behind an extraction run id. A failed run the extractor
+ * opened for itself may have been continued in a retry run; any other run is
+ * its own latest attempt.
+ */
+export async function loadLatestMemoryExtractionRun(
+  registry: AutomataRunRegistry,
+  runId: string,
+): Promise<AutomataRunRecord | null> {
+  let run = await registry.loadExactRun(runId);
+  while (run?.workerId === MEMORY_EXTRACTION_WORKER_ID && run.status === 'failed') {
+    const retry = await registry.loadExactRun(memoryExtractionRetryRunId(run.runId));
+    if (!retry) break;
+    run = retry;
+  }
+  return run;
+}
+
 export interface BeginMemoryExtractionAutomataRunInput {
   runId: string;
   taskId: string;
   sessionId: string;
   triggerReason: ExtractionTriggerReason;
   createdAtMs?: number;
+  /** Identity the run is registered under when a background-work job owns it. */
+  ownerBinding?: MemoryExtractionOwnerBinding;
 }
 
-function lineageFromRun(run: AutomataRunRecord): AutomataWorkerLineage {
-  return {
-    automatonClass: 'memory.extraction',
-    runId: run.runId,
-    taskId: run.taskId,
-    workerId: run.workerId,
-    ...(run.parentRunId ? { parentRunId: run.parentRunId } : {}),
-    ...(run.sourceRunId ? { sourceRunId: run.sourceRunId } : {}),
-    sessionIds: [...run.sessionIds],
-  };
+type MemoryExtractionOwnerBinding = Omit<RegisterAutomataRunInput, 'runId'>;
+
+/**
+ * 8fbwe: the run a background-work job owns for this extraction. The job
+ * settles it if extraction leaves it open; without an owner, extraction must
+ * terminalize the run it opens on every exit.
+ */
+export interface MemoryExtractionAutomataOwner {
+  automataOwnerRunId?: string;
+  /** What extraction registers that run with, once it is past its gates. */
+  automataOwnerBinding?: MemoryExtractionOwnerBinding;
 }
 
-function isBackgroundWorkOwnedRun(run: AutomataRunRecord): boolean {
+export function isBackgroundWorkOwnedRun(run: Pick<AutomataRunRecord, 'workerId'>): boolean {
   return run.workerId.startsWith('background-work:');
 }
 
@@ -108,6 +138,7 @@ async function beginMemoryExtractionAutomataRun(
   terminal: AutomataTerminalLifecyclePort | null | undefined,
 ): Promise<AutomataWorkerRunBinding> {
   let run = await registry.loadExactRun(input.runId);
+  let adopted = run !== null;
   if (!run) {
     run = await registry.register({
       runId: input.runId,
@@ -118,18 +149,20 @@ async function beginMemoryExtractionAutomataRun(
       taskSummary: `Memory extraction triggered by ${input.triggerReason}`,
       sessionIds: [input.sessionId],
       ...(input.createdAtMs === undefined ? {} : { createdAtMs: input.createdAtMs }),
+      ...input.ownerBinding,
     });
   }
   assertExactMemoryExtractionRun(run, input);
   while (mayTryAgain(run, input.triggerReason)) {
     const sourceRunId: string = run.runId;
-    const retryRunId = `memory-extraction-retry:${createHash('sha256').update(sourceRunId).digest('hex')}`;
+    const retryRunId = memoryExtractionRetryRunId(sourceRunId);
     const existingRetry: AutomataRunRecord | null = await registry.loadExactRun(retryRunId);
     if (existingRetry && (existingRetry.sourceRunId !== sourceRunId
       || existingRetry.workerGeneration !== run.workerGeneration + 1
       || existingRetry.workerId !== MEMORY_EXTRACTION_WORKER_ID)) {
       throw new Error('Memory extraction retry lineage does not match the failed run');
     }
+    adopted = existingRetry !== null;
     run = existingRetry ?? await registry.register({
       runId: retryRunId,
       automatonClass: 'memory.extraction',
@@ -146,9 +179,10 @@ async function beginMemoryExtractionAutomataRun(
   }
   const binding = (record: AutomataRunRecord, execute: boolean): AutomataWorkerRunBinding => ({
     companionId: record.companionId,
-    lineage: lineageFromRun(record),
+    lineage: automataLineageFromRun(record),
     attempt: record.workerGeneration,
     execute,
+    adopted,
   });
 
   if (run.status === 'completed') return binding(run, false);
@@ -171,7 +205,7 @@ async function beginMemoryExtractionAutomataRun(
   // converge the registry on the durable terminal instead.
   const committed = await readCommittedAutomataTerminalHandoff(
     terminal,
-    lineageFromRun(run),
+    automataLineageFromRun(run),
     run.workerGeneration,
   );
   if (!committed) return binding(run, true);
@@ -180,8 +214,8 @@ async function beginMemoryExtractionAutomataRun(
 
 /**
  * Durable run adapter binding one memory-extraction run to the governed Bus
- * lifecycle. A run created by the background-work supervisor is adopted here
- * rather than duplicated, and terminalization stays idempotent so the
+ * lifecycle. A run its background-work job already owns is adopted here rather
+ * than duplicated, and terminalization stays idempotent so the
  * supervisor's own completion callback cannot record a second terminal.
  */
 export function createMemoryExtractionAutomataRunPort(
@@ -219,8 +253,7 @@ export function createMemoryExtractionAutomataRunPort(
  * Verified, never inferred: the id is returned only when the authoritative run
  * registry holds a `memory.extraction` run under it. The governed Bus lifecycle
  * hands its binding's lineage directly; this covers the Bus-ineligible path,
- * where the background-work supervisor registered the run but no governed
- * lifecycle opened. A correlation id that merely happens to equal a run id is
+ * where a job-owned run is registered but no governed lifecycle opens. A correlation id that merely happens to equal a run id is
  * never accepted as one.
  */
 export function resolveMemoryExtractionDerivationRunId(

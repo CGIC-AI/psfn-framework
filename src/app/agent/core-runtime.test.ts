@@ -97,6 +97,29 @@ describe('agent core runtime builder', () => {
     expect(agentMainSource).toContain('automataLifecyclePort: coreRuntime.automataBus!.lifecycle');
   });
 
+  it('hands off restart-orphaned runs in both hosts before background work can open new ones', () => {
+    for (const file of ['core-runtime.ts', '../companion/runtime.ts']) {
+      const source = readSource(file);
+      const composed = source.indexOf('const automataClassLifecycle: AutomataClassLifecycleRuntime');
+      const reconciled = source.indexOf('void reconcileRestartOrphanHandoffs(automataClassLifecycle,');
+      const supervised = source.search(/createBackgroundWorkAutomataLifecycle\(\s*automataClassLifecycle/u);
+      expect(composed, file).toBeGreaterThan(-1);
+      expect(reconciled, file).toBeGreaterThan(composed);
+      expect(supervised, file).toBeGreaterThan(reconciled);
+    }
+  });
+
+  it('registers the Automata Bus index retry on the maintenance cadence in both hosts', () => {
+    for (const file of ['scheduler-runtime.ts', '../companion/scheduler-runtime.ts']) {
+      expect(readSource(file), file).toContain('automataBusLagDrainOperation(options.automataBusLagDrain)');
+    }
+    expect(readSource('main.ts')).toContain('automataBusLagDrain: coreRuntime.automataBus!.lagDrain');
+    const companionSource = readSource('../companion/runtime.ts');
+    expect(companionSource).toContain('const automataBusLagDrain = new AutomataBusLagDrain({');
+    expect(companionSource.slice(companionSource.indexOf('} = buildCompanionSchedulerRuntime({')))
+      .toContain('automataBusLagDrain,');
+  });
+
   it('production-wires one nonempty-envelope mutation intake into identity, wiki, and contacts', () => {
     const coreRuntimeSource = readSource('core-runtime.ts');
     const runtimeStart = coreRuntimeSource.indexOf('const selfAuthoredMutationIntake = {');

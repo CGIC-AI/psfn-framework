@@ -88,6 +88,8 @@ describe('readAutomataClassActivity (Postgres)', () => {
         ['companion-a', 6, 'memory.extraction', 'run-4', '2026-09-22T00:00:00.000Z', empty],
         ['companion-a', 7, 'memory.extraction', 'run-5', '2026-09-23T00:00:00.000Z', empty],
         ['companion-a', 8, 'scheduler.free_time', 'run-6', '2026-09-23T00:00:00.000Z', empty],
+        // Handed off late: it ended before run-3 left its useful handoff.
+        ['companion-a', 9, 'memory.extraction', 'run-late', '2026-09-20T12:00:00.000Z', empty],
         // The same logical ids under another companion must never leak across.
         ['companion-b', 1, 'memory.extraction', 'run-1', '2026-09-20T00:00:00.000Z', empty],
         ['companion-b', 2, 'memory.extraction', 'run-9', '2026-09-20T00:00:00.000Z', empty],
@@ -118,7 +120,7 @@ describe('readAutomataClassActivity (Postgres)', () => {
         {
           automatonClass: 'memory.extraction',
           usefulHandoffs: 2,
-          noFindingHandoffs: 3,
+          noFindingHandoffs: 4,
           workerFindings: 1,
           lastUsefulAt: '2026-09-21T00:00:00.000Z',
           emptyStreak: 2,

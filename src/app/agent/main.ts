@@ -897,6 +897,7 @@ async function main(): Promise<void> {
       ? { automataLifecycle: coreRuntime.automataClassLifecycle }
       : {}),
     automataRetention: coreRuntime.automataRetention,
+    automataBusLagDrain: coreRuntime.automataBus!.lagDrain,
     ...(blindReviewLane ? { blindReview: blindReviewLane } : {}),
     doingMirrorService: coreRuntime.doingMirrorService,
     healthDetectors: {

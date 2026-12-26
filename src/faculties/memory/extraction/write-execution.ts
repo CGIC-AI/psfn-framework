@@ -9,6 +9,7 @@ import {
   buildExtractionAdmissionIndex,
   resolveAdmissionEnvelopesForSource,
 } from './admission-identity.js';
+import { isShutdownRequeue } from './drain-signal.js';
 import { ExtractionIntegrityError } from './integrity-error.js';
 import { createEmptyRejectionBreakdown } from './rejection-breakdown.js';
 import type {
@@ -92,7 +93,14 @@ export interface FactWriteExecutionInput {
    */
   derivationRunId?: string;
   telemetryEnabled: boolean;
-  isAcceptingExtractions: () => boolean;
+  /**
+   * False once the source session is retired or rerouted. A drain does not stop
+   * the loop: it waits for this run, and a second attempt could not take over
+   * from here. A receipt that crossed its write boundary is never run again, and
+   * a second model call can word the written facts differently, which the
+   * writer's exact-text dedup would store twice.
+   */
+  isSourceCurrent: () => boolean;
   processFact: (
     fact: ExtractedFact,
     sourceRef: string,
@@ -139,8 +147,8 @@ export async function executeAcceptedFactWrites(
   const admissionIndex = buildExtractionAdmissionIndex(input.sourceEntries, input.channelId);
 
   for (const candidate of selectedCandidates) {
-    if (!input.isAcceptingExtractions()) {
-      log.debug('Stopping fact writes after extraction route changed or extractor stopped', {
+    if (!input.isSourceCurrent()) {
+      log.debug('Stopping fact writes after extraction route changed', {
         channelId: input.channelId,
         remainingCandidateCount: selectedCandidates.length - acceptedCount,
         triggerReason: input.triggerReason,
@@ -245,6 +253,7 @@ export async function executeAcceptedFactWrites(
         }
         continue;
       }
+      if (isShutdownRequeue(error)) throw error;
       throw new ExtractionIntegrityError(
         `Failed to process extracted fact at index ${candidate.index}`,
         {

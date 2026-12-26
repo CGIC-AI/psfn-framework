@@ -190,6 +190,14 @@ const HEALTH_EVENT_CODES = [
    */
   'terminal_handoff_replay_diverged', // psfn-framework-zu8d2
   /**
+   * The Automata Bus index-lag drain gave up on findings that failed their
+   * owner-file attempt cap (GitHub #700). They stay in the ledger and in the
+   * pending count, but are not searchable by meaning until an operator
+   * reindex. Emitted when the set of exhausted findings changes, never per
+   * drain pass; evidence `failureCount` is how many there are.
+   */
+  'automata_bus_index_retry_exhausted',
+  /**
    * A durable store the runtime writes its own observability into refused a
    * write (bead psfn-framework-2xt9c). Grouped by a digest of the RELATION, so
    * a store that is unwritable is one condition rather than one event per lost

@@ -38,6 +38,12 @@
     "reindex": {
       "leaseDurationMs": 1800000
     },
+    "lagDrain": {
+      "batchLimit": 25,
+      "retryBaseMs": 900000,
+      "retryMaxMs": 86400000,
+      "maxAttempts": 10
+    },
     "health": {
       "activityWindowMs": 604800000,
       "emptyRunThreshold": 20

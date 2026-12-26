@@ -33,6 +33,7 @@ function policy() {
         modelIdentityPolicy: 'configured-provider-strict',
       },
       reindex: { leaseDurationMs: 60_000 },
+      lagDrain: { batchLimit: 10, retryBaseMs: 1_000, retryMaxMs: 60_000, maxAttempts: 5 },
       health: { activityWindowMs: 86_400_000, emptyRunThreshold: 5 },
       reviewer: {
         enabled: true,
@@ -62,6 +63,46 @@ function policy() {
 }
 
 describe('AutomataRunRegistry', () => {
+  it('never lets a hold and a settlement of one run id overlap', async () => {
+    const registry = await AutomataRunRegistry.hydrate({
+      redelivery: NO_AUTOMATA_REDELIVERY,
+      companionId: 'companion-a',
+      policy: policy(),
+      store: new InMemoryAutomataRunStore(),
+    });
+    const order: string[] = [];
+    let endSettlement!: () => void;
+    const settlement = registry.settleUnheldRun('run', async () => {
+      order.push('settling');
+      await new Promise<void>((resolve) => { endSettlement = resolve; });
+      order.push('settled');
+    });
+    const holds = Promise.all([registry.holdRun('run'), registry.holdRun('run')])
+      .then((releases) => { order.push('held'); return releases; });
+    await registry.settleUnheldRun('other-run', async () => { order.push('other run settled'); });
+    endSettlement();
+    await expect(settlement).resolves.toBe(true);
+    const [releaseFirst, releaseLast] = await holds;
+
+    // Neither owner waits for the holders, even if one never releases.
+    await expect(registry.settleUnheldRun('run', async () => {
+      throw new Error('store unavailable');
+    })).resolves.toBe(false);
+    await expect(registry.settleUnheldRun('run', async () => { order.push('left settlement'); }))
+      .resolves.toBe(false);
+    await releaseFirst();
+    expect(order).toEqual(['settling', 'other run settled', 'settled', 'held']);
+    // A settlement that fails here is logged: it is not the holder's failure.
+    await releaseLast();
+    expect(order.at(-1)).toBe('left settlement');
+
+    // A direct settlement still reports its failure, and leaves the run id free.
+    await expect(registry.settleUnheldRun('run', async () => {
+      throw new Error('store unavailable');
+    })).rejects.toThrow('store unavailable');
+    await (await registry.holdRun('run'))();
+  });
+
   it('keeps three companions independent across restart, including identical run ids and artifacts', async () => {
     const companionIds = ['companion-a', 'companion-b', 'companion-c'];
     const stores = companionIds.map(() => new InMemoryAutomataRunStore());
@@ -473,6 +514,20 @@ describe('AutomataRunRegistry', () => {
         reindex: { leaseDurationMs: 0 },
       },
     })).toThrow('bus.reindex.leaseDurationMs must be a positive safe integer');
+  });
+
+  it('requires an owner-supplied Bus index-lag retry policy', () => {
+    const withLagDrain = (lagDrain: Record<string, unknown>) => (
+      () => parseAutomataOwnerPolicy({ ...policy(), bus: { ...policy().bus, lagDrain } })
+    );
+    const { lagDrain, ...busWithoutLagDrain } = policy().bus;
+    expect(() => parseAutomataOwnerPolicy({ ...policy(), bus: busWithoutLagDrain }))
+      .toThrow('bus.lagDrain must be an object');
+    expect(withLagDrain({ ...lagDrain, maxAttempts: 0 }))
+      .toThrow('bus.lagDrain.maxAttempts must be a positive safe integer');
+    expect(withLagDrain({ ...lagDrain, retryMaxMs: lagDrain.retryBaseMs - 1 }))
+      .toThrow('bus.lagDrain.retryBaseMs must not exceed retryMaxMs');
+    expect(withLagDrain({ ...lagDrain, jitterMs: 1 })).toThrow('contains unknown keys');
   });
 
   it('requires an owner-supplied Bus learning-health window and empty-run threshold', () => {

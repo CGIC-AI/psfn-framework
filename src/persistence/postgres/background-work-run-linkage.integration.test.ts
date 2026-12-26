@@ -8,7 +8,10 @@ import {
   type EnqueueBackgroundWorkInput,
   type MemoryExtractionBackgroundPayload,
 } from '../../core/agent/background-work/types.js';
-import { createBackgroundWorkRunRedeliveryOracle } from '../../core/agent/background-work/automata-run-redelivery.js';
+import {
+  createBackgroundWorkRunRedeliveryOracle,
+  memoryExtractionJobRunBinding,
+} from '../../core/agent/background-work/automata-run-redelivery.js';
 import { createBackgroundWorkAutomataLifecycle } from '../../app/agent/automata-background-work-lifecycle.js';
 import {
   AUTOMATA_RUN_PROCESS_RESTART_REASON,
@@ -57,6 +60,12 @@ function memoryInput(turnId: string): EnqueueBackgroundWorkInput & { payload: Me
     createdAtMs: 100,
     maxAttempts: 3,
   };
+}
+
+/** What extraction does once a job is past its gates. */
+async function openExtractionRun(registry: AutomataRunRegistry, job: ClaimedBackgroundWorkJob): Promise<void> {
+  const { runId } = await registry.register(memoryExtractionJobRunBinding(job));
+  await registry.transition(runId, { status: 'running', reason: 'memory_extraction_started' });
 }
 
 interface Fixture {
@@ -197,13 +206,15 @@ describe('background-work restart linkage for lease_retry Automata runs', () => 
       }
       await jobs.enqueue(reclaimable);
       const previous = await hydrate(nowMs);
-      const lifecycle = createBackgroundWorkAutomataLifecycle(previous);
+      const lifecycle = createBackgroundWorkAutomataLifecycle({ registry: previous });
       const exhaustedClaim = await claim(jobs, nowMs);
       expect(exhaustedClaim.jobId).toBe(exhausted.jobId);
       await lifecycle.onClaimed({ job: exhaustedClaim, payload: exhausted.payload });
+      await openExtractionRun(previous, exhaustedClaim);
       const reclaimableClaim = await claim(jobs, nowMs);
       expect(reclaimableClaim.jobId).toBe(reclaimable.jobId);
       await lifecycle.onClaimed({ job: reclaimableClaim, payload: reclaimable.payload });
+      await openExtractionRun(previous, reclaimableClaim);
       await previous.register({
         runId: 'turn-orphan:memory-extraction',
         automatonClass: 'memory.extraction',
@@ -241,7 +252,7 @@ describe('background-work restart linkage for lease_retry Automata runs', () => 
       // Redelivery re-enters the kept run under the same id and settles it.
       const redelivered = await claim(jobs, restartMs);
       expect(redelivered.jobId).toBe(reclaimable.jobId);
-      const restartedLifecycle = createBackgroundWorkAutomataLifecycle(restarted);
+      const restartedLifecycle = createBackgroundWorkAutomataLifecycle({ registry: restarted });
       await restartedLifecycle.onClaimed({ job: redelivered, payload: reclaimable.payload });
       await restartedLifecycle.onCompleted({ job: redelivered, payload: reclaimable.payload });
       expect(restarted.getRun('request-turn-reclaimable')).toMatchObject({
@@ -270,9 +281,10 @@ describe('background-work restart linkage for lease_retry Automata runs', () => 
       }
       // One live registry for the whole scenario: no restart hydrate runs.
       const live = await hydrate(nowMs);
-      const lifecycle = createBackgroundWorkAutomataLifecycle(live);
+      const lifecycle = createBackgroundWorkAutomataLifecycle({ registry: live });
       const lastClaim = await claim(jobs, nowMs);
       await lifecycle.onClaimed({ job: lastClaim, payload: exhausted.payload });
+      await openExtractionRun(live, lastClaim);
       await live.register({
         runId: 'turn-live-poison:memory-extraction',
         automatonClass: 'memory.extraction',

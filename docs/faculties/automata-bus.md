@@ -305,13 +305,14 @@ one of `bus.eligibleClasses` or `bus.excludedClasses` (no overlap, no gaps), and
 pins: query bounds (`candidateLimit`, `maxSearchResults ≤ candidateLimit`,
 `maxBriefingItems ≤ maxSearchResults`, `maxBriefingChars`, weights summing to 1,
 `modelIdentityPolicy = configured-provider-strict`), reindex
-`leaseDurationMs`, the learning-health window (`bus.health.activityWindowMs`,
+`leaseDurationMs`, the index-lag retry policy (`bus.lagDrain`), the
+learning-health window (`bus.health.activityWindowMs`,
 `bus.health.emptyRunThreshold`), the reviewer policy, lesson-proposal bounds,
 `rawSessionRetentionMs`, per-retention-class `retentionMs`, `recentRunLimit`,
 and `operatorMutationLimit`. `buildEffectiveAutomataClassManifest` derives the
 effective per-class `busEligibility` and `retentionMs` from this policy. An
-owner file written before `bus.health` existed is backfilled from the seed by
-the required-owner-additions migration.
+owner file written before `bus.lagDrain` or `bus.health` existed is backfilled
+from the seed by the required-owner-additions migration.
 
 ### Garden coverage and learning health
 
@@ -327,6 +328,19 @@ when its empty streak reaches `emptyRunThreshold`, or when it has a gap; any
 degraded class adds its reason to the Bus health `degradationReasons` and turns
 a healthy Bus `degraded`. An unreadable aggregate is logged and reported as
 `available: false` with class health `unknown`, never as healthy.
+
+Runs settled without a live worker still owe that handoff
+(`bus/run-settlement.ts`):
+
+- A memory-extraction job opens its run only when extraction starts. A job its
+  gates skip leaves no run, so it is neither a gap nor part of an empty streak.
+  A job that fails terminally leaves a `blocked` run with its handoff.
+- Hydration fails restart-orphaned runs before the Bus writer exists. Once the
+  terminal lifecycle is composed, and before new work starts, both hosts begin
+  to hand off every such run that has none. Startup does not wait for it. Each
+  start attempts at most `recentRunLimit` of them and logs every failure. These
+  handoffs carry the time the run ended, and the empty streak is ordered by that
+  time, so a late one never counts against a newer useful handoff.
 
 ## Retention authority and coordinator
 
@@ -554,6 +568,19 @@ the bus Postgres store/schema/query/reindex/runtime/worker-access suites under
   (`modelIdentityPolicy: configured-provider-strict`); a provider dimension
   mismatch is rejected at runtime composition. ANN (pgvector) and result caches
   are derived acceleration — disclosure always hydrates from the canonical store.
+
+- Index-lag retry (`bus/vector-lag-drain.ts`): a finding whose embedding or
+  vector write failed keeps a row in `automata_bus_vector_lag`. The
+  `automata-bus-lag-drain` operation of the bundled background maintenance task
+  retries due rows oldest first, at most `bus.lagDrain.batchLimit` per pass. The
+  wait doubles from `retryBaseMs` up to `retryMaxMs`. It retries nothing while a
+  reindex is running or required, or when the stored model differs from the
+  live one; those rows need an operator reindex. A retry that throws, for example
+  on an event this build cannot read, is logged and counts as a failed attempt.
+- After `bus.lagDrain.maxAttempts` failures a row is no longer retried. The
+  drain logs a warning and emits one `automata_bus_index_retry_exhausted` health
+  event when that set changes. The rows stay in `pendingIndexCount` until an
+  operator reindex clears them.
 
 ## Related pages
 

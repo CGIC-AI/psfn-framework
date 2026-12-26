@@ -105,6 +105,8 @@ export interface AutomataWorkerRunBinding {
    * neither duplicate a terminal event nor re-execute a finished run.
    */
   execute: boolean;
+  /** True when the run was already open before this worker began, so somebody else may still resume it. */
+  adopted?: boolean;
   /**
    * The Bus terminal this run attempt already committed, when the run registry
    * has NOT yet recorded a terminal for it (psfn-framework-8n40k): the crash

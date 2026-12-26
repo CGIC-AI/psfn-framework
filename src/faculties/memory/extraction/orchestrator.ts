@@ -27,7 +27,7 @@ import type { ChannelPrivacy } from '../../../system/trust/context-envelope.js';
 import type { MemoryStorePort } from '../memory-store-port.js';
 import type { ExtractedFact } from '../types.js';
 import type { WriteResult } from '../writer.js';
-import { ExtractionDrainRequeueError } from './drain-signal.js';
+import { ExtractionDrainRequeueError, isShutdownRequeue } from './drain-signal.js';
 import { executeAcceptedFactWrites } from './write-execution.js';
 import { runExtractionSideEffects } from './side-effects.js';
 import {
@@ -58,6 +58,7 @@ import type {
   ConcernCandidateExtractionSink,
 } from './types.js';
 import type { ExtractionSessionReader } from './session-port.js';
+import type { MemoryExtractionAutomataOwner } from './memory-extraction-automata-run.js';
 import { ExtractionIntegrityError } from './integrity-error.js';
 import { selectExtractionRecentEntries } from './recovered-entries.js';
 import { parseSessionMessageAddressing } from '../../../core/session/message-addressing.js';
@@ -77,6 +78,7 @@ import {
 } from './automata-bus-completion.js';
 import {
   createMemoryExtractionAutomataRunPort,
+  isBackgroundWorkOwnedRun,
   memoryExtractionTurnRunId,
   MEMORY_EXTRACTION_ORCHESTRATION_FAILURE,
   MEMORY_EXTRACTION_PREEMPTED_FAILURE,
@@ -125,7 +127,7 @@ export function resolveExtractionChannelVisibility(
   return resolved ?? classifyChannelDisclosure(channelId).channelPrivacy;
 }
 
-export interface ExtractionRunOptions {
+export interface ExtractionRunOptions extends MemoryExtractionAutomataOwner {
   channelId: string;
   triggerReason: ExtractionTriggerReason;
   canonicalContactId?: string;
@@ -146,13 +148,6 @@ export interface ExtractionRunOptions {
    * before honoring `preemptionProtected`. Set only alongside it.
    */
   welfareGrantJobId?: string;
-  /**
-   * 8fbwe: the Automata run a background-work job's lifecycle already opened
-   * and terminalizes for this extraction. When present, extraction adopts it
-   * as its run; absent, extraction owns the run it opens and must terminalize
-   * it itself on every exit.
-   */
-  automataOwnerRunId?: string;
   resolveParticipantNames?: (
     recentEntries: readonly SessionEntry[],
     canonicalContactId?: string,
@@ -190,6 +185,8 @@ export interface ExtractionRunOptions {
    * that completes its effect receipt without writing (u5bv.11).
    */
   isDraining?: () => boolean;
+  /** False once the source session is retired or rerouted; a drain does not change it. */
+  isSourceCurrent: () => boolean;
   adjustFactForWrite?: (fact: ExtractedFact) => ExtractedFact;
   processFact: (
     fact: ExtractedFact,
@@ -239,6 +236,34 @@ export async function runExtractionOrchestration(
 ): Promise<MemoryExtractionOutputs> {
   let resolvedTurnId: TurnID | undefined = options.turnId;
   let automataRun: AutomataBusWorkerRun | null = null;
+  let releaseAutomataRun: (() => Promise<void>) | undefined;
+  // 8fbwe: with neither a job nor an effect receipt behind it, nobody re-enters
+  // the run this extraction opens, so it settles that run on every exit.
+  const settlesOwnRun = !options.automataOwnerRunId && !options.assertEffectAllowed;
+  // aco4y: this extraction can also adopt a run that a job owns. A failed run
+  // cannot be resumed, so only a completion may close such a run from here. An
+  // interrupted or failed attempt leaves it to the job. A retry run does not name
+  // its job, but an owner-less extraction closes the runs it opens itself, so one
+  // it finds open is a job's.
+  const adoptedJobRun = (run: AutomataBusWorkerRun): boolean => (
+    !options.automataOwnerRunId
+    && (isBackgroundWorkOwnedRun(run.binding.lineage) || (settlesOwnRun && run.binding.adopted === true))
+  );
+  // 8fbwe: a job-owned run is re-entered by the job's redelivery and
+  // terminalized by its lifecycle, and a receipt-bound run is re-entered by its
+  // receipt's retry. A run this extraction opened with neither owner must not be
+  // left running behind an interruption; a later extraction of the same source
+  // opens a retry run from it.
+  const settleInterruptedRun = async (): Promise<void> => {
+    if (!automataRun || !settlesOwnRun || adoptedJobRun(automataRun)) return;
+    await automataRun.settle({
+      lifecycleState: 'failed',
+      outcome: 'blocked',
+      stateReason: 'memory_extraction_failed',
+      failureReason: MEMORY_EXTRACTION_PREEMPTED_FAILURE,
+      resultKind: 'none',
+    });
+  };
   try {
     if (
       isTestingSessionId(options.channelId)
@@ -371,21 +396,29 @@ export async function runExtractionOrchestration(
       throw new Error('Memory extraction Automata Bus formation requires the authoritative run registry');
     }
     const automataRunId = options.automataOwnerRunId ?? latestTurnContext?.requestId ?? attemptRef;
+    const automataRunPort = options.automataRunRegistry
+      ? createMemoryExtractionAutomataRunPort(
+        options.automataRunRegistry,
+        {
+          runId: automataRunId,
+          taskId: options.channelId,
+          sessionId: options.sourceSessionId ?? options.channelId,
+          triggerReason: options.triggerReason,
+          ...(options.automataOwnerBinding ? { ownerBinding: options.automataOwnerBinding } : {}),
+        },
+        automataBusEligible ? options.automataTerminalLifecycle ?? null : null,
+      )
+      : null;
     if (automataBusEligible) {
+      // A job of the same turn can finish while this extraction still runs.
+      if (!options.automataOwnerRunId) {
+        releaseAutomataRun = await options.automataRunRegistry!.holdRun(automataRunId);
+      }
       // One governed lifecycle owns the durable run, the bounded briefing, the
       // read-only Bus tool, the terminal handoff, and terminalization.
       automataRun = await openAutomataBusWorkerRun({
         access: options.automataBusWorkerAccess,
-        run: createMemoryExtractionAutomataRunPort(
-          options.automataRunRegistry!,
-          {
-            runId: automataRunId,
-            taskId: options.channelId,
-            sessionId: options.sourceSessionId ?? options.channelId,
-            triggerReason: options.triggerReason,
-          },
-          options.automataTerminalLifecycle ?? null,
-        ),
+        run: automataRunPort!,
         terminal: options.automataTerminalLifecycle ?? null,
         briefingQuery: `memory extraction ${options.triggerReason}`,
         allowedActions: EXTRACTION_AUTOMATA_BUS_ACTIONS,
@@ -405,6 +438,10 @@ export async function runExtractionOrchestration(
         });
         return emptyExtractionOutputs();
       }
+    } else if (options.automataOwnerBinding) {
+      // No governed lifecycle opens for a Bus-ineligible class. The job still
+      // owns a run to derive memories from, and its lifecycle settles it.
+      await automataRunPort?.begin();
     }
     const automataBusBinding: ExtractionAutomataBusBinding | undefined = automataRun?.tool
       ? { bounds: options.automataBusWorkerAccess!.bounds, tool: automataRun.tool }
@@ -481,7 +518,11 @@ export async function runExtractionOrchestration(
         boundaryFactCount: normalization.boundaryFactCount,
       };
       await options.emitExtractionEnd(telemetry);
-      await settleExtractionAutomataRun(automataRun, telemetry);
+      // aco4y: a drain dropped the facts, so a completed run would make the
+      // turn's redelivered job skip them for good. A stale session route has
+      // nothing left to extract and does complete.
+      if (options.isDraining?.()) await settleInterruptedRun();
+      else await settleExtractionAutomataRun(automataRun, telemetry);
       return emptyExtractionOutputs();
     }
 
@@ -541,7 +582,7 @@ export async function runExtractionOrchestration(
       ...(derivationRunId ? { derivationRunId } : {}),
       ...(options.icpCorrelation ? { icpCorrelation: options.icpCorrelation } : {}),
       telemetryEnabled: options.telemetryEnabled,
-      isAcceptingExtractions: options.isAcceptingExtractions,
+      isSourceCurrent: options.isSourceCurrent,
       processFact: options.processFact,
     });
     for (const [reason, count] of Object.entries(writeExecution.writePolicyRejections)) {
@@ -626,28 +667,15 @@ export async function runExtractionOrchestration(
     // (u5bv.11, hrmrq.90). A budget refusal is one for a job-owned run: the job
     // waits for the budget and then re-enters this run, which a failed run
     // would not allow (qph02).
-    const controlSignal = error instanceof ExtractionDrainRequeueError
+    const controlSignal = isShutdownRequeue(error)
       || (error instanceof Error && error.name === 'ModelCallPreemptedError')
       || (options.automataOwnerRunId !== undefined && findModelBudgetRefusal(error) !== undefined);
     if (controlSignal) {
-      // 8fbwe: a job-owned run is re-entered by the job's redelivery and
-      // terminalized by its lifecycle, and a receipt-bound run is re-entered by
-      // its receipt's retry. A run this extraction opened with neither owner
-      // must not be left running behind the signal; a later extraction of the
-      // same source opens a retry run from it.
-      if (automataRun && !options.automataOwnerRunId && !options.assertEffectAllowed) {
-        await automataRun.settle({
-          lifecycleState: 'failed',
-          outcome: 'blocked',
-          stateReason: 'memory_extraction_failed',
-          failureReason: MEMORY_EXTRACTION_PREEMPTED_FAILURE,
-          resultKind: 'none',
-        });
-      }
+      await settleInterruptedRun();
       throw error;
     }
     let failure: unknown = error;
-    if (automataRun) {
+    if (automataRun && !adoptedJobRun(automataRun)) {
       try {
         await automataRun.settle({
           lifecycleState: 'failed',
@@ -684,6 +712,8 @@ export async function runExtractionOrchestration(
       cause: toErrorMessage(wrapped.cause),
     });
     throw wrapped;
+  } finally {
+    await releaseAutomataRun?.();
   }
 }
 

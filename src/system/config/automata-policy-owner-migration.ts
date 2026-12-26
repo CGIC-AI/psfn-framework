@@ -143,6 +143,10 @@ export function migrateAutomataPolicyOwner(
       bus.reindex = structuredClone(requireSeedDefaults().bus.reindex);
       addedPaths.push('bus.reindex');
     }
+    if (!Object.hasOwn(bus, 'lagDrain')) {
+      bus.lagDrain = structuredClone(requireSeedDefaults().bus.lagDrain);
+      addedPaths.push('bus.lagDrain');
+    }
     if (!Object.hasOwn(bus, 'health')) {
       bus.health = structuredClone(requireSeedDefaults().bus.health);
       addedPaths.push('bus.health');

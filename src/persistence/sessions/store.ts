@@ -10,6 +10,7 @@ import {
   buildGracefulShutdownMarkerJournalEntry,
   buildMessageJournalEntry,
   buildTurnTombstoneJournalEntry,
+  journalToSessionEntry,
 } from '../journals/journal-utils.js';
 import { toErrorMessage } from '../../shared/utils/errors.js';
 import {
@@ -68,6 +69,7 @@ import {
   runLegacyChatImport,
 } from './store/legacy-import.js';
 import { SessionJournalRuntime } from './store/journal-runtime.js';
+import { IcpDeliveryStates } from '../../core/session/icp-delivery-states.js';
 import { resolveSessionEntryTurnContext } from '../../core/session/turn-provenance.js';
 import { backfillLegacyTurnId, parseTurnId } from '../../core/turns/id.js';
 import {
@@ -185,6 +187,7 @@ export class SessionStore implements TranscriptSearchPort {
     archiveFingerprint: string;
     tombstones?: Set<string>;
     compactions?: readonly CompactionSummary[];
+    deliveries?: IcpDeliveryStates;
   }>();
   /** Declared bound on retained authority owners (settings.json sessionTombstoneAuthorityOwners). */
   private readonly turnTombstoneAuthorityOwnerLimit: number;
@@ -532,6 +535,26 @@ export class SessionStore implements TranscriptSearchPort {
     if (archiveFingerprint) this.rememberJournalAuthority(params.sessionId, archiveFingerprint, { compactions });
     return [...compactions];
   }
+  /**
+   * What the delivery observations say about the replies from the given line on.
+   * They are read once and stay known while nobody else changes the files.
+   */
+  getIcpDeliveryStates(channelId: string, replyId: number): IcpDeliveryStates {
+    this.refreshChannelIndexFromDisk();
+    const session = this.resolveExistingSession(channelId);
+    const archiveFingerprint = session && this.journalRuntime.fingerprintArchiveChain(
+      session.filePaths.map(filePath => this.journalRuntime.openArchive(session.channelId, filePath)),
+    );
+    if (!session || !archiveFingerprint) return new IcpDeliveryStates();
+    const remembered = this.journalAuthority.get(session.sessionId);
+    const deliveries = (remembered?.archiveFingerprint === archiveFingerprint ? remembered.deliveries : undefined)
+      ?? new IcpDeliveryStates();
+    if (!deliveries.covers(replyId)) {
+      deliveries.readBackTo(replyId, (startId, endId) => this.getEntriesInRange(channelId, startId, endId));
+      this.rememberJournalAuthority(session.sessionId, archiveFingerprint, { deliveries });
+    }
+    return deliveries;
+  }
   private syncCacheTurnTombstoneAuthority(
     cache: ChannelCache | undefined,
     tombstones: ReadonlySet<string>,
@@ -720,7 +743,11 @@ export class SessionStore implements TranscriptSearchPort {
   private rememberJournalAuthority(
     sessionId: string,
     archiveFingerprint: string,
-    learned: { tombstones?: Set<string>; compactions?: readonly CompactionSummary[] },
+    learned: {
+      tombstones?: Set<string>;
+      compactions?: readonly CompactionSummary[];
+      deliveries?: IcpDeliveryStates;
+    },
   ): void {
     const remembered = this.journalAuthority.get(sessionId);
     this.journalAuthority.delete(sessionId);
@@ -748,8 +775,10 @@ export class SessionStore implements TranscriptSearchPort {
   ): void {
     const remembered = this.journalAuthority.get(sessionId);
     if (remembered?.archiveFingerprint !== before) return;
+    const message = journalToSessionEntry(line);
+    if (message) remembered.deliveries?.add(message);
     this.rememberJournalAuthority(sessionId, after, {
-      ...(line.type === 'tombstone' ? {} : { tombstones: remembered.tombstones }),
+      ...(line.type === 'tombstone' ? {} : { tombstones: remembered.tombstones, deliveries: remembered.deliveries }),
       ...(line.type === 'compaction' ? {} : { compactions: remembered.compactions }),
     });
   }

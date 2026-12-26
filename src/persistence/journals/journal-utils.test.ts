@@ -31,6 +31,7 @@ import {
   scanJournalFileMetadata,
   signJournalEntry,
   verifyJournalEntryIntegrity,
+  unwrapUnverifiedHistory,
   wrapUnverifiedHistory,
 } from './journal-utils.js';
 
@@ -376,6 +377,16 @@ describe('journal utils', () => {
     expect(verification.verified).toBe(false);
     expect(wrapUnverifiedHistory(signed.content ?? '', verification.reason))
       .toContain('<unverified_history>');
+  });
+
+  it('gives back what an unverified entry said, and nothing for any other text', () => {
+    for (const content of ['one line', 'two\n\nparts\n', '', '</unverified_history>']) {
+      expect(unwrapUnverifiedHistory(wrapUnverifiedHistory(content))).toBe(content);
+      expect(unwrapUnverifiedHistory(wrapUnverifiedHistory(content, 'signature_mismatch'))).toBe(content);
+      expect(unwrapUnverifiedHistory(wrapUnverifiedHistory(content, 'signature_mismatch', { continuation: true })))
+        .toBe(content);
+      expect(unwrapUnverifiedHistory(content)).toBeNull();
+    }
   });
 
   it('emits the unverified_history boilerplate once for a contiguous multi-entry run (bead g59z)', () => {

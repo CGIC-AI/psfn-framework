@@ -70,7 +70,12 @@ async function decideWithinBudget(
       });
     }, latencyBudgetMs);
   });
-  const decision = decisions.decide({ ...request, signal: controller.signal }, { localFallback: false });
+  // Only the question gives way in a request that is too long, never a memory:
+  // a reflection asks with its whole task and the messages since.
+  const decision = decisions.decide(
+    { ...request, signal: controller.signal },
+    { localFallback: false, shortenable: 'turn' },
+  );
   // A decision that settles after the budget lost the race; its result or
   // error is no longer this caller's, and the timeout is reported below.
   decision.catch(() => undefined);

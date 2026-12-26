@@ -31,6 +31,7 @@ import {
   type DecisionSiteSettings,
 } from '../../../system/config/decision-backend-config.js';
 import type { LocalDecisionBackend } from './local-backend.js';
+import { fitRemoteContent } from './request-size.js';
 import { buildDecisionShadowRecord, type DecisionShadowSink } from './shadow-record.js';
 import { resolveDecisionCallMode } from './sites.js';
 import type { DecisionOutcome, DecisionQuestionSet, DecisionRequest } from './types.js';
@@ -49,6 +50,11 @@ interface DecideOptions {
    * asked in its place.
    */
   localFallback?: boolean;
+  /**
+   * Name of the text in `state` that may lose its middle when the request is too
+   * long for the remote model. Without it such a request is not sent.
+   */
+  shortenable?: string;
 }
 
 /**
@@ -113,12 +119,12 @@ export function createDecisionRuntime(options: DecisionRuntimeOptions): Decision
       });
       return { ok: false, reason: 'error', backend: 'jev', latencyMs: 0 };
     }
-    const content = {
+    const content = fitRemoteContent({
       siteId: request.siteId,
       state: request.state,
       questions: request.questions,
-    };
-    if (JSON.stringify(content).length > settings.jev.maxRequestChars) {
+    }, settings.jev.maxRequestChars, decideOptions?.shortenable);
+    if (!content) {
       log.warn(`Remote decision state exceeds the request limit; ${whatFollows}`, {
         ...subject,
         maxRequestChars: settings.jev.maxRequestChars,

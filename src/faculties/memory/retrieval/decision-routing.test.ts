@@ -352,5 +352,16 @@ describe('a search asks the backend its owner chose, or nobody', () => {
         expect(local).toHaveBeenCalledTimes(3);
       }
     });
+
+    it('shortens what the search asks about, never the memories', async () => {
+      const { decisions, remote } = runtime({ mode: 'jev', setting: 'configured' });
+      const contextText = `Look back at the week.\n${'user: and then we talked on.\n'.repeat(6_000)}user: good night`;
+      await expect(step({ ...CONTEXT, contextText, accessScope: 'companion_self_reflection', decisions }))
+        .resolves.toMatchObject({ result: answered, trace: { outcome: 'applied', backend: 'jev' } });
+      const { state } = remote.mock.calls[0]![0];
+      expect(state.turn).toMatch(/^Look back at the week\.[^]*user: good night$/u);
+      expect(String(state.turn).length).toBeLessThan(96_000);
+      if ('memories' in state) expect(state.memories).toMatchObject({ m0: { text: 'memory a' }, m2: { text: 'memory c' } });
+    });
   });
 });

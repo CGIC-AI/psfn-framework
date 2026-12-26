@@ -6,6 +6,7 @@ import {
   type DecisionSiteId,
 } from '../../../system/config/decision-backend-config.js';
 import { logger } from '../../../shared/logger.js';
+import { countTokens } from '../tokens.js';
 import { buildLLMWorkSpec } from '../work-spec.js';
 import { createDecisionRuntime, type RemoteDecisionBackend } from './decide.js';
 import type { LocalDecisionBackend } from './local-backend.js';
@@ -296,6 +297,56 @@ describe('createDecisionRuntime', () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
       expect(jev.decide).not.toHaveBeenCalled();
       expect(records).toEqual([]);
+    });
+  });
+
+  describe('a request that is too long for the remote model', () => {
+    const FITTING = { localFallback: false, shortenable: 'message' } as const;
+    const LONG = `What is asked. ${'So "much" was said.\n'.repeat(400)} The newest line.`;
+    const sent = (jev: ReturnType<typeof rig>['jev']) => {
+      expect(jev.decide).toHaveBeenCalledTimes(1);
+      const { usage: _usage, ...content } = jev.decide.mock.calls[0]![0];
+      return content;
+    };
+
+    it('loses the middle of the text the caller named, and no more than it has to', async () => {
+      const { runtime, jev } = rig(settingsWith('jev', {}, { maxRequestChars: 2_000 }));
+      await expect(runtime.decide(makeRequest({ state: { message: LONG, room: 'kept' } }), FITTING))
+        .resolves.toEqual(JEV_OUTCOME);
+      const content = sent(jev);
+      expect(content.state).toEqual({ message: expect.stringMatching(/^What is asked\. [^]*\[\.\.\.\][^]* The newest line\.$/u), room: 'kept' });
+      expect(JSON.stringify(content).length).toBeLessThanOrEqual(2_000);
+      expect(JSON.stringify(content).length).toBeGreaterThan(1_990);
+    });
+
+    it('stays within the tokens of the model in a script that needs many of them', async () => {
+      const { runtime, jev } = rig(settingsWith('jev'));
+      await runtime.decide(makeRequest({ state: { message: '今天天气很好,我们一起去公园散步。'.repeat(5_000) } }), FITTING);
+      expect(countTokens(JSON.stringify(sent(jev)))).toBeLessThanOrEqual(32_000);
+      expect(String(sent(jev).state.message).length).toBeGreaterThan(20_000);
+    });
+
+    it('is left alone when it fits', async () => {
+      const { runtime, jev } = rig(settingsWith('jev'));
+      await runtime.decide(makeRequest({ state: { message: LONG } }), FITTING);
+      expect(sent(jev).state).toEqual({ message: LONG });
+    });
+
+    it('is not sent when the rest alone is too long', async () => {
+      const { runtime, jev, local } = rig(settingsWith('jev', {}, { maxRequestChars: 1_000 }));
+      await expect(runtime.decide(makeRequest({ state: { message: LONG, memories: 'y'.repeat(1_000) } }), FITTING))
+        .resolves.toMatchObject({ ok: false, reason: 'invalid_output', backend: 'jev' });
+      expect(jev.decide).not.toHaveBeenCalled();
+      expect(local.decide).not.toHaveBeenCalled();
+    });
+
+    it('is compared as it is in shadow mode', async () => {
+      const { runtime, jev, local, records } = rig(settingsWith('shadow', {}, { maxRequestChars: 1_000 }));
+      const request = makeRequest({ state: { message: LONG } });
+      await runtime.decide(request, FITTING);
+      await vi.waitFor(() => expect(records).toHaveLength(1));
+      expect(jev.decide).not.toHaveBeenCalled();
+      expect(local.decide).toHaveBeenCalledWith(request);
     });
   });
 

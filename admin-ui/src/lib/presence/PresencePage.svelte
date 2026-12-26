@@ -293,9 +293,11 @@
     justify-items: center;
     gap: 0.75rem;
     padding: 0 max(1rem, env(safe-area-inset-right)) max(1rem, env(safe-area-inset-bottom)) max(1rem, env(safe-area-inset-left));
-    /* She can be touched wherever there is no control. */
     pointer-events: none;
   }
+  /* She can be touched wherever there is no control. Said of the parts only, so that what lies in one fades with it. */
+  .presence-notice,
+  .presence-controls > * { pointer-events: auto; }
   .presence-room:global([data-full-screen]) .presence-controls {
     width: min(100%, 44rem);
     justify-content: center;
@@ -306,7 +308,6 @@
     background: var(--stage-glass);
     color: var(--stage-ink);
     backdrop-filter: blur(16px);
-    pointer-events: auto;
   }
   .presence-room:global([data-full-screen]) .garden-action--primary {
     border-color: transparent;

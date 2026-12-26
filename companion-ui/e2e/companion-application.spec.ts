@@ -661,6 +661,12 @@ test.describe('on a phone', () => {
     for (let part: Element | null = node; part; part = part.parentElement) opacity *= Number(getComputedStyle(part).opacity);
     return opacity;
   });
+  /** What can still be seen of the controls that fade, or would be pressed by a touch although nobody sees it. */
+  const notFaded = async (page: Page) => await page.locator('[data-full-screen] .fades').evaluateAll(parts => parts.flatMap(part =>
+    [part, ...part.querySelectorAll('button, input, select')].filter((control) => {
+      const { x, y, width, height } = control.getBoundingClientRect();
+      return width > 0 && (getComputedStyle(part).opacity !== '0' || part.contains(document.elementFromPoint(x + width / 2, y + height / 2)));
+    }).map(control => control.getAttribute('aria-label') ?? control.className)));
 
   for (const [name, open] of Object.entries(PAGES)) {
     test.describe(`in the ${name}`, () => {
@@ -701,13 +707,26 @@ test.describe('on a phone', () => {
         await page.getByRole('button', { name: 'Got it', exact: true }).tap();
         await expect(hint).toHaveCount(0);
 
-        // Nobody touches anything: she is what one sees. The first touch only brings the controls back.
-        await expect.poll(() => opacityOf(leave), { timeout: 10_000 }).toBe(0);
-        const corner = (await leave.boundingBox())!;
-        await page.touchscreen.tap(corner.x + 22, corner.y + 22);
-        await expect.poll(() => opacityOf(leave)).toBe(1);
+        if (name === 'Garden') {
+          // A list with the focus stays for somebody who works with the keys, and not where a finger has closed it.
+          const light = page.getByLabel('Light', { exact: true });
+          await light.focus();
+          await page.keyboard.press('Shift');
+          await expect.poll(() => notFaded(page), { timeout: 10_000 }).toEqual(['Room and light', 'Room', 'Light', 'Look']);
+          await light.tap();
+          await light.selectOption('night');
+          await light.tap();
+          await expect(light).toBeFocused();
+        }
+        // Nobody touches anything: she is what one sees. The first touch brings the controls back and presses none of them.
+        await expect.poll(() => notFaded(page), { timeout: 10_000 }).toEqual([]);
         const field = page.getByRole('textbox', { name: 'Write to Canopy', exact: true });
-        if (name === 'app') await page.getByRole('button', { name: 'Write a message', exact: true }).tap();
+        const write = name === 'app' ? page.getByRole('button', { name: 'Write a message', exact: true }) : field;
+        const place = (await write.boundingBox())!;
+        await page.touchscreen.tap(place.x + place.width / 2, place.y + place.height / 2);
+        await expect.poll(() => opacityOf(leave)).toBe(1);
+        expect(await page.evaluate(() => document.activeElement!.matches('input, textarea'))).toBe(false);
+        await write.tap();
         await field.fill('Here I am');
         await keyboard(page, { height: 330, offsetTop: 90 });
         const content = 'Two letters are waiting for you, and one of them made me laugh. '.repeat(8);

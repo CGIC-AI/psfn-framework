@@ -39,7 +39,8 @@ function giveScreenBack(): void {
 
 /**
  * One view that fills the window, over the rest of the page, and the whole screen where the browser gives it.
- * Style sheets read `data-full-screen` on the view: `on`, or `quiet` while nobody does anything.
+ * Style sheets read `data-full-screen` on the view: `on`, or `quiet` while nobody does anything. It also has `data-keys`
+ * while the last thing somebody used was a key.
  */
 export function createFullScreen(installation: Pick<typeof appInstallation, 'getSnapshot'> = appInstallation) {
   let state: FullScreenState = { on: false, hint: false };
@@ -96,6 +97,7 @@ export function createFullScreen(installation: Pick<typeof appInstallation, 'get
     let waking = false;
     document.addEventListener('pointerdown', ({ target: touched }) => {
       waking = target.dataset.fullScreen === 'quiet' && !(touched as Element).closest('a, button, input, select, textarea');
+      delete target.dataset.keys;
       wake();
     }, first);
     for (const type of ['mousedown', 'click']) {
@@ -110,7 +112,11 @@ export function createFullScreen(installation: Pick<typeof appInstallation, 'get
     document.addEventListener('focusin', ({ target: focused }) => {
       if (target.contains(focused as Node)) wake(); else leave();
     }, first);
-    document.addEventListener('keydown', () => { waking = false; wake(); }, first);
+    document.addEventListener('keydown', () => {
+      waking = false;
+      target.dataset.keys = '';
+      wake();
+    }, first);
     // After whatever in the view has a use for the key, and before the page around it.
     root.addEventListener('keydown', (event) => {
       if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
@@ -148,6 +154,7 @@ export function createFullScreen(installation: Pick<typeof appInstallation, 'get
     if (!view) return;
     clearTimeout(quietTimer);
     delete view.dataset.fullScreen;
+    delete view.dataset.keys;
     view = null;
     life.abort();
     giveScreenBack();

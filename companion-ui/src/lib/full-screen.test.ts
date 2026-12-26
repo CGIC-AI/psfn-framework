@@ -185,7 +185,7 @@ describe('the controls over her', () => {
     expect(pressed).not.toHaveBeenCalled();
     touch(control(), control());
     expect(pressed).toHaveBeenCalledTimes(1);
-    // One that is in use has not faded.
+    // The style sheet lets nobody touch what has faded, as the browser suite shows. So this one is in use and in sight.
     vi.advanceTimersByTime(4_000);
     touch(control(), control());
     expect(pressed).toHaveBeenCalledTimes(2);
@@ -194,6 +194,20 @@ describe('the controls over her', () => {
     key(control(), 'Enter');
     send(control(), 'click');
     expect(pressed).toHaveBeenCalledTimes(3);
+  });
+
+  it('stay where somebody works with the keys, which is not wherever the focus was left by a touch', () => {
+    const fullScreen = open();
+    const atKeys = () => 'keys' in view.dataset;
+    fullScreen.toggle(view);
+    expect(atKeys()).toBe(false);
+    key(control(), 'Tab');
+    expect(atKeys()).toBe(true);
+    send(control(), 'pointerdown');
+    expect(atKeys()).toBe(false);
+    key(control(), 'Tab');
+    fullScreen.leave();
+    expect(atKeys()).toBe(false);
   });
 });
 

@@ -94,16 +94,19 @@ p.full-screen-hint button {
   font-weight: 700;
 }
 
-/* While nobody does anything she is what one sees. What is in use stays, and so does what the keyboard is at. */
+/* While nobody does anything she is what one sees. What is in use stays, and so does what the keyboard is at. Browsers
+   say that of every list with the focus, and a list keeps it when the mouse has closed it. One that does not know `:open`
+   yet would drop the rule, but not with `:where` around it. (The Garden's build takes an `:is` away again.) */
 [data-full-screen] .fades {
   transition: opacity 160ms ease;
 }
 
-[data-full-screen="quiet"] .fades:not([data-in-use], :focus-visible, :has(:focus-visible, [aria-expanded="true"])) {
-  /* Also over the opacity of a disabled button. */
+[data-full-screen="quiet"] .fades:not([data-in-use], :focus-visible, :has(:focus-visible, [aria-expanded="true"])),
+[data-full-screen="quiet"]:not([data-keys]) .fades:has(select:focus:not(:where(:open))) {
+  /* Over whatever a page says of its controls: nobody can aim at one that has faded. */
   opacity: 0 !important;
+  pointer-events: none !important;
   transition-duration: 700ms;
-  pointer-events: none;
 }
 
 /* While somebody types, a phone's keyboard leaves room for her face, her words and the field with its button. */

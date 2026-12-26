@@ -6,8 +6,11 @@ import type {
   GitHubProjectSyncResult,
 } from '../protocol.js';
 import { GatewayErrors } from '../protocol.js';
+import { createComponentLogger } from '../../../shared/logger.js';
 import { toErrorMessage } from '../../../shared/utils/errors.js';
 import { PROCESS_TERMINATION_GRACE_TIMEOUT_MS } from '../../../shared/process-termination-policy.js';
+
+const log = createComponentLogger('GitHubProjectSync');
 
 const DEFAULT_COMMAND_TIMEOUT_MS = 12_000;
 const MAX_COMMAND_OUTPUT_CHARS = 250_000;
@@ -1149,6 +1152,7 @@ export async function syncMutatedBeadToGitHubProject(
   runner: CommandRunner = createSpawnCommandRunner(),
 ): Promise<GitHubProjectSyncResult | undefined> {
   if (Date.now() < (switchedOffUntil.get(workspacePath) ?? 0)) return undefined;
+  const wasSwitchedOff = switchedOffUntil.has(workspacePath);
   let resolvedConfig: GitHubProjectSyncConfig | undefined;
   try {
     const config = await loadConfig(runner, workspacePath);
@@ -1161,6 +1165,9 @@ export async function syncMutatedBeadToGitHubProject(
       };
     }
     resolvedConfig = config;
+    if (wasSwitchedOff) {
+      log.warn('GitHub project mirror was switched on: issues changed before this one may be missing there until a full sync (beads.sync)');
+    }
 
     const issueId = extractIssueId(action, target, payload);
     if (!issueId) {

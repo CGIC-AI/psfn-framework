@@ -1,5 +1,6 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fromAny } from '@total-typescript/shoehorn';
+import { clearDiagnosticLogRingBufferForTests, getRecentDiagnosticLogRecords } from '../../../shared/logger.js';
 import {
   syncAllBeadsToGitHubProject,
   syncMutatedBeadToGitHubProject,
@@ -43,6 +44,7 @@ class FakeRunner {
 }
 
 describe('beads GitHub Project sync helper', () => {
+  beforeEach(() => { clearDiagnosticLogRingBufferForTests(); });
   afterEach(() => { vi.useRealTimers(); });
 
   it('asks once in a while whether a mirror is switched off, not for every change', async () => {
@@ -85,6 +87,35 @@ describe('beads GitHub Project sync helper', () => {
     expect(await change()).toBeUndefined();
     expect(await syncAllBeadsToGitHubProject('/workspace-switched-on', fromAny(runner))).toMatchObject({ state: 'synced' });
     expect(await change()).toMatchObject({ state: 'skipped', issueId: 'PSFN-1' });
+    expect(getRecentDiagnosticLogRecords()).toEqual([]);
+  });
+
+  it('says once that changes are missing when a change finds the mirror switched on', async () => {
+    vi.useFakeTimers();
+    const on = {
+      stdout: JSON.stringify({
+        'custom.github_project_sync.owner': 'example-owner',
+        'custom.github_project_sync.project_number': '2',
+      }),
+    };
+    const mirrored = [
+      on,
+      { stdout: JSON.stringify({ id: 'PVT_x' }) },
+      { stdout: JSON.stringify([{ id: 'PSFN-1', title: 'Closed before it was mirrored', status: 'closed' }]) },
+    ];
+    const runner = new FakeRunner([{ stdout: '{}' }, ...mirrored, ...mirrored]);
+    const change = async () => await syncMutatedBeadToGitHubProject(
+      '/workspace-found-switched-on', 'close', 'PSFN-1', [{ id: 'PSFN-1' }], fromAny(runner),
+    );
+
+    expect(await change()).toBeUndefined();
+    vi.advanceTimersByTime(60 * 60_000);
+    expect(await change()).toMatchObject({ state: 'skipped', issueId: 'PSFN-1' });
+    expect(await change()).toMatchObject({ state: 'skipped', issueId: 'PSFN-1' });
+
+    expect(getRecentDiagnosticLogRecords()).toEqual([
+      expect.objectContaining({ level: 'warn', message: expect.stringContaining('beads.sync') }),
+    ]);
   });
 
   it('creates a draft project item for an open bead and stores the mapping in metadata', async () => {

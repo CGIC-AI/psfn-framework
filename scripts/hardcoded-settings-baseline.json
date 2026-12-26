@@ -10246,13 +10246,6 @@
     },
     {
       "file": "src/persistence/sessions/store/journal-chain-runtime.ts",
-      "name": "loadJournalArchiveChainAttempt.$call:truncation:slice.arg1#1",
-      "value": "117",
-      "form": "truncation",
-      "note": "Reviewed existing call-site policy surfaced by psfn-framework-aicg6.32; explicitly baselined as acknowledged migration debt, not silently accepted as immutable code ownership."
-    },
-    {
-      "file": "src/persistence/sessions/store/journal-chain-runtime.ts",
       "name": "loadJournalArchiveChainAttempt.maxId",
       "value": "0",
       "form": "number",

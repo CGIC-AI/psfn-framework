@@ -4,6 +4,8 @@ import { createOwnPicture, createStudioWall, type Backdrop } from './backdrop.js
 import { Companion, measure, type StageMotion } from './companion.js';
 import type { Reaction, TurnState } from './director.js';
 import type { Figure, StageInsets, StageShot } from './framing.js';
+import { LiveRoom, type LiveRoomState } from './live-room.js';
+import type { Stride } from './walk.js';
 import { loadModel } from './load-model.js';
 import { AvatarModelError } from './model-file.js';
 import type { SpeechSource } from './mouth.js';
@@ -36,6 +38,7 @@ export interface StageOptions {
   readonly onInterrupted?: (interrupted: boolean) => void;
   /** Available only on devices that support immersive AR. */
   readonly onPassthrough?: (next: PassthroughState) => void;
+  readonly onLiveRoom?: (next: LiveRoomState) => void;
   readonly onQuickLook?: (next: QuickLookState) => void;
   /** The stage has stopped for good and waits to be disposed. */
   readonly onFailed?: (error: unknown) => void;
@@ -63,6 +66,10 @@ export interface EmbodimentStage {
   resetView: () => void;
   /** Enter from the button press or return to the regular camera. */
   togglePassthrough: () => void;
+  toggleLiveRoom: () => void;
+  centerLiveRoom: () => void;
+  turnInRoom: (direction: -1 | 0 | 1) => void;
+  toggleRoomTracking: () => void;
   prepareQuickLook: () => void;
   setPaused: (paused: boolean) => void;
   /** Keeps one pose and changes only the face, ears and tail, as it does for people who prefer reduced motion. */
@@ -77,7 +84,7 @@ interface Performer {
   /** Null for a plain model, which can only be looked at. */
   readonly companion: Companion | null;
   readonly governor: PictureGovernor;
-  advance: (dt: number, eye: Vector3, still: boolean) => void;
+  advance: (dt: number, eye: Vector3, still: boolean, stride?: Stride) => void;
   dispose: () => void;
 }
 
@@ -126,8 +133,19 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
   /** What `onFramed` has told last. */
   let framed: StageFraming | null = null;
 
+  let headsetBusy = false;
+  let floorTap: PointerEvent | null = null;
+  const live = new LiveRoom(canvas, next => {
+    view.enabled = next.phase !== 'active';
+    floorTap = null;
+    stale = true;
+    if (next.phase === 'ready') picture.refresh();
+    options.onLiveRoom?.(next);
+  });
+
   const quickLook = new QuickLook(options.onQuickLook);
   const passthrough = new Passthrough(renderer, (next) => {
+    headsetBusy = next.phase !== 'ready';
     options.onPassthrough?.(next);
     if (next.phase === 'ready' && wasPresenting) {
       picture.refresh();
@@ -175,6 +193,16 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
     const calm = still || lessMotion.matches;
     // A still picture is hardly ever drawn, so it needs no saving; and another size would empty it.
     if (!calm && governor.frame(elapsed)) sharpen(governor);
+    const room = live.view;
+    if (room) {
+      const stride = room.advance(elapsed, calm);
+      reportFraming('full', calm);
+      studio.advance(elapsed);
+      current.advance(elapsed, room.camera.position, calm, stride);
+      studio.ground(companion?.feet() ?? [], current.figure.floor);
+      picture.drawPassthrough(room.camera);
+      return;
+    }
     const expressing = (): boolean => companion?.expressing ?? false;
     const moved = view.advance(elapsed, companion?.headMoved ?? new Vector3(), companion?.liftedHands() ?? null);
     reportFraming(view.visible, calm);
@@ -200,6 +228,7 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
       sharpen(performer.governor);
       renderer.setSize(canvas.clientWidth, canvas.clientHeight, false);
       view.resize(canvas.clientWidth / canvas.clientHeight);
+      live.view?.resize(canvas.clientWidth / canvas.clientHeight);
       // Resizing has emptied the canvas after this frame's drawing was done.
       stale = true;
       step(0);
@@ -208,6 +237,7 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
   }
 
   function fail(error: unknown): void {
+    live.close();
     void passthrough.leave();
     quickLook.clear();
     performer?.dispose();
@@ -216,15 +246,31 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
     options.onFailed?.(error);
   }
 
-  function touch(event: PointerEvent): void {
-    const { companion } = performer ?? {};
-    if (!companion || !options.onTouch || !event.isPrimary || event.button !== 0) return;
+  function cast(event: PointerEvent): Raycaster {
+    const camera = live.view?.camera ?? view.camera;
     const { left, top, width, height } = canvas.getBoundingClientRect();
     const caster = new Raycaster();
-    caster.setFromCamera(new Vector2((event.clientX - left) / width * 2 - 1, 1 - (event.clientY - top) / height * 2), view.camera);
-    const region = companion.touched(caster.ray);
-    view.turnable = region === null || !options.onTouch(region, event);
+    caster.setFromCamera(new Vector2((event.clientX - left) / width * 2 - 1, 1 - (event.clientY - top) / height * 2), camera);
+    return caster;
   }
+
+  function touch(event: PointerEvent): void {
+    floorTap = null;
+    if (!performer || !event.isPrimary || event.button !== 0) return;
+    const { companion } = performer;
+    if (!live.view && (!companion || !options.onTouch)) return;
+    const region = companion?.touched(cast(event).ray);
+    if (region) view.turnable = !options.onTouch?.(region, event);
+    else if (live.view) floorTap = event;
+  }
+
+  canvas.addEventListener('pointerup', event => {
+    const down = floorTap;
+    floorTap = null;
+    if (!down || event.pointerId !== down.pointerId || Math.hypot(event.clientX - down.clientX, event.clientY - down.clientY) > 12) return;
+    live.view?.walkTo(cast(event).ray);
+  }, { signal: ended });
+  canvas.addEventListener('pointercancel', () => { floorTap = null; }, { signal: ended });
 
   async function prepare({ data, materialRoles = {}, motions = [] }: StageModel, signal: AbortSignal): Promise<Performer> {
     const model = await loadModel(data, signal);
@@ -247,8 +293,8 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
       return {
         root, companion, figure, dispose,
         governor: new PictureGovernor(deviceClass),
-        advance(dt, eye, calm) {
-          if (companion) companion.advance(dt, eye, calm);
+        advance(dt, eye, calm, stride) {
+          if (companion) companion.advance(dt, eye, calm, stride);
           else if (!calm) mixer.update(dt);
         },
       };
@@ -314,6 +360,7 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
   canvas.addEventListener('webglcontextlost', (event) => {
     event.preventDefault();
     lost = true;
+    live.close();
     void passthrough.leave();
     run();
     options.onInterrupted?.(true);
@@ -342,6 +389,7 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
     load: (model, signal) => queue(async (own) => {
       const next = await prepare(model, own);
       if (performer) {
+        live.close();
         quickLook.clear(true);
         studio.scene.remove(performer.root);
       }
@@ -364,14 +412,24 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
     setLook(look) { studio.set({ look }); },
     setShot(next, insets = NO_INSETS) { view.setShot(next, insets); },
     resetView() { view.reset(); },
-    togglePassthrough() { if (performer && !lost && !paused) passthrough.toggle(performer.figure); },
+    toggleLiveRoom() {
+      if (live.busy) live.close();
+      else if (performer && !lost && !paused && !ended.aborted && !headsetBusy) void live.open(performer.figure);
+    },
+    centerLiveRoom() { live.view?.center(); },
+    turnInRoom(direction) { live.view?.turn(direction); },
+    toggleRoomTracking() { void live.toggleTracking(); },
+    togglePassthrough() { if (performer && !lost && !paused && !live.busy) passthrough.toggle(performer.figure); },
     prepareQuickLook() {
-      if (performer && !lost && !paused && !ended.aborted) void quickLook.prepare(performer.root);
+      if (performer && !lost && !paused && !ended.aborted && !live.busy) void quickLook.prepare(performer.root);
     },
     setPaused(next) {
       if (next === paused) return;
       paused = next;
-      if (paused) void passthrough.leave();
+      if (paused) {
+        live.close();
+        void passthrough.leave();
+      }
       run();
     },
     setStill(next) { still = next; stale = true; },
@@ -379,6 +437,7 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
       if (ended.aborted) return;
       life.abort(new DOMException('The stage was disposed.', 'AbortError'));
       clearTimeout(giveUp);
+      live.close();
       quickLook.clear();
       observer.disconnect();
       view.dispose();

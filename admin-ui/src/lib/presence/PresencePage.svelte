@@ -218,6 +218,9 @@
     gap: 0.5rem;
     pointer-events: none;
   }
+  .presence-room:has(:global(.presence-turn)) .presence-words { margin-bottom: 4.5rem; }
+  .presence-room:global([data-full-screen]):has(:global(.presence-turn)) .presence-bar { margin-bottom: 3.5rem; }
+
   .presence-words p {
     max-width: min(44rem, 100%);
     border-radius: 0.75rem;

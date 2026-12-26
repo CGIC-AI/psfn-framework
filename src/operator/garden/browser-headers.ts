@@ -26,7 +26,7 @@ export function gardenBrowserCsp(html = '', publicOrigin?: string, presence = fa
  * it was loaded with, and a 304 does not replace it, so a document is never stored.
  *
  * Only Presence decodes the companion's model (WebAssembly, blob addresses) and
- * listens, and only behind the gateway, where her socket is on the same origin.
+ * can request the microphone and camera, and only behind the gateway, where her socket is on the same origin.
  */
 export function gardenDocumentHeaders(
   path: string,
@@ -37,6 +37,6 @@ export function gardenDocumentHeaders(
   return {
     'Cache-Control': 'no-store',
     'Content-Security-Policy': gardenBrowserCsp(html, publicOrigin, presence),
-    'Permissions-Policy': `camera=(), display-capture=(), geolocation=(), microphone=${presence ? '(self)' : '()'}`,
+    'Permissions-Policy': `camera=${presence ? '(self)' : '()'}, display-capture=(), geolocation=(), microphone=${presence ? '(self)' : '()'}`,
   };
 }

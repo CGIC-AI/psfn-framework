@@ -350,7 +350,20 @@ deletes them when they sign out. A picture of their own lies in the browser's ca
 storage (`companion-ui.picture`), is never sent anywhere, and goes at the same
 moment. The Garden forgets these choices with the page.
 
-**iPhone.** In Safari, open **Room and light** in the 3D view (or the room
+**Live AR.** In the 3D view, open **Room and light** (the lamp) or use the
+room controls in Garden Presence. Choose **Live AR** and allow camera access.
+Aim slightly down at an open floor. Tap a nearby spot to have her walk over.
+Speech, gestures and touch reactions continue. Use **Left** or **Right** at the
+bottom to turn her 30° in place, even mid-walk. **Face me** turns her toward you
+without changing her spot. With reduced motion she moves directly to each spot.
+
+The browser estimates a level floor. **Follow phone** can use motion permission
+to follow the angle of the phone. Use **Center** to bring her back in front of
+you after changing where you stand. The preview stays on this device. Starting
+Live AR stops camera and screen sharing in chat. **Exit AR** or leaving the view
+stops the camera. You can start sharing again separately.
+
+**Still pose on iPhone.** In Safari, open **Room and light** in the 3D view (or the room
 controls in Garden Presence). Choose **Prepare AR pose**, then **Place on floor**.
 In Apple's AR Quick Look, select **AR** and move the phone slowly over a clear
 patch of floor. Aim away from tables, which are horizontal surfaces too. The

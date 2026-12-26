@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { showAvatar } from '../lib/embodiment/avatar-source.js';
 import type { BodyRegion, EmbodimentStage, TurnState } from '../lib/embodiment/index.js';
+import type { LiveRoomState } from '../lib/embodiment/live-room.js';
 import type { QuickLookState } from '../lib/embodiment/quick-look.js';
 import type { PassthroughState } from '../lib/embodiment/passthrough.js';
 import { AvatarModelError } from '../lib/embodiment/model-file.js';
@@ -18,7 +19,7 @@ type Status = { readonly phase: 'loading'; readonly percent: number }
 
 /** Her body on the page: loads the stage when it is needed and hands on what the conversation knows. */
 export function CompanionStage({
-  avatar, label, active, animated, scene, picture, turn, movements, touch, voice, onScene, onPicture, onShown, onFramed, onTouch, onOtherAppearance,
+  avatar, label, active, animated, scene, picture, turn, movements, touch, voice, onScene, onPicture, onShown, onFramed, onTouch, onRoomActive, onOtherAppearance,
 }: {
   /** Her own avatar, or a file chosen on this device. */
   avatar: OwnAvatar | File;
@@ -43,13 +44,15 @@ export function CompanionStage({
   onFramed: (framing: StageFraming) => void;
   /** Returns true to keep the stroke; otherwise it turns the view. */
   onTouch: (region: BodyRegion, event: PointerEvent) => boolean;
+  onRoomActive?: ((active: boolean) => void) | undefined;
   onOtherAppearance: () => void;
 }) {
   const frameRef = useRef<HTMLDivElement>(null);
-  const tell = useRef({ onFramed, onTouch });
-  tell.current = { onFramed, onTouch };
+  const tell = useRef({ onFramed, onTouch, onRoomActive });
+  tell.current = { onFramed, onTouch, onRoomActive };
   const [stage, setStage] = useState<EmbodimentStage | null>(null);
   const [status, setStatus] = useState<Status>({ phase: 'loading', percent: 0 });
+  const [live, setLive] = useState<LiveRoomState | null>(null);
   const [ar, setAR] = useState<QuickLookState | null>(null);
   const [xr, setXr] = useState<PassthroughState | null>(null);
   const [attempt, setAttempt] = useState(0);
@@ -77,6 +80,7 @@ export function CompanionStage({
     const fail = (error: unknown): void => {
       report({ phase: 'failed', message: error instanceof AvatarModelError ? error.message : `${label} could not be shown in 3D.` });
     };
+    setLive(null);
     setAR(null);
     setXr(null);
     report({ phase: 'loading', percent: 0 });
@@ -92,6 +96,10 @@ export function CompanionStage({
           report(now ? { phase: 'interrupted' } : shown ? { phase: 'ready' } : { phase: 'loading', percent: 100 });
         },
         onFailed: fail,
+        onLiveRoom: next => {
+          if (next.phase !== 'active') tell.current.onRoomActive?.(next.phase === 'opening');
+          if (!life.signal.aborted) setLive(next);
+        },
         onQuickLook: setAR,
         onPassthrough: setXr,
       });
@@ -111,8 +119,8 @@ export function CompanionStage({
 
   useEffect(() => {
     frameRef.current?.querySelector('canvas')?.setAttribute('aria-label',
-      `${label} in 3D. Drag to look around, pinch or scroll to come closer. Arrow keys, plus and minus do the same.`);
-  }, [label, stage]);
+      live?.phase === 'active' ? `${label} in Live AR. Tap the floor to walk or touch the avatar.` : `${label} in 3D. Drag to look around, pinch or scroll to come closer. Arrow keys, plus and minus do the same.`);
+  }, [label, stage, live?.phase]);
   useEffect(() => { stage?.setLight(light); }, [stage, light]);
   useEffect(() => { stage?.setLook(look); }, [stage, look]);
   useEffect(() => {
@@ -180,7 +188,9 @@ export function CompanionStage({
         </div>
       )}
       {ready && (
-        <StageControls scene={scene} ar={ar} onAR={() => { stage?.prepareQuickLook(); }}
+        <StageControls live={live} onLive={() => { stage?.toggleLiveRoom(); }} onCenter={() => { stage?.centerLiveRoom(); }}
+          onTurn={direction => { stage?.turnInRoom(direction); }} onTracking={() => { stage?.toggleRoomTracking(); }}
+          scene={scene} ar={ar} onAR={() => { stage?.prepareQuickLook(); }}
           xr={xr} onXR={() => { stage?.togglePassthrough(); }} hasPicture={Boolean(picture)} problem={problem} onScene={onScene}
           onShot={(next) => { if (next === shot) stage?.resetView(); else onScene({ shot: next }); }}
           onPicture={(file) => {

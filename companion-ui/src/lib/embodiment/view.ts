@@ -41,6 +41,8 @@ export class View {
     canvas.addEventListener('keydown', this.onKey);
   }
 
+  set enabled(value: boolean) { this.controls.enabled = value; }
+
   /** False while a touch belongs to her and must not turn the view; pinching still zooms. */
   set turnable(value: boolean) { this.controls.enableRotate = value; }
 
@@ -109,7 +111,7 @@ export class View {
 
   private readonly onKey = (event: KeyboardEvent): void => {
     const step = { ArrowLeft: [-15, 0, 1], ArrowRight: [15, 0, 1], ArrowUp: [0, -8, 1], ArrowDown: [0, 8, 1], '+': [0, 0, 0.8], '-': [0, 0, 1.25] }[event.key];
-    if (!step || !this.framing || event.ctrlKey || event.metaKey || event.altKey) return;
+    if (!this.controls.enabled || !step || !this.framing || event.ctrlKey || event.metaKey || event.altKey) return;
     event.preventDefault();
     const [yaw = 0, polar = 0, zoom = 1] = step;
     const { theta, phi, radius } = this.glide?.to ?? this.here();

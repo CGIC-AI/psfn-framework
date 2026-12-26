@@ -3,6 +3,7 @@ import type { VRM, VRMHumanBoneName, VRMSpringBoneColliderGroup, VRMSpringBoneJo
 import { Accessories } from './accessories.js';
 import type { EmbodimentActionPayload } from '../../../../src/shared/contracts/embodiment-action.js';
 import { Blink } from './blink.js';
+import { Walk, type Stride } from './walk.js';
 import { Body, standingClip } from './body.js';
 import { Director, type MotionInfo, type Reaction, type TurnState } from './director.js';
 import { clamp } from './ease.js';
@@ -34,6 +35,7 @@ export class Companion {
   private readonly poise = new Poise();
   private readonly face: FaceRig;
   private readonly body: Body;
+  private readonly walk: Walk;
   private readonly restingHead: Vector3;
   /** Hair and cloth, and what they normally cannot pass. */
   private readonly springs: readonly (readonly [joint: VRMSpringBoneJoint, obstacles: VRMSpringBoneColliderGroup[]])[];
@@ -44,6 +46,7 @@ export class Companion {
     this.figure = measure(vrm.scene, vrm);
     this.restingHead = this.headPlace();
     this.springs = [...vrm.springBoneManager?.joints ?? []].map(joint => [joint, joint.colliderGroups]);
+    this.walk = new Walk(vrm);
     this.body = new Body(vrm, this.figure);
     this.face = new FaceRig(vrm);
     this.add({ id: STANDING, kind: 'idle', loop: true }, standingClip(vrm));
@@ -91,20 +94,22 @@ export class Companion {
   }
 
   /** Poses her for the next frame. `eye` is where the person watching looks from. */
-  advance(seconds: number, eye: Vector3, still: boolean): void {
+  advance(seconds: number, eye: Vector3, still: boolean, stride?: Stride): void {
     const shown = Math.min(seconds, 0.1);
     this.clock += shown * 1000;
     this.catchUp();
     // In one long step a strand of hair would jump through a shoulder and hang on its far side.
     const steps = clamp(Math.round(seconds * 60), 1, 6);
-    for (let step = 0; step < steps; step += 1) this.move(shown / steps, eye, still);
+    for (let step = 0; step < steps; step += 1) this.move(shown / steps, eye, still, stride);
   }
 
-  private move(dt: number, eye: Vector3, still: boolean): void {
+  private move(dt: number, eye: Vector3, still: boolean, stride?: Stride): void {
     const { body, director, gaze, blink, mouth, poise } = this;
     director.advance(dt, still);
     mouth.advance(dt);
+    this.walk.restore();
     body.pose(director.layers);
+    if (stride && !still) this.walk.pose(stride);
     const moods = director.moods.weights();
     if (!still) {
       poise.advance(dt, director.state, moods);

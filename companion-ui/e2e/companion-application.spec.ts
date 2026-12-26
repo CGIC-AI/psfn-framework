@@ -708,6 +708,71 @@ test.describe('on a phone', () => {
         await page.route('**/v1/companions/*/avatar/**', route => keptAvatar().answer(route));
       });
 
+      test('Live AR keeps the same conversation, draws her over video and walks to a tap', async ({ page }) => {
+        await page.addInitScript(() => {
+          Object.defineProperty(navigator.mediaDevices, 'getUserMedia', { value: async () => {
+            const scene = document.createElement('canvas');
+            const context = scene.getContext('2d')!;
+            const stream = scene.captureStream(12);
+            const draw = () => {
+              context.fillStyle = 'teal';
+              context.fillRect(0, 0, scene.width, scene.height);
+              if (stream.active) requestAnimationFrame(draw);
+            };
+            draw();
+            return stream;
+          } });
+        });
+        const { opened, frames, bodyShown } = await attachCluster(page, {}, open);
+        const button = (label: string) => page.getByRole('button', { name: label, exact: true });
+        if (name === 'app') await button('Room and light').tap();
+        await button('Live AR').tap();
+        const canvas = page.getByRole('img', { name: /Canopy in Live AR/u });
+        await expect(canvas).toBeVisible();
+        const video = page.locator('video.room-camera');
+        expect(await wholePixels(video)).toEqual(await wholePixels(canvas));
+        const track = await video.evaluateHandle(node => ((node as HTMLVideoElement).srcObject as MediaStream).getVideoTracks()[0]!);
+        const across = () => canvas.evaluate(async node => {
+          await new Promise(requestAnimationFrame);
+          const gl = (node as HTMLCanvasElement).getContext('webgl2')!;
+          const { drawingBufferWidth: width, drawingBufferHeight: height } = gl;
+          const pixels = new Uint8Array(width * height * 4);
+          gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+          if (pixels[3]) throw new Error('Opaque backdrop covers the camera');
+          let total = 0, count = 0;
+          for (let i = 0; i < pixels.length; i += 4) {
+            if (pixels[i + 3]! < 200) continue;
+            total += (i / 4) % width;
+            count += 1;
+          }
+          return total / count / width;
+        });
+        await expect.poll(across).toBeCloseTo(0.5, 1);
+        const size = (await canvas.boundingBox())!;
+        if (name === 'app') {
+          await canvas.tap({ position: { x: size.width / 2, y: size.height * 0.28 } });
+          await expect(page.locator('[data-reaction="headpat"]')).toBeVisible();
+        }
+        await canvas.tap({ position: { x: size.width * 0.8, y: size.height * 0.72 } });
+        await expect.poll(across).toBeGreaterThan(0.69);
+        for (const turn of ['Turn left', 'Turn right', 'Face me']) {
+          await expect(button(turn)).toBeInViewport({ ratio: 1 });
+          await button(turn).tap();
+        }
+        await button('Center').tap();
+        await expect.poll(across).toBeCloseTo(0.5, 1);
+        if (name === 'app') await button('Write a message').tap();
+        await page.getByRole('textbox', { name: 'Write to Canopy' }).fill('Over here');
+        await button(name === 'app' ? 'Send to Canopy' : 'Send').tap();
+        await expect.poll(() => frames.filter(frame => frame.resource === 'conversation.interact')).toMatchObject([{ body: { content: 'Over here' } }]);
+        expect(bodyShown.at(-1)).toBe(true);
+        expect(opened).toHaveLength(1);
+        await button('Exit AR').tap();
+        await expect(video).toHaveCount(0);
+        expect(await track.evaluate(value => value.readyState)).toBe('ended');
+        await expect(page.getByRole('img', { name: /Canopy in 3D/u })).toBeVisible();
+      });
+
       test('she fills the window of an iPhone, and nothing is loaded again for it', async ({ page }) => {
         // Safari on an iPhone has real full screen for videos only.
         await page.addInitScript(() => {
@@ -750,7 +815,7 @@ test.describe('on a phone', () => {
           const light = page.getByLabel('Light', { exact: true });
           await light.focus();
           await page.keyboard.press('Shift');
-          await expect.poll(() => notFaded(page), { timeout: 10_000 }).toEqual(['Room and light', 'Room', 'Light', 'Look']);
+          await expect.poll(() => notFaded(page), { timeout: 10_000 }).toEqual(['Room and light', 'Room', 'Light', 'Look', 'Live AR']);
           await light.tap();
           await light.selectOption('night');
           await light.tap();

@@ -463,7 +463,7 @@ to.
   different versions of three.js. The browser suite of `companion-ui` opens this
   page as well, at the size of a phone.
 - **Headers.** Only this page may compile WebAssembly, use `blob:` addresses and
-  ask for the microphone. A browser takes these rights from the document it
+  ask for the microphone and camera. A browser takes these rights from the document it
   loaded, so entering and leaving Presence are full page loads. Should the page
   run without them, it reloads once and then says what is wrong.
 - **Where it works.** Behind the gateway only, which serves the Garden, the

@@ -109,7 +109,9 @@ state and runs them on a **self-rescheduling timer**, not a blind poll loop.
   (`attachToolAvailability`). The jobs after an answer (memory extraction,
   compaction, mood, hooks) are **not** protected: they run beside chat turns, and only
   compaction yields to a live turn of its own conversation. See
-  [post-turn work](chat-turn-lifecycle.md#7-post-turn-work-and-background-lanes).
+  [post-turn work](chat-turn-lifecycle.md#7-post-turn-work-and-background-lanes). The
+  sleep and dream passes of the rest window are not protected either: a message that
+  arrives during one starts its turn at once, beside the pass.
 - **Lifecycle.** `updateConfig` re-arms on cadence changes; `requestWake` pulls an
   earlier wake forward for near-term one-shots; `stop()` clears the timer, sets
   `stopping`, and **drains** any in-flight tick before resolving (concurrent `stop()`

@@ -88,8 +88,8 @@ export function isIndexEntryComplete(entry: ChannelIndexEntry): boolean {
       // Only user/assistant may surface as a preview. A recorded system/tool role
       // is a stale leak and must be recomputed; a role that fails to normalize is
       // not yet computed. Both are incomplete.
+      // A role without a preview is complete: that message has no text.
       if (previewRole !== 'user' && previewRole !== 'assistant') return false;
-      if (normalizeOptionalString(entry.lastMessagePreview) === undefined) return false;
     }
     // previewRole === null: scaffolding-only session with no conversational
     // message; the absent preview is a complete "no preview" state.

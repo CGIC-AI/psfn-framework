@@ -82,4 +82,15 @@ describe('what a look at the newest lines costs', () => {
     });
     expect(long).toEqual(short);
   });
+
+  it('is the same after a message without text, which leaves the list without a preview', () => {
+    const [short, long] = [500, 5_000].map((lineCount) => {
+      const store = openLongTalk(lineCount);
+      store.append({ channelId: CHANNEL, role: 'user', content: '', timestamp: 10_000_000 });
+      const { result, cost } = measure(() => store.getRecent(CHANNEL, 24));
+      expect(result.at(-1)?.content).toBe('');
+      return cost;
+    });
+    expect(long).toEqual(short);
+  });
 });

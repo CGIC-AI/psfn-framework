@@ -1,5 +1,9 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { HumanAttentionPressureConfig } from '../../../shared/contracts/charge-policy.js';
+import { HumanAttentionPressureLedger } from './human-attention-ledger.js';
 import {
   buildHumanAttentionBoundaryAlert,
   DeterministicHumanAttentionPressure,
@@ -81,6 +85,7 @@ function evaluate(
     channelContext: 'direct_mention',
     timestampMs: 1_000_000,
     sourceMessageId: `message-${overrides.timestampMs ?? 1_000_000}`,
+    sourceMessageAtMs: overrides.timestampMs ?? 1_000_000,
     turnId: `turn-${overrides.timestampMs ?? 1_000_000}`,
     ...overrides,
   });
@@ -179,6 +184,56 @@ describe('DeterministicHumanAttentionPressure', () => {
     expect(evaluate(pressure, {
       timestampMs: boundaryAt + POLICY.boundaryCooldownMs,
     }).decision).toBe('clear');
+  });
+
+  it('decides from the ledger, over restarts, as from a history that forgets nothing', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'psfn-human-attention-pressure-'));
+    let seed = 11;
+    const random = (below: number): number => {
+      seed = (seed * 1_103_515_245 + 12_345) % 2 ** 31;
+      return Math.floor((seed / 2 ** 31) * below);
+    };
+    let nowMs = 1_800_000_000_000;
+    const openLedger = (): HumanAttentionPressureLedger => new HumanAttentionPressureLedger(
+      join(directory, 'human-attention-ledger.jsonl'),
+      null,
+      () => nowMs,
+      { windowMs: POLICY.boundaryCooldownMs },
+    );
+    const everything = new DeterministicHumanAttentionPressure(new MemoryStore(), POLICY);
+    let fromLedger = new DeterministicHumanAttentionPressure(openLedger(), POLICY);
+    const sent: Array<Parameters<DeterministicHumanAttentionPressure['evaluate']>[0]> = [];
+    const decisions = new Set<string>();
+    try {
+      for (let index = 0; index < 600; index += 1) {
+        nowMs += random(20) === 0 ? random(6 * 60 * 60_000) : random(4 * 60_000);
+        if (random(40) === 0) {
+          fromLedger = new DeterministicHumanAttentionPressure(openLedger(), POLICY);
+        }
+        const again = sent.length > 0 && random(8) === 0 ? sent[random(sent.length)] : undefined;
+        const message = {
+          localCompanionId: 'companion',
+          contactId: `contact-${random(3)}`,
+          channelId: `channel-${random(2)}`,
+          trustLevel: 'public',
+          relationshipType: 'stranger',
+          channelContext: 'direct_message',
+          sourceMessageId: `message-${index}`,
+          sourceMessageAtMs: nowMs - (random(10) === 0 ? random(3 * 60 * 60_000) : random(5_000)),
+          ...again,
+          timestampMs: nowMs,
+          turnId: `turn-${index}`,
+        } as const;
+        sent.push(message);
+
+        const decided = fromLedger.evaluate(message);
+        expect(decided).toEqual(everything.evaluate(message));
+        decisions.add(decided.turnId === message.turnId ? decided.decision : 'known');
+      }
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+    expect([...decisions].sort()).toEqual(['boundary_alert', 'clear', 'cooldown', 'known']);
   });
 
   it('renders internal permission, not hardcoded partner-facing boundary wording', () => {

@@ -46,6 +46,8 @@ export interface HumanAttentionPressureStore {
     contactId: string;
     channelId: string;
     sourceMessageId: string;
+    /** When the message was sent; nothing is recorded about it before that. */
+    sourceMessageAtMs: number;
   }): HumanAttentionPressureEvent | null;
   listHumanAttentionPressureEvents(input: {
     localCompanionId: string;
@@ -69,6 +71,7 @@ export interface HumanAttentionPressureEvaluationInput {
   channelContext: HumanAttentionChannelContext;
   timestampMs: number;
   sourceMessageId: string;
+  sourceMessageAtMs: number;
   turnId: string;
 }
 
@@ -102,6 +105,7 @@ export class DeterministicHumanAttentionPressure implements HumanAttentionPressu
       contactId: input.contactId,
       channelId: input.channelId,
       sourceMessageId: input.sourceMessageId,
+      sourceMessageAtMs: input.sourceMessageAtMs,
     });
     if (replayed) {
       return replayed;

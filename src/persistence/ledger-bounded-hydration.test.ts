@@ -192,19 +192,19 @@ describe('bounded ledger hydration surfaces (psfn-framework-z3e2x)', () => {
     value.close();
   });
 
-  it('streams the Garden human-attention ledger without changing its aggregates', async () => {
+  it('reads the human-attention ledger for the Garden page while timers advance', async () => {
     const path = join(makeTempDir(), 'human-attention-ledger.jsonl');
     writeHumanAttentionLedger(path, 1_500);
     expect(statSync(path).size).toBeGreaterThan(1024 * 1024);
 
-    const { heartbeats, value } = await measure(
-      () => HumanAttentionPressureLedger.open(path, null, () => NOW_MS, {
-        readLimitSettings: { ledgerReadYieldRows: 32 },
-      }),
-    );
+    const ledger = new HumanAttentionPressureLedger(path, null, () => NOW_MS, {
+      readLimitSettings: { ledgerReadYieldRows: 32 },
+    });
+    const { heartbeats, value } = await measure(() => ledger.getData({ limit: 25 }));
     expect(heartbeats).toBeGreaterThan(0);
-    const synchronous = new HumanAttentionPressureLedger(path, null, () => NOW_MS);
-    expect(value.getData({ limit: 25 })).toEqual(synchronous.getData({ limit: 25 }));
+    expect(value.aggregates).toMatchObject({ eventCount: 1_500, boundaryAlertCount: 500 });
+    expect(value.events.map(entry => entry.event.turnId))
+      .toEqual(Array.from({ length: 25 }, (_, index) => `turn-${String(1_499 - index)}`));
   });
 
   it('preserves outreach outbox restart semantics across bounded hydration', async () => {

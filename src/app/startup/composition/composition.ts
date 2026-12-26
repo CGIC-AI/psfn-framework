@@ -159,18 +159,21 @@ export async function composeFatigueBudgetRuntime(
     options.eventBus ?? null,
     sharedOptions,
   );
-  const humanAttentionLedger = await HumanAttentionPressureLedger.open(
-    resolveHumanAttentionLedgerPath(companionDataDir),
-    null,
-    options.now ?? Date.now,
-    { readLimitSettings: options.config },
-  );
   const humanAttentionPolicy = options.config.chargePolicy?.fatigue.humanAttention;
   if (!humanAttentionPolicy) {
     throw new Error(
       'Human attention pressure requires chargePolicy.fatigue.humanAttention',
     );
   }
+  const humanAttentionLedger = new HumanAttentionPressureLedger(
+    resolveHumanAttentionLedgerPath(companionDataDir),
+    null,
+    options.now ?? Date.now,
+    {
+      windowMs: Math.max(humanAttentionPolicy.windowMs, humanAttentionPolicy.boundaryCooldownMs),
+      readLimitSettings: options.config,
+    },
+  );
   return {
     fatigueLedger,
     fatigueBudget: new DeterministicFatigueBudgetPort(fatigueLedger, sharedOptions),

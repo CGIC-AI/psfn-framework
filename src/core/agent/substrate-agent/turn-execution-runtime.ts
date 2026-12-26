@@ -287,6 +287,7 @@ function evaluateHumanAttentionPressure(input: {
     channelContext,
     timestampMs: input.timestampMs,
     sourceMessageId: input.message.id,
+    sourceMessageAtMs: input.message.timestamp.getTime(),
     turnId: input.turnId,
   });
 }

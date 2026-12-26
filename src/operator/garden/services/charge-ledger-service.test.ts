@@ -136,7 +136,7 @@ describe('AdminChargeLedgerDataService', () => {
       getData: vi.fn(() => makeFatigueData()),
     };
     const humanAttentionLedger = {
-      getData: vi.fn(() => ({
+      getData: vi.fn(async () => ({
         aggregates: {
           eventCount: 3,
           boundaryAlertCount: 1,

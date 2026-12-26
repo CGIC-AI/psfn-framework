@@ -66,6 +66,8 @@ rows cover (`src/persistence/sessions/turn-record-store.ts`).
   (`src/persistence/sessions/turn-record-catch-up.ts`): everything once when a
   companion first starts with these tables, or what an older database backup
   lacks. A file that was replaced or shortened is read again from its beginning.
+- A line that a stopped writer left unfinished is ended by the next append, so
+  that only its own turn is lost.
 - A row holds a text only where the chat does not hold the same one. Texts leave
   the table in the transaction that takes their message out of the chat.
 - One line of a file is read for what its row does not have: the captured prompt

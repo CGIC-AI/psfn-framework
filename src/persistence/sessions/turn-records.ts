@@ -3,9 +3,12 @@ import { normalizeRuntimeFallbackProvenance } from '../../shared/runtime-fallbac
 import { join } from 'node:path';
 import {
   appendFileSync,
+  closeSync,
   existsSync,
   linkSync,
   mkdirSync,
+  openSync,
+  readSync,
   statSync,
   unlinkSync,
 } from 'node:fs';
@@ -1046,6 +1049,14 @@ export function turnRecordFileState(path: string): TurnRecordFileState {
   return { inode: String(ino), bytes: Number(size), modifiedNs: String(mtimeNs) };
 }
 
+const NEWLINE = Buffer.from('\n');
+
+function endsWithNewline(file: number, bytes: number): boolean {
+  const last = Buffer.alloc(1);
+  readSync(file, last, 0, 1, bytes - 1);
+  return last.equals(NEWLINE);
+}
+
 /** The line a record became. */
 export interface AppendedTurnRecordLine {
   /** The record exactly as it was written. */
@@ -1084,7 +1095,15 @@ export function appendTurnRecordWithRotation(
     maybeRotateActiveSegmentLocked(dir, sanitized, activePath, segmentMaxBytes);
     const found = existsSync(activePath) ? turnRecordFileState(activePath) : null;
     const before = found?.bytes ? found : null;
-    appendFileSync(activePath, line);
+    const file = openSync(activePath, 'a+');
+    try {
+      // A stopped writer or a full disk leaves half a line behind. This record
+      // must not become the rest of it.
+      const isCutOff = before !== null && !endsWithNewline(file, before.bytes);
+      appendFileSync(file, isCutOff ? Buffer.concat([NEWLINE, line]) : line);
+    } finally {
+      closeSync(file);
+    }
     return {
       record: normalized,
       line,

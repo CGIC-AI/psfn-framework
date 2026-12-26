@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { appendFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, truncateSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -522,6 +522,26 @@ describe('turn-records rotation', () => {
       sequencedRecord(0),
       sequencedRecord(1),
     ]);
+  });
+});
+
+describe('a record file whose last line was cut off', () => {
+  it.each([
+    ['in the middle of the record', 20],
+    ['right before its end of line', 1],
+  ])('%s gets the next record on a line of its own', (_where, missingBytes) => {
+    const sessionsDir = mkdtempSync(join(tmpdir(), 'psfn-turn-records-cut-off-'));
+    const activePath = activeSegmentPathFor(sessionsDir, ROTATION_CHANNEL);
+    appendTurnRecordWithRotation(sessionsDir, sequencedRecord(0), 1 << 26);
+    truncateSync(activePath, statSync(activePath).size - missingBytes);
+    const cutOff = readFileSync(activePath, 'utf-8');
+
+    appendTurnRecordWithRotation(sessionsDir, sequencedRecord(1), 1 << 26);
+    appendTurnRecordWithRotation(sessionsDir, sequencedRecord(2), 1 << 26);
+
+    const [first, ...next] = readFileSync(activePath, 'utf-8').split('\n');
+    expect(first).toBe(cutOff);
+    expect(next).toEqual([...[1, 2].map(index => JSON.stringify(sequencedRecord(index))), '']);
   });
 });
 

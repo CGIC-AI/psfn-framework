@@ -348,10 +348,12 @@ The agent and the gateway each obey their own copy of the settings, so the key
 takes effect after both restart. An older release refuses a `settings.json` that
 contains it: take the key out before going back.
 
-A search text that makes the request longer than `jev.maxRequestChars`, or than
-the 32,000 tokens Jev reads, loses its middle; its beginning and its newest lines
-stay. The memories are sent whole. If they are too long on their own, the step
-ends without an answer.
+A search text that makes the request longer than `jev.maxRequestChars` loses its
+middle; its beginning and its newest lines stay. In a request of more than about
+32,000 tokens it is shortened too, but not to less than 6,000 characters. The
+tokens are only estimated, so they never stop a request. The memories are sent
+whole. If they alone are longer than `jev.maxRequestChars`, the step ends without
+an answer.
 
 The context block's telemetry becomes the `ContextManifestMemorySeed`
 (`buildManifestSeedFromTelemetry`) — reason, retrieval source, candidate and

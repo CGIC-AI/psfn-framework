@@ -117,6 +117,33 @@ describe('applyDecisionRelevanceRerank', () => {
     });
   });
 
+  it('asks about all of the top-N, also in a script that needs many tokens', async () => {
+    const text = '今日はとても天気がいいので、みんなで公園に行きました。'.repeat(8).slice(0, 200);
+    const candidates = Array.from({ length: 100 }, (_, index) => {
+      const item = scored(`${index}`, 1 - index / 1_000);
+      return { ...item, memory: { ...item.memory, text } };
+    });
+    const remote = vi.fn<RemoteDecisionBackend['decide']>(async ({ questions }) => (
+      nouls(Object.fromEntries(Object.keys(questions).map((name) => [name, name === 'm99' ? 1 : 0.5])))
+    ));
+    const decisions = createDecisionRuntime({
+      local: { decide: async () => nouls({}) },
+      jev: { decide: remote },
+      resolveSettings: () => ({
+        ...createDefaultDecisionBackendSettings(),
+        mode: 'jev',
+        sites: { 'memory.rerank': { ...RERANK, topN: 100 } },
+      }),
+    });
+    const { ranked, trace } = await applyDecisionRelevanceRerank({ ...CONTEXT, decisions, candidates });
+    expect(trace).toMatchObject({ outcome: 'applied', backend: 'jev' });
+    expect(ranked?.[0]?.memory.id).toBe('99');
+    expect(remote.mock.calls[0]![0].state).toEqual({
+      turn: CONTEXT.contextText,
+      memories: Object.fromEntries(candidates.map((_, index) => [`m${index}`, { type: 'fact', text }])),
+    });
+  });
+
   it('reports an applied rerank that kept the order as unchanged', async () => {
     const decisions = port({ 'memory.rerank': RERANK }, async () => nouls({ m0: 0.9, m1: 0.5, m2: 0.1 }));
     const { ranked, trace } = await applyDecisionRelevanceRerank({ ...CONTEXT, decisions, candidates: CANDIDATES });

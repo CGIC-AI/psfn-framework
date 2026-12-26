@@ -52,7 +52,8 @@ interface DecideOptions {
   localFallback?: boolean;
   /**
    * Name of the text in `state` that may lose its middle when the request is too
-   * long for the remote model. Without it such a request is not sent.
+   * long for the remote model. A request that stays longer than `maxRequestChars`
+   * is not sent.
    */
   shortenable?: string;
 }

@@ -326,6 +326,17 @@ describe('createDecisionRuntime', () => {
       expect(String(sent(jev).state.message).length).toBeGreaterThan(20_000);
     });
 
+    it.each([
+      ['a short text whole', 'What is asked?', /^What is asked\?$/u],
+      ['a long one with enough left to ask with', LONG, /^What is asked\. [^]{2900,}\[\.\.\.\][^]{2900,} The newest line\.$/u],
+    ])('is sent although the rest alone needs many tokens, %s', async (_case, message, kept) => {
+      const memories = '今日はとても天気がいいので、みんなで公園に行きました。'.repeat(950);
+      const { runtime, jev } = rig(settingsWith('jev'));
+      await expect(runtime.decide(makeRequest({ state: { message, memories } }), FITTING)).resolves.toEqual(JEV_OUTCOME);
+      expect(sent(jev).state).toEqual({ message: expect.stringMatching(kept), memories });
+      expect(countTokens(JSON.stringify(sent(jev)))).toBeLessThanOrEqual(32_000);
+    });
+
     it('is left alone when it fits', async () => {
       const { runtime, jev } = rig(settingsWith('jev'));
       await runtime.decide(makeRequest({ state: { message: LONG } }), FITTING);

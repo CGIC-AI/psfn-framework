@@ -133,6 +133,19 @@ describe('Two companions of one gateway in the app', () => {
     expect(recognizer.asked).toEqual(['/house first-model shared-key', '/second second-model shared-key']);
   });
 
+  it('the page of a companion without any voice goes on in writing', async () => {
+    const surface = await startGateway({
+      config: { speechServerVoice: undefined }, overlays: { [COMPANION_TWO]: { speechServerVoice: 'second-voice' } },
+    });
+    const first = await open(surface, COMPANION_ONE);
+    const second = await open(surface, COMPANION_TWO);
+    expect([first.can, second.can]).toEqual([{ hear: true, speak: false }, { hear: true, speak: true }]);
+    await expect(first.socket.say('Tell me.')).resolves.toMatchObject({ ok: true });
+    await second.socket.say('Tell me.');
+    await eventually(() => expect(provider.spoken).toEqual([LINES.get(COMPANION_TWO)]));
+    expect(provider.voices).toEqual(['second-voice']);
+  });
+
   it.each([
     ['she has switched it off', 'speech_server', { [COMPANION_ONE]: { sttProvider: 'disabled', ttsProvider: 'disabled' } }],
     ['only the other one has switched it on', 'disabled', {
@@ -291,6 +304,20 @@ describe('Two companions of one gateway on the API voice websocket', () => {
   });
 
   it('each speaks on the satellite with her own voice where the companions share none', async () => {
+    const surface = await startVoice({
+      config: { speechServerVoice: undefined },
+      overlays: {
+        [COMPANION_ONE]: { speechServerVoice: 'first-voice' }, [COMPANION_TWO]: { speechServerVoice: 'second-voice' },
+      },
+    });
+    const satellite = await connect(surface, SATELLITE);
+    await satellite.say('Are you there?');
+    answering = COMPANION_TWO;
+    await satellite.say('Are you there?');
+    expect(provider.voices).toEqual(['first-voice', 'second-voice']);
+  });
+
+  it('a companion without any voice is not given the one of the other on the satellite', async () => {
     const surface = await startVoice({
       config: { speechServerVoice: undefined },
       overlays: { [COMPANION_TWO]: { speechServerVoice: 'second-voice' } },

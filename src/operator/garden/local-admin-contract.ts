@@ -742,8 +742,6 @@ export function createInProcessGardenAdminContract(
       listActiveArtifactIdentities: () => getQuarantineStore().listActiveArtifactIdentities(),
     },
     settingsService,
-    // Fresh store per decision: CogSecEventStore snapshots the file at
-    // construction and the gateway writes the same file concurrently.
     cogSecEvents: () => new CogSecEventStore(resolveCogSecEventsPath(companionDataDir)),
     // A release must run through the ordinary system-turn pipeline. Merely
     // appending a system row to L0 creates an audit-visible entry that never

@@ -173,7 +173,7 @@ Key composition responsibilities and invariants:
   to the configured companion schema and topology role, and keeps Postgres
   session adapters behind a TurnRecord eligibility fence. CogSec incident
   observers (session-integrity and projection-drift) record operator-only
-  incidents into the canonical `cogsec-events.json` store that Garden reads,
+  incidents into the canonical `CogSecEventStore` that Garden reads,
   and a filesystem automata retention write barrier applies to the session
   store.
 - **Session tail cache**: a Redis-backed session tail is composed only when

@@ -352,8 +352,8 @@ export async function composeGatewayIntakeScreening(input: {
     ]);
   };
   verifyScreenerModels(liveScreenerModels.current());
-  // Multi-writer JSON store (same file the gateway core, contact-block gate,
-  // and Garden use); reloads from disk per operation.
+  // Multi-writer store (same files the gateway core, contact-block gate, and
+  // Garden use); every call sees what the others wrote.
   const cogSecEvents = new CogSecEventStore(resolveCogSecEventsPath(input.companionDataDir));
   const usageLedger = input.modelUsageRecorder
     ? createIntakeScreenerUsageLedger({

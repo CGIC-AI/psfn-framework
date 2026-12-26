@@ -13,9 +13,10 @@ import {
 } from '../../journals/journal-utils.js';
 import { backfillLegacyTurnId } from '../../../core/turns/id.js';
 import { resolveSessionEntryTurnContext } from '../../../core/session/turn-provenance.js';
-import type { JournalEntry } from '../../../core/session/types.js';
+import type { JournalEntry, SessionEntry } from '../../../core/session/types.js';
 import {
   CHANNEL_INDEX_FILENAME,
+  findLastPreviewableEntry,
   isPreviewableSessionEntryRole,
   normalizeOptionalHmac,
   normalizeOptionalJournalType,
@@ -88,15 +89,11 @@ export function isIndexEntryComplete(entry: ChannelIndexEntry): boolean {
   if (messageCount > 0) {
     if (normalizeOptionalNonNegativeNumber(entry.lastMessageTimestamp) === undefined) return false;
     const previewRole = normalizeOptionalSessionEntryRole(entry.lastMessageRole);
-    if (previewRole !== null) {
-      // Only user/assistant may surface as a preview. A recorded system/tool role
-      // is a stale leak and must be recomputed; a role that fails to normalize is
-      // not yet computed. Both are incomplete.
-      if (previewRole !== 'user' && previewRole !== 'assistant') return false;
-      if (normalizeOptionalString(entry.lastMessagePreview) === undefined) return false;
-    }
-    // previewRole === null: scaffolding-only session with no conversational
-    // message; the absent preview is a complete "no preview" state.
+    // Only user/assistant may surface as a preview. A recorded system/tool role
+    // is a stale leak and must be recomputed; a role that fails to normalize is
+    // not yet computed. Both are incomplete. null: scaffolding-only session with
+    // no conversational message. An absent preview is a last message without text.
+    if (previewRole !== null && previewRole !== 'user' && previewRole !== 'assistant') return false;
   }
 
   if (normalizeOptionalNonNegativeNumber(entry.lastExtractionCoveredUpTo) === undefined) return false;
@@ -126,42 +123,18 @@ function readLastPreviewableMessageEntry(filePath: string): JournalEntry | null 
   return matches[0]?.entry ?? null;
 }
 
-function enrichIndexEntryWithLastMessage(entry: ChannelIndexEntry, filePath: string): ChannelIndexEntry {
-  const messageCount = normalizeOptionalNonNegativeNumber(entry.messageCount) ?? 0;
-  if (messageCount <= 0) {
-    return {
-      ...entry,
-      lastMessageTimestamp: 0,
-      lastMessageRole: null,
-      lastMessageAuthorName: undefined,
-      lastMessagePreview: undefined,
-    };
-  }
-
-  const lastMessageEntry = readLastPreviewableMessageEntry(filePath);
-  if (!lastMessageEntry) {
-    // Messages exist but none are conversational; surface no preview.
-    return {
-      ...entry,
-      lastMessageTimestamp: 0,
-      lastMessageRole: null,
-      lastMessageAuthorName: undefined,
-      lastMessagePreview: undefined,
-    };
-  }
-
+function describeLastMessage(
+  message: Pick<JournalEntry, 'timestamp' | 'role' | 'authorName' | 'content'> | null | undefined,
+): Pick<ChannelIndexEntry, 'lastMessageTimestamp' | 'lastMessageRole' | 'lastMessageAuthorName' | 'lastMessagePreview'> {
   return {
-    ...entry,
-    lastMessageTimestamp: lastMessageEntry.timestamp,
-    lastMessageRole: normalizeOptionalSessionEntryRole(lastMessageEntry.role) ?? null,
-    lastMessageAuthorName: normalizeOptionalString(lastMessageEntry.authorName),
-    lastMessagePreview: typeof lastMessageEntry.content === 'string'
-      ? toMessagePreview(lastMessageEntry.content)
-      : undefined,
+    lastMessageTimestamp: message?.timestamp ?? 0,
+    lastMessageRole: normalizeOptionalSessionEntryRole(message?.role) ?? null,
+    lastMessageAuthorName: normalizeOptionalString(message?.authorName),
+    lastMessagePreview: typeof message?.content === 'string' ? toMessagePreview(message.content) : undefined,
   };
 }
 
-export function buildIndexEntry(
+function buildIndexEntry(
   channelId: string,
   filePath: string,
   warnAboutQuarantinedEntries: (
@@ -172,8 +145,6 @@ export function buildIndexEntry(
   ) => void,
 ): ChannelIndexEntry {
   const filename = basename(filePath);
-  // Before reading: a line that arrives meanwhile then shows as a change.
-  const archiveFingerprint = fingerprintArchivePaths([filePath]) ?? undefined;
   const metadata = scanJournalFileMetadata(filePath);
   if (metadata.quarantined.length > 0) {
     warnAboutQuarantinedEntries(channelId, filePath, metadata.quarantined.length, metadata.entryCount);
@@ -189,15 +160,9 @@ export function buildIndexEntry(
     messageCount: metadata.messageCount,
     activeTurnTombstoneCount: metadata.activeTurnTombstoneCount,
     activeTurnTombstoneIds: metadata.activeTurnTombstoneIds,
-    archiveFingerprint,
     compactionFilenames: metadata.compactionCount > 0 ? [filename] : [],
     lastTimestamp: metadata.lastTimestamp,
-    lastMessageTimestamp: lastMessageEntry?.timestamp ?? 0,
-    lastMessageRole: normalizeOptionalSessionEntryRole(lastMessageEntry?.role) ?? null,
-    lastMessageAuthorName: normalizeOptionalString(lastMessageEntry?.authorName),
-    lastMessagePreview: typeof lastMessageEntry?.content === 'string'
-      ? toMessagePreview(lastMessageEntry.content)
-      : undefined,
+    ...describeLastMessage(lastMessageEntry),
     storedChannelPrivacy: foldStoredChannelPrivacy(null, metadata.messageChannelVisibilities),
     maxId: metadata.maxId,
     lastHmac: metadata.lastHmac,
@@ -220,19 +185,16 @@ export function buildIndexEntryChain(
   if (filePaths.length === 0) {
     throw new Error(`Cannot index L0 session ${channelId} without at least one file`);
   }
+  // Before reading: a line that arrives meanwhile then shows as a change.
   const archiveFingerprint = fingerprintArchivePaths(filePaths) ?? undefined;
   const perFile = filePaths.map(filePath => (
     buildIndexEntry(channelId, filePath, warnAboutQuarantinedEntries)
   ));
   const lastNonEmpty = [...perFile].reverse().find(entry => (entry.maxId ?? 0) > 0);
-  // Preview fields must reflect the last segment that actually holds a
-  // conversational message; per-file entries with only scaffold messages carry
-  // a null lastMessageRole and must not shadow an earlier previewable segment.
-  const lastWithPreview = [...perFile].reverse().find(entry => entry.lastMessageRole != null);
   const activeTurnTombstones = new Set<string>();
-  let tombstoneAwareMessageCount: number | null = null;
+  let visibleMessages: SessionEntry[] | null = null;
   if (perFile.some(entry => (entry.activeTurnTombstoneCount ?? 0) > 0)) {
-    const messageCountsByTurn = new Map<string, number>();
+    const messages: Array<{ turnId: string; message: SessionEntry }> = [];
     for (const filePath of filePaths) {
       const { entries } = readJournalFile(filePath, { persistQuarantine: false });
       for (const rawEntry of entries) {
@@ -246,7 +208,7 @@ export function buildIndexEntryChain(
               `legacy-turn:${message.channelId}:${message.id}:${message.timestamp}:${message.role}`,
             );
           }
-          messageCountsByTurn.set(turnId, (messageCountsByTurn.get(turnId) ?? 0) + 1);
+          messages.push({ turnId, message });
         }
         const tombstone = journalToTurnTombstoneEntry(rawEntry);
         if (!tombstone) continue;
@@ -257,17 +219,23 @@ export function buildIndexEntryChain(
         }
       }
     }
-    tombstoneAwareMessageCount = 0;
-    for (const [turnId, count] of messageCountsByTurn.entries()) {
-      if (!activeTurnTombstones.has(turnId)) tombstoneAwareMessageCount += count;
-    }
+    visibleMessages = messages
+      .filter(({ turnId }) => !activeTurnTombstones.has(turnId))
+      .map(({ message }) => message);
   }
+  // Preview fields must reflect the last segment that actually holds a
+  // conversational message; per-file entries with only scaffold messages carry
+  // a null lastMessageRole and must not shadow an earlier previewable segment.
+  // Nor may a withdrawn message come back as the preview.
+  const lastWithPreview = visibleMessages
+    ? describeLastMessage(findLastPreviewableEntry(visibleMessages))
+    : [...perFile].reverse().find(entry => entry.lastMessageRole != null);
 
   return {
     channelId,
     filename: basename(filePaths.at(-1)!),
     filenames: filePaths.map(filePath => basename(filePath)),
-    messageCount: tombstoneAwareMessageCount
+    messageCount: visibleMessages?.length
       ?? perFile.reduce((sum, entry) => sum + (entry.messageCount ?? 0), 0),
     activeTurnTombstoneCount: activeTurnTombstones.size,
     activeTurnTombstoneIds: [...activeTurnTombstones].sort(),
@@ -319,26 +287,10 @@ export function ensureChannelIndexEntry(params: {
     && existing.filenames.length === filenames.length
     && existing.filenames.every((candidate, index) => candidate === filenames[index])
     && indexedChannelId(params.sessionId, existing) === params.channelId
+    && isIndexEntryComplete(existing)
+    && existing.archiveFingerprint === fingerprintArchivePaths(params.filePaths)
   ) {
-    if (
-      isIndexEntryComplete(existing)
-      && existing.archiveFingerprint === fingerprintArchivePaths(params.filePaths)
-    ) {
-      return existing;
-    }
-
-    const enriched = enrichIndexEntryWithLastMessage(existing, params.filePaths.at(-1)!);
-    if (
-      isIndexEntryComplete(enriched)
-      && enriched.archiveFingerprint === fingerprintArchivePaths(params.filePaths)
-    ) {
-      upsertChannelIndexEntries(
-        new Map([[params.sessionId, enriched]]),
-        params.channelIndexPath,
-        params.channelIndex,
-      );
-      return enriched;
-    }
+    return existing;
   }
 
   const rebuilt = buildIndexEntryChain(
@@ -622,7 +574,7 @@ export function migrateLegacyFilenames(params: {
     }
 
     renameSync(oldPath, newPath);
-    const entry = buildIndexEntry(channelId, newPath, params.warnAboutQuarantinedEntries);
+    const entry = buildIndexEntryChain(channelId, [newPath], params.warnAboutQuarantinedEntries);
     const sessionId = deriveSessionIndexId(channelId, basename(newPath), params.channelIndex);
     upsertChannelIndex(sessionId, entry, params.channelIndexPath, params.channelIndex);
   }

@@ -2,6 +2,7 @@ import { appendFileSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFi
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createTurnId } from '../../core/turns/id.js';
 import { fileCalls } from '../../test-support/recorded-file-calls.js';
 import { createFilesystemSessionArchivePort } from '../journals/journal/port.js';
 import { CHANNEL_INDEX_FILENAME, type ChannelIndexEntry } from './store-primitives.js';
@@ -203,5 +204,38 @@ describe('a list that cannot be read', () => {
     expect(store.getRecent(room(1), 5).map(entry => entry.content)).toEqual(['first', 'second']);
     expect(journalNames()).toHaveLength(2);
     expect(Object.keys(readList())).toEqual([room(0), room(1)]);
+  });
+});
+
+describe('an entry made again from the files', () => {
+  it('shows the last message that nobody withdrew', async () => {
+    const { dir, store, listPath } = openFolder(1);
+    const turnId = createTurnId();
+    store.append({
+      channelId: room(0),
+      role: 'user',
+      content: 'taken back',
+      timestamp: 2_000,
+      metadata: JSON.stringify({ turn: { schemaVersion: 1, turnId, requestId: 'request-1', role: 'user' } }),
+    });
+    await store.redactTurn(room(0), turnId, { timestamp: 3_000 });
+    const answer = store.getSessionActivity(room(0));
+    expect(answer).toMatchObject({ messageCount: 1, lastActivityAt: 1_000, lastMessagePreview: 'first' });
+
+    rmSync(listPath);
+    expect(new SessionStore(dir).getSessionActivity(room(0))).toEqual(answer);
+  });
+
+  it('is complete when the last message has no text', () => {
+    const { dir, store } = openFolder(2);
+    say(store, room(0), ' ', 2_000);
+    const restarted = new SessionStore(dir);
+    restarted.listChannels();
+
+    fileCalls.clear();
+    expect(restarted.getSessionActivity(room(0))).toMatchObject({ messageCount: 2, lastMessagePreview: '' });
+    expect(new SessionStore(dir).getSessionActivity(room(0))).toMatchObject({ messageCount: 2, lastMessagePreview: '' });
+    const journalOpens = fileCalls.opened.filter(path => path.endsWith('.jsonl')).length;
+    expect(journalOpens).toBe(2);
   });
 });

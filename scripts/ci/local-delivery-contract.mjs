@@ -56,6 +56,12 @@ export const HEAVY_PHASE_LOCK_DIR = join(tmpdir(), 'local-delivery-gate-heavy.lo
 // local-gate attestation and deliberately does not repeat this build remotely.
 export const ROOT_BUILD_NODE_HEAP_MB = 12288;
 
+// Root lint old-generation heap ceiling, in MB. The typed rules keep the type
+// graph of the whole src tree in memory: about 5.5 GB after a full collection.
+// At 6144 a gate ended in "JavaScript heap out of memory" as soon as the graph
+// grew a little. Like the ceiling above, this buys headroom, not real memory.
+export const ROOT_LINT_NODE_HEAP_MB = 8192;
+
 function command(name, executable, args, options = {}) {
   return { name, executable, args, phase: GATE_PHASE.PREFLIGHT, ...options };
 }
@@ -177,7 +183,7 @@ export function buildGatePlan({
     command('public-sanitize', 'npm', ['run', 'verify:public-sanitize'], { parallelSafe: true }),
     fullLint
       ? command('lint', 'npm', ['run', 'lint'], {
-          nodeHeapMb: 6144,
+          nodeHeapMb: ROOT_LINT_NODE_HEAP_MB,
           contentInputs: ROOT_LINT_INPUTS,
         })
       : command('lint-changed', 'npm', ['run', 'lint:changed', '--', '--base', base]),

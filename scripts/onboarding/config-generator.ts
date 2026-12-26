@@ -172,7 +172,11 @@ function providerRegistryEntry(provider: OnboardingPlan['provider']): Record<str
     ...(provider.modelsApiUrl ? { modelsApiUrl: provider.modelsApiUrl } : {}),
     apiKeyRef: { kind: 'env', envName: provider.apiKeyEnvName },
     ...(provider.type === 'openrouter'
-      ? { metadata: { webTools: { enabled: false, model: 'openai/gpt-4o-mini' } } }
+      ? {
+        capacity: 4,
+        reservedForegroundSlots: 1,
+        metadata: { webTools: { enabled: false, model: 'openai/gpt-4o-mini' } },
+      }
       : {}),
   };
 }

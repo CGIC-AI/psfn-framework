@@ -386,6 +386,16 @@ other jobs of their conversation (`claimNext`,
 summary of a compaction that is due and the mood that has changed. Between
 conversations the one with the oldest waiting job goes first.
 
+At the provider a turn meets the model calls of these jobs. `providers.json` says
+how many calls a provider takes at once: `capacity` (default 1) counts all calls,
+`reservedForegroundSlots` (default 0) keeps some of the slots free for chat turns.
+On a single slot a turn waits for the call of a hook, for a summary, and for an
+extraction that has given way too often before. Any other job's call it breaks
+off, and that job has to ask again later. The OpenRouter entry of a new
+installation has 4 and 1; an existing `providers.json` stays as it is. Give both
+to every other provider that serves several calls at once. A local endpoint that
+serves only one keeps the defaults.
+
 ## 8. Deferred post-turn actions and the post-turn appraisal lanes
 
 `wirePostTurnActionRuntime` (`src/app/startup/composition/post-turn-actions.ts`)

@@ -148,7 +148,8 @@ describe('the answers about all conversations', () => {
       { sessionId: room(0), channelId: room(0), messageCount: 1 },
       { sessionId: room(1), channelId: room(1), messageCount: 1 },
     ]);
-    expect(readList()[room(0)]).toEqual(withoutEntry);
+    const { filename, messageCount, maxId, archiveFingerprint } = withoutEntry!;
+    expect(readList()[room(0)]).toMatchObject({ filename, messageCount, maxId, archiveFingerprint });
   });
 
   it('follow a file that was renamed or replaced', () => {

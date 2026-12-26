@@ -655,33 +655,33 @@ export function primeChannelIndexFromDisk(params: {
     }
   }
 
+  const read = new Map<string, ChannelIndexEntry>();
   const rebuilt = new Map<string, ChannelIndexEntry>();
   for (const session of indexedSessions) {
     const indexed = params.channelIndex.get(session.sessionId);
-    if (
-      indexed
+    const isOfTheseFiles = indexed !== undefined
       && indexed.filename === session.filenames.at(-1)
       && indexed.filenames.length === session.filenames.length
       && indexed.filenames.every((filename, index) => filename === session.filenames[index])
       && indexedChannelId(session.sessionId, indexed) === session.channelId
-      && isIndexEntryComplete(indexed)
-      && indexed.archiveFingerprint === session.archiveFingerprint
-    ) {
+      && isIndexEntryComplete(indexed);
+    if (isOfTheseFiles && indexed.archiveFingerprint === session.archiveFingerprint) continue;
+
+    const entry = buildIndexEntryChain(session.channelId, session.filePaths, params.warnAboutQuarantinedEntries);
+    read.set(session.sessionId, entry);
+    // Nobody has checked the signatures of these lines. That a withdrawal is
+    // not among them any more is no reason for the list to forget it.
+    if (isOfTheseFiles && indexed.activeTurnTombstoneIds?.some(id => !entry.activeTurnTombstoneIds?.includes(id))) {
       continue;
     }
-
-    rebuilt.set(session.sessionId, buildIndexEntryChain(
-      session.channelId,
-      session.filePaths,
-      params.warnAboutQuarantinedEntries,
-    ));
+    rebuilt.set(session.sessionId, entry);
   }
   upsertChannelIndexEntries(rebuilt, params.channelIndexPath, params.channelIndex, outdated);
 
-  // The list does not take an entry whose conversation has got another line
-  // since. For this answer the conversation is still what was read just now.
+  // The list does not take every entry, for example when the conversation has
+  // got another line since. For this answer it is what was read just now.
   const sessionIds = new Set(indexedSessions.map(session => session.sessionId));
-  return new Map([...params.channelIndex, ...rebuilt].filter(([sessionId]) => sessionIds.has(sessionId)));
+  return new Map([...params.channelIndex, ...read].filter(([sessionId]) => sessionIds.has(sessionId)));
 }
 
 export {

@@ -283,6 +283,17 @@ describe('an entry made again from the files', () => {
     expect(restarted.listSessionsByRecentActivity()).toEqual([]);
   });
 
+  it('does not forget a withdrawal at a start, although its line is gone', async () => {
+    const { dir, store, readList } = openFolder(1);
+    await sayAndTakeBack(store, room(0), 2_000);
+    const filePath = join(dir, readList()[room(0)]!.filename);
+    writeFileSync(filePath, readFileSync(filePath, 'utf8').replace(/[^\n]*\n$/u, ''));
+
+    new SessionStore(dir);
+
+    expect(new SessionStore(dir).getRecent(room(0), 5).map(entry => entry.content)).toEqual(['first']);
+  });
+
   it('is complete when the last message has no text', () => {
     const { dir, store } = openFolder(2);
     say(store, room(0), ' ', 2_000);

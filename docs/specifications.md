@@ -455,6 +455,12 @@ contracts govern config-to-runtime handoff:
   The `moa` purpose is not selectable — MoA choices are owned by
   `moaReferenceModels`/`moaAggregatorModel`. Every selection must resolve to an
   enabled registry entry or startup fails closed.
+  A turn runs on her choice for its lane, else on the lane's first model in
+  models.json: `vision` for a turn with a picture, `memory` for heartbeats and
+  reflections, the lane of the job for delegated work, `chat` for the rest. When
+  her choice fails, the other models of that lane take over. Behind the models of
+  `vision` come those of `chat`; while the request carries the picture itself,
+  only the ones that see. A model named by the message comes before every choice.
 - **Lifecycle and hooks**: `Lifecycle` is exactly `init`/`start`/`stop`;
   `RuntimeConfigHooks` exposes `refreshModels`, `refreshCapabilities`,
   `invalidatePromptPrefixCache`, and `persistPromotedExtendedTools`.

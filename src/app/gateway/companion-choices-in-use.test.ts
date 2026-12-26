@@ -14,6 +14,7 @@ const GIVEN_HER_CONFIG = [
   'channels/discord/adapter.ts',
   'channels/discord/voice-preflight.ts',
   'channels/discord/voice.ts',
+  'primitives/voice/connectors/speech-server.ts',
   'primitives/voice/connectors/stt/index.ts',
   'primitives/voice/connectors/tts/index.ts',
 ];
@@ -34,8 +35,11 @@ it('the code of the gateway reads what a companion may choose only where her val
     .filter(file => !/\.test(-support)?\.ts$|\/__tests__\//.test(file))
     .map((file) => {
       const text = readFileSync(join(source, file), 'utf8');
-      const keys = COMPANION_SETTINGS_OVERLAY_WHITELIST
-        .filter(key => new RegExp(`\\.${key === 'voiceId' ? 'elevenLabsVoiceId' : key}\\b`).test(text));
+      const keys = COMPANION_SETTINGS_OVERLAY_WHITELIST.filter((key) => {
+        const name = key === 'voiceId' ? 'elevenLabsVoiceId' : key;
+        // Read from a config, or named to a function that reads it.
+        return new RegExp(`\\.${name}\\b|'${name}'`).test(text);
+      });
       return [file, keys] as const;
     })
     .filter(([, keys]) => keys.length > 0);

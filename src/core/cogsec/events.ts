@@ -16,6 +16,7 @@ import {
   untilCrossProcessWriteLockFree,
   withCrossProcessWriteLock,
 } from '../../persistence/sessions/cross-process-write-lock.js';
+import { readFileState } from '../../shared/utils/file-state.js';
 import { writeJsonAtomic } from '../../shared/utils/fs.js';
 import { appendJsonLine } from '../../shared/utils/jsonl.js';
 import { isRecord } from '../../shared/utils/types.js';
@@ -812,11 +813,6 @@ function dayOf(instant: string): number {
   return Math.floor(Date.parse(instant) / DAY_MS);
 }
 
-function fileMark(path: string): string {
-  const stats = statSync(path, { throwIfNoEntry: false });
-  return stats ? `${stats.ino}:${stats.size}:${stats.mtimeMs}` : 'missing';
-}
-
 interface CompleteLines {
   inode: number;
   lines: string[];
@@ -862,7 +858,7 @@ class CogSecEventFiles {
 
   private readonly logPath: string;
   private cases = new Map<string, CogSecEvent>();
-  private jsonMark: string | null = null;
+  private jsonFileState: string | null = null;
   private logInode: number | null = null;
   private logEnd = 0;
   private logDay: number | null = null;
@@ -884,7 +880,7 @@ class CogSecEventFiles {
     // in at least one of the two whenever this looks.
     const added = readCompleteLines(this.logPath, this.logEnd);
     const isSameLog = this.logInode === null || added?.inode === this.logInode;
-    if (isSameLog && fileMark(this.path) === this.jsonMark) this.take(added);
+    if (isSameLog && readFileState(this.path) === this.jsonFileState) this.take(added);
     else this.readAll();
     return this.cases;
   }
@@ -918,12 +914,12 @@ class CogSecEventFiles {
 
   private readAll(): void {
     const log = readCompleteLines(this.logPath, 0);
-    const jsonMark = fileMark(this.path);
+    const jsonFileState = readFileState(this.path);
     const state = existsSync(this.path)
       ? parseEventState(JSON.parse(readFileSync(this.path, 'utf-8')) as unknown)
       : null;
     this.cases = new Map(Object.entries(state?.events ?? {}));
-    this.jsonMark = jsonMark;
+    this.jsonFileState = jsonFileState;
     this.logInode = null;
     this.logEnd = 0;
     this.logDay = null;

@@ -290,6 +290,28 @@ describe('Two companions of one gateway on the API voice websocket', () => {
     expect(voiceOf()).toEqual({ [LINES.get(COMPANION_TWO)!]: 'second-voice' });
   });
 
+  it('each speaks on the satellite with her own voice where the companions share none', async () => {
+    const surface = await startVoice({
+      config: { speechServerVoice: undefined },
+      overlays: { [COMPANION_TWO]: { speechServerVoice: 'second-voice' } },
+    });
+    const satellite = await connect(surface, SATELLITE);
+    await expect(satellite.say('Are you there?')).resolves.toMatchObject({ type: 'error' });
+    expect(asked, 'she has no voice, and is not given the one of the other').toEqual([]);
+    answering = COMPANION_TWO;
+    await expect(satellite.say('Are you there?')).resolves.toMatchObject({ type: 'ack' });
+    expect(voiceOf()).toEqual({ [LINES.get(COMPANION_TWO)!]: 'second-voice' });
+  });
+
+  it.each([
+    ['the speech server', { speechServerVoice: undefined }],
+    ['Echo', { ttsProvider: 'echo', echoTtsUrl: 'http://127.0.0.1:9' }],
+    ['ElevenLabs', { ttsProvider: 'elevenlabs', elevenLabsApiKey: 'shared-key' }],
+  ])('the gateway starts with %s where nobody has a voice', async (_name, config) => {
+    const surface = await startVoice({ config, overlays: {} });
+    await expect(connect(surface, SATELLITE)).rejects.toThrow('404');
+  });
+
   it('a companion who has switched her voice on speaks to a connection where the shared settings have none', async () => {
     const surface = await startVoice({
       config: { sttProvider: 'disabled', ttsProvider: 'disabled' },

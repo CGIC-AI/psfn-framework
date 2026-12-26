@@ -48,6 +48,13 @@ export const COMPANION_MODEL_SELECTION_SETTINGS_OVERLAY_KEYS = [
   'moaAggregatorModel',
 ] as const satisfies readonly RuntimeSettingKey[];
 
+/** The voice a companion speaks with, one setting per TTS provider that has one. */
+export const COMPANION_VOICE_SETTINGS_OVERLAY_KEYS = [
+  'voiceId',
+  'echoTtsVoice',
+  'speechServerVoice',
+] as const satisfies readonly RuntimeSettingKey[];
+
 /**
  * The only settings.json keys a per-companion overlay may set:
  * activeTimezone (seam 3), voice* (seam 6), observerEvalSidecar and
@@ -75,12 +82,10 @@ export const COMPANION_SETTINGS_OVERLAY_WHITELIST = [
   // voice* — target guild/user/channel, cue text, and TTS/STT identity
   'voiceEnabled',
   'ttsProvider',
-  'voiceId',
   'voiceTargetGuildId',
   'voiceTargetUserId',
   'voiceReadyCueText',
   'echoTtsUrl',
-  'echoTtsVoice',
   'echoTtsPreset',
   'sttProvider',
   'deepgramModel',
@@ -91,7 +96,7 @@ export const COMPANION_SETTINGS_OVERLAY_WHITELIST = [
   'elevenLabsEndpointBase',
   // The speech server's URL and models stay global with its one key; each
   // companion only picks a voice.
-  'speechServerVoice',
+  ...COMPANION_VOICE_SETTINGS_OVERLAY_KEYS,
   // Model selection (catalog and credentials remain gateway-global).
   // LLM/vision lane selection (23pp) is a purpose → models.json slot key.
   // The models.json catalog/registry and all provider keys stay gateway-global;

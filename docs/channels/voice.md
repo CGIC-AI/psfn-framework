@@ -178,7 +178,7 @@ the API voice websocket and the browser app.
 | Provider id | STT | TTS | Settings | Credential |
 | --- | --- | --- | --- | --- |
 | `deepgram` | yes | no | `deepgramModel`, `deepgramSttEndpoint` | `DEEPGRAM_API_KEY` |
-| `elevenlabs` | yes, Scribe realtime | yes | `elevenLabsEndpointBase`, `elevenLabsSttModelId` (STT), `elevenLabsModelId` and `ELEVENLABS_VOICE_ID` (TTS) | `ELEVENLABS_API_KEY` |
+| `elevenlabs` | yes, Scribe realtime | yes | `elevenLabsEndpointBase`, `elevenLabsSttModelId` (STT), `elevenLabsModelId` and `voiceId` or `ELEVENLABS_VOICE_ID` (TTS) | `ELEVENLABS_API_KEY` |
 | `speech_server` | yes | yes | `speechServerUrl`, `speechServerSttModel` (STT), `speechServerTtsModel` and `speechServerVoice` (TTS) | `SPEECH_SERVER_API_KEY`, optional |
 | `pipecat` | yes | no | `speechServerUrl`, `speechServerSttModel` | `SPEECH_SERVER_API_KEY`, optional |
 | `echo` | no | yes | `echoTtsUrl`, `echoTtsVoice`, `echoTtsPreset`, `echoTtsModel` | none |
@@ -194,6 +194,13 @@ Discord account, for the browser app and for `/v1/voice/ws`. The keys are shared
 and so are the address and the models of the speech server. An address of
 Deepgram or ElevenLabs in her overlay gets the shared key, so nobody should be
 able to write to that file who may not have the key.
+
+In a fleet, the voice a companion's own Garden shows under Settings, Channels & Voice
+is hers: `voiceId` (ElevenLabs), `echoTtsVoice` or `speechServerVoice`. It goes to
+her overlay. An empty field gives it up again, and she has the shared voice of
+`settings.json`, or of `ELEVENLABS_VOICE_ID`. Change the shared one in that file;
+the Garden of a fleet does not write it. There does not have to be one: a companion
+with neither her own voice nor a shared one is then not read aloud.
 
 The gateway reads the overlays when it starts, so restart it after a change. With
 a broken overlay a companion cannot be heard, cannot speak and is not on

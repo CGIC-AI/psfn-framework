@@ -18,11 +18,14 @@ import {
   type StreamingTtsConnector,
   type StreamingTtsProvider,
 } from '../../primitives/voice/connectors/tts/index.js';
+import { createComponentLogger } from '../../shared/logger.js';
 import {
   requirePluginActivationEligibility,
   wrapStreamingSttConnectorWithEligibility,
   wrapStreamingTtsConnectorWithEligibility,
 } from './plugin-eligibility.js';
+
+const log = createComponentLogger('VoiceProviderRuntime');
 
 export type RuntimeVoiceSttProvider = StreamingSttProvider | 'disabled';
 export type RuntimeVoiceTtsProvider = StreamingTtsProvider | 'disabled';
@@ -234,6 +237,41 @@ export function createRuntimeVoiceTtsConnector(
       options.companionId,
     ),
   };
+}
+
+/** Where each provider keeps the voice, in the config of a gateway. */
+const VOICE_SETTINGS: Readonly<Partial<Record<
+  string, 'elevenLabsVoiceId' | 'echoTtsVoice' | 'speechServerVoice'
+>>> = {
+  elevenlabs: 'elevenLabsVoiceId',
+  echo: 'echoTtsVoice',
+  speech_server: 'speechServerVoice',
+};
+
+/**
+ * The config of a connection that several companions share. Whoever answers there speaks with her own voice, but the
+ * connection cannot be made without one. Where the companions share none, it gets the voice of one of them, which
+ * nobody hears. Where nobody has one, speech is off, and the gateway starts all the same.
+ */
+export function withVoiceForSharedConnection(
+  shared: SubstrateConfig,
+  companions: readonly (() => SubstrateConfig)[],
+): SubstrateConfig {
+  const provider = resolveRuntimeVoiceTtsProvider(shared);
+  if (provider === 'disabled') return shared;
+  const setting = VOICE_SETTINGS[provider];
+  if (!setting || shared[setting]?.trim()) return shared;
+  for (const configOf of companions) {
+    let voice: string | undefined;
+    try {
+      voice = configOf()[setting]?.trim();
+    } catch {
+      // Her settings are broken, as the log has said by now.
+    }
+    if (voice) return { ...shared, [setting]: voice };
+  }
+  log.warn('No companion of this gateway has a voice, so shared satellites are refused', { provider, setting });
+  return { ...shared, ttsProvider: 'disabled' };
 }
 
 export function resolveRuntimeVoiceTtsProviderOrder(

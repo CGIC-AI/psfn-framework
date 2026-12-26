@@ -104,7 +104,7 @@
       <div>
         <SettingFieldLabel label="Speech Server Voice" keys="speechServerVoice" forId={settingControlId('speechServerVoice')} class={labelClass} />
         <input id={settingControlId('speechServerVoice')} type="text" bind:value={speechServerVoice} class={inputClass} placeholder="companion-default" />
-        <p class="text-sm text-shadow-500 mt-1">A voice installed on that server.</p>
+        <p class="text-sm text-shadow-500 mt-1">A voice installed on that server. Blank clears it. In a fleet this is her own voice, and blank means the shared one.</p>
       </div>
       <div>
         <SettingFieldLabel label="Speech Server STT Model" keys="speechServerSttModel" forId={settingControlId('speechServerSttModel')} class={labelClass} />
@@ -117,7 +117,7 @@
       <div>
         <SettingFieldLabel label="ElevenLabs Voice ID" keys="voiceId" forId={settingControlId('voiceId')} class={labelClass} />
         <input id={settingControlId('voiceId')} type="text" bind:value={voiceId} class={inputClass} placeholder="your-voice-id" />
-        <p class="text-sm text-shadow-500 mt-1">Leave blank to clear persisted voice override.</p>
+        <p class="text-sm text-shadow-500 mt-1">Blank clears it. In a fleet this is her own voice, and blank means the shared one.</p>
       </div>
       <div>
         <SettingFieldLabel label="ElevenLabs STT Model" keys="elevenLabsSttModelId" forId={settingControlId('elevenLabsSttModelId')} class={labelClass} />
@@ -136,6 +136,7 @@
       <div>
         <SettingFieldLabel label="Echo TTS Voice" keys="echoTtsVoice" forId={settingControlId('echoTtsVoice')} class={labelClass} />
         <input id={settingControlId('echoTtsVoice')} type="text" bind:value={echoTtsVoice} class={inputClass} placeholder="11labs-Allison" />
+        <p class="text-sm text-shadow-500 mt-1">Blank clears it. In a fleet this is her own voice, and blank means the shared one.</p>
       </div>
       <div>
         <SettingFieldLabel label="Echo TTS Preset" keys="echoTtsPreset" forId={settingControlId('echoTtsPreset')} class={labelClass} />

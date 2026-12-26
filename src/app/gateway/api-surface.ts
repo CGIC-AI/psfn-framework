@@ -34,6 +34,7 @@ import {
   createRuntimeVoiceTtsConnector,
   resolveRuntimeVoiceSttProvider,
   resolveRuntimeVoiceTtsProvider,
+  withVoiceForSharedConnection,
 } from '../../channels/backplane/voice-provider-runtime.js';
 import {
   computeGatewayChatRequestTimeoutMs,
@@ -792,12 +793,15 @@ export async function startOptionalGatewayApiServer(
     );
   }
   const configFor = options.configForCompanion ?? (() => options.config);
+  /** The config of each of several companions; reading a broken one throws. */
+  const configsOfThem = options.configForCompanion
+    ? (options.config.companionFleet?.companions ?? []).map(({ companionId }) => () => configFor(companionId))
+    : [];
   /** Whether one of several companions has hearing or speech on, also where the shared settings have it off. */
   const oneOfThemHas = (providerOf: (config: SubstrateConfig) => string): boolean => (
-    options.configForCompanion !== undefined
-    && (options.config.companionFleet?.companions ?? []).some(({ companionId }) => {
+    configsOfThem.some((configOf) => {
       try {
-        return providerOf(configFor(companionId)) !== 'disabled';
+        return providerOf(configOf()) !== 'disabled';
       } catch {
         // Her settings are broken, as the log has said by now, so she has neither.
         return false;
@@ -953,7 +957,10 @@ export async function startOptionalGatewayApiServer(
       return { text: result.content, tts };
     },
   };
-  const voiceWebSocketRuntime = createApiVoiceWebSocketRuntime({ config: options.config, ...voiceTurns });
+  const voiceWebSocketRuntime = createApiVoiceWebSocketRuntime({
+    config: options.configForCompanion ? withVoiceForSharedConnection(options.config, configsOfThem) : options.config,
+    ...voiceTurns,
+  });
   const apiCompanionId = options.channelsConfig?.api.companionId;
   const voiceWebSocket = options.configForCompanion && apiCompanionId
     ? createFleetVoiceWebSocketRuntime({

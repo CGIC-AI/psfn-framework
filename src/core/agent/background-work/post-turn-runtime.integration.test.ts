@@ -265,7 +265,7 @@ async function startAgent(
       if (payload.kind !== 'emotion_appraisal') return;
       emotion.releaseNarrativeEmotionAppraisal({
         sessionChannelId: payload.emotionSessionId,
-        driftDecision: payload.driftDecision,
+        turnId: payload.source.turnId,
       });
     },
     executor: input => executePostTurnBackgroundWork(input, {
@@ -645,6 +645,28 @@ describe('emotion appraisal after a turn (qph02)', () => {
     expect(latest.jobIds.emotion_appraisal).toBeDefined();
     expect(await agent.store.get(latest.jobIds.emotion_appraisal!)).toMatchObject({ state: 'succeeded' });
     expect(await bookedCalls(world)).toEqual([expect.objectContaining({ turn_id: latest.turnId })]);
+  }, INTEGRATION_TIMEOUT_MS);
+
+  it('tells the way back too when that turn ends while the first shift is still being written down', async () => {
+    const world = await createWorld();
+    const agent = await startAgent(world);
+    await agent.completeTurn('We planted the beans today.', CONTENT);
+    await agent.settle();
+
+    let write!: (summary: string) => void;
+    const written = new Promise<string>(resolve => { write = resolve; });
+    world.endpoint.enqueue('complete', { reply: () => written });
+    const asked = world.endpoint.nextArrival();
+    const shaken = await agent.completeTurn('The storm wrecked the greenhouse.', SHAKEN);
+    await asked;
+    const relieved = await agent.completeTurn('The insurance pays for all of it.', CONTENT);
+    write('The greenhouse is gone.');
+    await agent.settle();
+
+    expect(agent.emotion.getEmotionAppraisalChain(SESSION_ID)).toEqual([
+      expect.objectContaining({ turnId: shaken.turnId, vad: SHAKEN, summary: 'The greenhouse is gone.' }),
+      expect.objectContaining({ turnId: relieved.turnId, vad: CONTENT }),
+    ]);
   }, INTEGRATION_TIMEOUT_MS);
 
   it('ends an appraisal a newer mood shift replaced as superseded, not as completed', async () => {

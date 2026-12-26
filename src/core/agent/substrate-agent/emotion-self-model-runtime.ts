@@ -504,23 +504,22 @@ export class EmotionSelfModelRuntime {
 
   reserveNarrativeEmotionAppraisal(input: {
     sessionChannelId: string;
+    turnId: TurnID;
     appraisalState: EmotionAppraisalStateSnapshot;
   }): NarrativeAppraisalDriftDecision | null {
     if (!this.emotionAppraisal) return null;
     return this.emotionAppraisal.reserveNarrativeAppraisal({
       sessionId: input.sessionChannelId,
+      turnId: input.turnId,
       appraisalState: input.appraisalState,
     });
   }
 
-  releaseNarrativeEmotionAppraisal(input: {
-    sessionChannelId: string;
-    driftDecision: NarrativeAppraisalDriftDecision;
-  }): boolean {
+  releaseNarrativeEmotionAppraisal(input: { sessionChannelId: string; turnId: string }): boolean {
     if (!this.emotionAppraisal) return false;
     return this.emotionAppraisal.releaseNarrativeAppraisal({
       sessionId: input.sessionChannelId,
-      driftDecision: input.driftDecision,
+      turnId: input.turnId,
     });
   }
 

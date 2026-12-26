@@ -140,16 +140,27 @@ export interface EmotionAppraisalConfig {
   onGateEvent?: (event: DeterministicGateEvent) => void;
 }
 
+/** The mood shift of one turn, decided and not told yet. */
+interface PendingNarrativeAppraisal {
+  turnId: string | undefined;
+  decision: NarrativeAppraisalDriftDecision;
+  /**
+   * `refused`: its model call did not go through, so its job waits for another
+   * try. `replaced`: a newer shift came meanwhile, so that job tells nothing.
+   */
+  status: 'waiting' | 'refused' | 'replaced';
+}
+
 interface SessionAppraisalState {
   chain: EmotionAppraisalEntry[];
   turnsSinceLast: number;
   lastAppraisedVad: VADVector | null;
-  /** `refused`: its model call did not go through, so its job waits for another try. */
-  pending: { decision: NarrativeAppraisalDriftDecision; refused: boolean } | null;
+  /** Oldest first. */
+  pending: PendingNarrativeAppraisal[];
 }
 
 interface NarrativeAppraisalReservation {
-  decision: NarrativeAppraisalDriftDecision | null;
+  pending: PendingNarrativeAppraisal | null;
   turnsSinceLast: number;
   delta: number;
 }
@@ -304,16 +315,6 @@ function sameVad(left: VADVector, right: VADVector): boolean {
     && left.dominance === right.dominance;
 }
 
-function sameNarrativeAppraisalDecision(
-  left: NarrativeAppraisalDriftDecision,
-  right: NarrativeAppraisalDriftDecision,
-): boolean {
-  return sameVad(left.baselineVad, right.baselineVad)
-    && sameVad(left.targetVad, right.targetVad)
-    && left.vadDelta === right.vadDelta
-    && left.threshold === right.threshold;
-}
-
 function topDiscrete(discrete: Record<string, number>, limit: number): string {
   const top = Object.entries(discrete)
     .sort((left, right) => {
@@ -446,14 +447,15 @@ export class EmotionAppraisal {
   }
 
   /**
-   * Foreground scheduling gate. A qualifying decision is reserved so stable
-   * turns and turns arriving while its durable job is pending enqueue no
-   * narrative work. Only a newer shift replaces it once its job was refused; that
-   * job then ends superseded. The decision itself is content-free and safe to persist in
-   * the background payload.
+   * Foreground scheduling gate. A qualifying decision is reserved, so turns that
+   * stay in its mood enqueue no narrative work while its durable job is pending,
+   * and a turn that leaves it enqueues its own. Once its model call was refused,
+   * that newer shift replaces it, and its job ends superseded. The decision
+   * itself is content-free and safe to persist in the background payload.
    */
   reserveNarrativeAppraisal(input: {
     sessionId: string;
+    turnId: string;
     appraisalState: EmotionAppraisalStateSnapshot;
     now?: number;
   }): NarrativeAppraisalDriftDecision | null {
@@ -464,26 +466,15 @@ export class EmotionAppraisal {
     if (!Number.isFinite(now) || now <= 0) {
       throw new Error(`Emotion appraisal now must be a positive finite timestamp, received ${String(input.now)}`);
     }
-    return this.reserveFromSnapshot(sessionId, snapshot, appraisalState, now).decision;
+    return this.reserveFromSnapshot(sessionId, input.turnId, snapshot, appraisalState, now).pending?.decision ?? null;
   }
 
-  /**
-   * Resolve an in-memory reservation after its durable job terminally fails.
-   * Exact decision matching prevents an older failed job from releasing a
-   * newer appraisal reservation for the same session.
-   */
-  releaseNarrativeAppraisal(input: {
-    sessionId: string;
-    driftDecision: NarrativeAppraisalDriftDecision;
-  }): boolean {
-    const sessionId = normalizeSessionId(input.sessionId);
-    const decision = parseNarrativeAppraisalDriftDecision(input.driftDecision);
-    const state = this.sessionState.get(sessionId);
-    if (!state?.pending
-      || !sameNarrativeAppraisalDecision(state.pending.decision, decision)) {
-      return false;
-    }
-    state.pending = null;
+  /** Resolve the in-memory reservation of a turn whose durable job will not tell it any more. */
+  releaseNarrativeAppraisal(input: { sessionId: string; turnId: string }): boolean {
+    const state = this.sessionState.get(normalizeSessionId(input.sessionId));
+    const reserved = state?.pending.find(entry => entry.turnId === input.turnId);
+    if (!state || !reserved) return false;
+    state.pending = state.pending.filter(entry => entry !== reserved);
     return true;
   }
 
@@ -515,16 +506,17 @@ export class EmotionAppraisal {
       throw new Error(`Emotion appraisal now must be a positive finite timestamp, received ${String(input.now)}`);
     }
 
+    const turnCompletedAtMs = input.turnCompletedAtMs ?? now;
     const reservation = input.driftDecision
-      ? this.admitDurableDecision(sessionId, snapshot, appraisalState, input.driftDecision, now)
-      : this.reserveFromSnapshot(sessionId, snapshot, appraisalState, now);
-    if (!reservation.decision) {
+      ? this.admitDurableDecision(
+          sessionId, input.turnId, turnCompletedAtMs, snapshot, appraisalState, input.driftDecision, now,
+        )
+      : this.reserveFromSnapshot(sessionId, input.turnId, snapshot, appraisalState, now);
+    const { pending } = reservation;
+    if (!pending) {
       await input.assertEffectAllowed?.();
-      if (input.driftDecision) {
-        this.releaseNarrativeAppraisal({
-          sessionId,
-          driftDecision: input.driftDecision,
-        });
+      if (input.driftDecision && input.turnId) {
+        this.releaseNarrativeAppraisal({ sessionId, turnId: input.turnId });
       }
       return {
         appraised: false,
@@ -599,13 +591,13 @@ export class EmotionAppraisal {
           : {}),
       },
     })).catch((error: unknown) => {
-      if (state.pending) state.pending.refused = true;
+      pending.status = 'refused';
       throw error;
     });
     const summary = normalizeAppraisalSummary(response.content, this.maxSummaryChars);
 
     const entry: EmotionAppraisalEntry = {
-      timestamp: input.turnCompletedAtMs ?? now,
+      timestamp: turnCompletedAtMs,
       trigger,
       summary,
       vad: { ...currentVad },
@@ -614,7 +606,8 @@ export class EmotionAppraisal {
     await input.assertEffectAllowed?.();
     state.chain = [...state.chain, entry].slice(-this.maxChainEntries);
     state.lastAppraisedVad = { ...currentVad };
-    state.pending = null;
+    // The shift of an earlier turn, if one still waits, comes too late now.
+    state.pending = state.pending.slice(state.pending.indexOf(pending) + 1);
     state.turnsSinceLast = 0;
     this.emitGateEvent(sessionId, 'ran', trigger, gateInputs, now);
     log.debug('Emotion appraisal updated', {
@@ -639,13 +632,18 @@ export class EmotionAppraisal {
 
   private reserveFromSnapshot(
     sessionId: string,
+    turnId: string | undefined,
     snapshot: EmotionStateSnapshot,
     appraisalState: EmotionAppraisalStateSnapshot | null,
     now: number,
   ): NarrativeAppraisalReservation {
     const state = this.getOrCreateSessionState(sessionId);
     const turnsSinceLast = state.turnsSinceLast + 1;
-    const baselineVad = state.lastAppraisedVad;
+    // The mood she will have told last once the waiting appraisals have run. A
+    // turn that ends while one waits would otherwise lose its shift, and she
+    // would go on telling a mood she has left.
+    const baselineVad = state.pending.findLast(entry => entry.status !== 'replaced')?.decision.targetVad
+      ?? state.lastAppraisedVad;
     const delta = baselineVad
       ? maxAbsoluteNarrativeVadDelta(baselineVad, snapshot.vad)
       : 0;
@@ -653,7 +651,7 @@ export class EmotionAppraisal {
     const skip = (reason: string): NarrativeAppraisalReservation => {
       state.turnsSinceLast = turnsSinceLast;
       this.emitGateEvent(sessionId, 'skipped', reason, gateInputs, now);
-      return { decision: null, turnsSinceLast, delta };
+      return { pending: null, turnsSinceLast, delta };
     };
     if (this.mode === 'disabled') return skip('disabled');
     if (appraisalState && appraisalState.emotional.telemetry.status !== 'trusted') {
@@ -666,27 +664,31 @@ export class EmotionAppraisal {
       state.lastAppraisedVad = { ...snapshot.vad };
       return skip('baseline_seeded');
     }
-    if (state.pending) {
-      const { decision, refused } = state.pending;
-      const movedOn = maxAbsoluteNarrativeVadDelta(decision.targetVad, snapshot.vad) >= this.vadDeltaThreshold;
-      if (!refused || !movedOn) return skip('appraisal_pending');
-    }
     const gate = evaluateDeterministicGate(this.appraisalGate, { vadDelta: delta });
     if (!gate.open) return skip(gate.reason);
-    const decision: NarrativeAppraisalDriftDecision = {
-      schemaVersion: 1,
-      mode: 'drift_only',
-      baselineVad: { ...baselineVad },
-      targetVad: { ...snapshot.vad },
-      vadDelta: delta,
-      threshold: this.vadDeltaThreshold,
+    for (const entry of state.pending) {
+      if (entry.status === 'refused') entry.status = 'replaced';
+    }
+    const pending: PendingNarrativeAppraisal = {
+      turnId,
+      decision: {
+        schemaVersion: 1,
+        mode: 'drift_only',
+        baselineVad: { ...baselineVad },
+        targetVad: { ...snapshot.vad },
+        vadDelta: delta,
+        threshold: this.vadDeltaThreshold,
+      },
+      status: 'waiting',
     };
-    state.pending = { decision, refused: false };
-    return { decision, turnsSinceLast, delta };
+    state.pending.push(pending);
+    return { pending, turnsSinceLast, delta };
   }
 
   private admitDurableDecision(
     sessionId: string,
+    turnId: string | undefined,
+    turnCompletedAtMs: number,
     snapshot: EmotionStateSnapshot,
     appraisalState: EmotionAppraisalStateSnapshot | null,
     input: NarrativeAppraisalDriftDecision,
@@ -702,7 +704,7 @@ export class EmotionAppraisal {
     const skip = (reason: string): NarrativeAppraisalReservation => {
       state.turnsSinceLast = turnsSinceLast;
       this.emitGateEvent(sessionId, 'skipped', reason, gateInputs, now);
-      return { decision: null, turnsSinceLast, delta: decision.vadDelta };
+      return { pending: null, turnsSinceLast, delta: decision.vadDelta };
     };
     if (this.mode === 'disabled') return skip('disabled');
     if (appraisalState && appraisalState.emotional.telemetry.status !== 'trusted') {
@@ -712,30 +714,27 @@ export class EmotionAppraisal {
       throw new Error('Narrative appraisal drift target does not match the queued appraisal state');
     }
     if (decision.vadDelta < this.vadDeltaThreshold) return skip('no_movement');
-    if (state.pending) {
-      const pending = state.pending.decision;
-      if (!sameVad(pending.baselineVad, decision.baselineVad)
-        || !sameVad(pending.targetVad, decision.targetVad)) {
-        return skip('appraisal_pending');
-      }
+    const reserved = state.pending.find(entry => entry.turnId === turnId);
+    if (reserved) {
+      if (reserved.status === 'replaced') return skip('appraisal_pending');
       // Running again, so nothing may replace it until this call is answered.
-      state.pending.refused = false;
-    } else if (state.lastAppraisedVad && state.chain.length > 0) {
-      if (sameVad(state.lastAppraisedVad, decision.targetVad)) {
-        return skip('decision_deduplicated');
-      }
-      if (!sameVad(state.lastAppraisedVad, decision.baselineVad)) {
-        return skip('stale_decision');
-      }
-      state.pending = { decision, refused: false };
-    } else {
-      // Restart recovery: the durable decision carries both validated VAD
-      // snapshots, so it can run without inventing a neutral baseline. A turn
-      // that ran first has only seeded its own mood as the reference; nothing
-      // has been appraised since, so the decision still stands (qph02).
-      state.pending = { decision, refused: false };
+      reserved.status = 'waiting';
+      return { pending: reserved, turnsSinceLast, delta: decision.vadDelta };
     }
-    return { decision, turnsSinceLast, delta: decision.vadDelta };
+    // Told already, overtaken by a later turn, or queued before a restart. The
+    // last entry is the mood she tells, so nothing older may be written after it.
+    const told = state.chain.at(-1);
+    if (told && told.timestamp >= turnCompletedAtMs) {
+      return skip(told.timestamp === turnCompletedAtMs ? 'decision_deduplicated' : 'stale_decision');
+    }
+    if (state.pending.length > 0) return skip('appraisal_pending');
+    // Restart recovery: the durable decision carries both validated VAD
+    // snapshots, so it can run without inventing a neutral baseline. A turn
+    // that ran first has only seeded its own mood as the reference; nothing
+    // has been appraised since, so the decision still stands (qph02).
+    const pending: PendingNarrativeAppraisal = { turnId, decision, status: 'waiting' };
+    state.pending.push(pending);
+    return { pending, turnsSinceLast, delta: decision.vadDelta };
   }
 
   private emitGateEvent(
@@ -762,7 +761,7 @@ export class EmotionAppraisal {
       chain: [],
       turnsSinceLast: 0,
       lastAppraisedVad: null,
-      pending: null,
+      pending: [],
     };
     this.sessionState.set(sessionId, created);
     return created;

@@ -331,6 +331,7 @@ export async function schedulePostTurnWork(input: {
   const narrativeAppraisalDrift = hasBoundedSessionSource && !isTestingHarnessTurn
     ? runtime.emotionSelfModelRuntime.reserveNarrativeEmotionAppraisal({
         sessionChannelId: emotionSessionId,
+        turnId,
         appraisalState,
       })
     : null;

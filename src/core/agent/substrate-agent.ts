@@ -755,7 +755,7 @@ export class SubstrateAgent {
           if (payload.kind !== 'emotion_appraisal') return;
           const released = this.emotionSelfModelRuntime.releaseNarrativeEmotionAppraisal({
             sessionChannelId: payload.emotionSessionId,
-            driftDecision: payload.driftDecision,
+            turnId: payload.source.turnId,
           });
           log.debug('Terminal emotion appraisal reservation resolved', {
             jobId,

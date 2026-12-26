@@ -50,6 +50,9 @@ COPY src/shared/routing/companion-id.ts /build/src/shared/routing/
 COPY src/shared/utils/broken-off.ts src/shared/utils/types.ts /build/src/shared/utils/
 COPY src/system/trust/context-envelope.ts /build/src/system/trust/
 RUN npm run build
+# nginx hands these copies out as they are. The plain files stay for whoever takes no gzip.
+RUN find dist -type f -regex '.*\.\(css\|glb\|html\|js\|json\|svg\|webmanifest\)' \
+      -exec gzip --best --keep --no-name {} +
 
 # nginx-unprivileged is designed to run as a non-root uid and listens on 8080.
 # The index (manifest-list) digest resolves the arm64 sub-image on the Pi.

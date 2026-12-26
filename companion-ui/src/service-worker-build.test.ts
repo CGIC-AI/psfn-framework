@@ -294,6 +294,12 @@ describe('companion-ui production service worker', () => {
     expect(dockerfile).toContain(
       'COPY --from=build /build/companion-ui/dist/ /usr/share/nginx/html/companion-ui/',
     );
+    // Compressed once, when the image is built, and handed out to the browsers that take it.
+    expect(dockerfile).toMatch(/RUN npm run build\n(?:#.*\n)*RUN find dist [^&]*-exec gzip /u);
+    expect(nginxConfig).toContain('gzip_static on;');
+    expect(nginxConfig).toContain('gzip_vary on;');
+    // While two releases run side by side, a browser must not remember for a year that one of them lacks a file.
+    expect(nginxConfig).toContain('"public, max-age=31536000, immutable";');
     // The files must not know their commit, or every release would be another app to the browser.
     expect(dockerfile.split(' AS runtime')[0]).not.toContain('SOURCE_REVISION');
   });

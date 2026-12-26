@@ -959,6 +959,8 @@ The repository ships an optional static web container
 (`docker/companion-ui/`): a multi-stage image that builds this package and
 serves only the built `dist/` tree at `/companion-ui/` on a pinned
 `nginx-unprivileged` base (port 8080, uid 999); `build-image.sh` tags commits
-and refuses dirty trees. Ingress, service, and network-policy configuration
+and refuses dirty trees. The build leaves a gzip copy beside every file that
+gets smaller by it; nginx hands that copy to browsers that accept it, and the
+gateway passes it on as it is. Ingress, service, and network-policy configuration
 belongs in the consuming deployment repository — the container holds no
 server logic.

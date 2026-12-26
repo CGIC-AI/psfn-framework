@@ -1851,6 +1851,10 @@ export class SubstrateAgent {
       }
       // The end of a turn that gives way is one like any other, so whoever has waited longest comes next.
       if (turnControl.signal?.aborted || this.turnRunReservation.isIdle()) return runTurn();
+      log.warn('Agent busy; holding the message until in-flight work finishes', {
+        channelId: message.channelId,
+        messageId: message.id,
+      });
       await settledOrAborted(this.turnRunReservation.waitForNextEnd(), turnControl.signal);
     }
   }

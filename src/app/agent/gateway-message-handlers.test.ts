@@ -8,6 +8,7 @@ import type {
   SubstrateMessage,
   TurnID,
 } from '../../shared/contracts/runtime.js';
+import type { MessageHandlerOptions } from '../../shared/contracts/channel-prompt-port.js';
 import type { SatelliteDelegationRoutingHint } from '../../core/agent/satellite-adapter-port.js';
 import { createNoopSatelliteRoutingPort } from '../../core/agent/satellite-adapter-port.js';
 import type { SubstrateConfig } from '../../system/config/runtime-config-contracts.js';
@@ -361,7 +362,7 @@ describe('registerGatewayMessageHandlers', () => {
         responseMode: 'respond',
       },
     );
-    expect(harness.agentLoop.handleMessage).toHaveBeenCalledWith(message);
+    expect(harness.agentLoop.handleMessage).toHaveBeenCalledWith(message, undefined, { waitWhileBusy: true });
     await vi.waitFor(() => {
       expect(harness.gateway.discordSend).toHaveBeenCalledWith('discord:general', 'discord response');
     });
@@ -431,7 +432,7 @@ describe('registerGatewayMessageHandlers', () => {
     await harness.onDiscordMessage(message);
 
     await vi.waitFor(() => {
-      expect(harness.agentLoop.handleMessage).toHaveBeenCalledWith(message);
+      expect(harness.agentLoop.handleMessage).toHaveBeenCalledTimes(1);
     });
     expect(harness.gateway.discordSend).not.toHaveBeenCalled();
     expect(outboundReplyGuard.noteDelivered).not.toHaveBeenCalled();
@@ -461,7 +462,7 @@ describe('registerGatewayMessageHandlers', () => {
     await expect(harness.onDiscordMessage(message)).resolves.toBeUndefined();
 
     expect(harness.trackSessionActivity).toHaveBeenCalledWith(message);
-    expect(harness.agentLoop.handleMessage).toHaveBeenCalledWith(message);
+    expect(harness.agentLoop.handleMessage).toHaveBeenCalledTimes(1);
     expect(harness.gateway.discordSend).not.toHaveBeenCalled();
 
     deferredTurn.resolve(makeResponse('eventual response'));
@@ -867,6 +868,33 @@ describe('registerGatewayMessageHandlers', () => {
     expect(handleMessage).toHaveBeenCalledTimes(1);
     expect(harness.gateway.discordSend.mock.calls.filter(([, content]) => content === 'text already delivered'))
       .toHaveLength(1);
+  });
+
+  it('puts a discord message on record once, also when it arrives while she answers elsewhere', async () => {
+    const answeredElsewhere = createDeferred<void>();
+    const recorded: string[] = [];
+    let busy = true;
+    // As the agent does it: a turn that does not wait is recorded, and refused when it wants to ask the model.
+    const handleMessage = vi.fn(async (
+      message: SubstrateMessage, _lifecycle?: unknown, turnControl?: MessageHandlerOptions,
+    ): Promise<AgentResponse> => {
+      if (turnControl?.waitWhileBusy) await answeredElsewhere.promise;
+      recorded.push(message.id);
+      if (busy) throw new Error('Agent is already processing.');
+      return makeResponse('and now to you');
+    });
+    const harness = createHarness({ handleMessage, waitForIdle: () => answeredElsewhere.promise });
+
+    await harness.onDiscordMessage(makeMessage({
+      id: 'msg-meanwhile', channelId: 'discord:general', channelType: 'discord', routing: undefined,
+    }));
+    busy = false;
+    answeredElsewhere.resolve();
+
+    await vi.waitFor(() => {
+      expect(harness.gateway.discordSend).toHaveBeenCalledWith('discord:general', 'and now to you');
+    });
+    expect(recorded).toEqual(['msg-meanwhile']);
   });
 
   it('holds a discord message until the in-flight turn finishes instead of dropping it', async () => {

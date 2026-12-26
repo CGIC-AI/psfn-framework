@@ -186,3 +186,42 @@ describe('the answers about all conversations', () => {
     expect(readdirSync(dir).filter(name => name.endsWith('.jsonl'))).toHaveLength(2);
   });
 });
+
+describe('a stop', () => {
+  function stopAfter(conversations: number, changed: number) {
+    const { dir, other, listPath } = openFolder(conversations);
+    other.markGracefulShutdownForActiveChannels(5_000);
+    const store = new SessionStore(dir);
+    store.listSessionsByRecentActivity();
+    for (let index = 0; index < changed; index += 1) say(store, room(index), 'one more', 6_000 + index);
+    const listBefore = readFileSync(listPath);
+    let marked: string[] = [];
+    const calls = callsOf(() => { marked = store.markGracefulShutdownForActiveChannels(9_000); });
+    return { dir, listPath, listBefore, marked, calls };
+  }
+
+  it('asks only the conversations that got a line since their last mark', () => {
+    expect(stopAfter(10, 0)).toMatchObject({ marked: [], calls: { journals: 0, list: 0, listings: 1 } });
+    for (const changed of [0, 1, 10]) {
+      const few = stopAfter(10, changed);
+      const many = stopAfter(30, changed);
+      expect(few.marked).toHaveLength(changed);
+      expect(many.calls).toEqual(few.calls);
+    }
+  });
+
+  it('writes the list once, however many conversations it marks', () => {
+    // Whoever writes the list reads it once more under the lock.
+    expect([1, 10].map(changed => stopAfter(10, changed).calls.list)).toEqual([1, 1]);
+  });
+
+  it('is complete for the next start when the process ends before the list is written', () => {
+    const { dir, listPath, listBefore, marked } = stopAfter(5, 3);
+    writeFileSync(listPath, listBefore);
+
+    const restarted = new SessionStore(dir);
+    expect(marked).toHaveLength(3);
+    expect(restarted.getUncleanShutdownChannels()).toEqual([]);
+    expect(restarted.getRecent(room(0), 5).map(entry => entry.content)).toEqual(['hello from 0', 'one more']);
+  });
+});

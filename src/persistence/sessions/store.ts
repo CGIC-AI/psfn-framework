@@ -843,6 +843,13 @@ export class SessionStore implements TranscriptSearchPort {
     return cache;
   }
   private writeJournalEntry(cache: ChannelCache, journal: JournalEntry): void {
+    if (!this.appendJournalEntry(cache, journal)) return;
+    this.writeIndexAfterAppend({ channelId: cache.channelId }, () => {
+      this.upsertChannelIndex(this.resolveCacheSessionKey(cache), snapshotIndexEntry(cache));
+    });
+  }
+  /** Leaves the list to the caller. False when the state of the files after the line is not known. */
+  private appendJournalEntry(cache: ChannelCache, journal: JournalEntry): boolean {
     cache.recentEntriesByLimit.clear();
     const archives = cache.archivePaths.map(filePath => (
       this.journalRuntime.openArchive(cache.channelId, filePath)
@@ -866,7 +873,7 @@ export class SessionStore implements TranscriptSearchPort {
         channelId: cache.channelId,
         error: toErrorMessage(error),
       });
-      return;
+      return false;
     }
     if (archiveFingerprint === null) {
       cache.archiveFingerprint = null;
@@ -874,13 +881,16 @@ export class SessionStore implements TranscriptSearchPort {
     }
     cache.archiveFingerprint = archiveFingerprint;
     this.carryJournalAuthority(sessionId, previousFingerprint, archiveFingerprint, journal);
+    return true;
+  }
+  private writeIndexAfterAppend(context: Record<string, unknown>, write: () => void): void {
     try {
-      this.upsertChannelIndex(sessionId, snapshotIndexEntry(cache));
+      write();
     } catch (error) {
       if (!this.channelIndexFailureLogged) {
         this.channelIndexFailureLogged = true;
         log.warn('Session channel index write failed after journal append; continuing without interruption', {
-          channelId: cache.channelId,
+          ...context,
           error: toErrorMessage(error),
         });
       }
@@ -1499,6 +1509,7 @@ export class SessionStore implements TranscriptSearchPort {
     options: { skipChannels?: ReadonlySet<string> } = {},
   ): string[] {
     const marked: string[] = [];
+    const markedEntries = new Map<string, ChannelIndexEntry>();
     const skipChannels = options.skipChannels;
     for (const channelId of this.getUncleanShutdownChannels()) {
       const cache = skipChannels?.has(channelId) ? null : this.loadExistingChannelCache(channelId);
@@ -1515,7 +1526,9 @@ export class SessionStore implements TranscriptSearchPort {
         const journal = buildGracefulShutdownMarkerJournalEntry(id, currentCache.channelId, timestamp);
 
         try {
-          this.writeJournalEntry(currentCache, journal);
+          if (this.appendJournalEntry(currentCache, journal)) {
+            markedEntries.set(channelId, snapshotIndexEntry(currentCache));
+          }
           marked.push(channelId);
           // Shutdown markers consume an entry id: keep the tail's contiguity
           // invariant with an explicit placeholder.
@@ -1529,6 +1542,11 @@ export class SessionStore implements TranscriptSearchPort {
         }
       });
     }
+    // Once for all of them. Should the process end before that, the next start
+    // sees that these files have changed and reads them.
+    this.writeIndexAfterAppend({ channels: markedEntries.size }, () => {
+      upsertChannelIndexEntries(markedEntries, this.channelIndexPath, this.channelIndex);
+    });
 
     return marked;
   }

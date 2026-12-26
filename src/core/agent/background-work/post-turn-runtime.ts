@@ -26,7 +26,7 @@ import {
 import { assertMemorySourceIsNotTestingHarness } from '../../session/testing-harness-provenance.js';
 import { isSessionEntryWithoutTurnRecord } from '../../session/turn-provenance.js';
 import type { BackgroundWorkPostTurnTuning } from './config.js';
-import { intentionPostTurnHooksRunId } from './automata-run-redelivery.js';
+import { intentionPostTurnHooksRunId, memoryExtractionJobRunBinding } from './automata-run-redelivery.js';
 import { buildSubsystemOutputRef } from '../../../shared/contracts/subsystem-output-refs.js';
 import { extractTurnRecordSelfSnapshotRef } from '../../../shared/contracts/turn-record-internal-state-ref.js';
 import type { SocialDesireFeltSignalWriter } from '../../intention/social-desire-felt-signal.js';
@@ -355,6 +355,7 @@ async function runPostTurnBackgroundWork(
         assertMemorySourceIsNotTestingHarness(recentEntries);
         const record = await requireCanonicalTurnRecord(payload.source, dependencies);
         requireSourceSessionEntry(recentEntries, maxSessionEntryId);
+        const { runId: automataOwnerRunId, ...automataOwnerBinding } = memoryExtractionJobRunBinding(job);
         try {
           await runWithPostTurnUsageAttribution(
             record,
@@ -382,15 +383,15 @@ async function runPostTurnBackgroundWork(
                 // of re-entering the preempt→defer loop. fxt1: pair the flag with
                 // the granting job id so the gateway can re-verify the escalation
                 // against the store; the id rides only when the claim is welfare.
-                // 8fbwe: adopt the run the background-work lifecycle opened for
-                // this job (named by the source request) — never mint a second.
-                job.welfareClaimed
-                  ? {
-                    preemptionProtected: true,
-                    welfareGrantJobId: job.jobId,
-                    automataOwnerRunId: payload.source.requestId,
-                  }
-                  : { preemptionProtected: false, automataOwnerRunId: payload.source.requestId },
+                // 8fbwe: open or re-enter the run this job owns (named by the
+                // source request) — never mint a second.
+                {
+                  ...(job.welfareClaimed
+                    ? { preemptionProtected: true, welfareGrantJobId: job.jobId }
+                    : { preemptionProtected: false }),
+                  automataOwnerRunId,
+                  automataOwnerBinding,
+                },
               );
               if (!outputs) return [];
               return [

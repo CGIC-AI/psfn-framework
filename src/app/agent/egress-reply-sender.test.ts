@@ -613,6 +613,19 @@ describe('post-TTL re-drive delivers exactly once (qgqw.3 regression)', () => {
     expect(recorded).toEqual([]);
   });
 
+  it('leaves a reply that is only queued for an external bridge off the ROOM transcript', async () => {
+    const recordCompanionRoomReply = vi.fn();
+    const sender = makeSender(
+      { handleMessage: vi.fn(async () => makeResponse('Hi Sam!')) },
+      { send: vi.fn(async () => undefined) },
+      { roomTranscript: { recordCompanionRoomReply } },
+    );
+
+    expect(await sender.deliver(makeRequest({ channelType: 'external', channelId: 'external:sms:room-1' })))
+      .toEqual({ outcome: 'delivered', detail: 'queued_for_bridge' });
+    expect(recordCompanionRoomReply).not.toHaveBeenCalled();
+  });
+
   it('keeps a delivered reply delivered when the transcript append throws', async () => {
     const generator = { handleMessage: vi.fn(async () => makeResponse('Hi Sam!')) };
     const delivery = { send: vi.fn(async () => undefined) };

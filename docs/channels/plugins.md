@@ -398,7 +398,14 @@ conformance tests. The one agent-initiated path that targets external adapters
 is an appraised autonomous room reply: when the speaking-arbiter egress lease
 delivers a reply to an external group conversation, the gateway's
 `channel.sendRoomReply` method queues it on the owning adapter (refused for a
-channel another companion owns). Other agent-initiated delivery (scheduled
+channel another companion owns). Queuing is not delivery: the reply is added to
+the companion's transcript of the room only when a bridge pulls it, through the
+`channel.roomReplyFetched` notification to the agent (held by the
+gateway process, for one companion or a fleet, while the agent is away or still
+starting). A reply still queued when the adapter stops is
+dropped, counted in `droppedOutbound`, and never recorded as said. The protocol
+has no delivery receipt, so a pulled message the platform then refuses still
+counts as said. Other agent-initiated delivery (scheduled
 continuity, wake notes, outreach) does not target external adapters yet. That
 is why the `external` channel type has neither scheduled continuity nor live
 wakeup. Rejection reasons are `busy`, `duplicate`, `invalid`,

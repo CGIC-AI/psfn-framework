@@ -546,7 +546,15 @@ describe('executePostTurnBackgroundWork', () => {
       expect.any(Function),
       recentEntries,
       expect.any(Function),
-      { preemptionProtected: false, automataOwnerRunId: record.requestId },
+      {
+        preemptionProtected: false,
+        automataOwnerRunId: record.requestId,
+        automataOwnerBinding: expect.objectContaining({
+          automatonClass: 'memory.extraction',
+          workerId: `background-work:${execution.job.jobId}`,
+          taskId: record.sessionId,
+        }),
+      },
     );
   });
 
@@ -1191,7 +1199,8 @@ describe('executePostTurnBackgroundWork', () => {
     // B never ran its own extraction LLM (threw before the boundary crossing).
     expect(complete).toHaveBeenCalledOnce();
 
-    await expect(groupPromise).resolves.toBe(true);
+    // The drain dropped the group range, so its caller must not mark it covered.
+    await expect(groupPromise).resolves.toBe(false);
     await expect(stopping).resolves.toBe(true);
   });
 
@@ -1230,7 +1239,15 @@ describe('executePostTurnBackgroundWork', () => {
       expect.any(Function),
       recentEntries,
       expect.any(Function),
-      { preemptionProtected: false, automataOwnerRunId: record.requestId },
+      {
+        preemptionProtected: false,
+        automataOwnerRunId: record.requestId,
+        automataOwnerBinding: expect.objectContaining({
+          automatonClass: 'memory.extraction',
+          workerId: `background-work:${execution.job.jobId}`,
+          taskId: record.sessionId,
+        }),
+      },
     );
     expect(JSON.stringify(execution.payload)).not.toContain(record.userMessage.content);
     expect(JSON.stringify(execution.payload)).not.toContain(record.assistantMessage?.content);

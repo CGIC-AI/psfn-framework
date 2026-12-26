@@ -22,15 +22,20 @@ function panel(presence: Presence, fields: Partial<Parameters<typeof PresencePan
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 describe('what is going on between her and the person', () => {
-  const now = { access: 'signed_in', connecting: false, hearing: false, speaking: false, stream: ready() } as const;
+  const now = { access: 'signed_in', connecting: false, hearing: false, speaking: false, playing: false, stream: ready() } as const;
   const reply = message('assistant', 'Well', { live: true, final: false });
+  const heard = message('user', 'And also', { live: true, final: false });
 
   it.each<[string, Partial<Parameters<typeof presenceOf>[0]>, Presence]>([
     ['nothing happens', {}, 'here'],
     ['the microphone is on', { hearing: true }, 'listening'],
     ['a message waits for its answer', { hearing: true, stream: ready({ phase: 'responding' }) }, 'thinking'],
     ['her words arrive', { hearing: true, stream: ready({ phase: 'responding', liveAssistant: reply }) }, 'speaking'],
-    ['her voice outlasts the reply', { speaking: true }, 'speaking'],
+    ['her voice outlasts the reply', { speaking: true, playing: true }, 'speaking'],
+    ['her next sentence is on its way', { speaking: true }, 'speaking'],
+    ['somebody talks while she speaks', { hearing: true, speaking: true, playing: true, stream: ready({ liveUser: heard }) }, 'speaking'],
+    ['her answer waits until somebody has finished', { hearing: true, speaking: true, stream: ready({ liveUser: heard }) }, 'listening'],
+    ['she writes the answer that waits for them', { hearing: true, speaking: true, stream: ready({ phase: 'responding', liveUser: heard, liveAssistant: reply }) }, 'thinking'],
     ['the companion is switched', { connecting: true, speaking: true }, 'connecting'],
     ['the session is being read', { access: 'loading' }, 'connecting'],
     ['the connection broke', { stream: ready({ connection: 'disconnected' }) }, 'apart'],

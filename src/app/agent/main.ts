@@ -120,6 +120,7 @@ import {
   CompanionAvailabilityRuntime,
   attachToolAvailability,
 } from '../../core/agent/companion-availability.js';
+import { recordAbandonedMessage } from './delivery-pump-outcomes.js';
 import {
   resolveOutreachOutboxLedgerPath,
   resolvePendingContactApprovalsPath,
@@ -473,6 +474,13 @@ async function main(): Promise<void> {
     project: snapshot => gateway.discordSetAvailability(snapshot.state),
     queueReadBatchSize: schedulerConfig.backgroundWork.supervisor.maxConcurrentSessions,
     drainRetryDelayMs: schedulerConfig.backgroundWork.supervisor.retryBaseDelayMs,
+    interrupted: {
+      maxAttempts: schedulerConfig.backgroundWork.postTurn.maxAttempts,
+      maxAgeMs: schedulerConfig.icpAutonomy.candidate.defaultTtlMs,
+      onAbandoned: (queued, reason) => {
+        recordAbandonedMessage(queued, reason, { audit: safeguardAuditTrail, log });
+      },
+    },
     returnContextMaxChars: schedulerConfig.freeTime.returnNote.summaryMaxTokens,
     onProjectionDegraded: snapshot => {
       log.warn('Channel does not support companion availability projection', {
@@ -897,6 +905,7 @@ async function main(): Promise<void> {
       ? { automataLifecycle: coreRuntime.automataClassLifecycle }
       : {}),
     automataRetention: coreRuntime.automataRetention,
+    automataBusLagDrain: coreRuntime.automataBus!.lagDrain,
     ...(blindReviewLane ? { blindReview: blindReviewLane } : {}),
     doingMirrorService: coreRuntime.doingMirrorService,
     healthDetectors: {

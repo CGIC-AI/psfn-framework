@@ -40,6 +40,7 @@ import type { wireIcpInitiationSources } from '../icp-initiation-source-wiring.j
 import { registerFreeTimeLane, type FreeTimeLaneDeps } from './free-time-lane.js';
 import { registerSocialDesireLane, type SocialDesireLaneDeps } from './social-desire-lane.js';
 import type { SocialImpulseOutreachLane } from './social-impulse-outreach-lane.js';
+import { createSessionRoomTranscript, recordFetchedRoomReplies } from '../egress-reply-sender.js';
 import { wireSpeakingArbiterLane } from './speaking-arbiter-lane.js';
 import { registerTemporalWakeupLane, type TemporalWakeupLaneDeps } from './temporal-wakeup-lane.js';
 import { registerWeightedThoughtOutreachLane, type WeightedThoughtOutreachLaneDeps } from './weighted-thought-outreach-lane.js';
@@ -294,6 +295,7 @@ export function wireProactiveOutreachLanes(
     ...(config.groupMemory ? { groupMemory: config.groupMemory } : {}),
   });
 
+  recordFetchedRoomReplies(gateway, createSessionRoomTranscript(sessionStore));
   const speakingArbiter = wireSpeakingArbiterLane({
     config,
     schedulerConfig,

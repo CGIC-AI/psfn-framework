@@ -200,7 +200,7 @@ then constructs the privileged core via `buildGatewayPrivilegedCore`
 - hosts the native external MCP client broker, credential custody, TLS transport, and system-trust policy;
 - starts Discord, Telegram, and installable channel plugins when enabled, each isolated by `ChannelSurfaceSupervisor` (`src/channels/backplane/channel-isolation.ts`): a surface whose load, init, start, or stop fails is degraded (bounded background retry for retryable network/5xx errors under the env-owned `CHANNEL_SURFACE_START_RETRY_BASE_DELAY_MS` / `_MAX_DELAY_MS` / `_MAX_ATTEMPTS` policy, `src/boundary/gateway/channel-start-retry.ts`; the retired `DISCORD_START_RETRY_*` names are refused at startup) or disabled on its own, reported as `channel_surface_failed` / `channel_surface_disabled` health events, and never stops the gateway or another channel, plus the voice module host (`GatewayVoiceModuleHost` with the Discord reverse-RPC voice module). Gateway-hosted Wyoming is retired: `createGatewayVoiceSurfaces` throws at startup if `WYOMING_ENABLED` is set, and Wyoming/OpenHome endpoints now run through the Satellite Hub — see [`channels/voice.md`](channels/voice.md) and [`apps/satellite-hub.md`](apps/satellite-hub.md);
 - hosts operator-facing support surfaces: ntfy notifications, confirmation queue, beads/vault tools, shell execution, git-backed mutations;
-- fans operator alerts out to every configured sink (ntfy, Telegram, Discord); an alert that a sink fails to deliver becomes an `operator_alert_delivery_failed` incident on the Garden's `/subsystem-health` timeline;
+- fans operator alerts out to every configured sink (ntfy, Telegram, Discord); an alert that a sink fails to deliver becomes an `operator_alert_delivery_failed` incident on the Garden's `/subsystem-health` timeline. A companion identity or routing violation is alerted this way too, once per hour while the same one repeats; the log and the audit keep every one;
 - serves the public OpenAI-compatible API edge and the fleet portal bundle through `startOptionalGatewayApiServer`.
 
 All agent-facing privileged operations are exposed as audited JSON-RPC methods
@@ -307,6 +307,30 @@ If the bounded connect retry budget is exhausted before the gateway becomes
 ready, the agent exits through the lifecycle restart contract (supervised
 restart code) so a fresh process re-attempts the connection rather than dying
 with a generic fatal exit.
+
+A person's Discord message stays in the companion's
+`companion_protected_message_queue` from the moment the agent takes it until the
+reply is delivered or the person is told that it failed. The phases of a row are
+listed at `QUEUED_MESSAGE_PHASES` in `src/core/agent/companion-availability.ts`.
+If the process stops or loses the gateway, the next agent process answers the
+message once, before anything newer in that channel. If a send was refused before
+any part of the reply can have been delivered, and the person could not be told,
+the same process tries again after `backgroundWork.supervisor.retryBaseDelayMs`.
+Until then only newer messages of the same channel wait. Messages that waited for
+protected time are answered in the order of their arrival, whatever the channel,
+and before anything newer; one that waits for a retry lets other channels pass.
+
+The agent gives up on a message when the reply may already have been delivered, at
+once when the channel refuses it for good (for example for a missing permission),
+after `backgroundWork.postTurn.maxAttempts` attempts, or when a new process finds
+that the first attempt is older than `icpAutonomy.candidate.defaultTtlMs`. Each of
+these is logged and audited as `discord.message.interrupted_abandoned`. A finished
+reply that is sent by a later process goes out without its attachments: the person
+is told, and `discord.message.recorded_attachments_lost` names them.
+
+Agent versions from before these phases answer every row of the queue. Before a
+rollback to one, stop the agent and delete the rows whose phase is `reply_begun` or
+`abandoned`; otherwise a reply that may have been delivered is sent again.
 
 ## Operator responsibilities
 

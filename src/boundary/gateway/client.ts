@@ -76,6 +76,7 @@ import type { SessionIntegrityProvider } from '../../persistence/sessions/store.
 import type { VisionIntakeImageScreenResult } from './intake/vision-screener.js';
 import type { JournalEntry } from '../../core/session/types.js';
 import type { ConfirmationResolveResult } from '../../system/capabilities/confirmation-queue.js';
+import type { ChannelFetchedMessage } from '../../shared/contracts/channel-fetched-message.js';
 import type { CompanionRelayPublishParams } from '../../channels/backplane/companion-relay/relay.js';
 import { isGardenQueueName, type GardenQueueName } from '../../shared/event-bus.js';
 import { isRecord } from '../../shared/utils/types.js';
@@ -117,6 +118,8 @@ import type {
   LLMEmbedResult,
   LLMDecideResult,
   LLMInvalidateModelDiscoveryResult,
+  DiscordSendMediaParams,
+  DiscordSendParams,
   DiscordSendResult,
   ChannelSendRoomReplyResult,
   DiscordSendMediaResult,
@@ -217,6 +220,7 @@ import {
   type IcpConversationCorrelation,
 } from '../../shared/contracts/icp-autonomy.js';
 import { GatewayErrors } from './protocol.js';
+import { ChannelSendRefusedError } from '../../shared/channel-send-refused.js';
 import { toErrorMessage } from '../../shared/utils/errors.js';
 import { GatewayInlineImageReferenceHints } from './inline-image-reference-hints.js';
 import {
@@ -477,7 +481,7 @@ export class GatewayClient implements
       companionId: this.companionId,
       voiceStreamQueueSize: this.voiceStreamQueueSize,
       voiceStreamOverflowPolicy: this.voiceStreamOverflowPolicy,
-      isClosed: () => this.isDestroying || this.closedNotified,
+      isClosed: () => !this.isConnected(),
     });
 
     this.transportRuntime.startKeepalive(this.keepaliveIntervalMs);
@@ -708,6 +712,7 @@ export class GatewayClient implements
       const response: LLMResponse = {
         content: result.content,
         ...(result.reasoning ? { reasoning: result.reasoning } : {}),
+        ...(result.reasoningReplay ? { reasoningReplay: result.reasoningReplay } : {}),
         ...(result.providerObservability ? { providerObservability: result.providerObservability } : {}),
         toolCalls: resultToolCalls.map(({ gatewayMcpPermit: _permit, ...toolCall }) => toolCall),
         model: result.model,
@@ -893,10 +898,7 @@ export class GatewayClient implements
   }
   // ── Channel methods ──
   async discordSend(channelId: string, content: string): Promise<void> {
-    await this.transportRuntime.request('discord.send', {
-      channelId,
-      content,
-    }) as DiscordSendResult;
+    await this.requestDiscordSend('discord.send', { channelId, content });
   }
 
   async channelSendRoomReply(
@@ -912,10 +914,23 @@ export class GatewayClient implements
   }
 
   async discordSendMedia(channelId: string, media: Attachment): Promise<void> {
-    await this.transportRuntime.request('discord.sendMedia', {
-      channelId,
-      media,
-    }) as DiscordSendMediaResult;
+    await this.requestDiscordSend('discord.sendMedia', { channelId, media });
+  }
+
+  private async requestDiscordSend(
+    method: 'discord.send' | 'discord.sendMedia',
+    params: DiscordSendParams | DiscordSendMediaParams,
+  ): Promise<void> {
+    try {
+      await this.transportRuntime.request<DiscordSendResult | DiscordSendMediaResult>(method, params);
+    } catch (error) {
+      if (error instanceof JSONRPCErrorException && error.code === GatewayErrors.CHANNEL_SEND_REFUSED) {
+        throw new ChannelSendRefusedError(error, {
+          permanent: isRecord(error.data) && error.data.permanent === true,
+        });
+      }
+      throw error;
+    }
   }
 
   async discordTyping(channelId: string): Promise<void> {
@@ -1699,6 +1714,12 @@ export class GatewayClient implements
     });
   }
 
+  onRoomReplyFetched(handler: (reply: ChannelFetchedMessage) => void): () => void {
+    return this.onNotification('channel.roomReplyFetched', (params) => {
+      handler(params as ChannelFetchedMessage);
+    });
+  }
+
   /** Observe-only negative acknowledgement for a companion message we sent. */
   onCompanionDeliveryFailure(
     handler: (notification: CompanionMessageDeliveryFailureNotification) => void,
@@ -1711,6 +1732,11 @@ export class GatewayClient implements
   /** Whether the connection is gone already. `onDisconnect` says so once, to whoever listens then. */
   get disconnected(): boolean {
     return this.closedNotified;
+  }
+
+  /** False from the moment the connection closed or this client was destroyed; it never reconnects. */
+  isConnected(): boolean {
+    return !this.isDestroying && !this.disconnected;
   }
 
   onDisconnect(handler: (event: GatewayConnectionCloseEvent) => void): () => void {

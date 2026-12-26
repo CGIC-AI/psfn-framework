@@ -111,9 +111,11 @@ function buildService(
   onCapabilityTierChanged?: CapabilityTierChangeHandler,
   systemDataWriter?: GatewaySystemDataWriterPort,
   startupRuntimeSettings?: EditableSettings,
+  companionDataDir?: string,
 ): AdminSettingsDataService {
   const configStore = createOwnerFileConfigStore({
     dataDir: config.dataDir,
+    companionDataDir,
     defaultContextWindow: config.defaultContextWindow,
   });
   return new AdminSettingsDataService({
@@ -125,6 +127,12 @@ function buildService(
     ...(onCapabilityTierChanged ? { onCapabilityTierChanged } : {}),
     ...(systemDataWriter ? { systemDataWriter } : {}),
   });
+}
+
+interface CompanionGarden {
+  dir: string;
+  config: SubstrateConfig;
+  garden: AdminSettingsDataService;
 }
 
 /** Changes settings.json the way a person does with an editor; `undefined` removes the key. */
@@ -975,6 +983,38 @@ describe('AdminSettingsDataService', () => {
       mode: 'shadow',
       thresholdProfile: { profileId: 'companion-profile-v2' },
     });
+  });
+
+  it('gives each of two companions her own voice, and back the shared one when she empties it', async () => {
+    const root = makeTempDir();
+    editSettingsFile(root, { voiceId: 'shared-eleven' });
+    const [one, two] = ['one', 'two'].map((name) => {
+      const dir = join(root, name);
+      mkdirSync(dir);
+      const config = { ...buildConfig(root), multiCompanion: true, elevenLabsVoiceId: 'shared-eleven' };
+      return { dir, config, garden: buildService(config, undefined, undefined, undefined, undefined, dir) };
+    }) as [CompanionGarden, CompanionGarden];
+    const save = async ({ garden }: CompanionGarden, patch: Record<string, unknown>) => {
+      const saved = await garden.updateSettings(JSON.stringify(patch));
+      expect(saved.ok).toBe(true);
+      return saved.status?.detail;
+    };
+
+    expect(await save(one, { voiceId: 'one-eleven', speechServerVoice: 'one-server' }))
+      .toContain('saved, but not in use until you restart the gateway and this companion.');
+    await save(two, { voiceId: 'two-eleven', echoTtsVoice: 'two-echo' });
+    expect(loadSettings(root).voiceId).toBe('shared-eleven');
+    expect(loadCompanionSettingsOverlay(one.dir)).toEqual({ voiceId: 'one-eleven', speechServerVoice: 'one-server' });
+    expect(loadCompanionSettingsOverlay(two.dir)).toEqual({ voiceId: 'two-eleven', echoTtsVoice: 'two-echo' });
+
+    await save(two, { voiceId: '', echoTtsVoice: '' });
+    expect(loadCompanionSettingsOverlay(two.dir)).toEqual({});
+    expect(two.config).toMatchObject({ elevenLabsVoiceId: 'shared-eleven' });
+    expect(two.config.echoTtsVoice).toBeUndefined();
+    // The whole page sent back as it was shown pins nothing.
+    await save(two, { voiceId: 'shared-eleven', extractionInterval: 9 });
+    expect(loadCompanionSettingsOverlay(two.dir)).toEqual({});
+    expect(loadCompanionSettingsOverlay(one.dir)?.voiceId).toBe('one-eleven');
   });
 
   it('rejects removed runtime settings instead of silently persisting dead knobs', async () => {
@@ -1861,6 +1901,30 @@ describe('settings the running processes do not use yet', () => {
     const reverted = await service.updateSettings(JSON.stringify({ fsReadMaxBytes, shardMaxConcurrent }));
 
     expect(reverted).toMatchObject({ ok: true, message: 'Settings updated', status: { status: 'healthy' } });
+  });
+
+  it.each([
+    ['http://speech.example.test:9100/v1', 'speechServerUrl must be the address without /v1'],
+    ['http://speech.example.test:9100/v1/', 'speechServerUrl must be the address without /v1'],
+    ['http://speech.example.test/speech/v1/audio/speech', 'speechServerUrl must be the address without /v1'],
+    ['http://someone:pass-phrase@speech.example.test', 'speechServerUrl must be a plain http or https address'],
+    ['speech.example.test', 'speechServerUrl is not a valid URL'],
+  ])('refuses the speech server address %s before anybody speaks', async (speechServerUrl, message) => {
+    const root = makeTempDir();
+    const service = buildService(buildConfig(root));
+
+    const refused = await service.updateSettings(JSON.stringify({ speechServerUrl }));
+    const saved = await service.updateSettings(JSON.stringify({ speechServerUrl: ' http://speech.example.test:9100/ ' }));
+
+    expect(refused).toMatchObject({ ok: false, validationErrors: [{ field: 'speechServerUrl', message }] });
+    expect(saved).toMatchObject({ ok: true });
+    expect(loadSettings(root).speechServerUrl).toBe('http://speech.example.test:9100/');
+  });
+
+  it('takes a speech server whose host is named v1', async () => {
+    const service = buildService(buildConfig(makeTempDir()));
+
+    expect(await service.updateSettings(JSON.stringify({ speechServerUrl: 'http://v1' }))).toMatchObject({ ok: true });
   });
 
   it('does not ask for a restart when a save only writes default values into the file', async () => {

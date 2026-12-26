@@ -1,9 +1,14 @@
 import { toErrorMessage } from '../../shared/utils/errors.js';
+import type {
+  InterruptedMessageAbandonReason,
+  QueuedCompanionMessage,
+} from '../../core/agent/companion-availability.js';
 import type { CompanionDeliveryFailureReason } from '../../boundary/gateway/protocol.js';
 import {
   DISCORD_DELIVERY_FAILURE_NOTICE,
   DISCORD_TURN_FAILURE_NOTICE,
   DiscordReplyDeliveryError,
+  isRefusedForGood,
   type DiscordDeliveryCheckpoint,
   type DiscordFailedDeliveryCache,
   type DiscordFailureStage,
@@ -32,6 +37,23 @@ export interface PumpLogPort {
   error(message: string, details: Record<string, unknown>): void;
 }
 
+/** Every message given up on is recorded, in each composition that runs the queue. */
+export function recordAbandonedMessage(
+  queued: QueuedCompanionMessage,
+  reason: InterruptedMessageAbandonReason,
+  ports: { audit: PumpAuditPort; log: PumpLogPort },
+): void {
+  const details = {
+    channelId: queued.message.channelId,
+    messageId: queued.message.id,
+    reason,
+    attempts: queued.attempts,
+    receivedAtMs: queued.enqueuedAtMs,
+  };
+  ports.log.error('Interrupted message is not answered again', details);
+  ports.audit.append('discord.message.interrupted_abandoned', details);
+}
+
 export interface DiscordFailureOutcomePorts {
   discordSend(channelId: string, content: string): Promise<void>;
   audit: PumpAuditPort;
@@ -41,7 +63,8 @@ export interface DiscordFailureOutcomePorts {
 /**
  * Terminal Discord turn/delivery failure: classify the stage, park the
  * checkpoint for retry, audit, and deliver the appropriate system notice
- * (auditing whether the notice itself was delivered).
+ * (auditing whether the notice itself was delivered). Resolves with whether the
+ * person was told, and if not, whether the channel refuses sends for good.
  */
 export async function handleDiscordTurnFailure(params: {
   error: unknown;
@@ -50,7 +73,7 @@ export async function handleDiscordTurnFailure(params: {
   checkpoint: DiscordDeliveryCheckpoint | undefined;
   failedDeliveries: DiscordFailedDeliveryCache;
   ports: DiscordFailureOutcomePorts;
-}): Promise<void> {
+}): Promise<'told' | 'not_told' | 'refused_for_good'> {
   const { error, channelId, messageId, checkpoint, failedDeliveries, ports } = params;
   const failureStage: DiscordFailureStage = error instanceof DiscordReplyDeliveryError
     ? error.stage
@@ -69,6 +92,7 @@ export async function handleDiscordTurnFailure(params: {
     ports.audit.append('discord.message.failure_notice', {
       channelId, messageId, stage: failureStage, delivered: true,
     });
+    return 'told';
   } catch (noticeError) {
     const noticeErrorText = toErrorMessage(noticeError);
     ports.log.error('Failed to deliver system-derived discord failure notice', {
@@ -77,6 +101,7 @@ export async function handleDiscordTurnFailure(params: {
     ports.audit.append('discord.message.failure_notice', {
       channelId, messageId, stage: failureStage, delivered: false, error: noticeErrorText,
     });
+    return isRefusedForGood(error) || isRefusedForGood(noticeError) ? 'refused_for_good' : 'not_told';
   }
 }
 

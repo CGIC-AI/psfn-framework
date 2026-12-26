@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   mixToPcm,
@@ -278,9 +279,10 @@ describe('A browser that hears her', () => {
     const { socket } = await open(PERSON_ONE, 'speech.v1');
     const turn = socket.send('companion.interact', 'conversation.interact', { content: 'Tell me.' });
     socket.socket.pause();
-    await eventually(() => expect(provider.spoken).toHaveLength(1));
+    // The next one is ready by the time the page has the first.
+    await eventually(() => expect(provider.spoken).toHaveLength(2));
     await new Promise(resolve => setTimeout(resolve, 300));
-    expect(provider.spoken).toHaveLength(1);
+    expect(provider.spoken).toHaveLength(2);
 
     if (then === 'is stopped there') {
       socket.send('companion.interact', 'conversation.interrupt', { interactionId: turn });
@@ -416,4 +418,18 @@ describe('A browser that hears her', () => {
     await socket.closed;
     expect(surface.agent(COMPANION_ONE).turns).toEqual([]);
   });
+});
+
+it.each(['/v1', '/v1/', '/v1/audio/speech'])('A gateway starts with a speechServerUrl that was saved with %s', async (path) => {
+  const provider = await startFakeSpeechServer();
+  try {
+    // With a key the voice socket is there as well, which builds its connectors at the start.
+    const surface = await startCompanionUiSurface({
+      env: { API_KEY: randomBytes(32).toString('base64url') },
+      config: { ...provider.settings, speechServerUrl: `${provider.settings.speechServerUrl}${path}` },
+    });
+    await surface.close();
+  } finally {
+    await provider.close();
+  }
 });

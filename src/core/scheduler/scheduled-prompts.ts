@@ -1,3 +1,4 @@
+import { ChannelSendRefusedError } from '../../shared/channel-send-refused.js';
 import { createComponentLogger } from '../../shared/logger.js';
 import type { MessageSender } from '../../system/lifecycle/notifications.js';
 import { isAgentProcessingPromptError, isPreemptedTurnError } from '../../system/lifecycle/turn-contention.js';
@@ -22,13 +23,15 @@ export interface ScheduledPromptAgentLoop {
     timestamp: Date;
   }): Promise<{ content: string }>;
   waitForIdle?(): Promise<void>;
+  /** Tells her in the conversation that what she just said there reached nobody. */
+  recordUndeliveredReply(channelId: string, reason: string): void;
 }
 
 export interface ScheduledPromptRuntimeOptions {
   scheduler: Scheduler;
   agentLoop: ScheduledPromptAgentLoop;
   sender: MessageSender;
-  scheduledPromptStore: Pick<ScheduledPromptStorePort, 'listPending' | 'markCompleted'>;
+  scheduledPromptStore: Pick<ScheduledPromptStorePort, 'listPending' | 'markCompleted' | 'markFailed'>;
   /** Permission only. It never names a destination: that comes from the record. */
   isApprovedPrimaryChannel: ProactiveOutboundDispatcherOptions['isApprovedPrimaryChannel'];
   now?: () => number;
@@ -105,6 +108,25 @@ async function answerPrompt(options: RegisterScheduledPromptTaskOptions): Promis
   }
 }
 
+/**
+ * Her turn already recorded the reply; the note after it says that nobody got it. Asking her again after a restart
+ * repeats the whole turn, so a prompt whose channel would refuse it again is settled as failed. Otherwise it stays pending.
+ */
+async function recordRefusedReply(
+  { agentLoop, now, record, scheduledPromptStore }: RegisterScheduledPromptTaskOptions,
+  refusal: ChannelSendRefusedError,
+): Promise<void> {
+  agentLoop.recordUndeliveredReply(record.channelId, refusal.message);
+  if (!refusal.permanent) return;
+  const failed = await scheduledPromptStore.markFailed(record.id, {
+    failedAt: new Date(now?.() ?? Date.now()).toISOString(),
+    failureReason: refusal.message,
+  });
+  if (!failed) {
+    throw new Error(`Scheduled prompt "${record.id}" was refused but could not be marked failed`, { cause: refusal });
+  }
+}
+
 export function registerScheduledPromptTask(options: RegisterScheduledPromptTaskOptions): void {
   const runAt = parseRunAt(options.record);
   options.scheduler.register({
@@ -117,7 +139,12 @@ export function registerScheduledPromptTask(options: RegisterScheduledPromptTask
       const response = await answerPrompt(options);
       const deliveryChannelId = await resolveDeliveryChannelId(options);
       if (deliveryChannelId) {
-        await options.sender.send(deliveryChannelId, response.content);
+        try {
+          await options.sender.send(deliveryChannelId, response.content);
+        } catch (error) {
+          if (error instanceof ChannelSendRefusedError) await recordRefusedReply(options, error);
+          throw error;
+        }
       }
 
       const completed = await options.scheduledPromptStore.markCompleted(options.record.id, {

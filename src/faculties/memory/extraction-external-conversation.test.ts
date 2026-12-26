@@ -145,6 +145,23 @@ describe('external conversation extraction', () => {
     }));
   });
 
+  it('requeues an intake whose drain starts between two fact writes', async () => {
+    const harness = makeHarness();
+    const facts = ['Alex plans to work on the cedar garden project tomorrow.', 'Alex wants to revisit the cedar garden project.'];
+    harness.llmClient.complete.mockResolvedValue({ content: `<response>${facts.map(text => `<fact>
+<text>${text}</text><type>semantic</type><importance>0.9</importance><confidence>0.95</confidence>
+</fact>`).join('')}</response>` });
+    harness.write.mockImplementationOnce(async () => {
+      void harness.extractor.stop();
+      return { action: 'created', memory: { id: 'memory-fixture' } };
+    });
+
+    await expect(harness.extract(harness.appendPair())).rejects.toBeInstanceOf(ExtractionDrainRequeueError);
+
+    expect(harness.write).toHaveBeenCalledTimes(1);
+    expect(harness.recordMarker).not.toHaveBeenCalled();
+  });
+
   it('serializes each exact snapshot behind existing work instead of coalescing it away', async () => {
     const harness = makeHarness();
     const firstEntries = harness.appendPair('the first project');

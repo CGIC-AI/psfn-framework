@@ -742,6 +742,7 @@ export class Scheduler {
       }
     };
     const invoke = (): Promise<void> => startNow(() => handler({ signal: controller.signal }));
+    const startedAt = Date.now();
     const attempt = entry.availability
       ? this.runProtected(entry.availability, invoke)
       : invoke();
@@ -761,7 +762,7 @@ export class Scheduler {
     if (budgetTimer !== undefined) clearTimeout(budgetTimer);
 
     if (first === 'expired') {
-      await this.failOverdueAttempt(id, entry, controller, budgetMs!);
+      await this.failOverdueAttempt(id, entry, controller, budgetMs!, startedAt);
       void settled
         .then(outcome => this.settleOverdueAttempt(id, entry, outcome))
         .catch((error: unknown) => {
@@ -782,7 +783,7 @@ export class Scheduler {
         type: entry.type,
       });
     } else {
-      await this.recordAttemptFailure(id, entry, String(first.error), Date.now());
+      await this.recordAttemptFailure(id, entry, String(first.error), startedAt, Date.now());
     }
     entry.state = entry.type === 'one-shot' ? 'complete' : 'idle';
   }
@@ -791,6 +792,7 @@ export class Scheduler {
     id: string,
     entry: RuntimeScheduledTask,
     errorText: string,
+    startedAt: number,
     failedAt: number,
     options: { finished?: boolean } = {},
   ): Promise<void> {
@@ -811,8 +813,9 @@ export class Scheduler {
     // error for the operator log; the health plane deliberately does not —
     // the task is identified only by a stable digest of its id, so a
     // detector can count repeats of the SAME task without the stream
-    // learning a task name or an error string.
-    await this.emitTaskFailureHealthEvent(id, failedAt);
+    // learning a task name or an error string. How long the attempt ran still
+    // tells a refusal from a timeout from a blocked process afterwards.
+    await this.emitTaskFailureHealthEvent(id, failedAt, failedAt - startedAt);
   }
 
   /**
@@ -826,11 +829,12 @@ export class Scheduler {
     entry: RuntimeScheduledTask,
     controller: AbortController,
     budgetMs: number,
+    startedAt: number,
   ): Promise<void> {
     const reason = `${HANDLER_BUDGET_EXCEEDED}: exceeded ${budgetMs}ms; handler aborted`;
     this.overdueAttempts.set(id, { entry, controller });
     controller.abort(new Error(reason));
-    await this.recordAttemptFailure(id, entry, reason, Date.now(), { finished: false });
+    await this.recordAttemptFailure(id, entry, reason, startedAt, Date.now(), { finished: false });
   }
 
   private settleOverdueAttempt(
@@ -860,7 +864,11 @@ export class Scheduler {
    * emit is awaited so tests are deterministic, but a failure inside it is
    * logged rather than rethrown out of the tick's catch block.
    */
-  private async emitTaskFailureHealthEvent(taskId: string, observedAtMs: number): Promise<void> {
+  private async emitTaskFailureHealthEvent(
+    taskId: string,
+    observedAtMs: number,
+    elapsedMs: number,
+  ): Promise<void> {
     const source = this.healthEventSource;
     if (!source) return;
     try {
@@ -874,6 +882,7 @@ export class Scheduler {
           observerId: processObserverId(),
           subjectHash: hashHealthEventSubject(taskId),
         },
+        evidence: { elapsedMs: Math.max(0, elapsedMs) },
         observedAtMs,
       });
     } catch (error) {

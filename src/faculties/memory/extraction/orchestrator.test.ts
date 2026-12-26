@@ -123,6 +123,7 @@ function buildOptions(overrides: Partial<ExtractionRunOptions> = {}): Extraction
     telemetryEnabled: true,
     useCompositionalExtraction: false,
     isAcceptingExtractions: () => true,
+    isSourceCurrent: () => true,
     processFact: vi.fn().mockResolvedValue({
       action: 'created',
       memory: { id: 'mem-1' },

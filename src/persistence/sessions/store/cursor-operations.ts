@@ -504,13 +504,6 @@ export class SessionCursorOperations {
       tombstones,
     );
   }
-  getRecentDiscordMessageIds(channelId: string, limit: number): Set<string> {
-    const entries = this.getRecent(channelId, limit);
-    const ids = entries
-      .map((entry) => entry.discordMessageId)
-      .filter((id): id is string => typeof id === 'string' && id.length > 0);
-    return new Set(ids);
-  }
   count(channelId: string): number {
     this.context.refreshChannelIndexFromDisk();
     let cached = this.context.getLoadedCache(channelId);

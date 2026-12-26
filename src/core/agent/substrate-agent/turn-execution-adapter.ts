@@ -1,4 +1,5 @@
 import type { CompanionSight } from '../../embodiment/sight.js';
+import type { ReplyPart } from './reply-parts.js';
 import type { Agent, AgentMessage } from '../../../boundary/pi-agent/index.js';
 import type { ScratchpadViewer } from '../../../faculties/memory/scratchpad-visibility.js';
 import type { AssistantMessage } from '@earendil-works/pi-ai';
@@ -170,7 +171,7 @@ interface TurnExecutionAdapterCallbacks {
     templateVariables?: Record<string, string>,
   ) => string | null;
   resolveContextWindow: () => number;
-  extractResponseText: (shown?: (text: string) => string) => string;
+  extractReply: () => ReplyPart[];
   getLatestAssistantMessage: () => AssistantMessage | null;
 }
 
@@ -513,7 +514,7 @@ export function createTurnExecutionRuntimeAdapter(
     ),
     clearActiveTurnContext: () => options.turnSupportRuntime.clearActiveTurnContext(),
     setActiveTurnCorrelation: (correlation) => options.turnSupportRuntime.setActiveTurnCorrelation(correlation),
-    extractResponseText: shown => options.callbacks.extractResponseText(shown),
+    extractReply: () => options.callbacks.extractReply(),
     getLatestAssistantMessage: () => options.callbacks.getLatestAssistantMessage(),
     accumulateTurnUsage: (messages) => options.turnSupportRuntime.accumulateTurnUsage(messages),
     recordToolObservations: (
@@ -542,6 +543,7 @@ export function createTurnExecutionRuntimeAdapter(
       emotionSnapshot,
       recoveryResponse,
       runtimeFallbackProvenance,
+      attachments,
     ) => options.turnSupportRuntime.recordAssistantMessage(
       message,
       turnSessionIdentity,
@@ -553,6 +555,7 @@ export function createTurnExecutionRuntimeAdapter(
       emotionSnapshot,
       recoveryResponse,
       runtimeFallbackProvenance,
+      attachments,
     ),
     buildTurnToolSummary: (turnMessages) => options.turnSupportRuntime.buildTurnToolSummary(turnMessages),
     inferPostTurnActions: (context) => options.turnSupportRuntime.inferPostTurnActions(context),

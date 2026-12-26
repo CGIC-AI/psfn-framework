@@ -257,6 +257,29 @@ async function advanceVectorMutationFence(
   );
 }
 
+/** The index is ready once nothing lags and no reindex is running or required. */
+async function markVectorIndexReady(
+  queryable: AutomataBusSqlQueryable,
+  companionId: string,
+  identity: AutomataBusEmbeddingIdentity,
+): Promise<void> {
+  await queryable.query(`
+    UPDATE automata_bus_vector_state state
+    SET index_state = 'ready', updated_at = CURRENT_TIMESTAMP
+    WHERE state.companion_id = $1
+      AND state.provider = $2
+      AND state.model = $3
+      AND state.dimensions = $4
+      AND state.reindex_state = 'current'
+      AND state.index_state <> 'ready'
+      AND NOT EXISTS (
+        SELECT 1
+        FROM automata_bus_vector_lag lag
+        WHERE lag.companion_id = state.companion_id
+      )
+  `, [companionId, identity.provider, identity.model, identity.dimensions]);
+}
+
 function parseSearchRows(rows: readonly AutomataBusVectorSearchRow[]): Array<{
   eventId: string;
   score: number;
@@ -532,26 +555,20 @@ export class PostgresAutomataBusVectorIndexAdapter implements
         identity.dimensions,
         mutationFence,
       ]);
-      await client.query(`
-        UPDATE automata_bus_vector_state state
-        SET index_state = 'ready', updated_at = CURRENT_TIMESTAMP
-        WHERE state.companion_id = $1
-          AND state.provider = $2
-          AND state.model = $3
-          AND state.dimensions = $4
-          AND state.reindex_state = 'current'
-          AND NOT EXISTS (
-            SELECT 1
-            FROM automata_bus_vector_lag lag
-            WHERE lag.companion_id = state.companion_id
-          )
-      `, [
-        this.companionId,
-        identity.provider,
-        identity.model,
-        identity.dimensions,
-      ]);
+      await markVectorIndexReady(client, this.companionId, identity);
     });
+  }
+
+  /**
+   * Superseding a finding removes its lag row without indexing anything, so the
+   * last row can go with no `markIndexed` to lift the state it left behind.
+   */
+  async settleClearedLag(modelIdentity: AutomataBusEmbeddingIdentity): Promise<void> {
+    await markVectorIndexReady(
+      this.pool,
+      this.companionId,
+      normalizeAutomataBusEmbeddingIdentity(modelIdentity),
+    );
   }
 
   async beginReindex(input: {

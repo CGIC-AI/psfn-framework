@@ -351,7 +351,7 @@ function ledgerReaders(pool: Pool, companionId = 'companion-a') {
       }).run({ companionId, nowMs: run.retentionDeadlineMs, limit: 1 });
       return purged;
     },
-    handledClusters: async (...clusterIds: string[]) => await outcomes.findHandledClusterIds({
+    attemptedClusters: async (...clusterIds: string[]) => await outcomes.findAttemptedClusters({
       scope: { companionId, audience: 'operator', maxSensitivity: 'confidential' },
       clusterIds,
     }),
@@ -605,14 +605,14 @@ describe('PostgresAutomataBusStore real Postgres', () => {
         inspectEvent: async () => await read.inspectEvent('stored-2'),
         inspectForParent: read.inspectForParent,
         proveRetention: read.proveRetention,
-        handledClusters: async () => await read.handledClusters('cluster-3', 'cluster-unknown'),
+        attemptedClusters: async () => await read.attemptedClusters('cluster-3', 'cluster-unknown'),
       })) work[name] = await traffic(async () => { answers[name] = await ask(); });
       expect(answers).toMatchObject({
         inspectRun: { events: [{ eventId: 'of-the-run' }, { eventId: 'answer-to-another-run' }] },
         inspectEvent: { events: [finding({ eventId: 'stored-2', sequence: 2 })] },
         inspectForParent: { findingRefs: ['of-the-run'] },
         proveRetention: { runId: 'run-asked', runStatus: 'completed' },
-        handledClusters: ['cluster-3'],
+        attemptedClusters: { handledIds: ['cluster-3'], failedIds: [] },
       });
       return work;
     });
@@ -642,6 +642,20 @@ describe('PostgresAutomataBusStore real Postgres', () => {
     });
   });
 
+  it('offers a cluster again whose reviews all failed, the longest waiting first', async () => {
+    await withStore(async (_store, pool) => {
+      await insertStoredEvents(pool, [
+        reviewOutcome('a-1', 1, { clusterId: 'cluster-a', status: 'failed' }),
+        reviewOutcome('b-1', 2, { clusterId: 'cluster-b', status: 'failed' }),
+        reviewOutcome('c-1', 3, { clusterId: 'cluster-c', status: 'failed' }),
+        reviewOutcome('a-2', 4, { clusterId: 'cluster-a', status: 'failed' }),
+        reviewOutcome('c-2', 5, { clusterId: 'cluster-c', status: 'applied' }),
+      ]);
+      await expect(ledgerReaders(pool).attemptedClusters('cluster-a', 'cluster-b', 'cluster-c'))
+        .resolves.toEqual({ handledIds: ['cluster-c'], failedIds: ['cluster-b', 'cluster-a'] });
+    });
+  });
+
   it('stops the reviewer at a damaged outcome of any cluster and at an event of a newer release', async () => {
     const odd = finding({ eventId: 'odd', sequence: 2 });
     const cases: ReadonlyArray<readonly [Parameters<typeof insertStoredEvents>[1][number], RegExp]> = [
@@ -663,10 +677,10 @@ describe('PostgresAutomataBusStore real Postgres', () => {
         const read = ledgerReaders(pool, companionId);
         const intact = reviewOutcome('intact', 1, { clusterId: 'cluster-asked' });
         await insertStoredEvents(pool, [{ ...intact, companionId }]);
-        await expect(read.handledClusters('cluster-asked', 'cluster-other'))
-          .resolves.toEqual(['cluster-asked']);
+        await expect(read.attemptedClusters('cluster-asked', 'cluster-other'))
+          .resolves.toEqual({ handledIds: ['cluster-asked'], failedIds: [] });
         await insertStoredEvents(pool, [{ ...event, companionId }]);
-        await expect(read.handledClusters('cluster-asked')).rejects.toThrow(refusal);
+        await expect(read.attemptedClusters('cluster-asked')).rejects.toThrow(refusal);
       }
     });
   });

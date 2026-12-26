@@ -351,6 +351,19 @@ describe('hasImageGenerationToolCallInTurn', () => {
       }),
     ])).toBe(true);
   });
+
+  it('counts a selfie that a script tried, and no other script', () => {
+    const script = (...tools: string[]) => fromAny({
+      role: 'toolResult',
+      toolCallId: 'script-1',
+      toolName: 'execute',
+      content: [{ type: 'text', text: 'done' }],
+      details: { durationMs: 5, withheldCount: 0, innerCalls: tools.map(tool => ({ tool, ok: false })) },
+    });
+    expect(hasImageGenerationToolCallInTurn([script('memory', 'selfie_create')])).toBe(true);
+    expect(hasImageGenerationToolCallInTurn([script('generate_image')])).toBe(true);
+    expect(hasImageGenerationToolCallInTurn([script('memory')])).toBe(false);
+  });
 });
 
 describe('detectsUnbackedSelfieRoleplay', () => {
@@ -360,6 +373,14 @@ describe('detectsUnbackedSelfieRoleplay', () => {
     ['Another selfie please?', '*selfie in soft afternoon light*'],
     ['Could I get a selfie?', '[selfie] Here you go!'],
     ['Show me a selfie', '[sends a selfie]'],
+    ['send me a pic of you', '*holds the phone at arm\'s length and smiles*\nThere.'],
+    ['Can you send a new photo?', '*tilts the camera down a little*'],
+    ['pics please', '*photo sent*'],
+    ['another one!', '*snaps one more picture*'],
+    ['send me one more', '*takes another photo, laughing*'],
+    ['send me a selfie', '*poses for the camera*'],
+    ['Could I see a picture of you?', '*raises her phone and winks*'],
+    ['How about a photo?', '[photo attached]'],
   ])('detects explicit selfie request paired with roleplay action: %s', (requestText, responseText) => {
     expect(detectsUnbackedSelfieRoleplay({
       requestText,
@@ -374,6 +395,19 @@ describe('detectsUnbackedSelfieRoleplay', () => {
     ["Don't take a selfie right now.", '*snaps a quick selfie*', true],
     ['Can you tell me how to take a selfie?', '*takes a quick selfie*', true],
     ['Send me a selfie!', 'I cannot take a selfie right now.', true],
+    ["I'll send you a pic of the garden later", '*holds up her phone and waits*', true],
+    ["Don't send me any more pics", '*lowers the camera*', true],
+    ['That one more thing you said was funny', '*takes a photo of the moment*', true],
+    ['Send me a pic!', '*laughs* Not before my coffee.', true],
+    ['Take a look at this photo from my trip', '*holds the photo up to the light* Lovely.', true],
+    ['Take a look at this photo', '*holds up her phone to see it better*', true],
+    ['I want to show you a picture of my dog', '*lifts her eyes from her phone* Yes please!', true],
+    ['I need to take a photo of my passport tomorrow', '*raises an eyebrow at her phone*', true],
+    ['I will take a photo.', '*holds the camera out to you*', true],
+    ['I posted another photo today', '*takes out her phone to look*', true],
+    ['Another one!', '*takes another shot of espresso*', true],
+    ['Can you show the bigger picture here?', '*holds up a mirror to the argument*', true],
+    ['Send me a photo!', '*tilts her head, phone forgotten on the desk* Why?', true],
     ['Send me a selfie!', '*snaps a quick selfie*', false],
   ])('does not false-positive on past selfies, negated/how-to requests, prose, or system turns: %s', (
     requestText,
@@ -385,5 +419,15 @@ describe('detectsUnbackedSelfieRoleplay', () => {
       responseText,
       requestAuthoredByUser,
     })).toBe(false);
+  });
+
+  it('reads a very long message quickly', () => {
+    const started = performance.now();
+    for (const filler of [' ', 'a', 'a ', 'one more ', 'take a ', '*', '*takes ']) {
+      const text = filler.repeat(Math.ceil(100_000 / filler.length));
+      detectsUnbackedSelfieRoleplay({ requestText: `one more${text}x`, responseText: text, requestAuthoredByUser: true });
+      detectsUnbackedSelfieRoleplay({ requestText: 'send me a pic', responseText: text, requestAuthoredByUser: true });
+    }
+    expect(performance.now() - started).toBeLessThan(2_000);
   });
 });

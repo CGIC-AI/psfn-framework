@@ -77,8 +77,8 @@ import {
   applyExactExplicitToolArguments,
   assertExactExplicitToolArgumentsAdmissible,
   assertExplicitToolResponseSatisfied,
+  findParticipantRequest,
   isMissingRequiredToolCallError,
-  isRuntimeAuthoredTurnTrigger,
   resolveExplicitToolContract,
 } from '../../primitives/llm/explicit-tool-request.js';
 import {
@@ -527,21 +527,8 @@ function hasExplicitToolExecutionRequest(context: unknown): boolean {
     .filter(isRecord)
     .map(tool => tool.name)
     .filter((name): name is string => typeof name === 'string' && name.length > 0);
-  const latestUserMessage = [...context.messages]
-    .reverse()
-    .find(message => isRecord(message) && message.role === 'user');
-  if (!isRecord(latestUserMessage) || isRuntimeAuthoredTurnTrigger(latestUserMessage)) return false;
-  const content = latestUserMessage.content;
-  const requestText = typeof content === 'string'
-    ? content
-    : Array.isArray(content)
-      ? content
-          .filter(isRecord)
-          .filter(block => block.type === 'text' && typeof block.text === 'string')
-          .map(block => block.text as string)
-          .join('\n')
-      : '';
-  return resolveExplicitToolRequestSequence(requestText, activeToolNames).length > 0;
+  const request = findParticipantRequest(context.messages);
+  return request !== undefined && resolveExplicitToolRequestSequence(request.text, activeToolNames).length > 0;
 }
 
 interface TransportEventStreamParams {
@@ -640,6 +627,7 @@ function createTransportEventStream(
         enqueueThinkingEvents(queue, state, response.reasoning);
         enqueueMissingTextEvents(queue, state, response.content);
         enqueueToolCallEvents(queue, state, responseToolCalls, resolveContextTools(params.context));
+        restoreProducedReasoning(state, response.reasoningReplay);
         queue.push({
           type: 'done',
           reason: response.stopReason,
@@ -812,6 +800,28 @@ function enqueueThinkingEvents(
     contentIndex,
     partial: cloneAssistantMessage(state.partial),
   } as AssistantMessageEvent);
+}
+
+/**
+ * Puts the thinking blocks back as and where the model produced them, in place of the display text the
+ * events carried. The producing model is named with them: it is what pi compares before a replay, and
+ * neither this agent's model nor the candidate need be the one that answered.
+ */
+function restoreProducedReasoning(
+  state: TransportMessageState,
+  replay: LLMResponse['reasoningReplay'],
+): void {
+  if (!replay) {
+    return;
+  }
+  const content: AssistantMessage['content'] = state.partial.content.filter(block => block.type !== 'thinking');
+  for (const { contentIndex, ...block } of replay.blocks) {
+    content.splice(contentIndex, 0, { type: 'thinking', ...block });
+  }
+  state.partial.content = content;
+  state.partial.api = replay.api;
+  state.partial.provider = replay.provider;
+  state.partial.model = replay.model;
 }
 
 function enqueueToolCallEvents(

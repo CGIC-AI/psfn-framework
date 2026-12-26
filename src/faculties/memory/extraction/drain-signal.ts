@@ -32,3 +32,13 @@ export class ExtractionDrainRequeueError extends Error {
     this.triggerReason = triggerReason;
   }
 }
+
+/**
+ * Whether a caller's fence refused a write because of a shutdown. The attempt
+ * was cut short and did not fail, so its source runs it again. The supervisor's
+ * own signal is matched by name, because core owns that class.
+ */
+export function isShutdownRequeue(error: unknown): boolean {
+  return error instanceof ExtractionDrainRequeueError
+    || (error instanceof Error && error.name === 'BackgroundWorkShutdownRequeueError');
+}

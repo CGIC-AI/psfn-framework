@@ -37,6 +37,7 @@ describe('What the speech provider hears last', () => {
       interactions: new CompanionUiInteractions(),
       speech: fromAny(speech),
       reportTurnFailure: () => false,
+      others: () => [],
       terminateSocket: () => undefined,
     });
     await control('audio.start');

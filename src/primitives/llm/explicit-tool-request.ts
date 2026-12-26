@@ -70,9 +70,30 @@ export function isExplicitToolRequestError(error: unknown): error is ExplicitToo
     );
 }
 
-/** A user-role message that carries a runtime system note, not Participant speech. */
-export function isRuntimeAuthoredTurnTrigger(message: unknown): boolean {
-  return isRecord(message) && message.messageClass === 'systemNote';
+/** A runtime note, which is not Participant speech in whichever role it is sent. */
+function isRuntimeNote(message: Record<string, unknown>): boolean {
+  return message.messageClass === 'systemNote' || message.messageClass === 'internalWhisper';
+}
+
+/**
+ * The Participant message a model call works on. A trailing system note prompts the call itself, so then
+ * there is none (psfn-framework-3pye5). An earlier note keeps its user role but does not end the request
+ * it interrupted. A reply from session history, which names no provider, does: the messages before it
+ * belong to another turn.
+ */
+export function findParticipantRequest(messages: readonly unknown[]): { index: number; text: string } | undefined {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (!isRecord(message)) continue;
+    if (isRuntimeNote(message)) {
+      if (message.role === 'user' && index === messages.length - 1) return undefined;
+    } else if (message.role === 'user') {
+      return { index, text: textContent(message.content) };
+    } else if (message.role === 'assistant' && !message.provider) {
+      return undefined;
+    }
+  }
+  return undefined;
 }
 
 export function isMissingRequiredToolCallError(error: unknown): boolean {
@@ -356,26 +377,16 @@ export function resolveExplicitToolContract(input: {
     return undefined;
   }
 
-  const messages = input.context.messages as unknown as Array<{ role?: unknown; content?: unknown }>;
-  let currentUserIndex = -1;
-  for (let index = messages.length - 1; index >= 0; index -= 1) {
-    if (messages[index]?.role === 'user') {
-      currentUserIndex = index;
-      break;
-    }
-  }
-  if (currentUserIndex < 0) return undefined;
-  // A runtime-authored turn trigger (a trailing system note rendered user-role,
-  // psfn-framework-3pye5) is not Participant speech and never opts into forced
-  // tool execution.
-  if (isRuntimeAuthoredTurnTrigger(messages[currentUserIndex])) return undefined;
-  const requestText = textContent(messages[currentUserIndex]?.content);
+  const messages: readonly unknown[] = input.context.messages;
+  const request = findParticipantRequest(messages);
+  if (!request) return undefined;
+  const requestText = request.text;
   const requestedToolSequence = resolveExplicitToolRequestSequence(
     requestText,
     input.context.tools.map(tool => tool.name),
   );
   if (requestedToolSequence.length === 0) return undefined;
-  const attemptedToolNames = messages.slice(currentUserIndex + 1)
+  const attemptedToolNames = messages.slice(request.index + 1)
     .filter(isToolResultOutcomeProjection)
     .filter((message) => {
       if (isHeldToolCallResult(message.details)) return false;

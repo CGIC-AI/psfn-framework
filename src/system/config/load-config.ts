@@ -575,7 +575,6 @@ function loadConfigForMode(
       context: { model: extractionModel, provider: extractionProvider, maxTokens: extractionMaxTokens },
     },
     voiceEnabled: false,
-    discordBackfillOnStartup: process.env.DISCORD_BACKFILL_ON_STARTUP !== 'false',
     discordTriggerWords: undefined,
     discordTriggerReactions: [...DEFAULT_DISCORD_TRIGGER_REACTIONS],
     discordTriggerListenWindowMs: DEFAULT_DISCORD_TRIGGER_LISTEN_WINDOW_MS,

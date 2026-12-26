@@ -84,6 +84,21 @@ const ACTIONS: Array<[written: string, spoken: string]> = [
   ['*Giggles* that tickles!', 'that tickles!'],
   ['*turns off the light* good night.', 'good night.'],
   ['nothing *looks away*', 'nothing'],
+  // Before words that go on in small letters without a verb that needs them.
+  ['*blushing* not fair.', 'not fair.'],
+  ['*yawning* too early for this.', 'too early for this.'],
+  ['*humming* almost done with the soup.', 'almost done with the soup.'],
+  ['*giggling* not again.', 'not again.'],
+  ['*blushing* it was nothing.', 'it was nothing.'],
+  // Not an answer, not a longer subject, not an entry.
+  ['What does that mean? *tilts her head* Say it again.', 'What does that mean? Say it again.'],
+  ['What did they do? *Puts down the cup.* Tell me.', 'What did they do? Tell me.'],
+  ['The dress in the window *points at it* is mine.', 'The dress in the window is mine.'],
+  ['Why does it matter? *Puts down the cup.* Tell me.', 'Why does it matter? Tell me.'],
+  ['What will you do? *Puts down the cup.*', 'What will you do?'],
+  ['The rain in this town never stops *sighs*', 'The rain in this town never stops'],
+  ['The coffee at this place tastes great *sighs*', 'The coffee at this place tastes great'],
+  ['— *leans on your shoulder*\nStay a while.', '—\nStay a while.'],
 ];
 
 /** What belongs to the sentence. Without it she would say something else, or the opposite. */
@@ -181,6 +196,30 @@ const STRESSED: Array<[written: string, spoken: string]> = [
   ['Please, *hands away from the blade.* It is sharp.', 'Please, hands away from the blade. It is sharp.'],
   ['Yes, *her lips are blue.* Call them.', 'Yes, her lips are blue. Call them.'],
   ['I love *soft laughter* in the evening.', 'I love soft laughter in the evening.'],
+  // After a longer subject, and in an answer.
+  ['The nurse on duty *checks your pulse* twice a day.', 'The nurse on duty checks your pulse twice a day.'],
+  ['The man at the gate *checks your bag* before you go in.', 'The man at the gate checks your bag before you go in.'],
+  ['What does the strip do? *Turns red.*', 'What does the strip do? Turns red.'],
+  ['What will the paint do? *Closes the gaps.* Clever, no?', 'What will the paint do? Closes the gaps. Clever, no?'],
+  // A word in -ing that is the sentence.
+  ['*crying* helps sometimes.', 'crying helps sometimes.'],
+  ['*dancing* in the rain sounds nice.', 'dancing in the rain sounds nice.'],
+  // Or the first one of it, whatever verb it has.
+  ['*smiling* people live longer.', 'smiling people live longer.'],
+  ['*winking* emojis confuse me.', 'winking emojis confuse me.'],
+  ['*crying* babies need sleep.', 'crying babies need sleep.'],
+  ['*laughing* gas works fast.', 'laughing gas works fast.'],
+  ['Yes, *purring* cats heal faster.', 'Yes, purring cats heal faster.'],
+  ['*crying* not laughing.', 'crying not laughing.'],
+  ['*crying* too much hurts your eyes.', 'crying too much hurts your eyes.'],
+  ['*laughing* too loud wakes the baby.', 'laughing too loud wakes the baby.'],
+  ['*whispering* it was a mistake.', 'whispering it was a mistake.'],
+  ['*sniffing* everything is what dogs do.', 'sniffing everything is what dogs do.'],
+  // Entries with a dash or a check mark.
+  ['— *Take it at night.*\n— *Do not take two.*', '— Take it at night.\n— Do not take two.'],
+  ['Today:\n– *water the plants*\n– *feed the cat*', 'Today:\n– water the plants\n– feed the cat'],
+  ['✅ *Opens the door.*\n❌ *Closes the gate.*', 'Opens the door.\nCloses the gate.'],
+  ['☐ *buy bread*\n☑ *call the plumber*', '☐ buy bread\ncall the plumber'],
 ];
 
 describe('spokenText', () => {

@@ -1,5 +1,5 @@
 // Multi-companion violation alarms and the bounded fleet connection snapshot:
-// loud fail-closed alarm (log + DENY audit + operator ntfy), the in-memory
+// loud fail-closed alarm (log + DENY audit + operator alert), the in-memory
 // violation ring, and the read-only fleet health view built from it.
 import type { CompanionId } from '../../../shared/routing/companion-id.js';
 import type { GatewayCredentialPresenceResult } from '../protocol.js';
@@ -27,6 +27,8 @@ interface CompanionViolationEvent {
   companionId?: string;
   /** Value-free provider/channel credential inventory for the Garden status UI. */
   credentialPresence?: GatewayCredentialPresenceResult;
+  /** The alarm the operator was sent about it; repeats of it are not sent again. */
+  alert?: string;
   at: number;
 }
 
@@ -63,7 +65,7 @@ export class GatewayCompanionViolations {
       GatewayServerPorts,
       | 'audit'
       | 'auditComplete'
-      | 'ntfyNotifier'
+      | 'operatorAlertDispatcher'
       | 'companionConnections'
       | 'companionLastSeen'
       | 'companionPostures'
@@ -74,8 +76,11 @@ export class GatewayCompanionViolations {
 
   /**
    * Loud fail-closed alarm for multi-companion routing/identity violations:
-   * synchronous error log, gateway audit entry (DENY), and an operator ntfy
-   * alert when configured. Never throws.
+   * synchronous error log, gateway audit entry (DENY), and an alert on every
+   * configured operator sink. A violation that keeps repeating is logged and
+   * audited each time but alerted once per recent-violation window, because
+   * only the ntfy sink debounces. A repeat has the same details too: often only
+   * they name the companion. Never throws.
    */
   alarmCompanionViolation(
     event: string,
@@ -83,23 +88,31 @@ export class GatewayCompanionViolations {
     details: Record<string, unknown>,
   ): void {
     log.error(`Multi-companion violation [${event}]: ${message}`, details);
-    this.recordCompanionViolation(event, details);
     const startedAt = Date.now();
+    const alert = `${message} (${JSON.stringify(details)})`;
+    const isAlerted = this.companionViolationLog.some(earlier => (
+      earlier.event === event
+      && earlier.alert === alert
+      && earlier.at >= startedAt - FLEET_RECENT_VIOLATION_WINDOW_MS
+    ));
+    const violation = this.recordCompanionViolation(event, details);
+    if (!isAlerted) violation.alert = alert;
     void (async () => {
       const auditId = await this.ports.audit(`gateway.companion.${event}`, 'DENY', details);
       await this.ports.auditComplete(auditId, startedAt, message);
-      if (this.ports.ntfyNotifier.isConfigured()) {
-        await this.ports.ntfyNotifier.send({
-          message: `${message} (${JSON.stringify(details)})`,
-          title: 'Multi-companion routing violation',
-          priority: 5,
-          sender: {
-            kind: 'system',
-            provenance: 'system.operator_alert.multi_companion_routing',
-          },
-        });
-      }
+      if (isAlerted) return;
+      await this.ports.operatorAlertDispatcher.dispatch({
+        message: alert,
+        title: 'Multi-companion routing violation',
+        priority: 5,
+        sender: {
+          kind: 'system',
+          provenance: 'system.operator_alert.multi_companion_routing',
+        },
+      });
     })().catch((error: unknown) => {
+      // Nobody was told, so the next one is alerted again.
+      delete violation.alert;
       log.error('Failed to record multi-companion violation alarm', {
         event,
         error: toErrorMessage(error),
@@ -107,19 +120,21 @@ export class GatewayCompanionViolations {
     });
   }
 
-  recordCompanionViolation(event: string, details: Record<string, unknown>): void {
+  recordCompanionViolation(event: string, details: Record<string, unknown>): CompanionViolationEvent {
     const companionId = extractViolationCompanionId(details);
-    this.companionViolationLog.push({
+    const violation: CompanionViolationEvent = {
       event,
       ...(companionId !== undefined ? { companionId } : {}),
       at: Date.now(),
-    });
+    };
+    this.companionViolationLog.push(violation);
     if (this.companionViolationLog.length > COMPANION_VIOLATION_LOG_LIMIT) {
       this.companionViolationLog.splice(
         0,
         this.companionViolationLog.length - COMPANION_VIOLATION_LOG_LIMIT,
       );
     }
+    return violation;
   }
 
   /**

@@ -218,6 +218,11 @@ import {
 } from './automata-background-work-lifecycle.js';
 import type { AutomataBusWorkerAccess } from '../../faculties/automata/bus/worker-access.js';
 import type { AutomataClassLifecycleRuntime } from '../../faculties/automata/bus/class-lifecycle.js';
+import {
+  AutomataBusLagDrain,
+  type AutomataBusLagDrainPort,
+} from '../../faculties/automata/bus/vector-lag-drain.js';
+import { reconcileRestartOrphanHandoffs } from '../../faculties/automata/bus/run-settlement.js';
 import type { AutomataTerminalLifecyclePort } from '../../faculties/automata/terminal-lifecycle.js';
 import type { PostgresAutomataRetentionStore } from '../../faculties/automata/retention-postgres-store.js';
 import type { PostgresExactSessionPurgeSagaStore } from '../../persistence/postgres/automata-exact-session-purge-store.js';
@@ -411,6 +416,7 @@ export interface AgentCoreRuntime {
     workerAccess: AutomataBusWorkerAccess;
     lifecycle: AutomataTerminalLifecyclePort;
     reviewer: AutomataBusReviewerTaskPort;
+    lagDrain: AutomataBusLagDrainPort;
   };
   automataRetention?: ProductionAutomataRetentionRuntime;
 }
@@ -507,6 +513,10 @@ export async function buildAgentCoreRuntime(options: AgentCoreRuntimeOptions): P
           }),
           policy: policy.bus.reviewer,
         });
+        const health = {
+          publisher: eventBus,
+          source: { owner: resolveHealthEventOwner(companionId), process: 'agent' as const },
+        };
         return {
           runtime,
           reviewer,
@@ -530,13 +540,14 @@ export async function buildAgentCoreRuntime(options: AgentCoreRuntimeOptions): P
             // disagreeing with the durable Bus finding is a real condition, not
             // just a log line. It enters the health plane owned by the
             // companion this agent serves.
-            health: {
-              publisher: eventBus,
-              source: {
-                owner: resolveHealthEventOwner(companionId),
-                process: 'agent',
-              },
-            },
+            health,
+          }),
+          lagDrain: new AutomataBusLagDrain({
+            pool: options.automataRuntime.store.getQueryPool(),
+            runtime,
+            companionId,
+            policy: policy.bus.lagDrain,
+            health,
           }),
         };
       })()
@@ -554,6 +565,12 @@ export async function buildAgentCoreRuntime(options: AgentCoreRuntimeOptions): P
           telemetry: event => log.debug('Automata class lifecycle stage', { ...event }),
         }
       : undefined;
+  // Runs a restart orphaned were failed during hydration, before a Bus writer
+  // existed. Start handing them off before any scheduler or job opens new work,
+  // without waiting: each handoff embeds, and a slow provider must not hold up boot.
+  if (automataClassLifecycle && config.automataPolicy) {
+    void reconcileRestartOrphanHandoffs(automataClassLifecycle, config.automataPolicy.recentRunLimit);
+  }
   const runtime = new PiProviderRuntime(undefined, config);
   const gatewayOps = createGatewayOpsPortFromClient(gateway);
   const observerEvalSidecar = createObserverEvalSidecarRuntimeFromConfig(config, {
@@ -753,7 +770,7 @@ export async function buildAgentCoreRuntime(options: AgentCoreRuntimeOptions): P
     ...(options.automataRuntime
       ? {
           backgroundWorkAutomataLifecycle: createBackgroundWorkAutomataLifecycle(
-            options.automataRuntime.registry,
+            automataClassLifecycle!,
           ),
           intentionHooksAutomataRunner: createIntentionPostTurnHooksAutomataRunner(
             automataClassLifecycle!,

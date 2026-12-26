@@ -51,6 +51,7 @@ function prepareLegacyOwners(): {
   delete intake.surfacePostures;
   const bus = automata.bus as Record<string, unknown>;
   delete bus.reindex;
+  delete bus.lagDrain;
 
   writeJson(settingsPath, { sessionHistoryBudgetPct: 9 });
   writeJson(intakePath, intake);
@@ -103,7 +104,7 @@ describe('migrateRequiredOwnerAdditions', () => {
       channels: { status: 'planned', removedPaths: ['buzz', 'multica'] },
       settings: { status: 'planned' },
       intakePolicy: { status: 'planned', addedPaths: ['surfacePostures'] },
-      automataPolicy: { status: 'planned', addedPaths: ['bus.reindex'] },
+      automataPolicy: { status: 'planned', addedPaths: ['bus.reindex', 'bus.lagDrain'] },
       companionOwnerAdditions: {
         status: 'planned',
         addedPaths: ['partner-affect-shadow.json'],
@@ -241,6 +242,7 @@ describe('migrateRequiredOwnerAdditions', () => {
       automataPolicy: {
         status: 'planned',
         addedPaths: [
+          'bus.lagDrain',
           'bus.health',
           'bus.eligibleClasses[memory.biography_synthesis]',
           'bus.eligibleClasses[memory.biography_review]',

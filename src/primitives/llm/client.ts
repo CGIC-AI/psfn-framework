@@ -22,6 +22,7 @@ import { llmRetryConfig } from './retry-config.js';
 import {
   extractReasoningContent,
   extractTextContent,
+  withThinkingCountedOnce,
 } from './conversion.js';
 import { createComponentLogger } from '../../shared/logger.js';
 import { abortError } from '../../shared/utils/errors.js';
@@ -279,7 +280,7 @@ export class LLMClient {
         role: message.role,
         content: typeof message.content === 'string'
           ? message.content
-          : JSON.stringify(message.content.filter(block => block.type !== 'image')),
+          : JSON.stringify(message.content.filter(block => block.type !== 'image').map(withThinkingCountedOnce)),
       });
     }
     return Math.max(1, countMessageTokens(budgetMessages) + pictures * TOKENS_PER_PICTURE);
@@ -1681,6 +1682,7 @@ function throwIfFallbackAborted(signal: AbortSignal | undefined): void {
   if (!signal?.aborted) return;
   throw new NonRecoverableFallbackError(
     abortError(signal.reason, 'LLM request aborted before fallback'),
+    { callerCancelled: true },
   );
 }
 

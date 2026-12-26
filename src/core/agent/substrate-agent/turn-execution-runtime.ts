@@ -82,9 +82,6 @@ import {
 } from '../../artifacts/sensitivity-egress.js';
 import type { Attachment } from '../../../shared/contracts/runtime.js';
 import {
-  healMissingImageAttachmentClaim,
-  MISSING_IMAGE_ATTACHMENT_CORRECTION,
-  rejectsMissingImageAttachmentClaim,
   rejectsUnfulfilledImageEditRequest,
   UNFULFILLED_IMAGE_EDIT_REQUEST_CORRECTION,
 } from '../../../primitives/images/attachment-claim-guard.js';
@@ -93,12 +90,17 @@ import { TURN_CALL_OFF_REASONS, type TurnCallOffReason } from '../../../shared/c
 import { markBrokenOff } from '../../../shared/utils/broken-off.js';
 import { stripLeadingHistoryStamps } from '../../../shared/utils/history-stamp-hygiene.js';
 import {
-  detectsUnfinishedToolExecutionNarration,
-  rejectsUnconfirmedToolExecutionClaim,
   UNAVAILABLE_REQUESTED_TOOL_CORRECTION,
   UNCONFIRMED_TOOL_EXECUTION_CORRECTION,
 } from '../tool-outcome-claim-guard.js';
 import { takeStreamedText } from '../pseudo-tool-call-guard.js';
+import {
+  correctImageAttachmentClaims,
+  correctToolExecutionClaims,
+  endsWithUnfinishedNarration,
+  joinReplyParts,
+  rewriteReplyParts,
+} from './reply-parts.js';
 import { CANONICAL_FIRST_PARTY_TOOL_SURFACES } from '../tool-surface/registry.js';
 import { resolveExplicitlyRequestedToolNames } from '../../../shared/tools/explicit-tool-request.js';
 import {
@@ -1223,7 +1225,7 @@ export async function handleMessageForTurn(
             contextUtilization: 0,
           },
           responseModel: recoveredResponse.metadata.model,
-          responseText: recoveredResponse.content,
+          replyParts: [{ text: recoveredResponse.content }],
           fallbackDiagnostics: recoveredResponse.metadata.diagnostics,
           runtimeContradictionDiagnostics: recoveredResponse.metadata.diagnostics?.runtimeContradiction
             ? { runtimeContradiction: recoveredResponse.metadata.diagnostics.runtimeContradiction }
@@ -1245,7 +1247,7 @@ export async function handleMessageForTurn(
             contextUtilization: 0,
           },
           responseModel: 'pre-authored-icp',
-          responseText: preAuthoredContent,
+          replyParts: [{ text: preAuthoredContent }],
           fallbackDiagnostics: undefined,
           runtimeContradictionDiagnostics: undefined,
           turnIntent: null,
@@ -1291,7 +1293,8 @@ export async function handleMessageForTurn(
     // Fail-safe strip of mimicked history stamps (psfn-framework-2x37.10),
     // applied where the model's turn text is accepted so persistence,
     // channel dispatch, and TTS all see clean output.
-    const responseText = stripLeadingHistoryStamps(invocationResult.responseText);
+    const replyParts = rewriteReplyParts(invocationResult.replyParts, stripLeadingHistoryStamps);
+    const responseText = joinReplyParts(replyParts);
     const noReplyDecision = recoveredResponse?.metadata.noReply
       ?? runtime.consumeIntentionalNoReplyDecision(turnId);
     // Intentional silence is only honored when no user-facing reply was
@@ -1317,7 +1320,9 @@ export async function handleMessageForTurn(
         ...runtime.withCorrelationPurpose(turnCorrelationBase, 'agent.no_reply.demoted'),
       });
     }
-    let safeResponseText = honorNoReply ? '' : responseText;
+    // What goes out: each check below changes only the part it finds wrong, and a
+    // policy hold keeps back the reply as a whole.
+    let safeReplyParts = honorNoReply ? [] : replyParts;
     let broadcastSafetyMeta: AgentResponse['metadata']['broadcastSafety'] | undefined =
       recoveredResponse?.metadata.broadcastSafety;
 
@@ -1359,7 +1364,7 @@ export async function handleMessageForTurn(
           'appendSystemNote',
           turnSessionIdentity.sourceChannelId,
         );
-        safeResponseText = '';
+        safeReplyParts = [];
       }
 
       const provenancePayload = {
@@ -1626,7 +1631,7 @@ export async function handleMessageForTurn(
           });
       responseAttachments = egress.attachments;
       if (egress.disposition !== 'proceed') {
-        safeResponseText = '';
+        safeReplyParts = [];
       }
       if (egress.disposition === 'queued') {
         runtime.sessionManager.appendSystemNote(
@@ -1655,21 +1660,14 @@ export async function handleMessageForTurn(
       }
     }
 
-    if (responseAttachments.length > 0 && safeResponseText.length > 0) {
-      safeResponseText = stripBareGeneratedImageFileNameLines(
-        safeResponseText,
-        responseAttachments.map(attachment => attachment.name),
-      );
+    if (responseAttachments.length > 0) {
+      const attachedNames = responseAttachments.map(attachment => attachment.name);
+      safeReplyParts = rewriteReplyParts(safeReplyParts, text => stripBareGeneratedImageFileNameLines(text, attachedNames));
     }
 
-    if (rejectsMissingImageAttachmentClaim({
-      responseText: safeResponseText,
-      attachmentCount: responseAttachments.length,
-    })) {
-      const healedResponseText = healMissingImageAttachmentClaim(safeResponseText);
-      safeResponseText = healedResponseText.length > 0
-        ? healedResponseText
-        : MISSING_IMAGE_ATTACHMENT_CORRECTION;
+    const imageClaims = correctImageAttachmentClaims(safeReplyParts, responseAttachments.length);
+    safeReplyParts = imageClaims.parts;
+    if (imageClaims.rejected) {
       log.warn('Rejected assistant image-attachment claim without a current-turn attachment', {
         channelId: message.channelId,
         turnId,
@@ -1698,15 +1696,19 @@ export async function handleMessageForTurn(
       message.content,
       knownToolNames,
     ).filter(name => !activeToolNames.includes(name));
-    if (rejectsUnconfirmedToolExecutionClaim({
+    // A recovered reply passed the checks against tool results before it was
+    // stored, and has no tool results now.
+    const hasToolEvidence = recoveredResponse === undefined;
+    const toolClaims = correctToolExecutionClaims(hasToolEvidence ? safeReplyParts : [], {
       requestText: message.content,
       activeToolNames,
-      responseText: safeResponseText,
       turnMessages,
-    })) {
-      safeResponseText = unavailableRequestedToolNames.length > 0
+      correction: unavailableRequestedToolNames.length > 0
         ? UNAVAILABLE_REQUESTED_TOOL_CORRECTION
-        : UNCONFIRMED_TOOL_EXECUTION_CORRECTION;
+        : UNCONFIRMED_TOOL_EXECUTION_CORRECTION,
+    });
+    if (toolClaims.rejected) {
+      safeReplyParts = toolClaims.parts;
       log.warn('Rejected assistant execution-success claim without a successful tool outcome', {
         channelId: message.channelId,
         turnId,
@@ -1720,7 +1722,7 @@ export async function handleMessageForTurn(
       });
     }
 
-    if (detectsUnfinishedToolExecutionNarration(safeResponseText)) {
+    if (hasToolEvidence && endsWithUnfinishedNarration(safeReplyParts, turnMessages)) {
       log.warn('Assistant final response narrates a tool action that did not finish in the turn', {
         channelId: message.channelId,
         turnId,
@@ -1737,7 +1739,7 @@ export async function handleMessageForTurn(
       });
     }
 
-    if (rejectsUnfulfilledImageEditRequest({
+    if (hasToolEvidence && rejectsUnfulfilledImageEditRequest({
       requestText: message.content,
       requestHasImageInput: message.attachments?.some(
         attachment => attachment.contentType.trim().toLowerCase().startsWith('image/'),
@@ -1745,7 +1747,8 @@ export async function handleMessageForTurn(
       requestAuthoredByUser: speakerRole === 'user',
       turnMessages,
     })) {
-      safeResponseText = UNFULFILLED_IMAGE_EDIT_REQUEST_CORRECTION;
+      // It is the answer to the request that is wrong, not what she said on the way.
+      safeReplyParts = [...safeReplyParts.slice(0, -1), { text: UNFULFILLED_IMAGE_EDIT_REQUEST_CORRECTION }];
       log.warn('Rejected unfulfilled image-edit request without a successful edit tool outcome', {
         channelId: message.channelId,
         turnId,
@@ -1786,6 +1789,7 @@ export async function handleMessageForTurn(
       }
     }
 
+    const safeResponseText = joinReplyParts(safeReplyParts);
     const completedAt = Date.now();
     const responseDiagnostics: NonNullable<AgentResponse['metadata']['diagnostics']> = {};
     if (fallbackDiagnostics?.fallback) {
@@ -1872,6 +1876,7 @@ export async function handleMessageForTurn(
         preTurnState.emotionSnapshot,
         durableRecoveryResponse,
         runtimeFallbackProvenance,
+        responseAttachments,
       );
       durableRecoveryResponsePersisted = durableRecoveryResponse !== undefined;
     }
@@ -2110,9 +2115,9 @@ export async function handleMessageForTurn(
     if (assistantBelongsToFailedTurn) {
       try {
         const { firstReply, registeredToolNames } = invocationState;
-        let extracted = runtime.extractResponseText(runtime.calledOff.aborted
-          ? text => takeStreamedText(text, registeredToolNames)
-          : undefined).trim();
+        let extracted = joinReplyParts(rewriteReplyParts(runtime.extractReply(), text => (
+          runtime.calledOff.aborted ? takeStreamedText(text, registeredToolNames) : text
+        ))).trim();
         // A corrected attempt reaches a page only as a whole, so there she is stopped at what the first one said.
         if (runtime.calledOff.aborted && firstReply !== undefined && (message.routing?.companionUiPage || !extracted)) {
           extracted = firstReply.trim();

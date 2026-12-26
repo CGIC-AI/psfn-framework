@@ -395,11 +395,11 @@ export async function handleVoiceUtterance(
     });
     emitVoicePerformance(runtime, turn, 'tts_request');
 
+    // mmo9.7.5: remember the reply so a later "repeat" control can replay it
+    // locally without a model turn, also when the speech broke off.
+    runtime.lastAssistantUtterance = text;
     await runtime.speakText(text, turn);
     assertActiveVoiceTurn(runtime, turn);
-    // mmo9.7.5: remember the spoken reply so a later "repeat" control can replay
-    // it locally without a model turn.
-    runtime.lastAssistantUtterance = text;
     await runtime.eventBus.emit('channel.voice.tts.sent', {
       guildId: turn.channel.guild.id,
       channelId: turn.channel.id,
@@ -624,6 +624,9 @@ export async function transcribeOpusStream(
   return { transcript: finalSegments.join(' ') || latestPartial, pcmBytes };
 }
 
+/** Part of the reply was heard. Saying it again would begin at its first word. */
+const SPEECH_BROKE_OFF = 'VOICE_SPEECH_BROKE_OFF';
+
 type TtsStreamSession = { audio: AsyncIterable<{ audio: Uint8Array }>; cancel(reason: string): Promise<void> };
 
 /**
@@ -763,7 +766,11 @@ export async function playWithTtsConnector(
     const acquired = await acquireTtsFirstByte(runtime, connector, text, turn);
     await playAcquiredTtsAudio(runtime, acquired, turn, connector.pcmSampleRateHz);
   } catch (error) {
-    if (turn?.abortController.signal.aborted || classifyVoiceTurnStatus(error) === 'cancelled') {
+    if (
+      turn?.abortController.signal.aborted
+      || classifyVoiceTurnStatus(error) === 'cancelled'
+      || resolveVoiceErrorCode(error) === SPEECH_BROKE_OFF
+    ) {
       throw error;
     }
 
@@ -806,7 +813,8 @@ export async function playWithTtsConnector(
 /**
  * Play an acquired streaming session under the long, non-retryable `output`
  * budget (inside playReadableAudio). The first audible chunk was already read
- * during first-byte acquisition; playback resumes from it.
+ * during first-byte acquisition; playback resumes from it. A provider that fails
+ * on the way is reported once what it sent before has been played.
  */
 export async function playAcquiredTtsAudio(
   runtime: VoiceTurnRuntimeContext,
@@ -821,11 +829,15 @@ export async function playAcquiredTtsAudio(
     if (!acquired.firstChunk) {
       return;
     }
+    let failure: unknown;
     await runtime.playReadableAudio(
-      Readable.from(resumeTtsPlayback(runtime, acquired, turn)),
+      Readable.from(resumeTtsPlayback(runtime, acquired, turn, (error) => { failure = error; })),
       turn,
       pcmSampleRateHz,
     );
+    if (failure) {
+      throw createStructuredVoiceError({ error: failure, stage: 'tts', code: SPEECH_BROKE_OFF });
+    }
   } finally {
     const reason = turn?.abortController.signal.aborted ? 'playback-aborted' : 'playback-finished';
     await session.cancel(reason).catch(() => undefined);
@@ -839,6 +851,7 @@ export async function* resumeTtsPlayback(
   runtime: VoiceTurnRuntimeContext,
   acquired: AcquiredTtsAudio,
   turn?: ActiveVoiceTurn,
+  onFailure?: (error: unknown) => void,
 ): AsyncGenerator<Buffer> {
   const { iterator, firstChunk } = acquired;
   let totalAudioBytes = acquired.totalAudioBytes;
@@ -852,10 +865,16 @@ export async function* resumeTtsPlayback(
       assertActiveVoiceTurn(runtime, turn);
     }
 
-    const next = await iterator.next();
-    if (next.done) break;
-
-    totalAudioBytes = validateTtsAudioChunk(next.value.audio, totalAudioBytes, runtime.securityLimits);
+    let next: IteratorResult<{ audio: Uint8Array }>;
+    try {
+      next = await iterator.next();
+      if (next.done) break;
+      totalAudioBytes = validateTtsAudioChunk(next.value.audio, totalAudioBytes, runtime.securityLimits);
+    } catch (error) {
+      if (!onFailure) throw error;
+      onFailure(error);
+      return;
+    }
     if (next.value.audio.byteLength === 0) continue;
 
     yield Buffer.isBuffer(next.value.audio) ? next.value.audio : Buffer.from(next.value.audio);
@@ -895,9 +914,10 @@ export async function playReadableAudio(
   }
 
   // PCM needs no decoder. Everything else goes through ffmpeg.
-  player.play(pcmSampleRateHz
+  const resource = pcmSampleRateHz
     ? createAudioResource(Readable.from(toDiscordPcm(audio, pcmSampleRateHz)), { inputType: StreamType.Raw })
-    : createAudioResource(audio));
+    : createAudioResource(audio);
+  player.play(resource);
 
   try {
     await runWithVoiceStageBudget({
@@ -924,7 +944,7 @@ export async function playReadableAudio(
     const playbackError = createStructuredVoiceError({
       error,
       stage: 'tts',
-      code: 'VOICE_PLAYBACK_FAILED',
+      code: resource.playbackDuration > 0 ? SPEECH_BROKE_OFF : 'VOICE_PLAYBACK_FAILED',
     });
     await runtime.emitTurnObservation({
       turnId: turn?.turnId ?? runtime.activeTurnId ?? undefined,

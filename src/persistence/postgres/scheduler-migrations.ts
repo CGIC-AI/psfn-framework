@@ -39,6 +39,24 @@ export const POSTGRES_SCHEDULED_PROMPT_MIGRATIONS = [
     ADD CONSTRAINT scheduler_scheduled_prompts_source_check
     CHECK (source IN ('schedule_tool', 'intention_appraisal'));
   `,
+  // The two status checks carry the names PostgreSQL gave them when the table was created.
+  `
+  ALTER TABLE scheduler_scheduled_prompts
+    ADD COLUMN IF NOT EXISTS failure_reason TEXT,
+    DROP CONSTRAINT IF EXISTS scheduler_scheduled_prompts_status_check,
+    DROP CONSTRAINT IF EXISTS scheduler_scheduled_prompts_check;
+  `,
+  `
+  ALTER TABLE scheduler_scheduled_prompts
+    ADD CONSTRAINT scheduler_scheduled_prompts_status_check
+    CHECK (status IN ('pending', 'completed', 'failed')),
+    ADD CONSTRAINT scheduler_scheduled_prompts_check
+    CHECK (
+      (status = 'pending' AND completed_at IS NULL AND failure_reason IS NULL)
+      OR (status = 'completed' AND completed_at IS NOT NULL AND failure_reason IS NULL)
+      OR (status = 'failed' AND completed_at IS NOT NULL AND failure_reason IS NOT NULL)
+    );
+  `,
   `
   CREATE INDEX IF NOT EXISTS idx_scheduler_scheduled_prompts_pending_due
     ON scheduler_scheduled_prompts (run_at ASC, created_at ASC, id ASC)
@@ -78,6 +96,18 @@ export const POSTGRES_COMPANION_AVAILABILITY_MIGRATIONS = [
   `
   CREATE INDEX IF NOT EXISTS idx_companion_protected_message_queue_fifo
     ON companion_protected_message_queue (sequence ASC);
+  `,
+  // psfn-framework-pj8v1: the same queue also holds a person's message while its
+  // reply is being made, so a lost gateway connection cannot leave it unanswered.
+  // The phases are described at QUEUED_MESSAGE_PHASES in companion-availability.ts.
+  `
+  ALTER TABLE companion_protected_message_queue
+    ADD COLUMN IF NOT EXISTS phase TEXT NOT NULL DEFAULT 'waiting'
+      CHECK (phase IN ('waiting', 'handling', 'reply_begun', 'interrupted', 'abandoned')),
+    ADD COLUMN IF NOT EXISTS attempts INTEGER NOT NULL DEFAULT 0
+      CHECK (attempts >= 0),
+    ADD COLUMN IF NOT EXISTS first_handled_at_ms BIGINT
+      CHECK (first_handled_at_ms >= 0);
   `,
 ];
 

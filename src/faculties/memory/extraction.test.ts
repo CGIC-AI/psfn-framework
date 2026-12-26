@@ -3346,6 +3346,28 @@ describe('MemoryExtractor group range in-flight reuse (mlwk.22)', () => {
     expect(firstResult).toBe(true);
     expect(secondResult).toBe(false);
   });
+
+  it.each(['observed', 'backfill'] as const)(
+    'reports false for a range whose facts a drain dropped during its model call (%s)',
+    async (lane) => {
+      let releaseComplete!: () => void;
+      const gate = new Promise<void>((resolve) => { releaseComplete = resolve; });
+      const extractor = makeExtractor(gate);
+      const range = {
+        channelId: `api:group-drained-${lane}`,
+        recoveredEntries: fromAny([groupEntry('api:group-drained', 1), groupEntry('api:group-drained', 2)]),
+        groupWriteCaps: groupWriteCaps(),
+      };
+      const extracted = lane === 'observed'
+        ? extractor.extractObservedGroupRange({ ...range, triggerReason: 'observed_count' })
+        : extractor.extractGroupBackfillRange(range);
+      const stopped = extractor.stop();
+      releaseComplete();
+
+      expect(await extracted).toBe(false);
+      expect(await stopped).toBe(true);
+    },
+  );
 });
 
 describe('MemoryExtractor bounded snapshot sizing (u5bv.10, d5e0p.13)', () => {
@@ -3526,9 +3548,9 @@ describe('MemoryExtractor durable drain requeue (u5bv.11)', () => {
     expect(sessionManager.getRecentMessages).not.toHaveBeenCalled();
     expect(sessionManager.getMessageCount).not.toHaveBeenCalled();
 
-    // A (no receipt) keeps its intentional silent-skip drain behavior and settles
-    // cleanly; the drain observes both runs and completes within its timeout.
-    await expect(aPromise).resolves.toBe(true);
+    // A (no receipt) settles without an error but reports its range as not
+    // extracted; the drain observes both runs and completes within its timeout.
+    await expect(aPromise).resolves.toBe(false);
     await expect(stopping).resolves.toBe(true);
   });
 

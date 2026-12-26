@@ -86,12 +86,13 @@ export interface CompanionUiSpokenTurn {
 
 /** Waits for `event`, and fails at once where the voice is stopped before it. */
 async function unlessStopped(event: Promise<void>, signal: AbortSignal): Promise<void> {
-  signal.throwIfAborted();
   const stopped = Promise.withResolvers<never>();
   const stop = (): void => { stopped.reject(new Error('Spoken reply stopped')); };
   signal.addEventListener('abort', stop, { once: true });
+  // What asks for the event may itself have stopped her. Its failure still has to be taken here.
+  if (signal.aborted) stop();
   try {
-    await Promise.race([event, stopped.promise]);
+    await Promise.race([stopped.promise, event]);
   } finally {
     signal.removeEventListener('abort', stop);
   }
@@ -432,20 +433,28 @@ export class CompanionUiSpeechSession {
     const { signal } = voice.controller;
     /** When the browser will have played each clip, as far as the gateway can tell. */
     const heard: number[] = [];
+    /** Settles once the browser has all of the last sentence. A slow line carries one at a time. */
+    let arrived = Promise.resolve();
+    /** The sentence the browser was last told of. */
+    let coming = 0;
     try {
       const connector = this.service.connector(this.socket.companionId);
       await this.socket.refresh();
       for (let index = 0; ; index += 1) {
         const sentence = await this.sentence(voice, index);
         if (sentence === undefined) {
+          await arrived;
           await until(voice.playedAt, signal);
           return;
         }
         await this.untilTheyAreDone(voice);
         voice.coming = true;
+        coming = index;
         await this.send({ type: 'text', data: 'audio-init' }, voice);
         await until(heard[index - CLIPS_AHEAD - 1] ?? 0, signal);
+        // Made while the one before is on its way, so that a slow line makes no pause between them.
         const clip = await this.makeClip(connector, sentence, signal);
+        await arrived;
         await this.untilTheyAreDone(voice);
         await this.socket.refresh();
         for (let offset = 0; offset < clip.file.byteLength; offset += CHUNK_BYTES) {
@@ -454,24 +463,28 @@ export class CompanionUiSpeechSession {
         // The browser plays it with the next frame, and somebody may have begun to talk in the meantime.
         await this.untilTheyAreDone(voice);
         signal.throwIfAborted();
-        const arrived = this.send({ type: 'text', data: 'audio-end' }, voice);
+        const sent = this.send({ type: 'text', data: 'audio-end' }, voice);
         // She can be heard from now on, as far as anybody knows. How long shows when the browser has all of it.
         const { playedAt } = voice;
         const played = (): number => Math.max(playedAt, Date.now()) + clip.durationMs;
         voice.playedAt = played();
-        await unlessStopped(arrived, signal);
-        voice.playedAt = played();
-        voice.coming = false;
-        heard.push(voice.playedAt);
+        arrived = unlessStopped(sent, signal).then(() => {
+          voice.playedAt = played();
+          if (coming === index) voice.coming = false;
+          heard.push(voice.playedAt);
+        });
+        // Whoever stops her meanwhile is told of it where it is waited for.
+        arrived.catch(() => undefined);
       }
     } catch (error) {
       if (signal.aborted) return;
       log.warn('A reply could not be read aloud', {
         companionId: this.socket.companionId, clips: heard.length, error: toErrorMessage(error),
       });
-      const last = heard.at(-1);
       try {
         // The browser drops what it has when it is told; let her finish the sentence.
+        await arrived;
+        const last = heard.at(-1);
         if (last !== undefined) await until(last + BROWSER_LAG_MS, signal);
         await this.socket.send({
           type: 'error-event',
@@ -490,14 +503,18 @@ export class CompanionUiSpeechSession {
   ): Promise<Readonly<{ file: Buffer; durationMs: number }>> {
     const text = validateTtsInputText(sentence);
     const { pcmSampleRateHz } = connector;
-    const audio = await this.service.synthesize(signal, async () => await runWithVoiceStageBudget({
-      // Nothing is heard before a clip is whole, so its making is the wait for the first sound.
-      stage: 'tts_first_byte',
-      signal,
-      task: attempt => connector.synthesizeBuffer(
-        { text, encoding: pcmSampleRateHz === undefined ? 'mp3' : 'pcm_s16le' }, attempt,
-      ),
-    }));
+    const audio = await this.service.synthesize(signal, async () => {
+      // At the last moment: she may have waited for this place, and the provider is paid for what it is asked.
+      await unlessStopped(this.socket.refresh(), signal);
+      return await runWithVoiceStageBudget({
+        // Nothing is heard before a clip is whole, so its making is the wait for the first sound.
+        stage: 'tts_first_byte',
+        signal,
+        task: attempt => connector.synthesizeBuffer(
+          { text, encoding: pcmSampleRateHz === undefined ? 'mp3' : 'pcm_s16le' }, attempt,
+        ),
+      });
+    });
     const file = pcmSampleRateHz === undefined ? audio : createWavFromPcm16le(audio, pcmSampleRateHz, 1);
     if (audio.byteLength === 0 || file.byteLength > CLIP_BYTES) {
       throw new Error(`Speech provider made a clip of ${audio.byteLength} bytes`);

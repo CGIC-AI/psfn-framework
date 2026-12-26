@@ -49,12 +49,14 @@ function makeHarness(existing?: ScheduledPromptRecord) {
     getById: vi.fn(async id => record?.id === id ? record : null),
     listPending: vi.fn(async () => record ? [record] : []),
     markCompleted: vi.fn(async () => null),
+    markFailed: vi.fn(async () => null),
   };
   const router = createLongHorizonFollowUpRouter({
     store,
     scheduler,
     agentLoop: {
       handleMessage: vi.fn(async () => ({ content: 'done' })),
+      recordUndeliveredReply: vi.fn(),
     },
     sender: { send: vi.fn(async () => undefined) },
     now: () => Date.parse('2026-08-20T12:00:00.000Z'),

@@ -3,6 +3,7 @@ import {
   compileGardenRouteDeclarations,
   GARDEN_CLIENT_ROUTES,
   GARDEN_ROUTE_CAPABILITIES,
+  gardenRouteHopTimeoutMs,
   resolveGardenRouteCapability,
 } from './garden-route-capabilities.js';
 import { FLEET_AUTH_ROLES } from '../../system/config/fleet-auth-config.js';
@@ -325,6 +326,26 @@ describe('Garden route capability catalogue', () => {
     }
     expect(resolveGardenRouteCapability('WS', '/api/admin/events')?.capability.id)
       .toBe('WS /api/admin/events');
+  });
+
+  it('gives only the memory backfill more time than the hop has', () => {
+    expect(GARDEN_ROUTE_CAPABILITIES.filter(({ workDeadlineMs }) => workDeadlineMs !== undefined)
+      .map(({ id }) => id)).toEqual(['POST /api/admin/group-memory/:channelId/backfill']);
+    const backfill = '/api/admin/group-memory/api%3Aroom/backfill';
+    expect(gardenRouteHopTimeoutMs('POST', backfill, 15_000)).toBeGreaterThan(15_000);
+    expect(gardenRouteHopTimeoutMs('POST', `${backfill}?x=1`, 15_000)).toBeGreaterThan(15_000);
+    // The outer hop has to wait longer than the inner one, or it hides the inner answer.
+    expect(gardenRouteHopTimeoutMs('POST', backfill, 30_000))
+      .toBeGreaterThan(gardenRouteHopTimeoutMs('POST', backfill, 15_000));
+    for (const [method, target] of [
+      ['GET', backfill],
+      ['POST', '/api/admin/group-memory/api%3Aroom'],
+      ['POST', `${backfill}/more`],
+      ['POST', '/api/admin/memory/%zz'],
+      [undefined, '/'],
+    ] as const) {
+      expect(gardenRouteHopTimeoutMs(method, target, 15_000)).toBe(15_000);
+    }
   });
 
   it('matches sensitive dynamic routes without identifier substitution', () => {

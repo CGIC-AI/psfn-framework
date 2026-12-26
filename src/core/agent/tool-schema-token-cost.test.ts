@@ -166,9 +166,11 @@ describe('full callable catalog schema token cost', () => {
       'notify',
       'publication',
       'response_control',
+      'selfie_create',
       'tool_search',
     ]);
     expect(reductionRatio).toBeGreaterThanOrEqual(0.8);
-    expect(wireTokens).toBeLessThan(4_000);
+    // selfie_create joined the direct wire: scripted only, it was described instead of called.
+    expect(wireTokens).toBeLessThan(4_600);
   });
 });

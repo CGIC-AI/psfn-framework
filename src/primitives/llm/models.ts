@@ -90,6 +90,7 @@ function isOpenAIEndpoint(provider: string, baseUrl: string): boolean {
 /**
  * The catalogue's entry for a provider/model. It lists Claude on OpenRouter for Anthropic's format, but
  * every other call to OpenRouter uses chat completions, and only there can a requested tool be forced.
+ * For Z.AI's own endpoints it does not say that an assistant message's content must be a string.
  */
 export function resolveRegisteredModel(
   runtime: ModelLookupRuntime,
@@ -99,6 +100,9 @@ export function resolveRegisteredModel(
   const models = runtime.getModels(provider);
   if (!Array.isArray(models)) return null;
   const model = models.find((model) => model.id === modelId) ?? null;
+  if (model?.api === 'openai-completions' && usesDirectZaiEndpoint(model.baseUrl)) {
+    return { ...model, compat: { ...model.compat, requiresNonNullAssistantContent: true } };
+  }
   if (provider !== 'openrouter' || model?.api !== 'anthropic-messages') return model;
   return {
     ...model,
@@ -157,7 +161,10 @@ export function createOpenAICompatibleEndpointModel(
       supportsStore: false,
       maxTokensField: 'max_tokens',
       ...(isOpenAIEndpoint(config.provider, config.baseUrl) ? {} : { supportsDeveloperRole: false }),
-      ...(usesDirectZaiEndpoint(config.baseUrl) ? { zaiToolStream: true } : {}),
+      // Z.AI wants a string where pi would send `content: null`: on a message with tool calls only.
+      ...(usesDirectZaiEndpoint(config.baseUrl)
+        ? { zaiToolStream: true, requiresNonNullAssistantContent: true }
+        : {}),
       ...(config.reasoning && thinkingFormat
         ? { thinkingFormat }
         : {}),

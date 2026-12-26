@@ -4,7 +4,7 @@
 // hang, flood, stall, disconnect, or send garbage.
 
 import { request, type Server } from 'node:http';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi, type Mock } from 'vitest';
 import { createStaticCredentialVault } from '../../boundary/custody/credential-vault.js';
 import type { AgentResponse, SubstrateMessage } from '../../shared/contracts/runtime.js';
 import {
@@ -94,6 +94,7 @@ interface Rig {
   failures: ChannelSurfaceFailure[];
   sibling: Sibling;
   behaviors: Record<string, Behavior>;
+  fetched: Mock<ChannelPluginMessageWiring['notifyRoomReplyFetched']>;
   server?: Server;
   baseUrl?: string;
 }
@@ -132,6 +133,7 @@ async function startRig(options: {
     contextFor: () => ({ log, shutdownTimeoutMs: 1_000, intakeScreening: null }),
   });
   const behaviors: Record<string, Behavior> = {};
+  const fetched = vi.fn<ChannelPluginMessageWiring['notifyRoomReplyFetched']>();
   const wiring: ChannelPluginMessageWiring = {
     requestAgentVoiceStream: async (message, requestOptions) => {
       const accountId = requestOptions?.channelAccountRoute?.accountId ?? 'sibling';
@@ -139,10 +141,11 @@ async function startRig(options: {
       const content = await behave(message, requestOptions?.signal);
       return { content, channelId: message.channelId, model: 'scripted', durationMs: 1 };
     },
+    notifyRoomReplyFetched: fetched,
     notifyOperator: async () => undefined,
   };
   host.wireMessages(wiring);
-  const rig: Rig = { host, supervisor, failures, sibling, behaviors };
+  const rig: Rig = { host, supervisor, failures, sibling, behaviors, fetched };
   if (options.serve !== false) {
     const route = new ExternalChannelMcpRoute(listExternalChannelAdapters(host), ['ordinary-api-key']);
     const listening = await listenExternalChannelRoute(route);
@@ -199,6 +202,20 @@ afterEach(async () => {
 });
 
 describe('external channel isolation', () => {
+  it('reports a fetched message with the account of the bridge that pulled it', async () => {
+    const rig = await startRig({ adapters: ['a', 'b'] });
+    const bridge = await connect(rig, 'b');
+    const [a, b] = listExternalChannelAdapters(rig.host);
+    await a!.outbound.sendText({ channelId: 'external:a:conv' }, 'still queued');
+    await b!.outbound.sendText({ channelId: 'external:b:conv' }, 'taken');
+    expect(rig.fetched).not.toHaveBeenCalled();
+    expect(await bridge.pullOutbound()).toMatchObject([{ text: 'taken' }]);
+    expect(rig.fetched).toHaveBeenCalledExactlyOnceWith(
+      { channelId: 'external:b:conv', content: 'taken', fetchedAt: expect.any(String) },
+      { pluginId: 'external', accountId: 'b' },
+    );
+  });
+
   it('a hanging companion turn times out for that bridge while the other bridge and sibling answer', async () => {
     const rig = await startRig({ adapters: ['a', 'b'] });
     rig.behaviors.a = () => new Promise<string>(() => undefined);
@@ -379,5 +396,40 @@ describe('external bridge liveness', () => {
     expect(reports).toHaveLength(1);
     await adapter.stop();
     await expect(adapter.outbound.sendText(ctx, 'after stop')).rejects.toThrow('not running');
+  });
+
+  it('reports each message as fetched only when the bridge pulls it, and never one it dropped', async () => {
+    const adapter = new ExternalChannelAdapter({
+      observer: { authorId: 'external-companion:test', displayName: 'Test Companion' },
+      config: {
+        instanceId: 'pulled', label: 'Pulled', companionId: EXTERNAL_CHANNEL_TEST_COMPANION_ID,
+        limits: EXTERNAL_CHANNEL_TEST_LIMITS,
+      },
+      token: 'pulled-token',
+      intakeScreening: null,
+      log: { warn: () => undefined, error: () => undefined },
+      reportRuntimeFailure: () => undefined,
+      now: () => Date.parse('2026-01-02T03:04:05.000Z'),
+    });
+    const fetched: unknown[] = [];
+    adapter.onOutboundFetched((message) => {
+      fetched.push(message);
+      throw new Error('companion gone');
+    });
+    adapter.onMessage(async () => { throw new Error('unused'); });
+    void new ExternalChannelMcpRoute([adapter], []);
+    await adapter.start();
+    for (const text of ['first', 'second', 'dropped']) {
+      await adapter.outbound.sendText({ channelId: 'external:pulled:conv' }, text);
+    }
+    expect(fetched).toEqual([]);
+
+    // A failing report never costs the bridge the messages it just took off the queue.
+    expect(adapter.pullOutbound({ protocolVersion: 1, maxItems: 2 }).messages).toHaveLength(2);
+    await adapter.stop();
+    expect(adapter.pullOutbound({ protocolVersion: 1 }).messages).toEqual([]);
+    expect(fetched).toEqual(['first', 'second'].map(content => ({
+      channelId: 'external:pulled:conv', content, fetchedAt: '2026-01-02T03:04:05.000Z',
+    })));
   });
 });

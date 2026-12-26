@@ -9,6 +9,7 @@ import type {
   WorldAvatarPerception,
 } from '../../shared/contracts/world-avatar.js';
 import type { ExternalMemoryExecuteParams, ExternalMemoryExecuteResult } from '../../shared/contracts/external-memory.js';
+import type { ChannelFetchedMessage } from '../../shared/contracts/channel-fetched-message.js';
 // ── JSON-RPC 2.0 method definitions ──
 // The contract between gateway (host) and agent (container).
 
@@ -214,6 +215,12 @@ export type GatewayToolResultContentBlock =
 export type GatewayLLMMessage =
   | (Omit<ContextMessage, 'content'> & {
       content: string | GatewayLLMContentBlock[];
+      /** The model that produced an assistant message: all three or none. Its reasoning goes to no other. */
+      api?: string;
+      provider?: string;
+      model?: string;
+      /** Marks a runtime note, which is not Participant speech. */
+      messageClass?: 'systemNote' | 'internalWhisper';
     })
   | {
       role: 'toolResult';
@@ -827,6 +834,7 @@ export type MemoryDeletionProposeResult = {
 export interface LLMChatResult {
   content: string;
   reasoning?: string;
+  reasoningReplay?: LLMResponse['reasoningReplay'];
   providerObservability?: LLMProviderObservability;
   toolCalls: Array<LLMResponse['toolCalls'][number] & {
     /** Gateway-client transport detail; stripped before the model loop sees the tool call. */
@@ -1398,6 +1406,8 @@ export interface GatewayNotifications {
   'llm.chunk': LLMChunkNotification;
   'llm.first_output': LLMFirstOutputNotification;
   'discord.message': DiscordMessageNotification;
+  /** `channel.sendRoomReply` on an external channel only queues; this says when the bridge took it. */
+  'channel.roomReplyFetched': ChannelFetchedMessage;
   'companion.message': CompanionMessageNotification;
   'companion.message.delivery_failure': CompanionMessageDeliveryFailureNotification;
   'api.stream.delta': ApiStreamDeltaNotification;
@@ -1638,4 +1648,9 @@ export const GatewayErrors = {
    * slot instead of reading a flattened -32603 as weather.
    */
   MODEL_CREDENTIAL_REJECTED: -32024,
+  /**
+   * The channel refused a send before any part of it can have been delivered.
+   * Carries `{ permanent }`: whether it would refuse the same send again.
+   */
+  CHANNEL_SEND_REFUSED: -32025,
 } as const;

@@ -210,6 +210,25 @@ describe('WebSocketVoiceRuntime streaming path (mmo9.8.3)', () => {
     expect(harness.ttsInputs).toEqual(['Good morning. ']);
   });
 
+  it('speaks Chinese sentence by sentence', async () => {
+    const harness = createStreamHarness(() => {
+      const bridge = createAgentReplyStreamBridge({
+        deltaSource: harness.events,
+        channelId: CHANNEL,
+        turnId: 'turn-1',
+        cancellationId: 'turn-1',
+        gate: { attachmentCount: 0, datetimePromptContext: null },
+        segmenter: { minSegmentLength: 4, maxBufferLength: 200 },
+      });
+      for (const delta of ['今天的天气', '真好。我们去', '公园走走吧！']) harness.events.emit(delta, CHANNEL);
+      bridge.finish('');
+      return { segments: bridge.segments };
+    });
+    await harness.runtime.handleFrame(harness.session, { wire: VOICE_WIRE_PROTOCOL, type: 'session.start', sessionId: 'v1' });
+    await harness.runtime.handleFrame(harness.session, { wire: VOICE_WIRE_PROTOCOL, type: 'session.end', sessionId: 'v1' });
+    expect(harness.ttsInputs).toEqual(['今天的天气真好。', '我们去公园走走吧！']);
+  });
+
   it('emits first audio before the full turn completes', async () => {
     let finishTurn = () => {};
     const turnComplete = new Promise<void>((resolve) => { finishTurn = resolve; });

@@ -165,6 +165,8 @@ import {
 } from '../../faculties/automata/bus/production-reviewer-adapters.js';
 import { createAutomataBusReviewerTask } from '../../faculties/automata/bus/reviewer-service.js';
 import type { AutomataClassLifecycleRuntime } from '../../faculties/automata/bus/class-lifecycle.js';
+import { AutomataBusLagDrain } from '../../faculties/automata/bus/vector-lag-drain.js';
+import { reconcileRestartOrphanHandoffs } from '../../faculties/automata/bus/run-settlement.js';
 import { resolveForegroundSessionOwner } from '../../faculties/automata/session-classification.js';
 import { createProductionAutomataRetentionRuntime } from '../../faculties/automata/production-retention-runtime.js';
 import { staggerQuietHoursRelease } from '../../core/scheduler/quiet-hours-release-stagger.js';
@@ -175,6 +177,7 @@ import {
   createBackgroundWorkAutomataLifecycle,
   createIntentionPostTurnHooksAutomataRunner,
 } from '../agent/automata-background-work-lifecycle.js';
+import { recordAbandonedMessage } from '../agent/delivery-pump-outcomes.js';
 import { createDefaultConcernRouteDispatcher } from '../agent/concern-route-wiring.js';
 import { reconcileConcernResolutionArcsAtStartup } from '../agent/concern-resolution-arc-startup.js';
 import { writeStartupSessionMetadata } from '../agent/session-activity.js';
@@ -445,6 +448,13 @@ async function composeCompanionRuntime(
       : 'unsupported'),
     queueReadBatchSize: schedulerConfig.backgroundWork.supervisor.maxConcurrentSessions,
     drainRetryDelayMs: schedulerConfig.backgroundWork.supervisor.retryBaseDelayMs,
+    interrupted: {
+      maxAttempts: schedulerConfig.backgroundWork.postTurn.maxAttempts,
+      maxAgeMs: schedulerConfig.icpAutonomy.candidate.defaultTtlMs,
+      onAbandoned: (queued, reason) => {
+        recordAbandonedMessage(queued, reason, { audit: safeguardAuditTrail, log });
+      },
+    },
     returnContextMaxChars: schedulerConfig.freeTime.returnNote.summaryMaxTokens,
     onProjectionDegraded: snapshot => {
       log.warn('Channel does not support companion availability projection', {
@@ -632,15 +642,23 @@ async function composeCompanionRuntime(
       recentRunLimit: automataPolicy.recentRunLimit,
     }),
   });
+  const automataHealth = {
+    publisher: eventBus,
+    source: { owner: resolveHealthEventOwner(companionId), process: 'agent' as const },
+  };
   const automataTerminalLifecycle = createAutomataTerminalLifecycleAdapter({
     companionId,
     registry: automataRegistry,
     store: automataStore,
     writer: automataWriter,
-    health: {
-      publisher: eventBus,
-      source: { owner: resolveHealthEventOwner(companionId), process: 'agent' },
-    },
+    health: automataHealth,
+  });
+  const automataBusLagDrain = new AutomataBusLagDrain({
+    pool: automataStore.getQueryPool(),
+    runtime: automataBusProductionRuntime,
+    companionId,
+    policy: automataPolicy.bus.lagDrain,
+    health: automataHealth,
   });
   const automataClassLifecycle: AutomataClassLifecycleRuntime = {
     registry: automataRegistry,
@@ -648,6 +666,10 @@ async function composeCompanionRuntime(
     terminal: automataTerminalLifecycle,
     telemetry: event => log.debug('Automata class lifecycle stage', { ...event }),
   };
+  // Runs a restart orphaned were failed during hydration, before a Bus writer
+  // existed. Start handing them off before any scheduler or job opens new work,
+  // without waiting: each handoff embeds, and a slow provider must not hold up boot.
+  void reconcileRestartOrphanHandoffs(automataClassLifecycle, automataPolicy.recentRunLimit);
 
   const observerEvalSidecar = createObserverEvalSidecarRuntimeFromConfig(coreConfig, {
     postgresDatabaseUrl,
@@ -754,7 +776,7 @@ async function composeCompanionRuntime(
     backgroundWorkTuning: schedulerConfig.backgroundWork,
     backgroundWorkWelfare:
       schedulerConfig.backgroundWorkWelfare ?? DEFAULT_BACKGROUND_WORK_WELFARE_CONFIG,
-    backgroundWorkAutomataLifecycle: createBackgroundWorkAutomataLifecycle(automataRegistry),
+    backgroundWorkAutomataLifecycle: createBackgroundWorkAutomataLifecycle(automataClassLifecycle),
     intentionHooksAutomataRunner: createIntentionPostTurnHooksAutomataRunner(automataClassLifecycle),
     classifySessionAtCreation: async (message) => {
       const owner = resolveForegroundSessionOwner({
@@ -1054,6 +1076,7 @@ async function composeCompanionRuntime(
     automataReviewer: { task: automataReviewer, companionId },
     automataLifecycle: automataClassLifecycle,
     automataRetention,
+    automataBusLagDrain,
     biographySynthesis,
     biographyCompanionReview,
   });

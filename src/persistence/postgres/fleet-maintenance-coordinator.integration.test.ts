@@ -177,7 +177,24 @@ function fleetOfSize(size: number): string[] {
   ));
 }
 
+/** Every companion once, in ring order, from whichever companion was first. */
+function expectRingRotation(served: readonly string[], fleet: readonly string[]): void {
+  const start = fleet.indexOf(served[0]!);
+  expect(served).toEqual([...fleet.slice(start), ...fleet.slice(0, start)]);
+}
+
 describe('Postgres fleet maintenance coordinator', () => {
+  it('accepts any rotation of the ring and rejects a skipped or repeated companion', () => {
+    const [first, second, third] = FLEET;
+    for (const served of [
+      [first, second, third], [second, third, first], [third, first, second],
+    ]) expectRingRotation(served, FLEET);
+    for (const served of [
+      [], [second, third], [first, third, second], [first, second, second],
+      [second, third, first, second],
+    ]) expect(() => expectRingRotation(served, FLEET)).toThrow();
+  });
+
   it('grants one baton in manifest order across independent connections', async () => {
     const databaseUrl = await freshDatabaseUrl();
     const stores = await Promise.all(FLEET.map(
@@ -393,7 +410,7 @@ describe('Postgres fleet maintenance coordinator', () => {
         stageDurationMs: 1,
         phase: 'must-wait',
       })).resolves.toMatchObject({ outcome: 'waiting' });
-      await expect(firstRun.result).resolves.toEqual({
+      await expect(firstRun.result).resolves.toMatchObject({
         outcome: 'ran',
         result: { outcome: 'complete' },
       });
@@ -424,7 +441,7 @@ describe('Postgres fleet maintenance coordinator', () => {
         action: 'preempt',
         nowMs: Date.now(),
       })).resolves.toBe(true);
-      await expect(holderRun.result).resolves.toEqual({
+      await expect(holderRun.result).resolves.toMatchObject({
         outcome: 'ran',
         result: { outcome: 'yield' },
       });
@@ -442,41 +459,64 @@ describe('Postgres fleet maintenance coordinator', () => {
         FleetMaintenanceProcess.start({ databaseUrl, companionId, fleetCompanionIds: fleet })
       )));
       try {
-        const served: string[] = [];
+        // Demand must outlive every round: the store passes over a companion
+        // whose demand expired, and that is not the order under test.
+        const demandLifetimeMs = 60_000;
+        const runOnce = (index: number) => processes[index]!.request<{
+          outcome: 'ran' | 'waiting';
+          retryAtMs?: number;
+          result?: { outcome: 'complete' | 'yield'; fencingToken: number };
+        }>({
+          action: 'run',
+          leaseDurationMs: demandLifetimeMs,
+          retryDelayMs: 20,
+          stageDurationMs: 2,
+          phase: 'fleet-quick-release-proof',
+        });
+        const grants: { companionId: string; fencingToken: number }[] = [];
         const pending = new Set(processes.keys());
+        const recordGrant = (index: number, fencingToken: number): void => {
+          grants.push({ companionId: fleet[index]!, fencingToken });
+          pending.delete(index);
+        };
+
+        // The first request to arrive starts the ring, and arrival order between
+        // processes is a race. Let a middle companion win it, then make every
+        // other demand live before any of them may take the baton.
+        const firstIndex = Math.floor(fleetSize / 2);
+        const first = await runOnce(firstIndex);
+        expect(first.outcome).toBe('ran');
+        recordGrant(firstIndex, first.result!.fencingToken);
+        const announcedAtMs = Date.now();
+        await Promise.all([...pending].map(index => processes[index]!.request<void>({
+          action: 'announce',
+          nowMs: announcedAtMs,
+          demandExpiresAtMs: announcedAtMs + demandLifetimeMs,
+        })));
+
         while (pending.size > 0) {
           const roundStartedAt = Date.now();
           const indices = [...pending];
-          const outcomes = await Promise.all(indices.map(index => processes[index]!.request<{
-            outcome: 'ran' | 'waiting';
-            retryAtMs?: number;
-            result?: { outcome: 'complete' | 'yield' };
-          }>({
-            action: 'run',
-            leaseDurationMs: 500,
-            retryDelayMs: 20,
-            stageDurationMs: 2,
-            phase: 'fleet-quick-release-proof',
-          })));
+          const outcomes = await Promise.all(indices.map(runOnce));
           const roundFinishedAt = Date.now();
-          const ran = outcomes.flatMap((outcome, position) => (
-            outcome.outcome === 'ran' ? [indices[position]!] : []
-          ));
-          expect(ran.length).toBeGreaterThan(0);
-          for (const index of ran) {
-            served.push(fleet[index]!);
-            pending.delete(index);
-          }
-          for (const outcome of outcomes) {
-            if (outcome.outcome !== 'waiting') continue;
+          for (const [position, outcome] of outcomes.entries()) {
+            if (outcome.outcome === 'ran') {
+              recordGrant(indices[position]!, outcome.result!.fencingToken);
+              continue;
+            }
             expect(outcome.retryAtMs).toBeGreaterThanOrEqual(roundStartedAt);
             expect(outcome.retryAtMs).toBeLessThanOrEqual(roundFinishedAt + 20);
           }
+          expect(pending.size).toBeLessThan(indices.length);
           if (pending.size > 0) await delay(20);
         }
-        // Whoever asks while nobody waits is first, and the order goes on from there.
-        // The manifest order itself is covered by the first test of this file.
-        expect(served.toSorted()).toEqual(fleet);
+        // One round can serve several companions, and its outcomes come back in
+        // fleet order. Only the fencing tokens give the real service order.
+        grants.sort((left, right) => left.fencingToken - right.fencingToken);
+        expect(grants.map(grant => grant.fencingToken)).toEqual(
+          fleet.map((_companionId, index) => index + 1),
+        );
+        expectRingRotation(grants.map(grant => grant.companionId), fleet);
       } finally {
         await Promise.all(processes.map(process => process.shutdown()));
       }

@@ -191,7 +191,7 @@ describe('GatewayOperatorAlertDispatcher', () => {
       }],
     });
     expect(discord.sendText).toHaveBeenCalledWith(
-      { channelId: 'discord:987654321098765432' },
+      { channelId: '987654321098765432' },
       '**Backup failed**\n\npg_dump exited 1',
     );
   });

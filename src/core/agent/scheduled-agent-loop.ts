@@ -145,7 +145,7 @@ function isInternalFollowUpMessage(message: AgentMessage): boolean {
   return (message as { role?: unknown }).role === 'custom';
 }
 
-function isIntentionalNoReplyResult(result: ToolResultMessage): boolean {
+export function isIntentionalNoReplyResult(result: ToolResultMessage): boolean {
   return result.toolName === RESPONSE_CONTROL_TOOL_NAME
     && result.isError !== true
     && isRecord(result.details)

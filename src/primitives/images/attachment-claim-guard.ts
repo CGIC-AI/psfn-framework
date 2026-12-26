@@ -203,9 +203,8 @@ const IMAGE_GENERATION_TOOL_NAMES = new Set([
   'image_edit',
 ]);
 
-const SELFIE_WORD_MATCH = /\bselfies?\b/iu;
 const NEGATED_SELFIE_REQUEST_MATCH =
-  /\b(?:do not|don't|never|stop|not asking(?: you)? (?:to|for)|no need (?:to|for)|no)\s+(?:\w+\s+){0,3}selfies?\b/iu;
+  /\b(?:do not|don't|never|stop|not asking(?: you)? (?:to|for)|no need (?:to|for)|no)\s+(?:\w+\s+){0,3}(?:selfie|pic|photo|picture)s?\b/iu;
 const SELFIE_HOW_TO_MATCH =
   /\b(?:tell|explain|show)\s+me\s+how\s+to\b|\bhow\s+do\s+(?:i|you)\s+take\b/iu;
 const EXPLICIT_SELFIE_REQUEST_MATCH = new RegExp(
@@ -224,6 +223,38 @@ const SELFIE_ROLEPLAY_EMOTE_MATCH = new RegExp(
   ].join('|'),
   'iu',
 );
+// Pictures come up in much ordinary talk. These are requests only where nothing but her follows the word.
+const PICTURE_ASKED_FOR = String.raw`(?:(?:a|an|another|one more|the|your|some|more)\s+)?(?:(?!look\b)\w+\s+)?(?:pic|photo|picture)s?(?=\s*(?:of (?:you|yourself|her|herself)\b|please\b|pls\b|now\b|[.!?,]|$))`;
+const EXPLICIT_PICTURE_REQUEST_MATCH = new RegExp(
+  [
+    // "I'll take a picture" is no request.
+    String.raw`(?<!\b(?:i|we|i'll|we'll|i'm|i've|let me) (?:\w+ ){0,2})\b(?:send|take|snap|share|show|give|post|shoot|grab|drop)\s+(?:me\s+|us\s+)?${PICTURE_ASKED_FOR}`,
+    String.raw`\b(?:can i|could i|may i|i(?:'d| would)? (?:love|like|want|need))\s+(?:to\s+)?(?:(?:get|have|see)\s+)?${PICTURE_ASKED_FOR}`,
+    String.raw`^(?:how about\s+|and\s+|now\s+)?${PICTURE_ASKED_FOR}\s*(?:please|pls)?[!?.]*$`,
+  ].join('|'),
+  'iu',
+);
+// Names nothing, so it counts only where she then acts out a picture by that name.
+const FOLLOW_UP_REQUEST_MATCH =
+  /(?:^|[.!?,] ?|\b(?:send|take|snap|share|show|give|post|shoot) (?:me )?)(?:another one|one more)(?= ?(?:please|pls)? ?(?:[.!?,]|$))/iu;
+const PICTURE_ROLEPLAY = String.raw`\b(?:(?:snaps?|snapping|takes?|taking|sends?|sending|shoots?|shooting|captures?|capturing|attaches|attaching)\b[^\n*_\]]{0,40}\b(?:selfie|photo|pic|picture)s?|(?:selfie|photo|pic|picture) (?:is )?(?:sent|attached|taken|incoming|delivered))\b`;
+const CAMERA_ROLEPLAY = String.raw`\b(?:(?:holds?|holding|lifts?|lifting|raises?|raising|angles?|angling|tilts?|tilting) (?:(?:up|out) )?(?:the|her|his|my|their) (?:phone|camera)|pos(?:es|ing) for the camera)\b`;
+const acted = (...ways: string[]): RegExp => new RegExp(
+  String.raw`(?:[*_]|\[)[^\n*_\]]{0,80}(?:${ways.join('|')})[^\n*_\]]{0,80}[*_\]]`,
+  'iu',
+);
+const PICTURE_ROLEPLAY_MATCH = acted(PICTURE_ROLEPLAY);
+const CAMERA_ROLEPLAY_MATCH = acted(PICTURE_ROLEPLAY, CAMERA_ROLEPLAY);
+
+/** `execute` lists what its script called; a picture that failed there was still tried. */
+function isPictureMadeInScript(toolName: string, details: unknown): boolean {
+  return toolName === 'execute'
+    && isRecord(details)
+    && Array.isArray(details.innerCalls)
+    && details.innerCalls.some(call => isRecord(call) && (
+      call.tool === 'selfie_create' || call.tool === 'generate_image'
+    ));
+}
 
 function isAnalyzeOnlyImageToolCall(name: string, args: unknown): boolean {
   if (name !== 'generate_image' && name !== 'media') return false;
@@ -283,6 +314,7 @@ export function hasImageGenerationToolCallInTurn(
       continue;
     }
     if (record.role === 'toolResult' && typeof record.toolName === 'string') {
+      if (isPictureMadeInScript(record.toolName, record.details)) return true;
       if (!IMAGE_GENERATION_TOOL_NAMES.has(record.toolName)) continue;
       if (isAnalyzeOnlyImageToolResult({
         toolName: record.toolName,
@@ -304,13 +336,16 @@ export function detectsUnbackedSelfieRoleplay(input: {
   requestAuthoredByUser: boolean;
 }): boolean {
   if (!input.requestAuthoredByUser) return false;
-  const requestText = input.requestText.trim();
-  if (!requestText || !SELFIE_WORD_MATCH.test(requestText)) return false;
+  const requestText = input.requestText.trim().replace(/\s+/gu, ' ');
   if (NEGATED_SELFIE_REQUEST_MATCH.test(requestText) || SELFIE_HOW_TO_MATCH.test(requestText)) {
     return false;
   }
-  if (!EXPLICIT_SELFIE_REQUEST_MATCH.test(requestText)) return false;
-  return SELFIE_ROLEPLAY_EMOTE_MATCH.test(input.responseText);
+  const { responseText } = input;
+  if (EXPLICIT_SELFIE_REQUEST_MATCH.test(requestText)) {
+    return SELFIE_ROLEPLAY_EMOTE_MATCH.test(responseText) || CAMERA_ROLEPLAY_MATCH.test(responseText);
+  }
+  if (EXPLICIT_PICTURE_REQUEST_MATCH.test(requestText)) return CAMERA_ROLEPLAY_MATCH.test(responseText);
+  return FOLLOW_UP_REQUEST_MATCH.test(requestText) && PICTURE_ROLEPLAY_MATCH.test(responseText);
 }
 
 export function buildMissingImageToolCorrectionContent(input: {

@@ -9,7 +9,7 @@ import { classifyPostTurnActionContention } from './post-turn-action-contention.
 import { Agent, type AgentTool } from '../../boundary/pi-agent/index.js';
 import type { AssistantMessage } from '@earendil-works/pi-ai';
 import { PSEUDO_TOOL_CALL_CORRECTION } from './pseudo-tool-call-guard.js';
-import { MISSING_IMAGE_ATTACHMENT_CORRECTION } from '../../primitives/images/attachment-claim-guard.js';
+import { MISSING_IMAGE_ATTACHMENT_CORRECTION, UNFULFILLED_IMAGE_EDIT_REQUEST_CORRECTION } from '../../primitives/images/attachment-claim-guard.js';
 import type { CanonicalModelRegistry, LLMContext, LLMResponse, MessageAddressingMetadata, ModelRegistryEntry, ModelSlot, SubstrateMessage } from '../../shared/contracts/runtime.js';
 import type { SubstrateConfig } from '../../system/config/runtime-config-contracts.js';
 import type { MemoryProvider, MemoryExtractor, LLMProviderPort } from './substrate-agent.js';
@@ -48,6 +48,9 @@ import {
 } from '../../system/capabilities/requirements.js';
 import { buildAgentControlPlane } from '../../app/agent/control-plane.js';
 import { Scheduler } from '../scheduler/scheduler.js';
+import { registerScheduledPromptTask } from '../scheduler/scheduled-prompts.js';
+import type { ScheduledPromptRecord } from '../scheduler/scheduled-prompt-store-port.js';
+import { ChannelSendRefusedError } from '../../shared/channel-send-refused.js';
 import { wirePostTurnActionRuntime } from '../../app/startup/composition/post-turn-actions.js';
 import { createAgentFacingIcpAutonomyRuntime } from '../icp/agent-facing-autonomy.js';
 import { CapabilityRuntime } from '../../system/capabilities/runtime.js';
@@ -78,6 +81,9 @@ import {
   TurnRecordRecoveryEvidenceError,
 } from './background-work/recovery-contract.js';
 import { CompanionVisibleOperationalError } from '../tools/results.js';
+import { UNCONFIRMED_TOOL_EXECUTION_CORRECTION } from './tool-outcome-claim-guard.js';
+import { RUNTIME_FALLBACK_NOTICE_TEMPLATES } from '../../shared/runtime-fallback-provenance.js';
+import { createDiscordDeliveryCheckpoint, deliverDiscordReply } from '../../app/agent/discord-reply-delivery.js';
 
 class SubstrateAgent extends RuntimeSubstrateAgent {
   constructor(...args: ConstructorParameters<typeof RuntimeSubstrateAgent>) {
@@ -97,7 +103,7 @@ const TEST_ASSISTANT_RESPONSE = `Mock response from ${TEST_COMPANION_NAME}`;
 
 // ── Mock pi-agent-core Agent ──
 // We mock Agent.prototype.prompt so it doesn't actually call the LLM.
-// It appends a fake assistant response to state.messages so extractResponseText works.
+// It appends a fake assistant response to state.messages so extractReply works.
 
 // pi-agent-core 0.73 removed the Agent mutator methods (setModel/setTools);
 // mutations now flow through assignments on `agent.state`. This helper
@@ -679,6 +685,61 @@ describe('SubstrateAgent real-SessionManager turn (B1 regression)', () => {
       // The turn ran end-to-end through prompt assembly and durably recorded the
       // new user+assistant turn on the owner session (2 seeded + 2 this turn).
       expect(sessionManager.getMessageCount('test-channel')).toBeGreaterThanOrEqual(4);
+    } finally {
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it('tells her in the conversation that a scheduled reply its channel refused reached nobody', async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), 'psfn-refused-follow-up-'));
+    try {
+      const config = makeConfig({ dataDir, databasePath: join(dataDir, 'test.db') });
+      const sessionManager = new RuntimeSessionManager(new SessionStore(dataDir), config);
+      sessionManager.recordUserMessage('test-channel', 'My interview is tomorrow.', 'user-1', 'TestUser');
+      const eventBus = new EventBus();
+      const agent = new SubstrateAgent(eventBus, makeMockLLMProvider(), sessionManager, 'test', config);
+      mockAssistantResponse('How did the interview go?');
+      const record: ScheduledPromptRecord = {
+        id: 'follow-up',
+        name: 'Follow-up',
+        prompt: 'Ask how the interview went.',
+        runAt: '2020-01-01T00:00:00.000Z',
+        createdAt: '2020-01-01T00:00:00.000Z',
+        source: 'intention_appraisal',
+        channelId: 'test-channel',
+        channelType: 'discord',
+        authorId: 'system:intention',
+        authorName: 'Whisper',
+        status: 'pending',
+        deliveryChannelId: 'test-channel',
+      };
+      const markFailed = vi.fn(async () => record);
+      const scheduler = new Scheduler(eventBus, { tickIntervalMs: 100, heartbeatIntervalMs: 500 });
+      registerScheduledPromptTask({
+        scheduler,
+        agentLoop: agent,
+        sender: { send: async () => { throw new ChannelSendRefusedError('The channel is gone', { permanent: true }); } },
+        scheduledPromptStore: { listPending: vi.fn(), markCompleted: vi.fn(), markFailed },
+        isApprovedPrimaryChannel: () => true,
+        record,
+        rehydrated: false,
+      });
+
+      await scheduler.tick();
+
+      expect(markFailed).toHaveBeenCalledExactlyOnceWith('follow-up', {
+        failedAt: expect.any(String),
+        failureReason: 'The channel is gone',
+      });
+      const snapshot = await sessionManager.captureTurnSessionContext({ channelId: 'test-channel' });
+      const context = await sessionManager.buildContext(
+        'test-channel', 'SYS', '', undefined, undefined, undefined, [], snapshot,
+      );
+      const messages = context.messages.map(message => JSON.stringify(message));
+      const said = messages.findIndex(message => message.includes('How did the interview go?'));
+      expect(said).toBeGreaterThanOrEqual(0);
+      expect(messages.slice(said).join('\n'))
+        .toContain('Your message above was not delivered: The channel is gone');
     } finally {
       rmSync(dataDir, { recursive: true, force: true });
     }
@@ -8366,27 +8427,242 @@ describe('what only she was told', () => {
   });
 });
 
-describe('the reply to a page', () => {
-  async function replyTo(routing: SubstrateMessage['routing']) {
+describe('a reply in several parts', () => {
+  const PARTS: ScriptedMessage[] = [
+    { words: 'Watch me.', calls: 'garden_ledger' }, { calls: 'garden_ledger' }, { thoughts: 'That went well.', words: 'There, all done.' },
+  ];
+  const WHOLE = 'Watch me.\n\nThere, all done.';
+
+  async function replyTo(where: Partial<SubstrateMessage>, script = PARTS) {
     const sessionManager = fromAny<any, unknown>(makeMockSessionManager());
-    const agent = new SubstrateAgent(new EventBus(), makeScriptedModel([
-      { words: 'Watch me.', calls: 'garden_ledger' },
-      { calls: 'garden_ledger' },
-      { words: 'There, all done.' },
-    ]), sessionManager, 'test', makeConfig());
+    const eventBus = new EventBus();
+    const agent = new SubstrateAgent(eventBus, makeScriptedModel(script), sessionManager, 'test', makeConfig());
     agent.registerTool(makeExtendedProbeTool('garden_ledger'), 'core');
+    const streamed: string[] = [];
+    eventBus.on('agent.stream.delta', ({ text }) => { streamed.push(text); });
     runRealPrompt();
-    const response = await agent.handleMessage(makeMessage({ ...(routing ? { routing } : {}) }));
-    return { reply: response.content, kept: sessionManager.recordAssistantMessage.mock.calls[0][1] };
+    const response = await agent.handleMessage(makeMessage(where));
+    return {
+      response, streamed: streamed.join(''),
+      kept: sessionManager.recordAssistantMessage.mock.calls.map((call: unknown[]) => call[1]),
+      recorded: sessionManager.recordTurn.mock.calls[0][0].assistantMessage?.content,
+    };
   }
 
-  it('is everything she wrote, because the page shows and says it while she writes', async () => {
-    const whole = 'Watch me.\n\nThere, all done.';
-    await expect(replyTo(ON_A_PAGE)).resolves.toEqual({ reply: whole, kept: whole });
+  it.each<[string, Partial<SubstrateMessage>]>([
+    ['a page', { routing: ON_A_PAGE }],
+    ['the API', { channelType: 'api', channelId: 'api:anna' }],
+    ['Telegram', { channelType: 'telegram', channelId: 'telegram:1' }],
+    ['a channel behind a plugin', { channelType: 'external', channelId: 'external:chat:1' }],
+    ['another companion', { channelType: 'companion', channelId: 'companion-dm:a:b' }],
+    ['the chat with a shard', { channelType: 'companion-ui', channelId: 'shard:one' }],
+  ])('is everything she wrote on %s', async (_, where) => {
+    const { response, streamed, kept, recorded } = await replyTo(where);
+    expect({ streamed, reply: response.content, kept, recorded }).toEqual({ streamed: WHOLE, reply: WHOLE, kept: [WHOLE], recorded: WHOLE });
   });
 
-  it('is her last message everywhere else', async () => {
-    await expect(replyTo(undefined)).resolves.toEqual({ reply: 'There, all done.', kept: 'There, all done.' });
+  it('is the same on the stream, on Discord, in the record and in the next prompt', async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), 'psfn-reply-parts-'));
+    try {
+      const config = makeConfig({ dataDir, databasePath: join(dataDir, 'test.db') });
+      const sessionManager = new RuntimeSessionManager(new SessionStore(dataDir), config);
+      const recordTurn = vi.spyOn(sessionManager, 'recordTurn');
+      const eventBus = new EventBus();
+      const prompts: string[] = [];
+      const agent = new SubstrateAgent(eventBus, makeScriptedModel([...PARTS, { words: 'You are welcome.' }], prompts), sessionManager, 'test', config);
+      agent.registerTool(makeExtendedProbeTool('garden_ledger'), 'core');
+      const streamed: string[] = [];
+      const stopListening = eventBus.on('agent.stream.delta', ({ text }) => { streamed.push(text); });
+      const onDiscord = { channelType: 'discord', channelId: '100000000000000001' } as const;
+
+      runRealPrompt();
+      const response = await agent.handleMessage(makeMessage(onDiscord));
+      stopListening();
+      const sent: string[] = [];
+      await deliverDiscordReply(onDiscord.channelId, createDiscordDeliveryCheckpoint(response, []), {
+        sendText: async (_channelId, content) => { sent.push(content); },
+        sendMedia: async () => undefined,
+        onTextDelivered: () => undefined,
+      });
+      runRealPrompt();
+      await agent.handleMessage(makeMessage({ ...onDiscord, id: 'msg-2', content: 'Thank you.' }));
+
+      expect(streamed.join('')).toBe(WHOLE);
+      expect(sent).toEqual([WHOLE]);
+      expect(recordTurn.mock.calls[0]![0].assistantMessage?.content).toBe(WHOLE);
+      const { messages } = JSON.parse(prompts[3]!) as LLMContext;
+      expect(messages.filter(({ role }) => role === 'assistant').map(({ content }) => (
+        typeof content === 'string' ? content : fromAny<any, unknown>(content).map(({ text }: { text: string }) => text).join('')
+      ))).toEqual([WHOLE]);
+      expect(prompts[3]!.split('Watch me.')).toHaveLength(2);
+    } finally {
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['internal:reflection:sleeptime-review', 'subagent:one', 'shard:one'])('is her last message in %s, where a program reads it', async (channelId) => {
+    const { response, recorded } = await replyTo({ channelType: 'terminal', channelId });
+    expect([response.content, recorded]).toEqual(['There, all done.', 'There, all done.']);
+  });
+
+  it.each<[string, Partial<SubstrateMessage>, string, string]>([
+    ['is none, when nobody has read what she wrote on the way', {}, '', ''],
+    ['is what a page has shown already', { routing: ON_A_PAGE }, '', 'Let me look.'],
+    ['is everything, when she says something as well', {}, 'It is late.', 'Let me look.\n\nIt is late.'],
+  ])('that ends with the choice to say nothing %s', async (_, where, words, reply) => {
+    const { response, kept } = await replyTo(where, [
+      { words: 'Let me look.', calls: 'garden_ledger' },
+      { words, calls: 'response_control', input: { action: 'no_reply' } },
+    ]);
+    expect(response.content).toBe(reply);
+    expect(response.metadata.noReply !== undefined).toBe(reply === '');
+    expect(kept).toEqual(reply ? [reply] : []);
+  });
+
+  it('has the notice of the runtime as a part of its own, on the stream as well', async () => {
+    const { response, streamed, recorded } = await replyTo({
+      attachments: [fromAny({ type: 'image', url: 'data:image/png;base64,aGVsbG8=', name: 'letter.png', contentType: 'image/png' })],
+    }, [{ words: 'Let me look.', calls: 'garden_ledger' }, { breaks: true }]);
+    const whole = `Let me look.\n\n${RUNTIME_FALLBACK_NOTICE_TEMPLATES.visionUnavailableWithText}`;
+    expect({ reply: response.content, streamed, recorded }).toEqual({ reply: whole, streamed: whole, recorded: whole });
+  });
+
+  it('is only the corrected attempt, with all its parts', async () => {
+    const eventBus = new EventBus();
+    const agent = new SubstrateAgent(eventBus, makeScriptedModel([
+      { words: 'I write it down.', calls: 'garden_ledger' }, { words: '<tool_call>garden_ledger({"text":"seeds"})</tool_call>' },
+      { words: 'Now I do.', calls: 'garden_ledger' }, { words: 'It is written.' },
+    ]), makeMockSessionManager(), 'test', makeConfig());
+    agent.registerTool(makeExtendedProbeTool('garden_ledger'), 'core');
+    runRealPrompt();
+    runRealPrompt();
+    const response = await agent.handleMessage(makeMessage());
+    expect(response.content).toBe('Now I do.\n\nIt is written.');
+  });
+});
+
+describe('a check of a reply in several parts', () => {
+  const REFUSED = { calls: 'garden_notes' };
+  const TAKEN = { calls: 'garden_notes', input: { entry: 'seeds' } };
+  const SILENCE = { calls: 'response_control', input: { action: 'no_reply' } };
+  const CLAIM = 'agent.tool_execution_claim.rejected';
+
+  async function check(script: ScriptedMessage[], where: Partial<SubstrateMessage> = {}) {
+    const eventBus = new EventBus();
+    const sessionManager = fromAny<any, unknown>(makeMockSessionManager());
+    const agent = new SubstrateAgent(eventBus, makeScriptedModel(script), sessionManager, 'test', makeConfig());
+    const tools = {
+      garden_ledger: makeExtendedProbeTool('garden_ledger'),
+      selfie_create: makeExtendedProbeTool('selfie_create'),
+      // It takes no call without an entry.
+      garden_notes: {
+        ...makeExtendedProbeTool('garden_notes'),
+        parameters: fromAny<any, unknown>({ type: 'object', properties: { entry: { type: 'string' } }, required: ['entry'] }),
+      },
+    };
+    for (const tool of Object.values(tools)) agent.registerTool(withCapabilityRequirement(tool, NO_CAPABILITY_REQUIREMENT), 'core');
+    const emitted = vi.spyOn(eventBus, 'emit');
+    const promptsBefore = promptSpy.mock.calls.length;
+    runRealPrompt();
+    const { content } = await agent.handleMessage(makeMessage(where));
+    expect(sessionManager.recordTurn.mock.calls[0][0].assistantMessage?.content).toBe(content);
+    expect(sessionManager.recordAssistantMessage.mock.calls.map((call: unknown[]) => call[1])).toEqual([content]);
+    return {
+      content,
+      prompts: promptSpy.mock.calls.length - promptsBefore,
+      ledgerRuns: vi.mocked(tools.garden_ledger.execute).mock.calls.length,
+      signals: emitted.mock.calls.map(([name]) => String(name)).filter(name => /claim|narration|unfulfilled|datetime_guard|corrected/u.test(name)),
+    };
+  }
+
+  it.each<[string, ScriptedMessage[], Partial<SubstrateMessage>]>([
+    ['on a channel', [{ words: 'I finished the draft. Let me save it.', ...REFUSED }, { words: 'I was not allowed to save it, so it is not stored.' }], {}],
+    ['on a page', [{ words: 'I finished the draft. Let me save it.', ...REFUSED }, { words: 'I was not allowed to save it, so it is not stored.' }], { routing: ON_A_PAGE }],
+    ['when a second try went well', [
+      { words: 'Let me save it.', ...REFUSED }, { words: 'I finished the entry. Once more.', ...TAKEN }, { words: 'Saved.' },
+    ], {}],
+    ['when another tool did it', [
+      { words: 'Let me save it.', ...REFUSED },
+      { words: 'I finished the draft anyway. I will put it in the ledger.', calls: 'garden_ledger' }, { words: 'It is in the ledger.' },
+    ], {}],
+  ])('takes nothing she wrote before a refused tool for a claim about it, %s', async (_, script, where) => {
+    const { content, signals } = await check(script, where);
+    expect(content).toBe(script.map(({ words }) => words).join('\n\n'));
+    expect(signals).toEqual([]);
+  });
+
+  it.each<[string, ScriptedMessage[], string[]]>([
+    ['the last', [{ words: 'Let me save it.', ...REFUSED }, { words: 'I saved it.' }], ['Let me save it.', UNCONFIRMED_TOOL_EXECUTION_CORRECTION]],
+    ['one in the middle', [
+      { words: 'Let me save it.', ...REFUSED }, { words: 'I saved it.', calls: 'embody' }, { words: 'Anything else?' },
+    ], ['Let me save it.', UNCONFIRMED_TOOL_EXECUTION_CORRECTION, 'Anything else?']],
+    ['two, with one correction', [
+      { words: 'Let me save it.', ...REFUSED }, { words: 'I saved it.', calls: 'embody' }, { words: 'Saved.' },
+    ], ['Let me save it.', UNCONFIRMED_TOOL_EXECUTION_CORRECTION]],
+  ])('corrects only the part that claims what a tool refused: %s', async (_, script, parts) => {
+    const { content, signals } = await check(script);
+    expect(content).toBe(parts.join('\n\n'));
+    expect(signals).toEqual([CLAIM]);
+  });
+
+  it.each<[string, Partial<SubstrateMessage>]>([['a channel', {}], ['a page', { routing: ON_A_PAGE }]])(
+    'asks for no call again that she wrote as text and made as well, on %s', async (_, where) => {
+      const { content, prompts, ledgerRuns } = await check([
+        { words: 'I note it. <tool_call>garden_ledger({"text":"seeds"})</tool_call>', calls: 'garden_ledger' }, { words: 'It is written.' },
+      ], where);
+      expect({ prompts, ledgerRuns }).toEqual({ prompts: 1, ledgerRuns: 1 });
+      expect(content).toBe('I note it. \n\nIt is written.');
+    },
+  );
+
+  it('asks for the call when only its text is there, though another tool ran with it', async () => {
+    runRealPrompt();
+    const { content, ledgerRuns } = await check([
+      { words: '<tool_call>garden_ledger({"text":"seeds"})</tool_call>', ...TAKEN }, SILENCE,
+      { calls: 'garden_ledger' }, { words: 'Now it is written.' },
+    ], { routing: ON_A_PAGE });
+    expect(ledgerRuns).toBe(1);
+    expect(content).toBe('Now it is written.');
+  });
+
+  it('keeps what she said before a call that she wrote as text twice', async () => {
+    const PSEUDO = { words: '<tool_call>garden_ledger({"text":"seeds"})</tool_call>' };
+    runRealPrompt();
+    const { content } = await check([PSEUDO, { words: 'The note is in.', ...TAKEN }, PSEUDO]);
+    expect(content).toBe(`The note is in.\n\n${PSEUDO_TOOL_CALL_CORRECTION}`);
+  });
+
+  it.each<[string, ScriptedMessage[], string[]]>([
+    ['not of one that ran', [{ words: "I'll send it now.", calls: 'garden_ledger' }, { words: 'It is on its way.' }], []],
+    ['not of one that ran and left her nothing to say', [{ words: "I'll send it now.", calls: 'garden_ledger' }, SILENCE], []],
+    ['of one that her last words announce', [
+      { words: 'Let me look.', calls: 'garden_ledger' }, { words: "I'll send it now." },
+    ], ['agent.tool_execution_narration.unfinished']],
+  ])('reports an action that never happened, %s', async (_, script, reported) => {
+    expect((await check(script, { routing: ON_A_PAGE })).signals).toEqual(reported);
+  });
+
+  it('asks for no picture again because of what she said before her answer, and leaves the claim out', async () => {
+    const { content, prompts } = await check([
+      { words: "Here's your selfie!", calls: 'garden_ledger' }, { words: 'The camera is broken, sorry.' },
+    ]);
+    expect(prompts).toBe(1);
+    expect(content).toBe('The camera is broken, sorry.');
+  });
+
+  it('sees no doubt about the clock in two parts that have none', async () => {
+    const { content, prompts } = await check([
+      { words: 'We could go out tonight.', calls: 'garden_ledger' }, { words: 'Are you sure you want to?' },
+    ]);
+    expect(prompts).toBe(1);
+    expect(content).toBe('We could go out tonight.\n\nAre you sure you want to?');
+  });
+
+  it('puts the correction of a picture she did not edit in the place of her answer only', async () => {
+    const { content } = await check([
+      { words: 'What a lovely garden.', calls: 'garden_ledger' }, { words: 'It is brighter now.' },
+    ], { content: 'Please edit this photo and make it brighter.' });
+    expect(content).toBe(`What a lovely garden.\n\n${UNFULFILLED_IMAGE_EDIT_REQUEST_CORRECTION}`);
   });
 });
 

@@ -65,7 +65,8 @@ import { wrapUntrustedContext } from '../../core/session/manager-primitives.js';
 import { buildSessionMetadataWithoutTurnRecord } from '../../core/session/turn-provenance.js';
 import type { SessionStore } from '../../persistence/sessions/store.js';
 import type { OutboundReplyGuardPort } from '../../system/lifecycle/outbound-reply-dedupe.js';
-import type { ChannelDisclosureContext } from '../../system/trust/policy.js';
+import { classifyChannelDisclosure, type ChannelDisclosureContext } from '../../system/trust/policy.js';
+import type { GatewayClient } from '../../boundary/gateway/client.js';
 import type { AgentResponse, SubstrateMessage } from '../../shared/contracts/runtime.js';
 import { createComponentLogger } from '../../shared/logger.js';
 import { toErrorMessage } from '../../shared/utils/errors.js';
@@ -138,6 +139,57 @@ export function createSessionRoomTranscript(
   };
 }
 
+type RoomReplyEntry = Parameters<EgressReplyRoomTranscriptPort['recordCompanionRoomReply']>[0];
+
+function createRoomReplyRecorder(transcript: EgressReplyRoomTranscriptPort): (entry: RoomReplyEntry) => void {
+  /**
+   * Delivered room replies whose transcript append failed, per room, in
+   * delivery order (psfn-framework-2oruf). Each later record on the room
+   * first re-appends these, so the transcript the next appraisal reads
+   * regains the companion's own replies in the order the room saw them.
+   */
+  const unrecordedRoomReplies = new Map<string, RoomReplyEntry[]>();
+  return (entry) => {
+    const queue = [...(unrecordedRoomReplies.get(entry.channelId) ?? []), entry];
+    while (queue.length > 0) {
+      const next = queue[0]!;
+      try {
+        transcript.recordCompanionRoomReply(next);
+      } catch (error) {
+        unrecordedRoomReplies.set(entry.channelId, queue);
+        log.warn('Autonomous room reply delivered but not recorded on the room transcript; will retry on the next room reply', {
+          channelId: entry.channelId,
+          pendingReplies: queue.length,
+          error: toErrorMessage(error),
+        });
+        return;
+      }
+      queue.shift();
+    }
+    unrecordedRoomReplies.delete(entry.channelId);
+  };
+}
+
+/**
+ * Records a reply to an external room when its bridge has fetched it. Sending
+ * one only puts it on a queue the bridge may never drain and a gateway stop
+ * empties, so the sender itself records nothing for these rooms.
+ */
+export function recordFetchedRoomReplies(
+  gateway: Pick<GatewayClient, 'onRoomReplyFetched'>,
+  transcript: EgressReplyRoomTranscriptPort,
+): void {
+  const record = createRoomReplyRecorder(transcript);
+  gateway.onRoomReplyFetched(({ channelId, content, fetchedAt }) => {
+    record({
+      channelId,
+      content,
+      timestampMs: Date.parse(fetchedAt),
+      channelVisibility: classifyChannelDisclosure(channelId).channelPrivacy,
+    });
+  });
+}
+
 export interface AgentLoopEgressReplySenderDeps {
   generator: EgressReplyGenerator;
   delivery: EgressReplyDelivery;
@@ -177,8 +229,9 @@ export interface AgentLoopEgressReplySenderDeps {
    * conversation the companion appears not to be in.
    *
    * Called ONLY after a confirmed delivery, behind the per-event fence and the
-   * shared outbound guard, so a re-drive appends nothing. Absent port keeps the
-   * previous behavior exactly.
+   * shared outbound guard, so a re-drive appends nothing. A reply to an
+   * `external` room is only queued here; see {@link recordFetchedRoomReplies}.
+   * Absent port keeps the previous behavior exactly.
    */
   roomTranscript?: EgressReplyRoomTranscriptPort;
   /**
@@ -360,38 +413,7 @@ export function createAgentLoopEgressReplySender(
     status: 'attempted' | 'delivered';
   }>();
 
-  /**
-   * Delivered room replies whose transcript append failed, per room, in
-   * delivery order (psfn-framework-2oruf). Each later record on the room
-   * first re-appends these, so the transcript the next appraisal reads
-   * regains the companion's own replies in the order the room saw them.
-   */
-  const unrecordedRoomReplies = new Map<string, Parameters<EgressReplyRoomTranscriptPort['recordCompanionRoomReply']>[0][]>();
-
-  const recordRoomReply = (
-    transcript: EgressReplyRoomTranscriptPort,
-    entry: Parameters<EgressReplyRoomTranscriptPort['recordCompanionRoomReply']>[0],
-    sourceEventId: string,
-  ): void => {
-    const queue = [...(unrecordedRoomReplies.get(entry.channelId) ?? []), entry];
-    while (queue.length > 0) {
-      const next = queue[0]!;
-      try {
-        transcript.recordCompanionRoomReply(next);
-      } catch (error) {
-        unrecordedRoomReplies.set(entry.channelId, queue);
-        log.warn('Autonomous room reply delivered but not recorded on the room transcript; will retry on the next room reply', {
-          channelId: entry.channelId,
-          sourceEventId,
-          pendingReplies: queue.length,
-          error: toErrorMessage(error),
-        });
-        return;
-      }
-      queue.shift();
-    }
-    unrecordedRoomReplies.delete(entry.channelId);
-  };
+  const recordRoomReply = deps.roomTranscript ? createRoomReplyRecorder(deps.roomTranscript) : undefined;
 
   const eventKey = (channelId: string, sourceEventId: string): string =>
     `${channelId}\u0000${sourceEventId}`;
@@ -546,19 +568,21 @@ export function createAgentLoopEgressReplySender(
         sourceTurnId: request.trigger.sourceEventId,
         senderKind: 'egress_lease_reply',
       });
+      if (channelType === 'external') {
+        // Only queued: `recordFetchedRoomReplies` records it once the bridge has it.
+        return { outcome: 'delivered', detail: 'queued_for_bridge' };
+      }
       // Record the companion's own delivered turn on the ROOM transcript, after
       // the guard so ordering matches what the room actually saw. A failure here
       // must never turn a delivered reply into a failed one: the message is
       // already in the room. The unrecorded reply is kept and re-appended before
       // the next reply on this room is recorded.
-      if (deps.roomTranscript) {
-        recordRoomReply(deps.roomTranscript, {
-          channelId: request.trigger.channelId,
-          content: reply,
-          timestampMs: now(),
-          channelVisibility: destinationDisclosure.channelPrivacy,
-        }, request.trigger.sourceEventId);
-      }
+      recordRoomReply?.({
+        channelId: request.trigger.channelId,
+        content: reply,
+        timestampMs: now(),
+        channelVisibility: destinationDisclosure.channelPrivacy,
+      });
       return { outcome: 'delivered' };
     },
   };

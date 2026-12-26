@@ -408,6 +408,50 @@ describe('createSubstrateStreamFn', () => {
     ]);
   });
 
+  it('finishes with the thinking blocks as they were produced, and streams only the readable text', async () => {
+    const config = makeConfig();
+    const produced = { api: 'anthropic-messages', provider: 'anthropic', model: 'claude-example' };
+    const transport = {
+      stream: vi.fn(async (_context: LLMContext, callbacks?: StreamCallbacks) => {
+        callbacks?.onText?.('Let me look.');
+        return {
+          content: 'Let me look.',
+          reasoning: 'first',
+          reasoningReplay: {
+            ...produced,
+            blocks: [
+              { thinking: 'first', thinkingSignature: 'signed-1', contentIndex: 0 },
+              { thinking: '', thinkingSignature: 'signed-2', redacted: true, contentIndex: 1 },
+              { thinking: 'unsigned', contentIndex: 4 },
+            ],
+          },
+          toolCalls: [{ id: 'call-1', name: 'memory_lookup', arguments: {} }],
+          model: 'claude-example',
+          inputTokens: 1,
+          outputTokens: 1,
+          stopReason: 'toolUse' as const,
+        };
+      }),
+    };
+    const stream = await createSubstrateStreamFn(config, { transport })(
+      fromAny({ id: 'deepseek/deepseek-v3.2', provider: 'openrouter', api: 'openai-completions', baseUrl: 'https://openrouter.ai/api/v1' }),
+      fromAny({ systemPrompt: 'System', messages: [{ role: 'user', content: 'hello', timestamp: 0 }] }),
+      {},
+    );
+    const events: any[] = [];
+    for await (const event of stream as AsyncIterable<any>) events.push(event);
+
+    expect(events.filter(event => event.type === 'thinking_delta').map(event => event.delta)).toEqual(['first']);
+    expect(events.at(-1).message).toMatchObject(produced);
+    expect(events.at(-1).message.content).toEqual([
+      { type: 'thinking', thinking: 'first', thinkingSignature: 'signed-1' },
+      { type: 'thinking', thinking: '', thinkingSignature: 'signed-2', redacted: true },
+      { type: 'text', text: 'Let me look.' },
+      { type: 'toolCall', id: 'call-1', name: 'memory_lookup', arguments: {} },
+      { type: 'thinking', thinking: 'unsigned' },
+    ]);
+  });
+
   it('threads the run abort signal to the provider transport so a cancel tears down the upstream stream (mmo9.6.1)', async () => {
     const config = makeConfig();
     const controller = new AbortController();

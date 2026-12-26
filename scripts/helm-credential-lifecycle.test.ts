@@ -2,15 +2,13 @@ import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { delimiter, isAbsolute, join, resolve } from 'node:path';
+import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { extractContainerEnv } from './verify-chart-render.js';
 
 // Only the Kubernetes/cert-manager infrastructure is substituted. The public
 // lifecycle executable, cryptographic generation and Helm renderer are real.
-const realHelm = (process.env.PATH ?? '').split(delimiter)
-  .map(directory => join(directory, 'helm'))
-  .find(candidate => isAbsolute(candidate) && existsSync(candidate)) ?? '';
+const realHelm = resolveRealHelm(process.env.PATH ?? '');
 const kubernetesBoundary = `#!/usr/bin/env node
 const fs = require('node:fs'); const path = require('node:path');
 const args = process.argv.slice(2); const dir = process.env.CREDENTIAL_TEST_ROOT;
@@ -40,6 +38,30 @@ if (args[0] === 'upgrade' && args[2] === 'credential-test') {
 }
 `;
 
+/**
+ * A version-manager shim is also called helm, and with no active version it
+ * runs the next helm on PATH. In these tests that is the fake boundary, so
+ * each candidate must identify itself while a fake helm is first on PATH.
+ */
+function resolveRealHelm(searchPath: string): string {
+  const root = mkdtempSync(join(tmpdir(), 'psfn-helm-probe-'));
+  try {
+    writeFileSync(join(root, 'helm'), '#!/bin/sh\necho "the next helm on PATH"\n', { mode: 0o700 });
+    const rejected: string[] = [];
+    for (const directory of searchPath.split(delimiter)) {
+      const candidate = join(directory, 'helm');
+      if (!isAbsolute(candidate) || !existsSync(candidate)) continue;
+      const probe = spawnSync(candidate, ['version', '--short'], {
+        encoding: 'utf8', env: { ...process.env, PATH: `${root}${delimiter}${searchPath}` },
+      });
+      if (probe.status === 0 && /^v\d+\.\d+\.\d+/u.test(probe.stdout)) return candidate;
+      const cause = probe.error?.message ?? (probe.stderr.trim() || probe.stdout.trim() || `exit status ${probe.status}`);
+      rejected.push(`${candidate} is not a Helm binary (a version-manager shim with no active version?): ${cause}`);
+    }
+    throw new Error(`These tests need a real Helm binary on PATH. ${rejected.join('; ') || 'PATH has no helm'}`);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+}
+
 function lifecycle(existing: Record<string, Record<string, string>> = {}, scenario = '') {
   const root = mkdtempSync(join(tmpdir(), 'psfn-credential-lifecycle-'));
   const bin = join(root, 'bin'); const system = join(root, 'system'); const companion = join(root, 'companion', 'main');
@@ -66,6 +88,23 @@ function lifecycle(existing: Record<string, Record<string, string>> = {}, scenar
   return { root, result, env, read: (name: string) => JSON.parse(readFileSync(join(root, `${name}.json`), 'utf8')) as Record<string, string>,
     cleanup: () => rmSync(root, { recursive: true, force: true }) };
 }
+
+describe('real Helm resolution', () => {
+  it('passes over a shim that runs the next helm on PATH, and names it when no real Helm is left', () => {
+    const shims = mkdtempSync(join(tmpdir(), 'psfn-helm-shim-'));
+    try {
+      const shim = join(shims, 'helm');
+      writeFileSync(shim, `#!/bin/sh
+self=$(dirname "$0"); IFS=:
+for dir in $PATH; do [ "$dir" != "$self" ] && [ -x "$dir/helm" ] && exec "$dir/helm" "$@"; done
+exit 1
+`, { mode: 0o700 });
+      expect(resolveRealHelm([shims, dirname(realHelm)].join(delimiter))).toBe(realHelm);
+      expect(() => resolveRealHelm(shims)).toThrow(`${shim} is not a Helm binary`);
+      expect(() => resolveRealHelm('')).toThrow('PATH has no helm');
+    } finally { rmSync(shims, { recursive: true, force: true }); }
+  });
+});
 
 describe('public Helm lifecycle credential staging', () => {
   it('forwards structured Helm settings to the real renderer without dropping key mappings', () => {

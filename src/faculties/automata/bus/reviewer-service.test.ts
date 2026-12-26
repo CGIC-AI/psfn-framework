@@ -117,7 +117,6 @@ function makeHarness(input: {
   review?: AutomataBusReviewerModelPort['review'];
   append?: AutomataBusReviewerMutationPort['appendRelation'];
 } = {}) {
-  const handled = new Set<string>();
   const outcomes: AutomataBusReviewerOutcome[] = [];
   const candidates = {
     generate: vi.fn(async () => batch(input.clusters ?? [cluster()])),
@@ -145,15 +144,20 @@ function makeHarness(input: {
     }))),
   };
   const outcomeStore: AutomataBusReviewerOutcomePort = {
-    findHandledClusterIds: vi.fn(async ({ clusterIds }) => (
-      clusterIds.filter(clusterId => handled.has(clusterId))
-    )),
+    findAttemptedClusters: vi.fn(async ({ clusterIds }: { clusterIds: readonly string[] }) => {
+      const handled = new Set(outcomes
+        .filter(outcome => outcome.status !== 'failed')
+        .map(outcome => outcome.clusterId));
+      const newestFirst = outcomes.map(outcome => outcome.clusterId).reverse();
+      return {
+        handledIds: clusterIds.filter(clusterId => handled.has(clusterId)),
+        failedIds: [...new Set(newestFirst)].reverse()
+          .filter(clusterId => clusterIds.includes(clusterId) && !handled.has(clusterId)),
+      };
+    }),
     record: vi.fn(async outcome => {
       if (!outcomes.some(existing => existing.attemptId === outcome.attemptId)) {
         outcomes.push(outcome);
-      }
-      if (['applied', 'no-change', 'uncertain'].includes(outcome.status)) {
-        handled.add(outcome.clusterId);
       }
     }),
     readHealth: vi.fn(async () => ({
@@ -387,6 +391,66 @@ describe('AutomataBusReviewerService', () => {
       scope: SCOPE,
       maxOutcomes: POLICY.maxClustersPerRun,
     });
+  });
+
+  it('retries failed reviews in turn, after clusters that were never attempted', async () => {
+    const clusters = Array.from({ length: POLICY.maxReviewsPerRun + 1 }, (_, index) => (
+      cluster('stale-evidence', [`event-${String(index)}`])
+    ));
+    const alwaysFailing = new Set(clusters.slice(0, POLICY.maxReviewsPerRun).map(entry => entry.clusterId));
+    const reviewed: string[][] = [];
+    const harness = makeHarness({
+      clusters,
+      findings: clusters.map(candidate => finding(candidate.eventIds[0]!)),
+      review: async ({ cluster: candidate }) => {
+        reviewed.at(-1)!.push(candidate.clusterId);
+        if (alwaysFailing.has(candidate.clusterId)) throw new Error('model returned malformed JSON');
+        return {
+          status: 'complete',
+          decision: { outcome: 'no-change', reason: 'No conflict.', evidenceRefs: ['artifact:event-5'] },
+        };
+      },
+    });
+
+    for (const runId of ['review-run-1', 'review-run-2', 'review-run-3']) {
+      reviewed.push([]);
+      await harness.service.run({ ...SCOPE, runId });
+    }
+
+    const [firstFailing, ...otherFailing] = [...alwaysFailing];
+    const fresh = clusters.at(-1)!.clusterId;
+    expect(reviewed[0]).toEqual([firstFailing, ...otherFailing]);
+    expect(reviewed[1]).toEqual([fresh, firstFailing, ...otherFailing.slice(0, -1)]);
+    // The fresh cluster got its answer. The failed one left out last time is next.
+    expect(reviewed[2]).toEqual([otherFailing.at(-1), firstFailing, ...otherFailing.slice(0, -1)]);
+  });
+
+  it.each([
+    { status: 'failed', reason: 'Evidence is incomplete.' },
+    {
+      status: 'partial',
+      decision: {
+        outcome: 'relation', relation: 'retracts', targetEventId: 'event-a',
+        reason: 'Evidence is incomplete.', evidenceRefs: ['artifact:event-a'],
+      },
+    },
+  ])('retries a review whose findings could not be read, but not one the reviewer declined (%#)', async (declined) => {
+    const harness = makeHarness({
+      clusters: [cluster('duplicate'), cluster('orphan-provenance', ['event-a'])],
+      review: async ({ cluster: candidate }) => (candidate.kind === 'orphan-provenance'
+        ? declined
+        : {
+          status: 'complete',
+          decision: { outcome: 'no-change', reason: 'No conflict.', evidenceRefs: ['artifact:event-a'] },
+        }),
+    });
+    vi.mocked(harness.findings.loadCurrent).mockRejectedValueOnce(new Error('connection reset'));
+
+    const first = await harness.service.run({ ...SCOPE, runId: 'review-run-1' });
+    expect(first.outcomes).toMatchObject({ failed: 1, partial: 1, stale: 0 });
+    expect(harness.mutations.appendRelation).not.toHaveBeenCalled();
+    const second = await harness.service.run({ ...SCOPE, runId: 'review-run-2' });
+    expect(second).toMatchObject({ attempted: 1, skippedHandled: 1, outcomes: { noChange: 1 } });
   });
 
   it('builds the scheduler-ready task and candidate generator from one owner policy', async () => {

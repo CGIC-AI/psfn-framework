@@ -183,6 +183,7 @@ describe('ChannelPluginHost', () => {
     }));
     host.wireMessages({
       requestAgentVoiceStream,
+      notifyRoomReplyFetched: vi.fn(),
       notifyOperator: vi.fn(async () => undefined),
     });
 
@@ -568,6 +569,7 @@ describe('ChannelPluginHost', () => {
     });
     host.wireMessages({
       requestAgentVoiceStream: vi.fn(),
+      notifyRoomReplyFetched: vi.fn(),
       notifyOperator: vi.fn(),
     });
     await host.initialize();
@@ -617,7 +619,7 @@ describe('ChannelPluginHost', () => {
     const requestAgentVoiceStream = vi.fn()
       .mockRejectedValueOnce(new Error('alpha handler exploded'))
       .mockResolvedValue({ content: 'ok', channelId: 'beta-channel', model: 'm', durationMs: 1 });
-    host.wireMessages({ requestAgentVoiceStream, notifyOperator: vi.fn() });
+    host.wireMessages({ requestAgentVoiceStream, notifyRoomReplyFetched: vi.fn(), notifyOperator: vi.fn() });
     await host.initialize();
     await host.start();
 

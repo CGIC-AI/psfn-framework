@@ -248,8 +248,9 @@ function reviewerPrompt(input: Parameters<AutomataBusReviewerModelPort['review']
   return JSON.stringify({
     cluster: input.cluster,
     findings: input.findings,
+    declinedEnvelope: { status: 'partial | failed', reason: 'required' },
     requiredEnvelope: {
-      status: 'complete | partial | failed',
+      status: 'complete',
       decision: {
         outcome: 'relation | no-change | uncertain',
         targetEventId: 'required for relation',
@@ -276,7 +277,7 @@ export function createAutomataBusReviewerModelAdapter(options: {
             'You are the offline Automata Bus evidence reviewer.',
             'Similarity is nomination only. Inspect the original claims and evidence.',
             'Return strict JSON only. Never rewrite prompts or mutate state directly.',
-            'If evidence is incomplete, return uncertain, partial, or failed; do not propose a relation.',
+            'If evidence is incomplete, return outcome uncertain or the declinedEnvelope; do not propose a relation.',
           ].join('\n'),
           messages: [{ role: 'user', content: reviewerPrompt(input) }],
         },
@@ -419,11 +420,21 @@ export function createAutomataBusReviewerOutcomeAdapter(options: {
     return history.map(parseOutcome).filter((outcome): outcome is AutomataBusReviewerOutcome => outcome !== null);
   };
   return {
-    findHandledClusterIds: async input => {
+    findAttemptedClusters: async input => {
       const requested = new Set(input.clusterIds);
-      return [...new Set((await readOutcomes(input.scope, input.clusterIds))
-        .map(outcome => outcome.clusterId)
-        .filter(clusterId => requested.has(clusterId)))];
+      const attempts = (await readOutcomes(input.scope, input.clusterIds))
+        .filter(outcome => requested.has(outcome.clusterId));
+      const handled = new Set(attempts
+        .filter(outcome => outcome.status !== 'failed')
+        .map(outcome => outcome.clusterId));
+      // The history is in append order: keep the position of the last attempt.
+      const failed = new Set<string>();
+      for (const { clusterId } of attempts) {
+        if (handled.has(clusterId)) continue;
+        failed.delete(clusterId);
+        failed.add(clusterId);
+      }
+      return { handledIds: [...handled], failedIds: [...failed] };
     },
     record: async outcome => {
       const run = reviewerRun(options.registry, options.companionId, outcome.reviewerRunId);

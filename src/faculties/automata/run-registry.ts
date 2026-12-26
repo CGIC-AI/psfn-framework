@@ -12,6 +12,10 @@ import {
   type ProductionAutomataClassId,
 } from './registry-contract.js';
 import { createAutomataTextValidator } from './validation.js';
+import { createComponentLogger } from '../../shared/logger.js';
+import { toErrorMessage } from '../../shared/utils/errors.js';
+
+const log = createComponentLogger('automata.run-registry');
 
 const ALLOWED_TRANSITIONS: Readonly<Record<AutomataRunStatus, readonly AutomataRunStatus[]>> = {
   queued: ['running', 'failed', 'cancelled'],
@@ -26,6 +30,12 @@ const ALLOWED_TRANSITIONS: Readonly<Record<AutomataRunStatus, readonly AutomataR
  * that owned it exited and its class has no redelivery path.
  */
 export const AUTOMATA_RUN_PROCESS_RESTART_REASON = 'process_restart_interrupted';
+
+/** Workers holding one run id, and the settlements its owner left to them meanwhile. */
+interface AutomataRunHold {
+  holders: number;
+  leftSettlements: Array<() => Promise<void>>;
+}
 
 /** One non-terminal `lease_retry` run a restarted process must account for. */
 export interface AutomataRedeliveryCandidate {
@@ -122,6 +132,9 @@ export class InMemoryAutomataRunStore implements AutomataRunStorePort {
 export class AutomataRunRegistry {
   private readonly runs = new Map<string, AutomataRunRecord>();
   private readonly classes: EffectiveAutomataClassDescriptor[];
+  private readonly runHolds = new Map<string, AutomataRunHold>();
+  /** Settles, and never rejects, when the settlement in progress on a run id has ended. */
+  private readonly runSettlements = new Map<string, Promise<void>>();
 
   private constructor(
     private readonly companionId: string,
@@ -358,6 +371,62 @@ export class AutomataRunRegistry {
   getRun(runId: string): AutomataRunRecord | null {
     const record = this.runs.get(runId);
     return record ? cloneAutomataRun(record) : null;
+  }
+
+  /**
+   * Mark a run id as being worked on in this process by a worker other than its
+   * owner. A settlement in progress ends first, so the worker then sees how the
+   * run ended before it starts. While the hold lasts, {@link settleUnheldRun}
+   * closes nothing. Call the returned release once the worker is done: the last
+   * one runs the settlements left meanwhile, which find the run closed or close
+   * it. It never rejects, so it cannot replace the worker's own result.
+   *
+   * Holds are process-local on purpose: a restart ends the work, and hydration
+   * then decides what happens to the run. The same goes for a run whose holder
+   * never releases it or whose settlement fails: it stays open for the stuck-job
+   * detector and the next hydration.
+   */
+  async holdRun(runId: string): Promise<() => Promise<void>> {
+    // No await between the last check and the claim, here and in settleUnheldRun.
+    while (this.runSettlements.has(runId)) await this.runSettlements.get(runId);
+    const hold = this.runHolds.get(runId) ?? { holders: 0, leftSettlements: [] };
+    hold.holders += 1;
+    this.runHolds.set(runId, hold);
+    return async () => {
+      hold.holders -= 1;
+      if (hold.holders > 0) return;
+      this.runHolds.delete(runId);
+      for (const settle of hold.leftSettlements) {
+        try {
+          await this.settleUnheldRun(runId, settle);
+        } catch (error) {
+          log.error('Automata run settlement left to a holder failed', {
+            runId,
+            error: toErrorMessage(error),
+          });
+        }
+      }
+    };
+  }
+
+  /**
+   * Run the owner's settlement of a run id while nobody can take a hold on it.
+   * If a worker already holds the run, leave the settlement to its release and
+   * return false at once, so an owner never waits for another worker. `settle`
+   * must read the run itself, because it can run later.
+   */
+  async settleUnheldRun(runId: string, settle: () => Promise<void>): Promise<boolean> {
+    while (this.runSettlements.has(runId)) await this.runSettlements.get(runId);
+    const hold = this.runHolds.get(runId);
+    if (hold) {
+      hold.leftSettlements.push(settle);
+      return false;
+    }
+    const settling = settle();
+    const ended = (): void => { this.runSettlements.delete(runId); };
+    this.runSettlements.set(runId, settling.then(ended, ended));
+    await settling;
+    return true;
   }
 
   async loadExactRun(runId: string): Promise<AutomataRunRecord | null> {

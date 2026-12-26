@@ -16,7 +16,7 @@ export interface SttStreamConfig {
 
 export interface SttTranscriptChunk {
   type: 'partial' | 'final';
-  /** Empty in a partial when the words before it turned out not to be any. */
+  /** Empty in a partial when the words before it turned out not to be any, and in a final that only ends the ones before it. */
   text: string;
   /** Provider-confirmed end of one spoken utterance within a continuous stream. */
   utteranceFinal?: boolean;

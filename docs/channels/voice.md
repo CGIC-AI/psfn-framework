@@ -74,7 +74,22 @@ else named "Wyoming" in the codebase is retired or leftover, not a setup path.
   (`src/channels/api/companion-ui-audio-socket.ts`) and hears replies there,
   sentence by sentence (`src/boundary/gateway/companion-ui-speech.ts`), with the
   configured STT and TTS providers. See
-  [companion-ui.md](./companion-ui.md#speaking-with-her).
+  [companion-ui.md](./companion-ui.md#speaking-with-her). When its connection is
+  renewed or lost, what was being said is sent again on the next one, and complete
+  words that waited behind another answer are answered there. An utterance is answered
+  once: the gateway tells the page which sound is in messages already, and the page
+  leaves that out. A duplicated action is worse than words that must be said again, so
+  these limits all lose words and repeat none. Of a sentence or an interruption longer
+  than twelve seconds only the end is sent again, so that the page keeps no longer
+  recording of a person. The beginning of a sentence is lost where the provider had
+  completed the words before it only after it had begun, and the connection ended in
+  the middle of it. Nothing that was sent is sent again where the gateway does not know
+  the stream: it is older than this rule, it has started since, or the page came back
+  more than two minutes after the gateway had seen the connection end; complete words
+  that waited there are lost too, unless that gateway still has the old connection
+  open and answers them itself. Words that screening refused are not tried again. Words
+  whose connection lost its access wait for the next one of the same person, as after a
+  renewed session.
 - **Satellite Hub**: the endpoint and embodiment runtime under
   `apps/satellite-hub` with two voice transports — an ESPHome Native API
   fallback (Python hub) and a custom realtime websocket hub (TypeScript) — both
@@ -163,7 +178,7 @@ the API voice websocket and the browser app.
 | Provider id | STT | TTS | Settings | Credential |
 | --- | --- | --- | --- | --- |
 | `deepgram` | yes | no | `deepgramModel`, `deepgramSttEndpoint` | `DEEPGRAM_API_KEY` |
-| `elevenlabs` | yes, Scribe realtime | yes | `elevenLabsEndpointBase`, `elevenLabsSttModelId` (STT), `elevenLabsModelId` and `ELEVENLABS_VOICE_ID` (TTS) | `ELEVENLABS_API_KEY` |
+| `elevenlabs` | yes, Scribe realtime | yes | `elevenLabsEndpointBase`, `elevenLabsSttModelId` (STT), `elevenLabsModelId` and `voiceId` or `ELEVENLABS_VOICE_ID` (TTS) | `ELEVENLABS_API_KEY` |
 | `speech_server` | yes | yes | `speechServerUrl`, `speechServerSttModel` (STT), `speechServerTtsModel` and `speechServerVoice` (TTS) | `SPEECH_SERVER_API_KEY`, optional |
 | `pipecat` | yes | no | `speechServerUrl`, `speechServerSttModel` | `SPEECH_SERVER_API_KEY`, optional |
 | `echo` | no | yes | `echoTtsUrl`, `echoTtsVoice`, `echoTtsPreset`, `echoTtsModel` | none |
@@ -179,6 +194,13 @@ Discord account, for the browser app and for `/v1/voice/ws`. The keys are shared
 and so are the address and the models of the speech server. An address of
 Deepgram or ElevenLabs in her overlay gets the shared key, so nobody should be
 able to write to that file who may not have the key.
+
+In a fleet, the voice a companion's own Garden shows under Settings, Channels & Voice
+is hers: `voiceId` (ElevenLabs), `echoTtsVoice` or `speechServerVoice`. It goes to
+her overlay. An empty field gives it up again, and she has the shared voice of
+`settings.json`, or of `ELEVENLABS_VOICE_ID`. Change the shared one in that file;
+the Garden of a fleet does not write it. There does not have to be one: a companion
+with neither her own voice nor a shared one is then not read aloud.
 
 The gateway reads the overlays when it starts, so restart it after a change. With
 a broken overlay a companion cannot be heard, cannot speak and is not on
@@ -216,7 +238,10 @@ OpenAI-shaped calls:
 To use it, set `speechServerUrl` to the address without `/v1`, give the gateway
 `SPEECH_SERVER_API_KEY` if the server asks for a key, choose `speech_server` as
 `sttProvider`, `ttsProvider` or both, and restart the gateway. The address may
-be http or https and may be private. Nothing is sent to it until it is chosen.
+be http or https and may be private. The Garden refuses one that cannot work, such
+as one with `/v1`, a password or a query. With a `/v1` that was saved before, the
+gateway starts, but no spoken turn works until it is corrected. Whether the server
+answers shows at the first spoken turn. Nothing is sent to it until it is chosen.
 
 The key goes to that address only: a redirect is an error and is never
 followed. Answers are limited in size and time. Errors and logs carry the HTTP
@@ -254,7 +279,8 @@ error, and so are 20 seconds without that close.
 ### Where a turn ends
 
 Every STT connector marks the end of what a person said with `utteranceFinal`.
-Deepgram and Pipecat decide that themselves. For `elevenlabs` and `speech_server` the gateway
+Deepgram and Pipecat decide that themselves. Where Deepgram ends an utterance with an empty
+result, the words before it are answered then. For `elevenlabs` and `speech_server` the gateway
 finds the turns (`stt/speech-turn-detector.ts`):
 
 - Speech is sound that stands out from the quietest level of the last seconds,
@@ -299,10 +325,16 @@ plays the PCM directly, but playing MP3 there needs `ffmpeg` on the gateway
 host.
 
 Audio is passed on as it arrives, which for `speech_server` is one sentence at a
-time. Discord waits up to 8 seconds for the next piece; a longer gap ends the
-reply there.
+time. Discord waits up to 30 seconds for the next piece; a longer gap ends the
+reply there. When the provider fails after she has begun, she says what had
+arrived and stops, and the turn is an error. She does not begin again, but
+"repeat" says the whole reply once more.
 
 ## What is read aloud
+
+A reply with a tool between its parts is read with all its parts, each of them once.
+Discord voice begins when the reply is complete; the live paths have read the first part
+by then and go on with the next.
 
 Discord voice, `/v1/voice/ws` and the browser app read a reply through one filter,
 `src/primitives/voice/spoken-text.ts`. It leaves out markup, web addresses, code blocks,
@@ -310,9 +342,10 @@ emoji, and what she does between single asterisks: `*smiles softly*`, `*tilts he
 a whole line of it, or several words set off by pauses, as in `I am... *barely above a
 whisper* ...glad`. Other words between asterisks are stressed ones and are read with
 their sentence, as in `do *not* touch it` or `*hugging you* never gets old`. So are the
-entries of a list, with a bullet or a number: `- *Take it at night.*` Where it is not clear
-which they are, they are read: an action that is heard is a blemish, a missing "not" says
-the opposite. The filter knows the usual English actions, and notes of them such as
+entries of a list, with a bullet, a number or a check mark, or with a dash on two lines or
+more: `- *Take it at night.*` And so is what tells what a thing does: `What does the strip do?
+*Turns red.*` Where it is not clear which they are, they are read: an action that is heard
+is a blemish, a missing "not" says the opposite. The filter knows the usual English actions, and notes of them such as
 `*soft laugh*`. Actions in other languages, and those written in another way, such as
 `(smiles)` or `_smiles_`, may be read.
 
@@ -337,8 +370,8 @@ The Discord adapter (`src/channels/discord/adapter.ts`) owns a
   runs the utterance through the configured message handler, and speaks the
   reply through a TTS connector; per-user stream error counters isolate a
   degraded stream and drive graceful teardown. Transcribing has 20 seconds from
-  the last sound, however long somebody speaks; a turn of more than 8 MiB of
-  PCM, about 43 seconds, is an error.
+  the last sound, however long somebody speaks; a turn of more than four minutes
+  is an error.
 
 In **gateway mode** the handler is installed by the voice module host:
 `createGatewayVoiceSurfaces` constructs a `GatewayVoiceModuleHost`, registers
@@ -503,6 +536,8 @@ before the text becomes a delta (`createPseudoToolCallStreamGuard`, in the event
 bridge every live reader shares). A genuine system withhold (no-reply /
 broadcast hold / notification-ack / empty) resolves to `bridge.withhold` — stop,
 don't speak the tail — and only a `send` disposition flushes the segmenter tail.
+A sentence ends at a mark with a space after it, or at `。！？` with the next letter,
+because Chinese and Japanese write no space.
 
 ### Gateway-mode composition
 

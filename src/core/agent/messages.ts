@@ -182,7 +182,8 @@ function isMusingReflectionChannel(channelId: string): boolean {
  * Standard messages (user, assistant, toolResult) pass through.
  * Custom messages are converted:
  * - compaction → user message with summary prefix
- * - systemNote → assistant-side internal note with [System note] prefix
+ * - systemNote → internal note with [System note] prefix: user-side where it prompted a model call,
+ *   assistant-side elsewhere
  * - internalWhisper → assistant-side private runtime note
  * - mirror → compact user-side mirror note
  * - continuity → filtered out (injected into system prompt instead)
@@ -245,80 +246,65 @@ export function convertToLlm(messages: AgentMessage[]): Message[] {
     }
   }
 
-  return renderUserlessArrayTurnTriggerNoteAsUser(
-    renderTrailingSystemNoteAsTurnTrigger(result),
-  );
+  return renderTurnTriggerNotesAsUser(result);
 }
 
 /**
- * A self-directed internal turn (free time, exploration, reflection) is
- * triggered by a system note, so its conversation would END on the
- * assistant-side note with no user turn. Strict OpenAI-compatible endpoints
- * (z.ai coding plan: 400 code 1214) reject a request whose last message is an
- * assistant message, so the trailing note -- and only a trailing one -- is sent
- * as the user-role turn trigger. Its attribution prefix and content are
- * unchanged, so it still reads as a runtime note rather than Participant speech
- * (psfn-framework-3pye5).
+ * Send the system notes that prompted a model call in the user role.
+ *
+ * A self-directed turn (free time, exploration, reflection) is prompted by a system note, and check-ins
+ * and corrections prompt later calls of a turn. Strict OpenAI-compatible endpoints reject a request that
+ * ends on an assistant message or has no user message (z.ai coding plan: 400 code 1214), so at each model
+ * call a trailing note is sent as user; if no user message came before the call, the latest note is
+ * (psfn-framework-3pye5, psfn-framework-blsz1). Prefix and content are unchanged, so it still reads as a
+ * runtime note rather than Participant speech.
+ *
+ * Invariant: within a turn, the roles and contents of one call are a prefix of the next call's. Hence the
+ * rule is applied to every call this transcript already contains, each one just before the response it
+ * produced, and not only to the call about to be made: a note keeps the role it was sent in. A call's
+ * outcome depends only on the messages before it, so later messages cannot change it.
  */
-function renderTrailingSystemNoteAsTurnTrigger(result: Message[]): Message[] {
-  const last = result.at(-1) as (Message & { messageClass?: string }) | undefined;
-  if (!last || last.role !== 'assistant' || last.messageClass !== MESSAGE_CLASSES.systemNote) {
-    return result;
+function renderTurnTriggerNotesAsUser(result: Message[]): Message[] {
+  let hasUserInput = false;
+  let latestNote = -1;
+  for (let index = 0; index <= result.length; index += 1) {
+    const message = result.at(index) as (Message & Partial<MessageClassMetadata>) | undefined;
+    const isModelCall = message === undefined || isModelResponse(message);
+    if (isModelCall && latestNote !== -1 && (latestNote === index - 1 || !hasUserInput)) {
+      result[latestNote] = asUserRoleNote(result[latestNote] as PiAssistantMessage);
+      hasUserInput = true;
+    }
+    if (message?.role === 'user' && hasUserContent(message)) {
+      hasUserInput = true;
+    } else if (message?.role === 'assistant' && message.messageClass === MESSAGE_CLASSES.systemNote) {
+      latestNote = index;
+    }
   }
-  const text = (last as PiAssistantMessage).content
-    .filter((block): block is { type: 'text'; text: string } => block.type === 'text')
-    .map(block => block.text)
-    .join('');
-  result[result.length - 1] = {
-    role: 'user',
-    content: text,
-    timestamp: last.timestamp,
-    messageClass: MESSAGE_CLASSES.systemNote,
-  } as ClassifiedUserMessage;
   return result;
 }
 
-/**
- * Replay parity for that same self-directed turn (psfn-framework-blsz1).
- * The trigger call sends the note in the user role, but the continuation
- * round of the same turn replays history where the note is no longer
- * trailing -- tool calls and tool results follow it -- so
- * renderTrailingSystemNoteAsTurnTrigger leaves it assistant-side and the
- * replay array contains NO user-role message at all. Strict
- * OpenAI-compatible endpoints reject such an array as an illegal messages
- * parameter (z.ai coding plan: 400 code 1214; first live-captured on the
- * free-time lane's second model call, 2026-12-04). When the converted array
- * has no user message anywhere, keep the turn-trigger note in the user role
- * it already had on the trigger call. The first system note is the turn
- * trigger in this shape (later notes are check-ins appended after the
- * trigger), and its attribution prefix keeps it reading as a runtime note,
- * not Participant speech. Ordinary conversations are unchanged: their arrays
- * contain a real user message, so they return untouched.
- */
-function renderUserlessArrayTurnTriggerNoteAsUser(result: Message[]): Message[] {
-  if (result.some(message => message.role === 'user')) {
-    return result;
-  }
-  const index = result.findIndex(message => {
-    const candidate = message as { role?: string; messageClass?: string };
-    return candidate.role === 'assistant'
-      && candidate.messageClass === MESSAGE_CLASSES.systemNote;
-  });
-  if (index === -1) {
-    return result;
-  }
-  const note = result[index] as PiAssistantMessage;
-  const text = note.content
-    .filter((block): block is { type: 'text'; text: string } => block.type === 'text')
-    .map(block => block.text)
-    .join('');
-  result[index] = {
+/** Runtime notes and session history name no provider; a response of this turn names the one it came from. */
+function isModelResponse(message: Message): boolean {
+  return message.role === 'assistant' && Boolean(message.provider);
+}
+
+/** Providers' converters drop a user message without content, or send it as good as empty. */
+function hasUserContent({ content }: UserMessage): boolean {
+  return typeof content === 'string'
+    ? content.trim().length > 0
+    : content.some(block => block.type === 'image' || block.text.trim().length > 0);
+}
+
+function asUserRoleNote(note: PiAssistantMessage): ClassifiedUserMessage {
+  return {
     role: 'user',
-    content: text,
+    content: note.content
+      .filter((block): block is { type: 'text'; text: string } => block.type === 'text')
+      .map(block => block.text)
+      .join(''),
     timestamp: note.timestamp,
     messageClass: MESSAGE_CLASSES.systemNote,
   } as ClassifiedUserMessage;
-  return result;
 }
 
 // ── Session entry conversion ──

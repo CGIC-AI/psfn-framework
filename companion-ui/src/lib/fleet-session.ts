@@ -200,7 +200,7 @@ export class FleetSessionClient {
     });
   }
 
-  async renewalDue(busy = false): Promise<boolean> {
+  private async renewalDue(busy = false): Promise<boolean> {
     return !this.keyMode && await renewalDue(busy);
   }
 

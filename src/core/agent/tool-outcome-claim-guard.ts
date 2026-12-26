@@ -136,6 +136,8 @@ export function rejectsUnconfirmedToolExecutionClaim(input: {
   activeToolNames?: readonly string[];
   responseText: string;
   turnMessages: readonly AgentMessage[];
+  /** She wrote this before other tools of the turn, so a call that is missing here can still come. */
+  moreToCome?: boolean;
 }): boolean {
   let observedNonExecutionOutcome = false;
   const successfulToolNames = new Set<string>();
@@ -186,6 +188,7 @@ export function rejectsUnconfirmedToolExecutionClaim(input: {
   // whether or not the request phrased the call as an explicit directive.
   if (
     successClaimed
+    && !input.moreToCome
     && observedToolOutcomes.length === 0
     && namesToolIdentifier(input.responseText, knownToolNames)
   ) {
@@ -193,6 +196,7 @@ export function rejectsUnconfirmedToolExecutionClaim(input: {
   }
   if (explicitlyRequestedToolSequence.length > 0 && successClaimed) {
     let observedIndex = 0;
+    let isPending = false;
     for (const requestedToolName of explicitlyRequestedToolSequence) {
       while (
         observedIndex < observedToolOutcomes.length
@@ -206,10 +210,12 @@ export function rejectsUnconfirmedToolExecutionClaim(input: {
         observedIndex += 1;
       }
       const matchingOutcome = observedToolOutcomes[observedIndex];
-      if (!matchingOutcome || matchingOutcome.outcome !== 'success') return true;
+      isPending = !matchingOutcome && input.moreToCome === true;
+      if (isPending) break;
+      if (matchingOutcome?.outcome !== 'success') return true;
       observedIndex += 1;
     }
-    return false;
+    if (!isPending) return false;
   }
 
   return successfulToolNames.size === 0 && observedNonExecutionOutcome && successClaimed;

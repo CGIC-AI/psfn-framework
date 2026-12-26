@@ -1,3 +1,4 @@
+import { fromAny } from '@total-typescript/shoehorn';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
@@ -13,7 +14,8 @@ import { TurnSupportRuntime } from './turn-support-runtime.js';
 import { IntrospectionTurnSensitivityDecisions } from '../../../faculties/introspection/turn-sensitivity.js';
 import type { BackgroundWorkSupervisor } from '../background-work/supervisor.js';
 import { resolveSessionEntryReflectionTurnProvenance } from '../../session/reflection-turn-provenance.js';
-import type { SubstrateMessage } from '../../../shared/contracts/runtime.js';
+import type { Attachment, SubstrateMessage } from '../../../shared/contracts/runtime.js';
+import { SubstrateAgent } from '../substrate-agent.js';
 import { UserContinuityStore } from '../../session/continuity.js';
 import {
   accumulateDisclosureSource,
@@ -215,6 +217,91 @@ describe('TurnSupportRuntime role-envelope projections', () => {
 
     expect(normalizeTurnRecord(JSON.parse(JSON.stringify(record)), channelId).custodySnapshotAbsence)
       .toBe('write_failed');
+  });
+
+  it('records a redelivered message once and gives its turn the row of the interrupted attempt', () => {
+    const runtime = new TurnSupportRuntime({
+      eventBus: new EventBus(),
+      sessionManager,
+      backgroundWorkSupervisor: null,
+      hashPromptText: text => `hash:${text.length}`,
+      resolveContextWindow: () => 1_000,
+    });
+    const channelId = 'example-room';
+    const message: SubstrateMessage = {
+      id: 'message-1',
+      channelId,
+      channelType: 'discord',
+      authorId: 'person-1',
+      authorName: 'Example Person',
+      content: 'Are you there?',
+      timestamp: new Date('2026-03-02T00:00:00.000Z'),
+    };
+    const record = (delivered: SubstrateMessage) => runtime.recordUserMessage(
+      delivered,
+      { logicalSessionId: channelId, sourceChannelId: channelId },
+      createTurnId(),
+      delivered.id,
+      'regular',
+      undefined,
+      undefined,
+      'human',
+    );
+    const redelivered = { ...message, routing: { redelivered: true as const } };
+
+    const interrupted = record(message);
+    expect(interrupted).not.toBeNull();
+    expect(record(redelivered)).toBe(interrupted);
+    expect(sessionManager.getRecentSessionEntries(channelId, 10)).toHaveLength(1);
+
+    // Interrupted before the first attempt recorded it: the redelivery does.
+    expect(record({ ...redelivered, id: 'message-2' })).not.toBe(interrupted);
+    expect(sessionManager.getRecentSessionEntries(channelId, 10)).toHaveLength(2);
+  });
+
+  it('keeps the names of the attachments of a reply with the recorded reply', () => {
+    const runtime = new TurnSupportRuntime({
+      eventBus: new EventBus(),
+      sessionManager,
+      backgroundWorkSupervisor: null,
+      hashPromptText: text => `hash:${text.length}`,
+      resolveContextWindow: () => 1_000,
+    });
+    const channelId = 'example-room';
+    const record = (id: string, attachments: Attachment[]) => runtime.recordAssistantMessage(
+      {
+        id,
+        channelId,
+        channelType: 'discord',
+        authorId: 'person-1',
+        authorName: 'Example Person',
+        content: 'Draw a cat.',
+        timestamp: new Date('2026-03-02T00:00:00.000Z'),
+      },
+      { logicalSessionId: channelId, sourceChannelId: channelId },
+      createTurnId(),
+      id,
+      `reply to ${id}`,
+      'regular',
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      attachments,
+    );
+    const find = (id: string) => SubstrateAgent.prototype.findRecordedReply.call(
+      fromAny({ sessionManager }),
+      channelId,
+      id,
+    );
+
+    record('message-1', [{
+      url: 'https://images.example.test/cat.png', contentType: 'image/png', name: 'cat.png',
+    }]);
+    record('message-2', []);
+    expect(find('message-1')).toEqual({ content: 'reply to message-1', attachmentNames: ['cat.png'] });
+    expect(find('message-2')).toEqual({ content: 'reply to message-2', attachmentNames: [] });
+    expect(find('message-3')).toBeNull();
   });
 
   it('persists scheduler-authored reflection stage provenance on the durable continuity row', () => {

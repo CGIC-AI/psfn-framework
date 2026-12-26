@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { extractWholeReplyText, getLatestAssistantMessage, resolveContextWindow } from './agent-state-runtime.js';
+import { extractWholeReply, getLatestAssistantMessage, resolveContextWindow } from './agent-state-runtime.js';
+import { joinReplyParts } from './reply-parts.js';
 import type { SubstrateConfig } from '../../../system/config/runtime-config-contracts.js';
 
 function makeConfig(overrides: Partial<SubstrateConfig> = {}): SubstrateConfig {
@@ -86,7 +87,7 @@ describe('getLatestAssistantMessage', () => {
   });
 });
 
-describe('extractWholeReplyText', () => {
+describe('extractWholeReply', () => {
   const user = { role: 'user', content: 'dance for me' };
   const result = { role: 'toolResult', content: [{ type: 'text', text: 'ok' }] };
   const wrote = (text: string, calls = 0) => ({
@@ -96,9 +97,9 @@ describe('extractWholeReplyText', () => {
       ...Array.from({ length: calls }, () => ({ type: 'toolCall', name: 'embody' })),
     ],
   });
-  const replyIn = (messages: unknown[], upperBoundExclusive?: number) => extractWholeReplyText({
+  const replyIn = (messages: unknown[], upperBoundExclusive?: number) => joinReplyParts(extractWholeReply({
     messages, ...(upperBoundExclusive === undefined ? {} : { upperBoundExclusive }), logger: { warn: () => undefined },
-  });
+  }));
 
   it('joins what she wrote before and after her tools, in this turn only', () => {
     expect(replyIn([
@@ -121,6 +122,7 @@ describe('extractWholeReplyText', () => {
     const note = { role: 'custom', type: 'systemNote', content: 'You wrote a tool call as text.' };
     expect(replyIn([user, wrote('embody(wave)'), note, wrote('', 1), result, wrote('There.')])).toBe('There.');
     expect(replyIn([user, wrote('embody(wave)'), wrote('That did not work.')])).toBe('That did not work.');
+    expect(replyIn([user, wrote('Watch me.', 1), result, wrote('embody(wave)'), wrote('That did not work.')])).toBe('Watch me.\n\nThat did not work.');
   });
 
   it('goes on over the note that only pauses a long run', () => {

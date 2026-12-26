@@ -1,8 +1,10 @@
 import type {
   AutomataRedeliveryCandidate,
   AutomataRunRedeliveryOracle,
+  RegisterAutomataRunInput,
 } from '../../../faculties/automata/run-registry.js';
 import {
+  MEMORY_EXTRACTION_TASK_LABEL,
   memoryExtractionTurnIdFromRunId,
   memoryExtractionTurnRunId,
 } from '../../../faculties/memory/extraction/memory-extraction-automata-run.js';
@@ -10,6 +12,7 @@ import {
   BACKGROUND_WORK_LEASE_EXPIRY_LIMIT,
   type BackgroundWorkKind,
   type BackgroundWorkState,
+  type StoredBackgroundWorkJob,
 } from './types.js';
 
 const INTENTION_POST_TURN_HOOKS_RUN_PREFIX = 'intention-post-turn-hooks:';
@@ -85,6 +88,29 @@ export function backgroundWorkLinkedRunIds(
     default:
       throw new Error(`Unknown background-work kind "${job.kind}" in run linkage.`);
   }
+}
+
+/**
+ * The Automata run a memory-extraction job owns. The extractor registers it
+ * when extraction really starts, and the job's lifecycle settles it, so both
+ * derive the same durable binding here.
+ */
+export function memoryExtractionJobRunBinding(
+  job: Pick<
+    StoredBackgroundWorkJob,
+    'jobId' | 'logicalSessionId' | 'sourceChannelId' | 'sourceRequestId' | 'createdAtMs'
+  >,
+): RegisterAutomataRunInput {
+  return {
+    runId: job.sourceRequestId,
+    automatonClass: 'memory.extraction',
+    workerId: `background-work:${job.jobId}`,
+    taskId: job.logicalSessionId,
+    taskLabel: MEMORY_EXTRACTION_TASK_LABEL,
+    taskSummary: 'Extract durable memory from a canonical source turn',
+    sessionIds: [...new Set([job.logicalSessionId, job.sourceChannelId])],
+    createdAtMs: job.createdAtMs,
+  };
 }
 
 export const RUN_CLASS_JOB_KIND: Readonly<Record<string, BackgroundWorkKind>> = {

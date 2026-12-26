@@ -1,10 +1,9 @@
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { fromAny } from '@total-typescript/shoehorn';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { EventBus } from '../../shared/event-bus.js';
-import { SessionStore } from '../../persistence/sessions/store.js';
 import type { SubstrateConfig } from '../../system/config/runtime-config-contracts.js';
 import type { IntentionalNoReplyMetadata, SubstrateMessage } from '../../shared/contracts/runtime.js';
 import type {
@@ -83,6 +82,7 @@ vi.mock('discord.js', () => {
     }
 
     return {
+      DiscordAPIError: class extends Error {},
       Client: MockClient,
       ActionRowBuilder: MockActionRowBuilder,
       ButtonBuilder: MockButtonBuilder,
@@ -150,20 +150,10 @@ vi.mock('./voice.js', () => {
   };
 });
 
+import { DiscordAPIError } from 'discord.js';
+import { ChannelSendRefusedError } from '../../shared/channel-send-refused.js';
 import { DiscordAdapter } from './adapter.js';
 import { STANDARD_REACTION_SUBSET } from '../shared/reaction-surface.js';
-
-interface MockDiscordMessage {
-  id: string;
-  content: string;
-  createdTimestamp: number;
-  author: {
-    id: string;
-    username: string;
-    displayName?: string;
-    bot: boolean;
-  };
-}
 
 interface MockDiscordAttachment {
   id: string;
@@ -197,7 +187,6 @@ function makeConfig(overrides: Partial<SubstrateConfig> = {}): SubstrateConfig {
     modelRoster: {
       chat: { model: 'test', provider: 'test', maxTokens: 1024, contextWindow: 128_000 },
     },
-    discordBackfillOnStartup: true,
     discordTriggerWords: [],
     discordTriggerReactions: ['👆'],
     discordTriggerListenWindowMs: 120_000,
@@ -206,39 +195,7 @@ function makeConfig(overrides: Partial<SubstrateConfig> = {}): SubstrateConfig {
   };
 }
 
-function makeMessage(
-  id: string,
-  timestamp: number,
-  options?: { content?: string; bot?: boolean; authorId?: string; displayName?: string },
-): MockDiscordMessage {
-  return {
-    id,
-    content: options?.content ?? `content-${id}`,
-    createdTimestamp: timestamp,
-    author: {
-      id: options?.authorId ?? `user-${id}`,
-      username: `user-${id}`,
-      displayName: options?.displayName ?? `User ${id}`,
-      bot: options?.bot ?? false,
-    },
-  };
-}
-
-function makeTextChannel(messages: MockDiscordMessage[]) {
-  const fetch = vi.fn(async () => {
-    return new Map(messages.map(msg => [msg.id, msg]));
-  });
-
-  return {
-    channel: {
-      isTextBased: () => true,
-      messages: { fetch },
-    },
-    fetch,
-  };
-}
-
-describe('DiscordAdapter startup backfill', () => {
+describe('DiscordAdapter startup', () => {
   it('requests privileged member observation only when evidence mappings enable it', async () => {
     new DiscordAdapter(makeConfig(), new EventBus());
     const disabledClient = discordMock.createdClients.at(-1) as {
@@ -265,13 +222,8 @@ describe('DiscordAdapter startup backfill', () => {
     })).resolves.toEqual({ status: 'bot_absent' });
   });
 
-  let sessionsDir: string;
-  let store: SessionStore;
-
   beforeEach(() => {
     resetRuntimeChannelEnvelopeLabels();
-    sessionsDir = mkdtempSync(join(tmpdir(), 'psfn-discord-adapter-'));
-    store = new SessionStore(sessionsDir);
     discordMock.channelsById.clear();
     discordMock.createdClients.length = 0;
     voiceMock.init.mockReset();
@@ -279,264 +231,13 @@ describe('DiscordAdapter startup backfill', () => {
     voiceMock.stop.mockResolvedValue(undefined);
   });
 
-  afterEach(() => {
-    rmSync(sessionsDir, { recursive: true, force: true });
-  });
-
   it('does not throw when discord token is missing', async () => {
-    const adapter = new DiscordAdapter(makeConfig({ discordToken: '' }), new EventBus(), { sessionStore: store });
+    const adapter = new DiscordAdapter(makeConfig({ discordToken: '' }), new EventBus());
 
     await expect(adapter.start()).resolves.toBeUndefined();
 
     const client = discordMock.createdClients[0];
     expect(client.login).not.toHaveBeenCalled();
-  });
-
-  it('backfills only channels with existing discord sessions', async () => {
-    store.append({
-      channelId: '123456789012345678',
-      role: 'user',
-      content: 'existing discord session',
-      authorId: 'u1',
-      authorName: 'User One',
-      timestamp: 1000,
-      discordMessageId: 'm-existing',
-    });
-    store.append({
-      channelId: 'api:test-session',
-      role: 'user',
-      content: 'existing api session',
-      authorId: 'api-user',
-      authorName: 'API User',
-      timestamp: 2000,
-    });
-
-    const textChannel = makeTextChannel([
-      makeMessage('m-new-1', 3000, { content: 'new from discord' }),
-    ]);
-    discordMock.channelsById.set('123456789012345678', textChannel.channel);
-
-    const adapter = new DiscordAdapter(makeConfig(), new EventBus(), { sessionStore: store });
-    await adapter.start();
-
-    const client = discordMock.createdClients[0];
-    expect(client.channels.fetch).toHaveBeenCalledTimes(1);
-    expect(client.channels.fetch).toHaveBeenCalledWith('123456789012345678');
-    expect(store.count('123456789012345678')).toBe(2);
-    expect(store.count('api:test-session')).toBe(1);
-  });
-
-  it('uses bounded backfill fetch, skips bot messages, and records missed messages', async () => {
-    store.append({
-      channelId: '123456789012345678',
-      role: 'user',
-      content: 'old user',
-      authorId: 'user-1',
-      authorName: 'User One',
-      timestamp: 1000,
-      discordMessageId: 'm-old',
-    });
-    store.append({
-      channelId: '123456789012345678',
-      role: 'assistant',
-      content: 'assistant response',
-      timestamp: 1100,
-    });
-
-    const textChannel = makeTextChannel([
-      makeMessage('m-bot', 1200, { bot: true }),
-      makeMessage('m-new-2', 1400, { content: 'second new message' }),
-      makeMessage('m-new-1', 1300, { content: 'first new message' }),
-    ]);
-    discordMock.channelsById.set('123456789012345678', textChannel.channel);
-
-    const adapter = new DiscordAdapter(makeConfig(), new EventBus(), { sessionStore: store });
-    await adapter.start();
-
-    expect(textChannel.fetch).toHaveBeenCalledTimes(1);
-    expect(textChannel.fetch).toHaveBeenCalledWith({ limit: 100, after: 'm-old' });
-
-    const entries = store.getRecent('123456789012345678', 10);
-    const appended = entries.filter(e => e.discordMessageId?.startsWith('m-new-'));
-    expect(appended).toHaveLength(2);
-    expect(appended[0].discordMessageId).toBe('m-new-1');
-    expect(appended[1].discordMessageId).toBe('m-new-2');
-    expect(appended[0].content).toBe('first new message');
-    expect(appended[1].content).toBe('second new message');
-  });
-
-  it('records allowlisted companion bot messages during startup backfill', async () => {
-    store.append({
-      channelId: '123456789012345678',
-      role: 'user',
-      content: 'old user',
-      authorId: 'user-1',
-      authorName: 'User One',
-      timestamp: 1000,
-      discordMessageId: 'm-old',
-    });
-
-    const textChannel = makeTextChannel([
-      makeMessage('m-self', 1200, { bot: true, authorId: 'bot-1', content: 'own prior reply' }),
-      makeMessage('m-other-bot', 1300, { bot: true, authorId: 'untrusted-bot', content: 'untrusted bot' }),
-      makeMessage('m-companion-bot', 1400, {
-        bot: true,
-        authorId: 'companion-bot',
-        displayName: 'Companion',
-        content: 'companion prior message',
-      }),
-    ]);
-    discordMock.channelsById.set('123456789012345678', textChannel.channel);
-
-    const adapter = new DiscordAdapter(makeConfig(), new EventBus(), {
-      sessionStore: store,
-      allowedBotUserIds: ['companion-bot'],
-    });
-    await adapter.start();
-
-    const entries = store.getRecent('123456789012345678', 10);
-    const appended = entries.filter(e => e.discordMessageId?.startsWith('m-'));
-    expect(appended.map(entry => entry.discordMessageId)).toEqual(['m-old', 'm-companion-bot']);
-    expect(appended.at(-1)).toEqual(expect.objectContaining({
-      content: 'companion prior message',
-      authorId: 'companion-bot',
-      authorName: 'Companion',
-    }));
-  });
-
-  it('excludes authenticated sibling ready notices from startup backfill', async () => {
-    const siblingCompanionId = createCompanionId('22222222-2222-4222-8222-222222222222');
-    store.append({
-      channelId: '123456789012345678',
-      role: 'user',
-      content: 'old user',
-      authorId: 'user-1',
-      authorName: 'User One',
-      timestamp: 1000,
-      discordMessageId: 'm-old',
-    });
-
-    const textChannel = makeTextChannel([
-      makeMessage('m-sibling-ready', 1200, {
-        bot: true,
-        authorId: 'sibling-bot',
-        content: `[agent:${siblingCompanionId}] I'm back~ (startup took 0s)`,
-      }),
-      makeMessage('m-sibling-chat', 1300, {
-        bot: true,
-        authorId: 'sibling-bot',
-        content: 'ordinary sibling chat remains conversational context',
-      }),
-    ]);
-    discordMock.channelsById.set('123456789012345678', textChannel.channel);
-
-    const adapter = new DiscordAdapter(makeConfig(), new EventBus(), {
-      sessionStore: store,
-      account: {
-        accountId: 'acct-a',
-        companionId: createCompanionId('11111111-1111-4111-8111-111111111111'),
-        token: 'token-acct-a',
-        siblingBotIdentities: () => [{
-          botUserId: 'sibling-bot',
-          companionId: siblingCompanionId,
-        }],
-      },
-    });
-    await adapter.start();
-
-    const appendedIds = store.getRecent('123456789012345678', 10)
-      .map(entry => entry.discordMessageId);
-    expect(appendedIds).toEqual(['m-old', 'm-sibling-chat']);
-  });
-
-  it('deduplicates by discord message id before appending', async () => {
-    store.append({
-      channelId: '123456789012345678',
-      role: 'user',
-      content: 'already have this',
-      authorId: 'user-1',
-      authorName: 'User One',
-      timestamp: 1000,
-      discordMessageId: 'm-dup',
-    });
-
-    const textChannel = makeTextChannel([
-      makeMessage('m-dup', 1100, { content: 'duplicate payload' }),
-      makeMessage('m-fresh', 1200, { content: 'fresh payload' }),
-    ]);
-    discordMock.channelsById.set('123456789012345678', textChannel.channel);
-
-    const adapter = new DiscordAdapter(makeConfig(), new EventBus(), { sessionStore: store });
-    await adapter.start();
-
-    const entries = store.getRecent('123456789012345678', 10);
-    const discordEntries = entries.filter(e => e.discordMessageId);
-    expect(discordEntries).toHaveLength(2);
-    expect(discordEntries[0].discordMessageId).toBe('m-dup');
-    expect(discordEntries[1].discordMessageId).toBe('m-fresh');
-  });
-
-  it('isolates per-channel failures and continues backfill for other channels', async () => {
-    store.append({
-      channelId: '111111111111111111',
-      role: 'user',
-      content: 'channel one existing',
-      authorId: 'user-1',
-      authorName: 'User One',
-      timestamp: 1000,
-      discordMessageId: 'm-old-1',
-    });
-    store.append({
-      channelId: '222222222222222222',
-      role: 'user',
-      content: 'channel two existing',
-      authorId: 'user-2',
-      authorName: 'User Two',
-      timestamp: 2000,
-      discordMessageId: 'm-old-2',
-    });
-
-    discordMock.channelsById.set('111111111111111111', new Error('fetch failed'));
-    const channelTwo = makeTextChannel([
-      makeMessage('m-new-2', 3000, { content: 'channel two backfill' }),
-    ]);
-    discordMock.channelsById.set('222222222222222222', channelTwo.channel);
-
-    const adapter = new DiscordAdapter(makeConfig(), new EventBus(), { sessionStore: store });
-    await adapter.start();
-
-    expect(store.count('111111111111111111')).toBe(1);
-    expect(store.count('222222222222222222')).toBe(2);
-    expect(store.getLastEntry('222222222222222222')?.discordMessageId).toBe('m-new-2');
-  });
-
-  it('does not run startup backfill when disabled by config', async () => {
-    store.append({
-      channelId: '123456789012345678',
-      role: 'user',
-      content: 'existing session',
-      authorId: 'u1',
-      authorName: 'User One',
-      timestamp: 1000,
-      discordMessageId: 'm-existing',
-    });
-
-    const textChannel = makeTextChannel([
-      makeMessage('m-new', 1200, { content: 'should not backfill' }),
-    ]);
-    discordMock.channelsById.set('123456789012345678', textChannel.channel);
-
-    const adapter = new DiscordAdapter(
-      makeConfig({ discordBackfillOnStartup: false }),
-      new EventBus(),
-      { sessionStore: store },
-    );
-    await adapter.start();
-
-    const client = discordMock.createdClients[0];
-    expect(client.channels.fetch).not.toHaveBeenCalled();
-    expect(textChannel.fetch).not.toHaveBeenCalled();
-    expect(store.count('123456789012345678')).toBe(1);
   });
 });
 
@@ -2414,6 +2115,85 @@ describe('DiscordAdapter status visibility', () => {
 
     expect(interactive.sent).toContain('facet reply');
     expect(interactive.typingCalls).toBeGreaterThan(0);
+  });
+
+  it('marks a failed send as refused only when Discord cannot have created a message', async () => {
+    const adapter = new DiscordAdapter(makeConfig(), new EventBus());
+    await adapter.init();
+    const attempt = async (channelId: string, text: string): Promise<unknown> => adapter.outbound
+      .sendText({ channelId }, text)
+      .then(() => null, (error: unknown) => error);
+    const channelThatFails = (channelId: string, ...results: Array<Error | null>): void => {
+      const { channel } = makeInteractiveTextChannel();
+      channel.send = vi.fn(async () => {
+        const result = results.shift();
+        if (result) throw result;
+      }) as unknown as typeof channel.send;
+      discordMock.channelsById.set(channelId, channel);
+    };
+    const apiError = (status: number): Error => Object.assign(
+      new (DiscordAPIError as unknown as new () => Error)(),
+      { status },
+    );
+    const twoParts = `${'a'.repeat(1_990)}\n${'b'.repeat(1_990)}`;
+
+    discordMock.channelsById.set('not-logged-in', new Error('Expected token to be set for this request'));
+    channelThatFails('forbidden', apiError(403));
+    channelThatFails('rate-limited', apiError(429));
+    channelThatFails('credential-refused', apiError(401));
+    discordMock.channelsById.set('no-access', apiError(403));
+    discordMock.channelsById.set('unknown', apiError(404));
+    discordMock.channelsById.set('unresolved', Object.assign(new Error('Bad Gateway'), { status: 502 }));
+    for (const [channelId, permanent] of [
+      ['not-logged-in', false], ['rate-limited', false], ['credential-refused', false], ['unresolved', false],
+      ['unknown-before-login', false],
+      ['forbidden', true], ['no-access', true], ['unknown', true],
+    ] as const) {
+      const refusal = await attempt(channelId, 'hello');
+      expect(refusal).toBeInstanceOf(ChannelSendRefusedError);
+      expect({ channelId, permanent: (refusal as ChannelSendRefusedError).permanent })
+        .toEqual({ channelId, permanent });
+    }
+
+    channelThatFails('server-error', apiError(502));
+    channelThatFails('no-route', Object.assign(new Error('connect'), { code: 'ECONNREFUSED' }));
+    channelThatFails('second-part', null, apiError(403));
+    for (const [channelId, text] of [['server-error', 'hello'], ['no-route', 'hello'], ['second-part', twoParts]] as const) {
+      const error = await attempt(channelId, text);
+      expect(error).toBeInstanceOf(Error);
+      expect(error).not.toBeInstanceOf(ChannelSendRefusedError);
+    }
+  });
+
+  it('refuses text and media for a channel that is gone or takes no messages, with the reason', async () => {
+    const adapter = new DiscordAdapter(makeConfig(), new EventBus());
+    await adapter.init();
+    discordMock.createdClients.at(-1).isReady.mockReturnValue(true);
+    discordMock.channelsById.set('category', { isTextBased: () => false });
+    discordMock.channelsById.set('partial-dm', { isTextBased: () => true });
+    const media = {
+      url: 'https://images.example.test/purr.png',
+      contentType: 'image/png',
+      name: 'purr.png',
+      dataBase64: Buffer.from('png-bytes').toString('base64'),
+    };
+
+    for (const [channelId, reason] of [
+      ['gone', 'The Discord channel does not exist or is not visible to the bot'],
+      ['category', 'The Discord channel does not take messages'],
+      ['partial-dm', 'The Discord channel does not take messages'],
+    ] as const) {
+      for (const sent of [
+        adapter.outbound.sendText({ channelId }, 'hello'),
+        adapter.outbound.sendMedia?.({ channelId }, media),
+      ]) {
+        const error = await sent?.then(() => null, (thrown: unknown) => thrown);
+        expect(error).toBeInstanceOf(ChannelSendRefusedError);
+        expect(error).toMatchObject({ message: reason, permanent: true });
+      }
+    }
+    // Nothing to say is not a failed delivery.
+    await expect(adapter.outbound.sendText({ channelId: 'gone' }, '  ')).resolves.toBeUndefined();
   });
 
   it('sends media attachments through the outbound facet', async () => {

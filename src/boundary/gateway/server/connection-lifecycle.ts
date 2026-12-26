@@ -18,20 +18,20 @@ const CONNECTION_IN_FLIGHT_HEALTH_TOUCH_INTERVAL_MS = Math.min(
 
 type GatewayConnectionLifecyclePorts = Pick<
   GatewayServerPorts,
-  'connectionStatuses' | 'companionLastSeen' | 'multiCompanion' | 'flushInboundChannelReplay'
+  'connectionStatuses' | 'companionLastSeen' | 'multiCompanion' | 'onAgentReady'
 >;
 
 export class GatewayConnectionLifecycle {
   private readonly connectionStatuses: GatewayConnectionLifecyclePorts['connectionStatuses'];
   private readonly companionLastSeen: GatewayConnectionLifecyclePorts['companionLastSeen'];
   private readonly multiCompanion: GatewayConnectionLifecyclePorts['multiCompanion'];
-  private readonly flushInboundChannelReplay: GatewayConnectionLifecyclePorts['flushInboundChannelReplay'];
+  private readonly onAgentReady: GatewayConnectionLifecyclePorts['onAgentReady'];
 
   constructor(ports: GatewayConnectionLifecyclePorts) {
     this.connectionStatuses = ports.connectionStatuses;
     this.companionLastSeen = ports.companionLastSeen;
     this.multiCompanion = ports.multiCompanion;
-    this.flushInboundChannelReplay = ports.flushInboundChannelReplay;
+    this.onAgentReady = ports.onAgentReady;
   }
 
   refreshConnectionHealth(now = Date.now()): void {
@@ -131,8 +131,8 @@ export class GatewayConnectionLifecycle {
     }
 
     this.appendConnectionTransition(conn, currentState, nextState, reason, failureReason);
-    if (nextState === 'ready' && status.role === 'agent' && status.companionId) {
-      this.flushInboundChannelReplay(status.companionId);
+    if (nextState === 'ready' && status.role === 'agent') {
+      this.onAgentReady(status.companionId);
     }
   }
 

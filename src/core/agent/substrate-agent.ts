@@ -30,6 +30,7 @@ import type { AppCache } from '../../shared/cache/types.js';
 import { RUNTIME_LAYOUT_MODE, resolveRuntimeLayoutMode } from '../../persistence/layout.js';
 import type { SessionManager } from '../session/manager.js';
 import { formatAttributedSystemContent } from '../session/entry-attribution.js';
+import { readRecordedReply, type RecordedReply } from '../session/recorded-reply.js';
 import type { AgentResponse, Attachment, CorrelationMetadata, MessagePromptOverride, ResponseStyle, SubstrateMessage, TurnModelLane } from '../../shared/contracts/runtime.js';
 import { resolveHealthEventOwner } from '../../shared/contracts/health-event.js';
 import type { PlacesRegistryConfig } from '../../shared/contracts/places-registry.js';
@@ -208,8 +209,7 @@ import {
 } from './substrate-agent/channel-routing-runtime.js';
 import {
   deriveCharacterName as deriveCharacterNameForRuntime,
-  extractResponseText as extractResponseTextForRuntime,
-  extractWholeReplyText as extractWholeReplyTextForRuntime,
+  extractReply as extractReplyForRuntime,
   getLatestAssistantMessage as getLatestAssistantMessageForRuntime,
   resolveContextWindow as resolveContextWindowForRuntime,
 } from './substrate-agent/agent-state-runtime.js';
@@ -2142,16 +2142,12 @@ export class SubstrateAgent {
           this.config,
           this.agent.state.model as { contextWindow?: unknown } | undefined,
         ),
-        extractResponseText: (shown = text => text) => {
-          const messages = this.agent.state.messages;
-          const upperBoundExclusive = this.promptContextBuilder.getUserFacingBoundaryIndex();
-          return message.routing?.companionUiPage
-            ? extractWholeReplyTextForRuntime({ messages, upperBoundExclusive, logger: log, shown })
-            : shown(extractResponseTextForRuntime({
-              assistantMessage: getLatestAssistantMessageForRuntime(messages, upperBoundExclusive),
-              logger: log,
-            }));
-        },
+        extractReply: () => extractReplyForRuntime({
+          message,
+          messages: this.agent.state.messages,
+          upperBoundExclusive: this.promptContextBuilder.getUserFacingBoundaryIndex(),
+          logger: log,
+        }),
         getLatestAssistantMessage: () => getLatestAssistantMessageForRuntime(
           this.agent.state.messages,
           this.promptContextBuilder.getUserFacingBoundaryIndex(),
@@ -2252,6 +2248,22 @@ export class SubstrateAgent {
     sourceMessageId: string,
   ): import('../session/icp-delivery-recovery.js').RecordedCompanionSourceMessage | null {
     return this.sessionManager.findRecordedCompanionSourceMessage(channelId, sourceMessageId);
+  }
+
+  /** What she answered to this message, when the turn got as far as recording it. */
+  findRecordedReply(channelId: string, sourceMessageId: string): RecordedReply | null {
+    return readRecordedReply(
+      this.sessionManager.findAssistantEntryForSourceMessage(channelId, sourceMessageId),
+    );
+  }
+
+  /** Follows a reply that is already recorded in the conversation with the fact that it reached nobody. */
+  recordUndeliveredReply(channelId: string, reason: string): void {
+    this.sessionManager.appendContextSystemNote(
+      channelId,
+      `Your message above was not delivered: ${reason}`,
+      'undelivered_reply',
+    );
   }
 
   /** Durable recipient-side source-id check; survives agent process restart. */

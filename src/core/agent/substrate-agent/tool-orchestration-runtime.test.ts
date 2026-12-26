@@ -172,13 +172,14 @@ describe('inferToolConcurrencyClass (e46hi)', () => {
 describe('selectHybridCodeModeWireTools (b3h5p.4)', () => {
   it('projects active tools down to discovery, execute, permit-bound egress tools, and explicit requests when execute is active', () => {
     const active = [
-      'memory', 'journal', 'orient', 'file_editor', 'shell', 'wiki',
-      'tool_search', 'execute', 'toolset', 'notify', 'mcp', 'publication', 'response_control',
+      'memory', 'journal', 'orient', 'file_editor', 'shell', 'wiki', 'generate_image',
+      'tool_search', 'execute', 'selfie_create', 'toolset', 'notify', 'mcp', 'publication', 'response_control',
     ].map(makeTool);
 
     expect(selectHybridCodeModeWireTools(active).map(t => t.name)).toEqual([
       'tool_search',
       'execute',
+      'selfie_create',
       'notify',
       'mcp',
       'publication',
@@ -192,6 +193,7 @@ describe('selectHybridCodeModeWireTools (b3h5p.4)', () => {
       'file_editor',
       'tool_search',
       'execute',
+      'selfie_create',
       'notify',
       'mcp',
       'publication',

@@ -56,6 +56,7 @@ function createScheduledPromptStore(): ScheduledPromptStorePort & {
       record.completedAt = options.completedAt ?? new Date().toISOString();
       return record;
     }),
+    markFailed: vi.fn(async () => null),
   };
 }
 
@@ -124,6 +125,7 @@ function createTool(options: Partial<Parameters<typeof createScheduleTool>[0]> =
     scheduler,
     agentLoop: {
       handleMessage: vi.fn(async () => ({ content: 'response' })),
+      recordUndeliveredReply: vi.fn(),
     },
     sender: {
       send: vi.fn(async () => undefined),

@@ -95,6 +95,8 @@ export interface ReflectionAgent {
     };
   }>;
   followUp?(message: SubstrateMessage): void;
+  /** A scheduled prompt's reply that its channel refused; see `ScheduledPromptAgentLoop`. */
+  recordUndeliveredReply(channelId: string, reason: string): void;
   memoryExtractor?: MemoryExtractor | null;
   waitForIdle?(): Promise<void>;
   registerPostTurnActionInferer?(inferer: PostTurnActionInferer): () => void;

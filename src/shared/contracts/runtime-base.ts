@@ -582,6 +582,8 @@ export interface MessageRoutingMetadata {
   responseMode?: 'respond' | 'observe';
   /** Bounded, factual queue context attached once when protected time ends. */
   protectedTimeReturn?: ProtectedTimeReturnContext;
+  /** An earlier process stopped while handling this message and may have recorded it already. */
+  redelivered?: true;
   /** Channel-authoritative mentions, including mentions of other companions. */
   addressing?: MessageAddressingMetadata;
   /**
@@ -1264,9 +1266,29 @@ export interface StreamCallbacks {
   onError?: (error: Error) => void;
 }
 
+/**
+ * A response's thinking blocks as pi produced them, and the model that produced them. pi replays them
+ * to that model only, and only with their signatures, which are opaque to everyone else.
+ */
+export interface LLMReasoningReplay {
+  api: string;
+  provider: string;
+  model: string;
+  blocks: Array<{
+    thinking: string;
+    thinkingSignature?: string;
+    redacted?: boolean;
+    /** Place in the assistant message, whose text counts as one block. */
+    contentIndex: number;
+  }>;
+}
+
 export interface LLMResponse {
   content: string;
+  /** Readable reasoning, for display and records. */
   reasoning?: string;
+  /** For the next request of the same turn only: never logged or persisted. */
+  reasoningReplay?: LLMReasoningReplay;
   providerObservability?: LLMProviderObservability;
   toolCalls: ToolCall[];
   model: string;

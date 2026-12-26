@@ -1,3 +1,5 @@
+import { SPACELESS_BOUNDARY } from './reply-stream/segmenter.js';
+
 /** Longer than any name of a link, and short enough that a hostile text cannot keep us busy. */
 const PHRASE = '{1,300}?';
 
@@ -151,6 +153,30 @@ const SUBJECT = new RegExp(
   + String.raw`(?!th(?:is|at)\s+(?:is|was|has|\p{L}*[^suia]s)\s)(?:(?:${ARTICLE})\s+(?:\p{L}+\s+)?\p{L}+(?<![^suia]s|(?<!\p{L})(?:is|was|has))|(?:every|some|any)thing)\s+$`, 'iu',
 );
 
+/** Verbs without an ending that tells. */
+const VERB = 'is|are|was|were|am|has|have|had|does|do|did|can|could|will|would|shall|should|may|might|must|came|fell|felt|found|gave|got|grew|heard|held|hung|hurt|'
+  + 'kept|knew|lay|left|lost|made|met|put|ran|rose|said|sat|saw|slept|smells?|spoke|spent|stood|stuck|swam|thought|told|took|went|woke|won|wrote';
+const HAS_VERB = new RegExp(String.raw`^[^.!?…\n]*(?<!\p{L})(?:${VERB}|\p{L}*[^suia\P{L}]s|\p{L}{2,}ed)(?!\p{L})`, 'iu');
+/** So it does after "the nurse on duty" or "a friend of mine", where no verb was before and the sentence goes on. */
+const LONG_SUBJECT = new RegExp(
+  String.raw`(?:^|[.!?,;:•\n—–]|(?<!\p{L})(?:and|but|or|so|then|because|though|that|while))\s*(?:${ARTICLE})\s+(?:(?!(?:${VERB}|\p{L}*[^suia\P{L}]s|\p{L}{2,}ed)\s)\p{L}+\s+){0,3}`
+  + String.raw`(?:across|at|behind|beside|by|from|in|near|of|off|on|under|with)\s+(?:(?!(?:${VERB})\s)\p{L}+\s+){1,4}$`, 'iu',
+);
+/** It has its verb after the action: "the dress in the window *points at it* is mine". */
+const VERB_NEXT = new RegExp(String.raw`^\s+(?:${VERB})(?!\p{L})`, 'iu');
+/** Of herself: "*crosses her arms*". */
+const HER_OWN = new RegExp(String.raw`(?<!\p{L})(?:her|his|my)\s+(?:\p{L}+\s+)?(?:${BODY})(?!\p{L})`, 'iu');
+/** An answer tells what it does: "What does the strip do? *Turns red.*" */
+const ASKS_WHAT_IT_DOES = /(?<!\p{L})(?:what|how|why|when)\s+(?:does|will)\s+(?!(?:i|you|we|they)\s)[^.!?\n]*\s(?:do|work)(?!\p{L})[^.!?\n]*\?\s*$/iu;
+/** After a word in -ing that goes on in its sentence: "*crying* in the rain", "*laughing* so hard". */
+const GOES_ON_DOING = /^\s+(?:about|across|after|against|all|alone|along|and|around|as|at|away|back|because|before|behind|by|down|during|for|from|her|him|in|inside|into|like|me|next|of|off|on|or|out|over|so|than|them|through|to|together|too much|towards?|under|until|up|us|when|while|with|without|\p{L}+ly)(?!\p{L})/iu;
+const TOUCHES = /^(?:\p{L}+ly\s+|still\s+)?(?:boop|cuddl|embrac|hugg|kiss|nudg|nuzzl|pok|smooch)ing/iu;
+/** What she whispers or sniffs may follow: "*whispering* it was a mistake". */
+const TAKES_WHAT = /^(?:\p{L}+ly\s+|still\s+)?(?:humm|inhal|exhal|mumbl|munch|murmur|mutter|sniff|squeal|stammer|stutter|whimper|whin|whisper|whistl)ing/iu;
+/** Words of their own without a verb: "not fair", "too early for this", "almost done". */
+const FRAGMENT = /^\s+(?:not (?:again|bad|fair|funny|me|now|really|sure|today|tonight|true|yet)|too (?:bad|cute|early|funny|kind|late|sleepy|soon|sweet|tired)|(?:almost|nearly) (?:asleep|bedtime|done|finished|forgot|home|ready|there|time))(?!\p{L})/iu;
+const STARTS_ANEW = /^\s+(?:it (?:is|was|does|did|will)|but (?:i|you|we|they)|(?:every|no)(?:thing|body|one)|which)(?!\p{L})/iu;
+
 /** Set off from the words before: "… *a deep breath* …", "I was— *her voice catches* —there". */
 const SET_OFF = /(?:…|\.\.|[—–]|\s-|\p{Extended_Pictographic}\uFE0F?)\s*$/u;
 const RESUMES = /^(?:[^\S\n]*(?:\p{Ll}|[,;:!?])|\.(?!\.))/u;
@@ -159,11 +185,24 @@ const SAYS = /^(?:i|you|we|it|that|this|there|here|what|who|why|how|when|where|a
 const TELLS = /^(?:s?he|they|her|his|their)(?!\p{L})/iu;
 
 /** After a bullet, which stays as • until all is judged, or after a number. */
-const ENTRY = /(?:^|\n)[ \t]*(?:•|\d{1,3},)\s*$/u;
+const ENTRY = /(?:^|\n)[ \t]*(?:•|\d{1,3},|[✓✔✅☑☐✗✘❌]\uFE0F?)\s*$/u;
+/** A dash is a bullet where the line before or after begins with one too. */
+const DASH = /(?:^|\n)[ \t]*[—–][ \t]*$/u;
+const DASH_BEFORE = /(?:^|\n)[ \t]*[—–][^\n]*\n[ \t]*[—–][ \t]*$/u;
+const DASH_AFTER = /^[^\n]*\n[ \t]*[—–]/u;
 const LINE_BEGINS = /(?:^|\n)[^\p{L}\p{N}\n"“”„«»‘(]*$/u;
 const LINE_ENDS = /^(?:[^\p{L}\p{N}\n"“”„«»‘(*]|\*[^*\n]+\*)*(?:$|\n)/u;
 const ONE_WORD = /^[\p{Lu}\p{Ll}\p{M}'’-]+[.!?~…]*$/u;
 const DENIES_OR_ASKS = /(?<!\p{L})(?:not|no|never|none|nobody|nothing|neither|nor|without|cannot|nicht|nichts|kein\p{L}*|nie|niemals|ohne|pas|jamais|rien|nunca|nada|non|mai|não|niet|geen|nooit|inte|ikke|не|нет|никогда)(?!\p{L})|n['’]t(?!\p{L})|ない|だめ|[不没沒別别無无勿않못?？]/iu;
+
+/**
+ * "*blushing* not fair." Only where the words after it are known to stand for themselves:
+ * "*crying* is allowed" and "*smiling* people live longer" begin with it.
+ */
+function isAsideWhile(words: string, after: string): boolean {
+  return /^\p{Ll}[^.]*ing(?!\p{L})/u.test(words) && !TOUCHES.test(words) && !GOES_ON_DOING.test(after)
+    && ((STARTS_ANEW.test(after) && !TAKES_WHAT.test(words)) || (FRAGMENT.test(after) && !HAS_VERB.test(after)));
+}
 
 /**
  * Single asterisks hold what she does ("*smiles*") or words she stresses. Only
@@ -172,24 +211,27 @@ const DENIES_OR_ASKS = /(?<!\p{L})(?:not|no|never|none|nobody|nothing|neither|no
  * for themselves. What is not clear is read.
  */
 function isAction(words: string, before: string, after: string): boolean {
-  const entry = ENTRY.test(before);
+  const does = NOTE.test(words) ? !NAMED.test(before) : DOES.test(words) && !THING.test(`${words}*${after}`);
+  const entry = ENTRY.test(before) || (DASH.test(before) && (DASH_BEFORE.test(before) || DASH_AFTER.test(after))
+    && !(does && /^\p{Ll}/u.test(words)));
   // An entry of a list is what she says.
   if (entry && (MARK.test(after) || LINE_ENDS.test(after))) return false;
   const begins = entry || SENTENCE_BEGINS.test(before);
   const goesOn = SENTENCE_GOES_ON.test(after);
-  const does = NOTE.test(words) ? !NAMED.test(before) : DOES.test(words) && !THING.test(`${words}*${after}`);
+  if (does && /^\p{Lu}\S*\s/u.test(words) && ASKS_WHAT_IT_DOES.test(before) && !HER_OWN.test(words) && !SURE.test(`${words}*${after}`)) return false;
   if (begins || INTERJECTION.test(before)) {
     // "*crying* is allowed", "*Takes a while* to work": the sentence begins with them.
     const goesOnWithThem = /^\s+\p{Ll}/u.test(after) && !/[.!?~…]$/u.test(words) && !NEW_SENTENCE.test(after);
     if (does && !(goesOnWithThem && (/\s/u.test(words) ? /^\p{Lu}/u.test(words) && !SURE.test(`${words}*${after}`) : (/^\p{Lu}/u.test(words) || GIFT.test(words)) && NEEDS_IT.test(after)))) return true;
-    if (DOING.test(words) && !goesOnWithThem && !THING.test(`${words}*${after}`)) return true;
+    if (DOING.test(words) && !THING.test(`${words}*${after}`) && (!goesOnWithThem || isAsideWhile(words, after))) return true;
     if (HINTS.test(words) && ((begins && !goesOn) || NEW_SENTENCE.test(after))) return true;
   } else if (does && !WAITS.test(before)) {
     const several = /\s/u.test(words);
     const apart = ENDS.test(after) || NEW_SENTENCE.test(after);
     if (COMPLETE.test(before) || (PAUSE.test(before) && !LIST_GOES_ON.test(after))) return true;
     const aside = several ? !MARK.test(after) : apart && !GIFT.test(words) && !DONE_TO_YOU.test(`${words}*${after}`);
-    if (aside && !INCOMPLETE.test(before) && !NAME.test(before) && !SUBJECT.test(before)) return true;
+    if (aside && !INCOMPLETE.test(before) && !NAME.test(before) && !SUBJECT.test(before)
+      && (HER_OWN.test(words) || NEW_SENTENCE.test(after) || VERB_NEXT.test(after) || !/^\s+\p{Ll}/u.test(after) || !LONG_SUBJECT.test(before))) return true;
   }
   if (begins && !goesOn && DOES.test(words.replace(/^(?:s?he|they)\s+/iu, ''))) return true;
   if (entry) return false;
@@ -274,8 +316,8 @@ function tidy(prose: string): string {
     .replace(/[^\S\n]+/gu, ' ')
     .replace(/ (?=[\n,.;:!?])|(?<=\n) /gu, '')
     .replace(/(?<![,;:])[,;:]+(?=[.!?])|^[,;:]+ */gmu, '')
-    // The sentence splitter looks for a space, which these languages do not write.
-    .replace(/([。！？])(?=[\p{L}\p{N}])/gu, '$1\n')
+    // A provider gets the end of a sentence as a pause where no space is written.
+    .replace(SPACELESS_BOUNDARY, '\n')
     .replace(/\n{3,}/gu, '\n\n')
     .trim();
   return /[\p{L}\p{N}]/u.test(said) ? said : '';
@@ -297,7 +339,9 @@ function isOpen(text: string): boolean {
   return /(?<![\p{L}\p{N}\\])\*(?![\s*])/u.test(paragraph.replace(ASIDE, ''))
     || line.lastIndexOf('[') > line.lastIndexOf(']') || line.lastIndexOf('](') > line.lastIndexOf(')')
     || /(?<=[^\s\\])\*[ \t]*(?:[^\s.,;:!?…*]+[ \t]*)?$/u.test(paragraph)
-    || /(?:^|\n)[^\p{L}\p{N}\n]*\*[^*]+\*[^\p{L}\p{N}\n]*$/u.test(paragraph);
+    || /(?:^|\n)[^\p{L}\p{N}\n]*\*[^*]+\*[^\p{L}\p{N}\n]*$/u.test(paragraph)
+    // Whether a dash is a bullet, the next line tells.
+    || /(?:^|\n)[ \t]*[—–][ \t]*(?:\*[^*\n]+\*[^\p{L}\p{N}\n]*\n[ \t]*)?$/u.test(paragraph);
 }
 
 export interface SpokenTextStream {

@@ -87,7 +87,7 @@ export interface GatewayServerPorts {
   readonly resolveConnectionWorkspacePath: (conn: GatewayRpcConnection) => string;
   readonly sharedWorkspaceReader: SharedCompanionWorkspaceReader | null;
   readonly discordAccountRoutingActive: () => boolean;
-  readonly flushInboundChannelReplay: (companionId: CompanionId) => void;
+  readonly onAgentReady: (companionId: CompanionId | undefined) => void;
   readonly refreshConnectionHealth: (now?: number) => void;
   readonly alarmCompanionViolation: (
     event: string,
@@ -96,6 +96,7 @@ export interface GatewayServerPorts {
   ) => void;
   readonly recordCompanionViolation: (event: string, details: Record<string, unknown>) => void;
   readonly resolveReadyCompanionConnection: (companionId: CompanionId) => GatewayRpcConnection | null;
+  readonly resolveListeningSoleAgentConnection: () => GatewayRpcConnection | null;
   readonly resolveRoutedCompanionId: (
     surface: GatewayChannelSurface,
     route?: AuthenticatedGatewayAccountRoute,

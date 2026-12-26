@@ -50,6 +50,21 @@ function makeAssistant(text: string): AssistantMessage & { messageClass: typeof 
   };
 }
 
+/** An answer of the running turn: unlike session history, it names the model it came from. */
+function makeResponse(text: string): AssistantMessage {
+  return { ...makeAssistant(text), api: 'openai-completions', provider: 'zai', model: 'glm-5.4' };
+}
+
+function makeToolCall(id: string): AssistantMessage {
+  return { ...makeResponse(''), content: [{ type: 'toolCall', id, name: 'lookup', arguments: {} }], stopReason: 'toolUse' };
+}
+
+function makeToolResult(toolCallId: string): ToolResultMessage {
+  return {
+    role: 'toolResult', toolCallId, toolName: 'lookup', content: [{ type: 'text', text: 'found' }], isError: false, timestamp: NOW,
+  };
+}
+
 function makeMusingAssistant(text: string): AssistantMessage & { messageClass: typeof MESSAGE_CLASSES.musing } {
   return {
     role: 'assistant',
@@ -219,37 +234,27 @@ describe('convertToLlm', () => {
   });
 
   it('keeps the turn-trigger note in the user role on the continuation round (blsz1, ZAI 1214)', () => {
-    // The live-failing shape from the free-time lane's second model call:
-    // the trigger note is replayed assistant-side once tool results follow
-    // it, and the array carries no user message at all (400 code 1214).
     const continuation = convertToLlm([
       makeSystemNote('[SYSTEM: Free Time] Block kickoff.'),
-      makeAssistant('thinking'),
-      makeSystemNote('check-in'),
-      makeAssistant('still thinking'),
+      makeResponse('thinking'),
     ]);
-    expect(continuation.map(message => message.role)).toEqual([
-      'user', 'assistant', 'assistant', 'assistant',
-    ]);
+    expect(continuation.map(message => message.role)).toEqual(['user', 'assistant']);
     expect((continuation[0] as UserMessage).content)
       .toBe('[System note] [SYSTEM: Free Time] Block kickoff.');
     expect((continuation[0] as { messageClass?: string }).messageClass)
       .toBe(MESSAGE_CLASSES.systemNote);
   });
 
-  it('promotes only the turn-trigger note when a userless array has check-in notes too', () => {
+  it('sends only the last of several notes before a call as user', () => {
     const result = convertToLlm([
       makeSystemNote('note A'),
       makeSystemNote('note B'),
-      makeAssistant('reply'),
+      makeResponse('reply'),
     ]);
-    expect(result.map(message => message.role)).toEqual([
-      'user', 'assistant', 'assistant',
-    ]);
-    expect((result[0] as UserMessage).content).toBe('[System note] note A');
+    expect(result.map(message => message.role)).toEqual(['assistant', 'user', 'assistant']);
   });
 
-  it('never promotes a note away from assistant when a real user message exists', () => {
+  it('leaves a note among earlier turns assistant-side when a real user message exists', () => {
     const result = convertToLlm([
       makeUser('hello'),
       makeAssistant('hi'),
@@ -259,6 +264,55 @@ describe('convertToLlm', () => {
     expect(result.map(message => message.role)).toEqual([
       'user', 'assistant', 'assistant', 'assistant',
     ]);
+  });
+
+  describe('the calls of one turn', () => {
+    const OPENINGS: [name: string, opening: AgentMessage[]][] = [
+      ['a trigger note', [makeSystemNote('trigger')]],
+      ['a trigger note after an old note', [makeSystemNote('old'), makeAssistant('old reply'), makeSystemNote('trigger')]],
+      ['a trigger note after a real conversation', [makeUser('hello'), makeAssistant('hi'), makeSystemNote('trigger')]],
+      ['a user message', [makeUser('hello')]],
+      ['a trigger note and a whisper', [makeSystemNote('trigger'), makeWhisper('softly')]],
+      ['an empty user message after a trigger note', [makeSystemNote('trigger'), makeUser('')]],
+      ['a blank user message after a trigger note', [makeSystemNote('trigger'), makeUser(' \n')]],
+      ['a user message without blocks after a trigger note', [makeSystemNote('trigger'), { ...makeUser(''), content: [] }]],
+      ['a user message with an empty block after a trigger note', [
+        makeSystemNote('trigger'), { ...makeUser(''), content: [{ type: 'text', text: '' }] },
+      ]],
+    ];
+    const BETWEEN: AgentMessage[][] = [
+      [], [makeSystemNote('check-in')], [makeWhisper('softly')], [makeUser('and mosses?')], [makeSystemNote('one'), makeSystemNote('two')],
+    ];
+    /** Every way to put one of the above between the calls of a four-call turn. */
+    const plans = BETWEEN.flatMap(a => BETWEEN.flatMap(b => BETWEEN.map(c => [a, b, c])));
+    const saysSomething = (content: unknown) => /[a-z]/iu.test(
+      typeof content === 'string' ? content : (content as Array<{ text?: string }>).map(block => block.text ?? '').join(''),
+    );
+    const sent = (messages: AgentMessage[]) => convertToLlm(messages).map(({ role, content }) => ({ role, content }));
+
+    it.each(OPENINGS)('each repeat the one before, opened by %s', (_name, opening) => {
+      for (const plan of plans) {
+        const transcript = [...opening];
+        let previous = sent(transcript);
+        for (const [step, between] of plan.entries()) {
+          expect(previous.some(({ role, content }) => role === 'user' && saysSomething(content))).toBe(true);
+          transcript.push(makeToolCall(`call-${step}`), makeToolResult(`call-${step}`), ...between);
+          const next = sent(transcript);
+          expect(next.slice(0, previous.length)).toEqual(previous);
+          const last = between.at(-1);
+          if (last && isSystemNoteMessage(last)) expect(next.at(-1)?.role).toBe('user');
+          previous = next;
+        }
+      }
+    });
+
+    it('do not count an image as an empty user message', () => {
+      const result = convertToLlm([
+        makeSystemNote('config changed'),
+        { ...makeUser(''), content: [{ type: 'image', data: 'AQID', mimeType: 'image/png' }] },
+      ]);
+      expect(result.map(message => message.role)).toEqual(['assistant', 'user']);
+    });
   });
 
   it('leaves whisper-only whisper-side on an empty-to-userless check (scope: system notes only)', () => {

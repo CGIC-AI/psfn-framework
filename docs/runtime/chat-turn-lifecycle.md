@@ -136,11 +136,13 @@ The gateway then notifies the agent over RPC:
   (`src/boundary/gateway/client.ts#L1727-L1732`)
 - `companion.message` / `companion.message.delivery_failure` → the
   inter-companion lane
+- `channel.roomReplyFetched` → the room transcript: an external bridge took a
+  queued reply (`recordFetchedRoomReplies` in `src/app/agent/egress-reply-sender.ts`)
 - `voice.handleMessage` (and `voice.transcript.*`) arrive as **reverse RPCs**
   (`src/boundary/gateway/reverse-methods.ts#L164-L195`) and are dispatched to the
   same `onHandleMessage` handler.
 
-All of these land in `registerGatewayMessageHandlers`
+All message notifications land in `registerGatewayMessageHandlers`
 (`src/app/agent/gateway-message-handlers.ts`), the single inbound wiring point
 installed by `src/app/agent/main.ts#L1872-L1892`.
 
@@ -267,13 +269,46 @@ stages:
    scheduler, streaming, tool-result intake screening at the scheduler seam,
    capability gates, and paid-deliverable tracking; every model call goes through
    the gateway client (`turn-execution-runtime.ts#L948-L1024`).
+   The reply is everything she wrote for the reader in this turn: her messages
+   before and after her tools, joined by a blank line, as the stream shows them
+   (`extractReply` in `substrate-agent/agent-state-runtime.ts`). This one text
+   goes to the channel, the session, the turn record and the next prompt.
+   - What she writes in answer to internal notes and what she thinks stay out.
+   - A corrected attempt takes the place of the one before it, with all its parts.
+     The plain API stream has sent the first one by then and shows both.
+   - Where she ends the turn with `response_control` and no words, nothing is sent
+     or kept, whatever she wrote before a tool. A Companion UI page has shown that
+     already, so there it stays her reply.
+   - On `internal:`, `subagent:` and `shard:` channels a program reads the reply, as a
+     plan in JSON or a word for silence, so there it is her last message. This
+     includes an unprompted reply to a room (`internal:egress-reply:`). A chat with a
+     shard in the app is not a background run and gets the whole reply.
 6. **Response guards.** The model text is stripped of mimicked history stamps;
    broadcast drafts are classified and held for approval when risky and
    unapproved; image-attachment and tool-execution claims are validated
    (`healMissingImageAttachmentClaim`, `rejectsUnconfirmedToolExecutionClaim`,
    `rejectsUnfulfilledImageEditRequest`, unfinished-narration detection); an
-   intentional no-reply is honored only when no Partner-facing reply was authored
+   intentional no-reply is honored only when no Partner-facing reply was authored,
+   as described in step 5
    (`turn-execution-runtime.ts#L1040-L1052`, `L1319-L1413`).
+   A reply can have several parts, and each check reads one part at a time, next to
+   the tool results that belong to it (`substrate-agent/reply-parts.ts`). What it
+   finds wrong changes that part and leaves the others.
+   - A claim that a tool did something: her last words answer for the whole turn, an
+     earlier part only for the refusals before it, and it stands when a tool of the turn
+     succeeded. The correction takes the place of the part and is said once.
+   - A claim that a picture is attached: any part, against the pictures of the reply. The
+     claim is left out; the correction is for a reply that has nothing else.
+   - A tool call written as text, a picture or selfie that she only wrote about, and an
+     announced action that never happened: her last words only. A call that she made as
+     well is not asked for again, and its text is left out, as on the stream.
+   - A doubt about the clock: any part. The correction asks for the whole reply again.
+   - An image edit that was asked for and not made: the correction takes the place of her
+     last words.
+   - History stamps and bare picture file names: taken out of each part.
+   - A broadcast that needs approval and an artifact that is held: the reply as a whole.
+   - A recovered reply passed the checks against tool results before it was stored, so
+     they do not run again.
 7. **Self-model update.** Internal state, metacognitive flags, and the emotion
    snapshot are computed and persisted before the reply is finalized.
 8. **Delivery finalization.** For ICP turns the `TurnDeliveryLifecycle`

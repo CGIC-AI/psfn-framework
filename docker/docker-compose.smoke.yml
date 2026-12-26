@@ -148,7 +148,8 @@ services:
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U psfn -d psfn_smoke"]
+      # Over TCP: during first-time setup only the local socket answers.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U psfn -d psfn_smoke"]
       interval: 5s
       timeout: 5s
       retries: 20

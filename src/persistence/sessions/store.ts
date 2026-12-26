@@ -406,9 +406,6 @@ export class SessionStore implements TranscriptSearchPort {
   async readUserLineSpeakers(sessionIds: readonly string[]): Promise<UserLineSpeakers | undefined> {
     return this.transcriptProjection?.readUserLineSpeakers?.(sessionIds);
   }
-  getRecentDiscordMessageIds(channelId: string, limit: number): Set<string> {
-    return this.cursorOperations.getRecentDiscordMessageIds(channelId, limit);
-  }
   private refreshChannelIndexFromDisk(): void {
     refreshChannelIndex(this.channelIndexPath, this.channelIndex);
   }

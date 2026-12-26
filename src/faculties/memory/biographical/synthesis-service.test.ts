@@ -126,6 +126,21 @@ function recordingModel(responses: readonly string[]): RecordingModel {
   return { port, prompts };
 }
 
+function answeringModel(answer: (prompt: string) => { content: string; stopReason: string }): RecordingModel {
+  const prompts: string[] = [];
+  const port = {
+    complete: async (request: { systemPrompt?: string }) => {
+      prompts.push(request.systemPrompt ?? '');
+      return {
+        ...answer(request.systemPrompt ?? ''),
+        model: 'test-model',
+        usage: { inputTokens: 0, outputTokens: 0 },
+      };
+    },
+  } as unknown as LLMProviderPort;
+  return { port, prompts };
+}
+
 function candidatesResponse(candidates: readonly unknown[]): string {
   return `<biographical_candidates>${JSON.stringify(candidates)}</biographical_candidates>`;
 }
@@ -905,6 +920,69 @@ describe('BiographySynthesisService', () => {
     await buildService(options).run();
     expect(model.prompts[2]).toContain('Memory old');
     expect(model.prompts[2]).not.toContain('Memory new');
+  });
+
+  it('retries a target whose answer was cut off by the output limit', async () => {
+    const memories = new InMemoryMemoryStore();
+    memories.insertMemory(memory('mem-stable'));
+    const profileStore = new InMemoryBiographicalProfileStore(() => NOW);
+    const complete = candidatesResponse([preferenceCandidate(['mem-stable'])]);
+    const answers = [
+      { content: complete.slice(0, 60), stopReason: 'length' },
+      { content: complete, stopReason: 'stop' },
+    ];
+    const model = answeringModel(() => answers.shift()!);
+    const service = buildService({
+      memoryStore: memories.asPort(), profileStore, model, targets: [CONTACT_TARGET],
+    });
+
+    expect(await service.run()).toMatchObject({ targetsFailed: 1, candidatesStaged: 0 });
+    expect(await service.run()).toMatchObject({ targetsFailed: 0, candidatesStaged: 1 });
+  });
+
+  it('keeps a finished candidate block when only the text after it was cut off', async () => {
+    const memories = new InMemoryMemoryStore();
+    memories.insertMemory(memory('mem-stable'));
+    const model = answeringModel(() => ({
+      content: `${candidatesResponse([preferenceCandidate(['mem-stable'])])} These candidates`,
+      stopReason: 'length',
+    }));
+    expect(await buildService({
+      memoryStore: memories.asPort(),
+      profileStore: new InMemoryBiographicalProfileStore(() => NOW),
+      model,
+      targets: [CONTACT_TARGET],
+    }).run()).toMatchObject({ targetsFailed: 0, candidatesStaged: 1 });
+  });
+
+  it('moves on to older evidence when a page is cut off every time', async () => {
+    const memories = new InMemoryMemoryStore();
+    memories.insertMemory(memory('old', { extractedAt: 1 }));
+    memories.insertMemory(memory('new', { extractedAt: 2 }));
+    const model = answeringModel(prompt => (prompt.includes('Memory new')
+      || prompt.includes('Memory arrival')
+      ? { content: '<biographical_candidates>[{"kind":', stopReason: 'length' }
+      : { content: candidatesResponse([preferenceCandidate(['old'])]), stopReason: 'stop' }));
+    const service = buildService({
+      memoryStore: memories.asPort(),
+      profileStore: new InMemoryBiographicalProfileStore(() => NOW),
+      model,
+      targets: [CONTACT_TARGET],
+      policy: normalizeBiographicalCandidatePolicy({
+        ...POLICY, budgets: { ...POLICY.budgets, maxSourcesPerCandidate: 1, maxCandidatesPerAutomataRun: 1 },
+      }),
+    });
+
+    expect(await service.run()).toMatchObject({ targetsFailed: 1, candidatesStaged: 0 });
+    // New evidence changes the page, but does not give it another two tries.
+    memories.insertMemory(memory('arrival', { extractedAt: 3 }));
+    expect(await service.run()).toMatchObject({ targetsFailed: 1, candidatesStaged: 0 });
+    // The second page now starts at 'new'; it gets its own two tries.
+    expect(await service.run()).toMatchObject({ targetsFailed: 1, candidatesStaged: 0 });
+    expect(await service.run()).toMatchObject({ targetsFailed: 1, candidatesStaged: 0 });
+    expect(await service.run()).toMatchObject({ targetsFailed: 0, candidatesStaged: 1 });
+    expect(model.prompts.map(prompt => /Memory (\w+)/u.exec(prompt)?.[1]))
+      .toEqual(['new', 'arrival', 'new', 'new', 'old']);
   });
 
   it('re-opens a target whose admitted evidence changed, and yields at a safe boundary', async () => {

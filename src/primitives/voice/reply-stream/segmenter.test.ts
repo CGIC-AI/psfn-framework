@@ -33,6 +33,8 @@ describe('createReplySegmenter — exact concatenation (Law 18 reconciliation ba
     'Line one here now\nLine two here now\nLine three is the last',
     '',
     'Yes.',
+    'おはよう。よく眠れた？今日はとてもいい天気だから、あとで一緒に川まで歩こうね！𠮷田さんも来るよ。',
+    '她说：“你好。”然后笑了。今天的天气真好，我们一起去公园走走吧！好不好？3点见。',
   ];
   it.each(texts)('reassembles exactly (charwise) %j', (text) => {
     expect(runCharwise(text).join('')).toBe(text);
@@ -99,6 +101,27 @@ describe('createReplySegmenter — sentence boundaries with bounded look-ahead',
   });
 });
 
+describe('createReplySegmenter — languages without spaces', () => {
+  const config: SegmenterConfig = { minSegmentLength: 8, maxBufferLength: 240 };
+
+  it.each([
+    ['Chinese', '今天的天气真好。我们去公园走走吧！你想不想一起来？3点见。',
+      ['今天的天气真好。', '我们去公园走走吧！', '你想不想一起来？', '3点见。']],
+    ['Japanese', '今日はいい天気だね。一緒に川まで歩こうか？！もちろん行くよ。',
+      ['今日はいい天気だね。', '一緒に川まで歩こうか？！', 'もちろん行くよ。']],
+    ['a quote, which its sentence goes on after', '彼女は「一緒に行こう。」と言ってくれた。だから行くね。',
+      ['彼女は「一緒に行こう。」と言ってくれた。', 'だから行くね。']],
+  ])('splits %s at the end of a sentence', (_name, text, sentences) => {
+    expect(runCharwise(text, config)).toEqual(sentences);
+  });
+
+  it('says a sentence as soon as the next one begins', () => {
+    const seg = createReplySegmenter(config);
+    expect(seg.push('今天的天气真好。')).toEqual([]);
+    expect(seg.push('我')).toEqual(['今天的天气真好。']);
+  });
+});
+
 describe('createReplySegmenter — min-length floor', () => {
   it('merges sub-floor sentences forward mid-stream', () => {
     const seg = createReplySegmenter({ minSegmentLength: 20, maxBufferLength: 200 });
@@ -152,7 +175,7 @@ describe('createReplySegmenter — config guard', () => {
     expect(() => createReplySegmenter({ minSegmentLength: 50, maxBufferLength: 50 })).toThrow();
   });
 
-  it.each(['.', '!', '!?', 'a.', 'a.a.', '.)', '..!'])('is done at once with a long row of %j', mark => {
+  it.each(['.', '!', '!?', 'a.', 'a.a.', '.)', '..!', '。', '？」'])('is done at once with a long row of %j', mark => {
     const text = `Well${mark.repeat(20_000 / mark.length)}`;
     const splitter = createReplySegmenter({ minSegmentLength: 24, maxBufferLength: 240 });
     const started = performance.now();

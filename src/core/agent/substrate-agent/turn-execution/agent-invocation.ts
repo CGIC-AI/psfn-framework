@@ -1167,7 +1167,9 @@ export async function invokeAgentForTurn(input: {
   }
   // One part with words is a reply: a replay would do again what her tools did.
   const isReplyEmpty = (): boolean => joinReplyParts(replyParts).trim().length === 0;
-  if (isVisionTurn && isReplyEmpty()) {
+  // Replaying a photo request after the image tool ran could pay for a
+  // second edit and replace the transcript that carries the first attachment.
+  if (isVisionTurn && isReplyEmpty() && !hasImageGenerationInTurn()) {
     const assistantMessage = runtime.getLatestAssistantMessage();
     log.warn('Vision turn produced empty assistant text; attempting non-fabricating recovery replay', {
       channelId: message.channelId,
@@ -1229,7 +1231,7 @@ export async function invokeAgentForTurn(input: {
           turnUsage = runtime.accumulateTurnUsage(mutableState.turnMessages);
           responseModel = runtime.agent.state.model.id;
           replyParts = withoutPseudoToolCalls(runtime.extractReply());
-          if (!isReplyEmpty()) {
+          if (!isReplyEmpty() || hasImageGenerationInTurn()) {
             break;
           }
           if (attempt < VISION_RECOVERY_REPLAY_MAX_ATTEMPTS) {
@@ -1257,7 +1259,7 @@ export async function invokeAgentForTurn(input: {
     }
 
     let runtimeFallbackApplied = false;
-    if (isReplyEmpty()) {
+    if (isReplyEmpty() && !hasImageGenerationInTurn()) {
       log.warn('Vision turn remained empty after non-fabricating recovery replay; applying runtime fallback reply', {
         channelId: message.channelId,
         model: runtime.agent.state.model.id,

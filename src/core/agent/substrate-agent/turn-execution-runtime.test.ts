@@ -1635,6 +1635,49 @@ describe('handleMessageForTurn outbound reply hygiene', () => {
 });
 
 describe('handleMessageForTurn generated media delivery', () => {
+  it('delivers an edited upload once even when the model gives no caption', async () => {
+    const companionDataDir = makeTempDir();
+    mkdirSync(join(companionDataDir, 'images'));
+    const localPath = join(companionDataDir, 'images', 'edited.png');
+    writeFileSync(localPath, GENERATED_PNG_BYTES);
+    const runtime = createRuntime({
+      eventBus: new EventBus(),
+      sessionManager: {} as SessionManager,
+      buildContext: vi.fn(async () => ({ systemPrompt: 'System prompt', messages: [], manifest: makeContextManifestFixture() })),
+      scheduleAutoCompactionBetweenTurns: vi.fn(async () => undefined),
+      awaitPendingAutoCompaction: vi.fn(async () => undefined),
+      recordUserMessage: vi.fn(() => 1),
+      recordAssistantMessage: vi.fn(() => 2),
+      configOverrides: { companionDataDir, workspacePath: companionDataDir },
+    });
+    const prompt = 'Remove the tower in this photo';
+    const dataBase64 = GENERATED_PNG_BYTES.toString('base64');
+    runtime.agent.prompt = vi.fn(async () => {
+      expect(getVisionToolRequestContext()?.editSources).toEqual([`data:image/png;base64,${dataBase64}`]);
+      const messages = fromAny(runtime.agent.state.messages);
+      messages.push({ role: 'user', content: prompt }, {
+        role: 'assistant', stopReason: 'toolUse',
+        content: [{ type: 'toolCall', id: 'edit-1', name: 'generate_image', arguments: { action: 'edit', prompt } }],
+      }, {
+        role: 'toolResult', toolCallId: 'edit-1', toolName: 'generate_image', isError: false, timestamp: Date.now(),
+        content: [{ type: 'text', text: 'Edited one photo.' }],
+        details: {
+          mediaResult: {
+            provider: 'fal', mode: 'edit', requestId: 'edit-1',
+            images: [{ url: 'https://images.example.test/edited.png', contentType: 'image/png', fileName: 'edited.png', localPath }],
+          },
+        },
+      }, { role: 'assistant', content: '' });
+    });
+    runtime.extractReply = vi.fn(() => []);
+    const response = await handleMessageForTurn(runtime, createMessage('msg-edit', {
+      content: prompt, attachments: [{ url: 'inline:image:1', contentType: 'image/png', name: 'source.png', dataBase64 }],
+    }));
+    expect(runtime.agent.prompt).toHaveBeenCalledOnce();
+    expect(response.attachments?.map(item => item.name)).toEqual(['edited.png']);
+    expect(response.content).not.toContain('image_edit_execution_unconfirmed');
+  });
+
   it('turns successful media tool results into response attachments for chat egress', async () => {
     const eventBus = new EventBus();
     const emitSpy = vi.spyOn(eventBus, 'emit');

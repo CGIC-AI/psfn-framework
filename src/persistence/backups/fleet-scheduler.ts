@@ -10,6 +10,7 @@ import {
 import type { Scheduler } from '../../core/scheduler/scheduler.js';
 import type { CompanionsFleetConfig, ResolvedCompanionsFleetConfig } from '../../system/config/companions-config.js';
 import { parseExactPostgresCredential } from '../../shared/utils/postgres-credential.js';
+import { startMirrorCopy, type CompletedBackup } from './backup-mirror.js';
 import type { BackupRuntimeConfig } from './config.js';
 import type { FleetAuthFamilyDatabaseRoles } from '../postgres/fleet-auth/schema.js';
 import type { FleetAuthAuthorityFloorStore } from '../postgres/fleet-auth/authority-floor.js';
@@ -400,6 +401,8 @@ export interface RegisterScheduledFleetBackupTaskOptions {
   scheduler: Scheduler;
   fleetOptions: FleetBackupRunOptions;
   config: BackupRuntimeConfig;
+  /** How long the copies to the mirror may take together. */
+  mirrorBudgetMs: number;
   skipFirstRun?: boolean;
   /** Invoked when a fleet backup cycle fails (incl. partial failure). */
   onBackupFailure?: (error: unknown) => Promise<void> | void;
@@ -418,6 +421,14 @@ export function registerScheduledFleetBackupTask(
   options: RegisterScheduledFleetBackupTaskOptions,
 ): void {
   const runFleetBackup = options.runFleetBackup ?? runFleetBackupCycle;
+  const mirror = (backups: readonly CompletedBackup[]): void => startMirrorCopy({
+    taskId: SCHEDULED_BACKUP_TASK_ID,
+    taskName: SCHEDULED_BACKUP_TASK_NAME,
+    mirrorDir: options.config.mirrorDir,
+    backups,
+    budgetMs: options.mirrorBudgetMs,
+    onBackupFailure: options.onBackupFailure,
+  });
   options.scheduler.register(
     {
       id: SCHEDULED_BACKUP_TASK_ID,
@@ -450,6 +461,7 @@ export function registerScheduledFleetBackupTask(
             taskName: SCHEDULED_BACKUP_TASK_NAME,
             message: errorMessage,
           });
+          if (partial) mirror(error.results);
           await options.onBackupFailure?.(error);
           throw error;
         }
@@ -472,6 +484,7 @@ export function registerScheduledFleetBackupTask(
           fleetManifestPath: result.fleetManifestPath,
           unitCount: result.units.length,
         });
+        mirror(result.results);
       },
       state: 'idle',
     },

@@ -363,15 +363,8 @@ export function wireRuntimeDiagnosticsEventCapture(eventBus: EventBus): void {
       },
     });
   });
-  eventBus.on('backup.failed', (event) => {
-    recordBackupDiagnosticOutcome({
-      status: 'failure',
-      observedAt: event.timestamp,
-      taskId: event.taskId,
-      taskName: event.taskName,
-      message: event.error,
-    });
-  });
+  // A backup lane records the outcome of its cycles itself, so `backup.failed`
+  // is not captured here a second time.
 }
 
 function byObservedAtDescending<T extends { observedAt: number }>(left: T, right: T): number {

@@ -1,11 +1,20 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { Scheduler } from '../../core/scheduler/scheduler.js';
+import { BackupMirrorError } from '../../persistence/backups/backup-mirror.js';
 import type { BackupRuntimeConfig } from '../../persistence/backups/config.js';
-import { SCHEDULED_BACKUP_TASK_ID } from '../../persistence/backups/service.js';
+import {
+  registerScheduledBackupTask,
+  SCHEDULED_BACKUP_TASK_ID,
+} from '../../persistence/backups/service.js';
 import type { RuntimePathSnapshot } from '../../persistence/layout.js';
 import { EventBus } from '../../shared/event-bus.js';
 import type { FleetAuthVerifierConfig } from '../../system/config/fleet-auth-config.js';
 import { registerAgentDatabaseBackupLane } from './scheduler-runtime.js';
+
+vi.mock('../../persistence/backups/service.js', async (importOriginal) => {
+  const service = await importOriginal<typeof import('../../persistence/backups/service.js')>();
+  return { ...service, registerScheduledBackupTask: vi.fn(service.registerScheduledBackupTask) };
+});
 
 const BACKUP_CONFIG: BackupRuntimeConfig = {
   intervalMs: 60_000,
@@ -52,8 +61,10 @@ const VERIFIER: FleetAuthVerifierConfig = {
   },
 };
 
-function buildScheduler(fleetAuthVerifier?: FleetAuthVerifierConfig): Scheduler {
-  const eventBus = new EventBus();
+function buildScheduler(
+  fleetAuthVerifier?: FleetAuthVerifierConfig,
+  eventBus = new EventBus(),
+): Scheduler {
   const scheduler = new Scheduler(eventBus);
   const config = {
     characterCardPath: '/runtime/companion-data/character.json',
@@ -65,6 +76,7 @@ function buildScheduler(fleetAuthVerifier?: FleetAuthVerifierConfig): Scheduler 
     eventBus,
     config,
     backupConfig: BACKUP_CONFIG,
+    mirrorBudgetMs: 60_000,
     pathSnapshot: PATH_SNAPSHOT,
     env: {},
   });
@@ -86,5 +98,22 @@ describe('fleet-auth agent backup-lane handoff', () => {
       type: 'every',
       intervalMs: BACKUP_CONFIG.intervalMs,
     });
+  });
+
+  it('tells a backup without its mirror copy apart from a failed backup', async () => {
+    const eventBus = new EventBus();
+    const failures: unknown[] = [];
+    eventBus.on('backup.failed', ({ error, mirrorOnly }) => { failures.push({ error, mirrorOnly }); });
+    buildScheduler(undefined, eventBus);
+    const [lane] = vi.mocked(registerScheduledBackupTask).mock.lastCall!;
+    expect(lane.mirrorBudgetMs).toBe(60_000);
+
+    await lane.onBackupFailure?.(new Error('pg_dump exited 1'));
+    await lane.onBackupFailure?.(new BackupMirrorError('no space left on device'));
+
+    expect(failures).toEqual([
+      { error: 'pg_dump exited 1', mirrorOnly: false },
+      { error: 'no space left on device', mirrorOnly: true },
+    ]);
   });
 });

@@ -129,6 +129,7 @@ import { resolveGatewayFleetAuthSecrets } from '../../system/config/fleet-auth-c
 import { resolveCompanionDatabaseTopology } from '../../system/config/companion-database-config.js';
 import { grantFleetModelUsageReadAccess } from '../../persistence/postgres/model-usage-access.js';
 import { grantGatewayAuditReaderAccess } from '../../persistence/postgres/gateway-audit-reader-access.js';
+import { BackupMirrorError } from '../../persistence/backups/backup-mirror.js';
 import { resolveBackupRuntimeConfig } from '../../persistence/backups/config.js';
 import { resolveKubernetesHelmBackupConfig } from '../../persistence/backups/kubernetes-helm.js';
 import { migrateFleetAuthSchema } from '../../persistence/postgres/fleet-auth/schema.js';
@@ -736,12 +737,14 @@ async function main(): Promise<void> {
       scheduler: fleetAuthBackupScheduler,
       cycleOptions,
       config: backupConfig,
+      mirrorBudgetMs: startupHydration.schedulerConfig.healthDetectors.stuckJobs.schedulerTaskBudgetMs,
       onBackupFailure: async (error) => {
         await eventBus.emit('backup.failed', {
           taskId: SCHEDULED_BACKUP_TASK_ID,
           taskName: SCHEDULED_BACKUP_TASK_NAME,
           error: error instanceof Error ? error.message : String(error),
           timestamp: Date.now(),
+          mirrorOnly: error instanceof BackupMirrorError,
         });
       },
     });

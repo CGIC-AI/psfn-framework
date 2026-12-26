@@ -1,12 +1,10 @@
-import { createHash } from 'node:crypto';
 import {
-  copyFileSync,
   existsSync,
   mkdirSync,
   readFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
-import { writeJsonAtomic } from '../../shared/utils/fs.js';
+import { copyFileWithDigest, writeJsonAtomic } from '../../shared/utils/fs.js';
 import { isRecord } from '../../shared/utils/types.js';
 import {
   COMPANIONS_FILE_NAME,
@@ -59,14 +57,6 @@ export interface CaptureSystemConfigSnapshotOptions {
 export type SystemConfigSnapshotCaptureResult = TreeSnapshotCaptureResult;
 export type SystemConfigSnapshotVerificationResult = TreeSnapshotVerificationResult;
 
-function hashFile(path: string): { sha256: string; sizeBytes: number } {
-  const bytes = readFileSync(path);
-  return {
-    sha256: createHash('sha256').update(bytes).digest('hex'),
-    sizeBytes: bytes.length,
-  };
-}
-
 function assertJsonOwnerFile(path: string, ownerFile: string): void {
   let parsed: unknown;
   try {
@@ -83,9 +73,9 @@ function assertJsonOwnerFile(path: string, ownerFile: string): void {
   }
 }
 
-export function captureSystemConfigSnapshot(
+export async function captureSystemConfigSnapshot(
   options: CaptureSystemConfigSnapshotOptions,
-): SystemConfigSnapshotCaptureResult {
+): Promise<SystemConfigSnapshotCaptureResult> {
   const systemDataDir = options.systemDataDir.trim();
   if (!systemDataDir) {
     throw new Error('System config backup requires systemDataDir');
@@ -108,11 +98,14 @@ export function captureSystemConfigSnapshot(
       }
       continue;
     }
-    assertJsonOwnerFile(sourcePath, ownerFile);
-
     const destinationPath = join(treeDir, ownerFile);
-    copyFileSync(sourcePath, destinationPath);
-    const { sha256, sizeBytes } = hashFile(destinationPath);
+    const { sha256, sizeBytes } = await copyFileWithDigest(
+      sourcePath,
+      destinationPath,
+      { followLinks: true },
+    );
+    // The copy and not the source, which may be replaced at any moment.
+    assertJsonOwnerFile(destinationPath, ownerFile);
     files.push({ path: ownerFile, sizeBytes, sha256 });
     totalBytes += sizeBytes;
   }
@@ -143,9 +136,9 @@ export function captureSystemConfigSnapshot(
   };
 }
 
-export function verifySystemConfigSnapshot(
+export async function verifySystemConfigSnapshot(
   backupDir: string,
-): SystemConfigSnapshotVerificationResult {
+): Promise<SystemConfigSnapshotVerificationResult> {
   const manifestPath = join(backupDir, SYSTEM_CONFIG_MANIFEST_NAME);
   if (!existsSync(manifestPath)) {
     throw new Error(`System config manifest missing: ${manifestPath}`);
@@ -176,7 +169,7 @@ export function verifySystemConfigSnapshot(
     }
   }
 
-  const result = verifyTreeSnapshot(
+  const result = await verifyTreeSnapshot(
     backupDir,
     SYSTEM_CONFIG_DIR_NAME,
     SYSTEM_CONFIG_MANIFEST_NAME,

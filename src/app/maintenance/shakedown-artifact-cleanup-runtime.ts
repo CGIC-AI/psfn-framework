@@ -21,6 +21,7 @@ import type {
   ExactSessionPurgeInput,
   PermanentReferenceCustodyPort,
 } from '../../faculties/automata/retention-contract.js';
+import { copyBackupsToMirror, type CompletedBackup } from '../../persistence/backups/backup-mirror.js';
 import type { BackupRuntimeConfig } from '../../persistence/backups/config.js';
 import { runBackupCycle } from '../../persistence/backups/service.js';
 import { parseJournalText } from '../../persistence/journals/journal-utils.js';
@@ -43,11 +44,14 @@ import { sanitizeChannelId } from '../../persistence/sessions/store-file-contrac
 import { normalizeTurnRecord } from '../../persistence/sessions/turn-records.js';
 import { purgeTestingSessionPostgresData } from '../../persistence/sessions/testing-session-postgres-purge.js';
 import { TESTING_HARNESS_SESSION_CHANNEL_ID } from '../../shared/contracts/testing-harness.js';
+import { createComponentLogger } from '../../shared/logger.js';
+import { toErrorMessage } from '../../shared/utils/errors.js';
 import {
   ensureDirectoryDurableSync,
   fsyncDirectorySync,
   writeFileDurableAtomicSync,
 } from '../../shared/utils/fs.js';
+import { loadSchedulerConfig } from '../../system/config/scheduler-config.js';
 import {
   ShakedownArtifactCleanupService,
   shakedownCleanupRevision,
@@ -60,6 +64,7 @@ import {
 import { createConfiguredTailPurgePort } from './purge-testing-session.js';
 import { createTestingSessionPurgePostgresAdapters } from './testing-session-purge-postgres.js';
 
+const log = createComponentLogger('ShakedownArtifactCleanup');
 const AUDIT_FILE_NAME = 'shakedown-cleanup-audit.jsonl';
 const SAGA_DIR_NAME = 'shakedown-cleanup-sagas';
 
@@ -503,6 +508,29 @@ function exactIndexTarget(
   return entry ? { channelId: indexedChannelId(sessionId, entry), entry } : null;
 }
 
+/** The rollback needs only the local backup, so the cleanup goes on without the copy. */
+async function mirrorCleanupBackup(
+  backup: CompletedBackup,
+  configuredMirrorDir: string,
+  companionDataDir: string,
+): Promise<void> {
+  const mirrorDir = configuredMirrorDir.trim();
+  if (!mirrorDir) return;
+  try {
+    const { stuckJobs } = loadSchedulerConfig(companionDataDir).healthDetectors;
+    await copyBackupsToMirror({
+      mirrorDir,
+      backups: [backup],
+      budgetMs: stuckJobs.schedulerTaskBudgetMs,
+    });
+  } catch (error) {
+    log.warn('Backup mirror copy failed, the local backup is complete', {
+      mirrorDir,
+      error: toErrorMessage(error),
+    });
+  }
+}
+
 export async function createShakedownArtifactCleanupRuntime(input: {
   backup?: BackupRuntimeConfig;
   companionDataDir: string;
@@ -689,6 +717,7 @@ export async function createShakedownArtifactCleanupRuntime(input: {
         artifacts: target.artifacts,
       };
       writeFileDurableAtomicSync(receiptPath, `${JSON.stringify(receipt)}\n`, { exclusive: true });
+      await mirrorCleanupBackup(backup, backupConfig.mirrorDir, input.companionDataDir);
       return receipt;
     },
     removeExact: async ({ target, expectedRevision }) => {

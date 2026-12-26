@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { createReadStream, existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { writeJsonAtomic } from '../../shared/utils/fs.js';
 import { isRecord } from '../../shared/utils/types.js';
@@ -46,7 +46,54 @@ export function createBackupContentsManifest(options: {
   return manifest;
 }
 
-export function verifyBackupContentsManifest(backupDir: string): BackupContentsManifest {
+const NEWLINE_BYTE = 0x0a;
+
+interface JsonlSnapshotInspection {
+  sha256: string;
+  lineCount: number;
+  /** The first line that is not JSON, counted from one. */
+  invalidLine?: number;
+}
+
+/** Reads a JSONL snapshot once, piece by piece, for its digest and for the proof that every line is JSON. */
+export async function inspectJsonlSnapshot(path: string): Promise<JsonlSnapshotInspection> {
+  const hash = createHash('sha256');
+  let lineNumber = 0;
+  let lineCount = 0;
+  let invalidLine: number | undefined;
+  const inspectLine = (bytes: Buffer): void => {
+    lineNumber += 1;
+    const line = bytes.toString('utf8').trim();
+    if (!line) return;
+    lineCount += 1;
+    try {
+      JSON.parse(line);
+    } catch {
+      invalidLine ??= lineNumber;
+    }
+  };
+  let begun: Buffer[] = [];
+  for await (const piece of createReadStream(path) as AsyncIterable<Buffer>) {
+    hash.update(piece);
+    let start = 0;
+    for (let end = piece.indexOf(NEWLINE_BYTE); end !== -1; end = piece.indexOf(NEWLINE_BYTE, start)) {
+      inspectLine(Buffer.concat([...begun, piece.subarray(start, end)]));
+      begun = [];
+      start = end + 1;
+    }
+    begun.push(piece.subarray(start));
+  }
+  inspectLine(Buffer.concat(begun));
+  return {
+    sha256: hash.digest('hex'),
+    lineCount,
+    ...(invalidLine === undefined ? {} : { invalidLine }),
+  };
+}
+
+export async function verifyBackupContentsManifest(
+  backupDir: string,
+): Promise<BackupContentsManifest> {
   const manifestPath = join(backupDir, BACKUP_CONTENTS_MANIFEST_NAME);
   if (!existsSync(manifestPath)) {
     throw new Error(`Backup contents manifest missing: ${manifestPath}`);
@@ -112,23 +159,14 @@ export function verifyBackupContentsManifest(backupDir: string): BackupContentsM
       throw new Error('Backup contents session snapshot membership mismatch');
     }
     for (const member of sessionSnapshots) {
-      const snapshotPath = join(sessionsDir, member.name);
-      const bytes = readFileSync(snapshotPath);
-      const actualSha256 = createHash('sha256').update(bytes).digest('hex');
-      if (actualSha256 !== member.sha256) {
+      const { sha256, invalidLine } = await inspectJsonlSnapshot(join(sessionsDir, member.name));
+      if (sha256 !== member.sha256) {
         throw new Error(`Backup contents session snapshot digest mismatch: ${member.name}`);
       }
-      const lines = bytes.toString('utf8').split('\n');
-      for (let index = 0; index < lines.length; index += 1) {
-        const line = lines[index]?.trim() ?? '';
-        if (!line) continue;
-        try {
-          JSON.parse(line);
-        } catch {
-          throw new Error(
-            `Backup contents session snapshot has invalid JSONL: ${member.name}:${index + 1}`,
-          );
-        }
+      if (invalidLine !== undefined) {
+        throw new Error(
+          `Backup contents session snapshot has invalid JSONL: ${member.name}:${invalidLine}`,
+        );
       }
     }
   }

@@ -16,7 +16,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { open, rename, rm } from 'node:fs/promises';
+import { open, readdir, rename, rm, rmdir, unlink } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
 export type DurableWriteStage = 'after_file_sync' | 'after_publish' | 'after_directory_sync';
@@ -46,6 +46,76 @@ export async function hashFile(path: string): Promise<FileDigest> {
     sizeBytes += piece.length;
   }
   return { sha256: hash.digest('hex'), sizeBytes };
+}
+
+/** What a copy holds in memory at a time. Hashing that much takes a fraction of a millisecond. */
+const COPY_PIECE_BYTES = 256 * 1024;
+
+/**
+ * Copies a file with its rights to a path that must still be free. Answers
+ * with the digest of what it read, so that a later read of the copy proves
+ * what the disk has kept. It takes the length the file has at the start: a
+ * journal that grows meanwhile still ends with a whole line.
+ */
+export async function copyFileWithDigest(
+  sourcePath: string,
+  destinationPath: string,
+  options: {
+    /** For a path that may have been set up as a link; any other link is refused. */
+    followLinks?: boolean;
+  } = {},
+): Promise<FileDigest> {
+  // O_NONBLOCK keeps a planted FIFO from blocking before stat() rejects it.
+  const source = await open(
+    sourcePath,
+    constants.O_RDONLY
+      | constants.O_NONBLOCK
+      | (options.followLinks ? 0 : constants.O_NOFOLLOW),
+  );
+  try {
+    const stats = await source.stat();
+    if (!stats.isFile()) throw new Error(`Not a regular file: ${sourcePath}`);
+    const destination = await open(
+      destinationPath,
+      constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY,
+      stats.mode,
+    );
+    try {
+      // open(2) masks the requested mode with the process umask.
+      await destination.chmod(stats.mode);
+      const hash = createHash('sha256');
+      const buffer = Buffer.allocUnsafe(Math.min(COPY_PIECE_BYTES, stats.size));
+      let sizeBytes = 0;
+      while (sizeBytes < stats.size) {
+        const length = Math.min(buffer.length, stats.size - sizeBytes);
+        const { bytesRead } = await source.read(buffer, 0, length, sizeBytes);
+        if (bytesRead === 0) break;
+        const piece = buffer.subarray(0, bytesRead);
+        hash.update(piece);
+        await destination.writeFile(piece);
+        sizeBytes += bytesRead;
+      }
+      return { sha256: hash.digest('hex'), sizeBytes };
+    } finally {
+      await destination.close();
+    }
+  } finally {
+    await source.close();
+  }
+}
+
+/**
+ * Removes a directory one entry after the other. `rm` starts on all entries at
+ * once: with thousands of them, every other file call of the process waits
+ * until they are gone.
+ */
+export async function removeTree(path: string): Promise<void> {
+  for (const entry of await readdir(path, { withFileTypes: true })) {
+    const child = join(path, entry.name);
+    if (entry.isDirectory()) await removeTree(child);
+    else await unlink(child);
+  }
+  await rmdir(path);
 }
 
 export function fsyncDirectorySync(path: string): void {

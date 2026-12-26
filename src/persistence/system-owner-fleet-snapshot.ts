@@ -69,15 +69,15 @@ function pathsOverlap(first: string, second: string): boolean {
     || isStrictSubpath(secondPath, firstPath);
 }
 
-function captureExactTree(input: {
+async function captureExactTree(input: {
   sourceDir: string;
   artifactDir: string;
   treeDirName: string;
   manifestName: string;
   label: string;
   now: () => number;
-}): void {
-  const capture = captureTreeSnapshot({
+}): Promise<void> {
+  const capture = await captureTreeSnapshot({
     sourceDir: input.sourceDir,
     backupDir: input.artifactDir,
     treeDirName: input.treeDirName,
@@ -91,7 +91,7 @@ function captureExactTree(input: {
       + `special=${capture.skippedSpecialPaths.join(',')}`,
     );
   }
-  verifyTreeSnapshot(
+  await verifyTreeSnapshot(
     input.artifactDir,
     input.treeDirName,
     input.manifestName,
@@ -100,12 +100,12 @@ function captureExactTree(input: {
   fsyncTreeSync(input.artifactDir);
 }
 
-export function captureSystemOwnerFleetSnapshot(input: {
+export async function captureSystemOwnerFleetSnapshot(input: {
   systemDataDir: string;
   fleet: ResolvedCompanionsFleetConfig;
   outputDir: string;
   now?: () => Date;
-}): { manifestPath: string; manifest: SystemOwnerFleetSnapshotManifest } {
+}): Promise<{ manifestPath: string; manifest: SystemOwnerFleetSnapshotManifest }> {
   const outputDir = resolve(input.outputDir);
   if (existsSync(outputDir)) {
     throw new Error(`System-owner fleet snapshot output already exists: ${outputDir}`);
@@ -128,7 +128,7 @@ export function captureSystemOwnerFleetSnapshot(input: {
   mkdirSync(outputDir);
   try {
     const clusterArtifactDir = join(outputDir, 'cluster', timestamp);
-    captureExactTree({
+    await captureExactTree({
       sourceDir: input.systemDataDir,
       artifactDir: clusterArtifactDir,
       treeDirName: SYSTEM_TREE_DIR_NAME,
@@ -139,7 +139,7 @@ export function captureSystemOwnerFleetSnapshot(input: {
     const companions: SnapshotCompanionArtifact[] = [];
     for (const companion of input.fleet.companions) {
       const artifactDir = join(outputDir, 'companions', companion.companionId, timestamp);
-      captureExactTree({
+      await captureExactTree({
         sourceDir: companion.companionDataDir,
         artifactDir,
         treeDirName: COMPANION_TREE_DIR_NAME,
@@ -287,15 +287,15 @@ function resolveRestoreDestination(
   return destination;
 }
 
-export function restoreSystemOwnerFleetSnapshot(input: {
+export async function restoreSystemOwnerFleetSnapshot(input: {
   manifestPath: string;
   restorePersistenceRoot: string;
-}): { restoredRoots: string[] } {
+}): Promise<{ restoredRoots: string[] }> {
   const manifestPath = resolve(input.manifestPath);
   const snapshotRoot = dirname(manifestPath);
   const manifest = loadSnapshotManifest(manifestPath);
   const restoreRoot = resolve(input.restorePersistenceRoot);
-  const artifacts = [
+  const captured = [
     {
       ...manifest.cluster,
       label: 'System data tree',
@@ -308,19 +308,21 @@ export function restoreSystemOwnerFleetSnapshot(input: {
       treeDirName: COMPANION_TREE_DIR_NAME,
       treeManifestName: COMPANION_TREE_MANIFEST_NAME,
     })),
-  ].map(artifact => {
+  ];
+  const artifacts: Array<(typeof captured)[number] & { destination: string }> = [];
+  for (const artifact of captured) {
     const artifactDir = resolveArtifactDir(snapshotRoot, artifact.artifactDir, artifact.label);
     const treeManifestPath = join(artifactDir, artifact.treeManifestName);
     if (sha256File(treeManifestPath) !== artifact.manifestSha256) {
       throw new Error(`${artifact.label} manifest digest does not match the fleet snapshot`);
     }
-    verifyTreeSnapshot(
+    await verifyTreeSnapshot(
       artifactDir,
       artifact.treeDirName,
       artifact.treeManifestName,
       artifact.label,
     );
-    return {
+    artifacts.push({
       ...artifact,
       artifactDir,
       destination: resolveRestoreDestination(
@@ -328,11 +330,11 @@ export function restoreSystemOwnerFleetSnapshot(input: {
         artifact.sourceRelativePath,
         artifact.label,
       ),
-    };
-  });
+    });
+  }
 
   for (const artifact of artifacts) {
-    restoreTreeSnapshotToEmptyDirectory({
+    await restoreTreeSnapshotToEmptyDirectory({
       backupDir: artifact.artifactDir,
       treeDirName: artifact.treeDirName,
       manifestName: artifact.treeManifestName,

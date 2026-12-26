@@ -43,7 +43,7 @@ export async function prepareImageResultAssets(
           invalidImageAsset();
         }
         const bytes = snapshot.bytes;
-        if (snapshot.sizeBytes < 1 || !bytes) invalidImageAsset();
+        if (!bytes?.byteLength) invalidImageAsset();
         if (inferRasterContentTypeFromBytes(bytes) !== asset.contentType) invalidImageAsset();
         const { localPath: _localPath, ...snapshotAsset } = asset;
         return freezePreparedImageAsset({

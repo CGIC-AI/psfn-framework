@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { pipeline } from 'node:stream/promises';
 import type { ApiAuthPrincipal } from '../../backplane/http/auth.js';
 import type {
   SatelliteClientCertIdentity,
@@ -19,13 +20,18 @@ import {
   resolveCompanionApprovalActor,
   resolveCompanionRelayAccess,
 } from '../../backplane/satellite-registry.js';
-import type { CompanionEventRelay } from '../../backplane/companion-relay/relay.js';
+import {
+  DEFAULT_MAX_ARTIFACT_PREVIEW_BYTES,
+  openArtifactPreview,
+  type CompanionEventRelay,
+} from '../../backplane/companion-relay/relay.js';
 import type {
   ConfirmationQueueHistoryEntry,
   ConfirmationResolveResult,
 } from '../../../system/capabilities/confirmation-queue.js';
 import { readJsonBodyWithLimit, sendJson } from '../../backplane/http/primitives.js';
 import { createComponentLogger } from '../../../shared/logger.js';
+import { contentOf, type OpenedContainedFile } from '../../../shared/utils/contained-file.js';
 import { toErrorMessage } from '../../../shared/utils/errors.js';
 import { isRecord } from '../../../shared/utils/types.js';
 import { sendApiError } from './http.js';
@@ -448,23 +454,33 @@ export async function handleCompanionArtifactPreview(
     sendApiError(ctx.res, 404, 'artifact_not_found', 'Unknown artifact id');
     return;
   }
-  if (!source.previewable) {
-    sendApiError(ctx.res, 403, 'artifact_preview_denied', 'Artifact is not previewable');
-    return;
-  }
-
-  if (!source.bytes || source.sizeBytes > ctx.deps.relay.maxPreviewSizeBytes()) {
+  if (source.file.stats.size > DEFAULT_MAX_ARTIFACT_PREVIEW_BYTES) {
     sendApiError(ctx.res, 403, 'artifact_preview_denied', 'Artifact exceeds the preview size cap');
     return;
   }
 
-  ctx.res.writeHead(200, {
-    'Content-Type': source.mediaType,
-    'Content-Length': String(source.bytes.length),
-    'Cache-Control': 'no-store',
-    'Content-Disposition': 'inline',
-  });
-  ctx.res.end(source.bytes);
+  let opened: OpenedContainedFile;
+  try {
+    opened = await openArtifactPreview(source);
+  } catch (error) {
+    log.warn('Announced artifact can no longer be served', { artifactId, reason: toErrorMessage(error) });
+    sendApiError(ctx.res, 404, 'artifact_not_found', 'Unknown artifact id');
+    return;
+  }
+  try {
+    ctx.res.writeHead(200, {
+      'Content-Type': source.mediaType,
+      'Content-Length': String(opened.stats.size),
+      'Cache-Control': 'no-store',
+      'Content-Disposition': 'inline',
+    });
+    await pipeline(contentOf(opened), ctx.res);
+  } catch (error) {
+    // Whoever hangs up early has seen enough. Anything else tore the answer off and has to show up in the log.
+    if ((error as NodeJS.ErrnoException).code !== 'ERR_STREAM_PREMATURE_CLOSE') throw error;
+  } finally {
+    await opened.handle.close();
+  }
 }
 
 export type { CompanionRelayRequestContext };

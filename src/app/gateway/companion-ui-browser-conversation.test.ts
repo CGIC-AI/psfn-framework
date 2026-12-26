@@ -436,25 +436,6 @@ describe('A signed-in browser and its conversation', () => {
     await eventually(() => expect(shown()).toEqual([feeling, movement, later]));
   });
 
-  it('opens only the images made in this person\'s conversation', async () => {
-    const mine = await open(PERSON_ONE);
-    const theirs = await open(PERSON_TWO);
-    const id = await surface.announceArtifact(
-      COMPANION_ONE, companionUiThreadChannelId(COMPANION_ONE, PERSON_TWO.principalId), 'synthetic image bytes',
-    );
-    await expect(theirs.request('artifacts.read', 'artifact.preview', { id })).resolves.toMatchObject({
-      ok: true,
-      result: { artifactId: id, dataBase64: Buffer.from('synthetic image bytes').toString('base64') },
-    });
-    await expect(mine.request('artifacts.read', 'artifact.preview', { id })).resolves.toMatchObject({
-      ok: false, error: { code: 'denied' },
-    });
-
-    const owner = await surface.openKey(COMPANION_ONE);
-    await owner.configure();
-    await expect(owner.request('artifacts.read', 'artifact.preview', { id })).resolves.toMatchObject({ ok: true });
-  });
-
   it('shows approvals to whoever may read them, and to nobody else', async () => {
     const owner = await open(PERSON_ONE);
     const member = await open(PERSON_TWO);

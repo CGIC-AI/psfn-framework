@@ -66,8 +66,6 @@ export type HubToClientMessage =
   | ApprovalRequestedMessage
   | ApprovalResolvedMessage
   | ArtifactCreatedMessage
-  | ArtifactPreviewResultMessage
-  | ArtifactPreviewErrorMessage
   | ToolActivityMessage
   | EmotionSnapshotMessage
   | EmbodimentActionMessage
@@ -242,22 +240,6 @@ export interface ArtifactCreatedMessage {
     createdAt: string;
     previewable: boolean;
   };
-}
-
-export interface ArtifactPreviewResultMessage {
-  type: 'artifact.preview.result';
-  requestId: string;
-  artifactId: string;
-  mediaType: string;
-  /** base64-encoded preview payload */
-  data: string;
-}
-
-export interface ArtifactPreviewErrorMessage {
-  type: 'artifact.preview.error';
-  requestId: string;
-  artifactId: string;
-  message: string;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

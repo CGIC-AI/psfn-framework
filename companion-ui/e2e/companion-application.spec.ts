@@ -118,7 +118,7 @@ async function attachCluster(page: Page, initial: Partial<Cluster> = {}) {
         bodyShown.push(shown);
         if (frame.screen) screens.push(frame.screen);
         socket.send(JSON.stringify({ schemaVersion: 1, type: 'session.ready', device: { id: 'shared-display', label: 'Shared display' },
-          capabilities: ['text', 'audio_output', 'touch', 'avatar'], telemetryScopes: ['status', 'approvals'],
+          capabilities: ['text', 'audio_output', 'touch', 'avatar'], telemetryScopes: ['status', 'approvals', 'artifacts'],
           eventCapabilities: ['approvals.v2', ...(cluster.history ? ['thread.history.v1'] : []), ...(shown ? ['embodiment.v1'] : [])] }));
         return;
       }
@@ -595,6 +595,34 @@ test('keeps the requests of other companions out of the chat and in the companio
   await expect.poll(() => frames.find(frame => frame.resource === 'confirmations.resolve')).toEqual({
     companionId: MEADOW, resource: 'confirmations.resolve', body: { id: 'from-meadow', decision: 'deny' },
   });
+});
+
+test('opens a picture she made from its own address, however large, and stays connected when it is not there', async ({ page }) => {
+  const { sockets, opened, frames } = await attachCluster(page);
+  // More than one frame of the socket can carry. What follows the end of a PNG does not matter to a browser.
+  const picture = Buffer.concat([await readFile(resolve(import.meta.dirname, '../public/sprites/tool.png')), Buffer.alloc(2 * 1024 * 1024)]);
+  const asked: string[] = [];
+  let there = false;
+  await page.route('**/v1/companions/*/pictures/*', async (route) => {
+    asked.push(new URL(route.request().url()).pathname);
+    await route.fulfill(there ? { body: picture, contentType: 'image/png' } : { status: 404 });
+  });
+  sockets.get(CANOPY)!.send(JSON.stringify({ schemaVersion: 1, type: 'event', event: { type: 'artifact.created', data: {
+    id: 'art-1', label: 'Lighthouse', mediaType: 'image/png', provenance: 'image_generation', createdAt: new Date().toISOString(), previewable: true,
+  } } }));
+  const card = page.locator('.artifact-toast');
+  await expect(card.getByText('Lighthouse · image/png', { exact: true })).toBeVisible();
+  expect(asked).toEqual([]);
+
+  await card.getByRole('button', { name: 'View', exact: true }).click();
+  await expect(card.getByText('This picture could not be opened. It may no longer be available here.', { exact: true })).toBeVisible();
+  there = true;
+  await card.getByRole('button', { name: 'Retry', exact: true }).click();
+  await expect(card.getByRole('button')).toHaveCount(0);
+  expect(await card.getByRole('img', { name: 'Preview of Lighthouse' }).evaluate((image: HTMLImageElement) => image.naturalWidth)).toBeGreaterThan(0);
+  expect(asked).toEqual(Array.from({ length: 2 }, () => `/v1/companions/${CANOPY}/pictures/art-1`));
+  expect(opened).toHaveLength(1);
+  expect(frames.filter(frame => frame.resource.startsWith('artifact'))).toEqual([]);
 });
 
 test('keeps every approval actionable on a phone while a voice notice is visible', async ({ page }) => {

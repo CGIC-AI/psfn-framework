@@ -210,25 +210,6 @@ function eventToTrace(
           previewable: message.data.previewable,
         },
       };
-    case 'artifact.preview.result':
-      return {
-        ...common,
-        operationClass: 'artifact_preview',
-        status: 'done',
-        summary: 'Artifact preview ready',
-        metadata: {
-          mediaType: message.mediaType,
-          encodedChars: message.data.length,
-        },
-      };
-    case 'artifact.preview.error':
-      return {
-        ...common,
-        operationClass: 'artifact_preview',
-        status: 'failed',
-        summary: 'Artifact preview failed',
-        metadata: {},
-      };
     case 'tool.activity':
       return {
         ...common,

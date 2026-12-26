@@ -1,5 +1,5 @@
-import { realpathSync } from 'node:fs';
-import { resolve as resolvePath } from 'node:path';
+import { realpathSync, type Stats } from 'node:fs';
+import { resolve as resolvePath, sep } from 'node:path';
 import {
   parseEmbodimentAction,
   type EmbodimentActionPayload,
@@ -31,12 +31,20 @@ import { ACAC_AXES, type AcacAxis } from '../../../shared/contracts/emotion-cont
 import { createComponentLogger } from '../../../shared/logger.js';
 import { isRecord } from '../../../shared/utils/types.js';
 import { toErrorMessage } from '../../../shared/utils/errors.js';
-import { materializeContainedFileSync } from '../../../shared/utils/contained-file.js';
+import {
+  materializeContainedFileSync,
+  openContainedFile,
+  reasonWithoutPath,
+  sameContent,
+  type OpenedContainedFile,
+} from '../../../shared/utils/contained-file.js';
+import { normalizeSupportedRasterImageContentType } from '../../../primitives/images/inline-image.js';
 import type { ConfirmationApprovalOwner } from '../../../system/capabilities/confirmation-queue.js';
 import { EmbodimentMemory } from './embodiment-memory.js';
 
 const log = createComponentLogger('CompanionEventRelay');
 
+/** What a Hub is ready to hold at once. The companion's own app has no such limit. */
 export const DEFAULT_MAX_ARTIFACT_PREVIEW_BYTES = 5 * 1024 * 1024;
 const MAX_PREVIEW_REGISTRY_ENTRIES = 500;
 const MAX_SUBSCRIBERS = 32;
@@ -74,11 +82,31 @@ export interface CompanionArtifactPreviewEntry {
   companionId?: string;
   /** Conversation the artifact was made in; required for conversation-scoped reads. */
   channelId?: string;
+  /** Always a raster picture: a browser shows it and runs nothing that is in it. */
   mediaType: string;
-  sizeBytes: number;
-  previewable: boolean;
-  /** Immutable gateway-owned snapshot; null when above the preview cap. */
-  bytes: Buffer | null;
+  /** The file as it was when it was announced. Only `openArtifactPreview` reads it. */
+  file: Readonly<{ path: string; root: string; stats: Stats }>;
+}
+
+/**
+ * Opens an announced picture as long as it is still the announced one: her
+ * agent can write where it lies. The caller closes its handle. The error names
+ * no path.
+ */
+export async function openArtifactPreview(
+  { file }: CompanionArtifactPreviewEntry,
+): Promise<OpenedContainedFile> {
+  let opened: OpenedContainedFile | undefined;
+  try {
+    opened = await openContainedFile(file);
+    if (opened.canonicalPath !== file.path || !sameContent(file.stats, opened.stats)) {
+      throw new Error('it is not the one that was announced');
+    }
+    return opened;
+  } catch (error) {
+    await opened?.handle.close();
+    throw new Error(`artifact preview: ${reasonWithoutPath(error)}`);
+  }
 }
 
 export interface CompanionEventRelayOptions {
@@ -98,7 +126,6 @@ export interface CompanionEventRelayOptions {
   previewRoots?: readonly string[];
   /** Authenticated companion id -> its Personal Workspace image root. */
   previewRootByCompanionId?: Readonly<Record<string, string>>;
-  maxPreviewBytes?: number;
 }
 
 function embodimentEnvelope(
@@ -129,7 +156,6 @@ export class CompanionEventRelay {
   private readonly bodies = new Map<string, EmbodimentMemory>();
   private readonly previewRoots: readonly string[];
   private readonly previewRootByCompanionId: Readonly<Record<string, string>> | null;
-  private readonly maxPreviewBytes: number;
   private readonly defaultCompanionId: string | undefined;
   private readonly approvalBindingOf:
     ((approvalId: string) => ConfirmationApprovalOwner | undefined) | undefined;
@@ -146,7 +172,6 @@ export class CompanionEventRelay {
         realpathSync(resolvePath(root)),
       ]))
       : null;
-    this.maxPreviewBytes = options.maxPreviewBytes ?? DEFAULT_MAX_ARTIFACT_PREVIEW_BYTES;
     this.defaultCompanionId = options.defaultCompanionId;
     this.approvalBindingOf = options.approvalBindingOf;
 
@@ -365,37 +390,43 @@ export class CompanionEventRelay {
       });
       return;
     }
+    const mediaType = normalizeSupportedRasterImageContentType(preview.mediaType);
+    if (!mediaType) {
+      log.warn('Rejected artifact preview registration: not a raster picture', {
+        artifactId: payload.id,
+      });
+      return;
+    }
     const allowedRoots = this.previewRootByCompanionId
       ? (companionId && this.previewRootByCompanionId[companionId]
         ? [this.previewRootByCompanionId[companionId]]
         : [])
       : this.previewRoots;
-    let materialized: ReturnType<typeof materializeContainedFileSync> | null = null;
+    let file: CompanionArtifactPreviewEntry['file'] | null = null;
     for (const root of allowedRoots) {
       try {
-        materialized = materializeContainedFileSync({
-          path: preview.localPath,
-          root,
-          readMaxBytes: this.maxPreviewBytes,
-        });
+        const { canonicalPath, stats } = materializeContainedFileSync({ path: preview.localPath, root });
+        // The root was resolved when the relay started, and a link in its place since then does not move it.
+        if (!canonicalPath.startsWith(root + sep)) continue;
+        file = { path: canonicalPath, root, stats };
         break;
       } catch {
         // Try the next configured single-companion preview root. Multi-
         // companion registration has exactly one identity-bound root.
       }
     }
-    if (!materialized) {
+    if (!file) {
       log.warn('Rejected artifact preview registration: path outside authenticated companion preview root', {
         artifactId: payload.id,
         ...(companionId ? { companionId } : {}),
       });
       return;
     }
-    if (materialized.sizeBytes !== preview.sizeBytes) {
+    if (file.stats.size !== preview.sizeBytes) {
       log.warn('Rejected artifact preview registration: declared size does not match opened file', {
         artifactId: payload.id,
         declaredSizeBytes: preview.sizeBytes,
-        actualSizeBytes: materialized.sizeBytes,
+        actualSizeBytes: file.stats.size,
       });
       return;
     }
@@ -409,15 +440,9 @@ export class CompanionEventRelay {
       artifactId: payload.id,
       ...(companionId ? { companionId } : {}),
       ...(channelId ? { channelId } : {}),
-      mediaType: preview.mediaType,
-      sizeBytes: materialized.sizeBytes,
-      previewable: materialized.bytes !== null,
-      bytes: materialized.bytes,
+      mediaType,
+      file,
     });
-  }
-
-  maxPreviewSizeBytes(): number {
-    return this.maxPreviewBytes;
   }
 }
 

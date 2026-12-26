@@ -21,7 +21,7 @@ import {
   routeFleetApprovalDecision,
 } from '../lib/fleet-approval-routing.js';
 import { splitApprovals } from '../lib/approvals.js';
-import { deriveArtifactShelfState, readArtifactPreview } from '../lib/artifacts.js';
+import { deriveArtifactShelfState } from '../lib/artifacts.js';
 import { FleetSessionClient } from '../lib/fleet-session.js';
 import { markConversation } from '../lib/fleet-session-renewal.js';
 import {
@@ -353,7 +353,10 @@ export function App({ onAccessSettled }: {
     () => splitApprovals(approvals, fleet.activeCompanionId, fleet.roster),
     [approvals, fleet.activeCompanionId, fleet.roster],
   );
-  const artifacts = useMemo(() => deriveArtifactShelfState(streamState), [streamState]);
+  const artifacts = useMemo(
+    () => deriveArtifactShelfState(streamState, fleet.activeCompanionId),
+    [fleet.activeCompanionId, streamState],
+  );
   const connectionTone = getConnectionTone(streamState.connection, connecting);
   const spriteState = deriveSpriteState(streamState, traces, browserMic.state.phase === 'active', connecting);
   const microphoneNotice = ['requesting', 'active', 'error'].includes(browserMic.state.phase) ? browserMic.state.detail : null;
@@ -674,16 +677,6 @@ export function App({ onAccessSettled }: {
     }
   }
 
-  function previewArtifact(artifactId: string) {
-    const store = storeRef.current;
-    if (!store || access.state !== 'signed_in') return;
-    try {
-      readArtifactPreview(store, streamState, artifactId);
-    } catch {
-      // The transport error event owns Partner-visible denial state.
-    }
-  }
-
   return (
     <main className={`app-shell ${activeView === 'avatar' && display.mode === 'model' && body.avatar ? 'on-stage' : ''}`}
       data-tone={isBright(display.scene) ? 'bright' : 'dark'}>
@@ -821,7 +814,6 @@ export function App({ onAccessSettled }: {
         error={streamState.failure?.message ?? touch.error ?? configError}
         locationNotice={locationNotice}
         onApprovalDecision={(id, decision) => { void decideApproval(id, decision); }}
-        onArtifactPreview={previewArtifact}
         updateReady={updateReady}
         voiceNotice={composer.voiceNotice ?? sight.problem ?? (activeView === 'avatar' ? null : microphoneNotice)}
       />

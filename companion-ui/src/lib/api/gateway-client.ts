@@ -32,7 +32,6 @@ import {
   decodeSocketText,
   mapCapabilities,
   parseAgentResponse,
-  parseArtifactPreview,
   parseAttachmentReady,
   parseConfirmationResolution,
   parseGatewayEvent,
@@ -78,14 +77,11 @@ interface ActiveAudioStream {
 
 interface PendingAction {
   readonly resource: CompanionUiResource;
-  readonly artifactId?: string;
   readonly shardId?: string;
   readonly interactionId?: string;
 }
 
 interface SendActionOptions {
-  readonly requestId?: string;
-  readonly artifactId?: string;
   readonly shardId?: string;
   readonly interactionId?: string;
 }
@@ -617,15 +613,6 @@ export class CompanionGatewayClient {
     this.sendAction('confirmations.resolve', 'confirmations.resolve', { id, decision });
   }
 
-  sendArtifactPreviewRequest(requestId: string, artifactId: string): void {
-    this.sendAction(
-      'artifact.preview',
-      'artifacts.read',
-      { id: artifactId },
-      { requestId, artifactId },
-    );
-  }
-
   sendTouchInteraction(interaction: TouchInteraction): void {
     this.endSpokenConversation();
     this.sendAction('conversation.touch', 'companion.interact', {
@@ -657,7 +644,7 @@ export class CompanionGatewayClient {
 
   private sendAction(
     resource: CompanionUiResource,
-    action: 'companion.read' | 'companion.interact' | 'confirmations.resolve' | 'artifacts.read',
+    action: 'companion.read' | 'companion.interact' | 'confirmations.resolve',
     body: Record<string, unknown>,
     options: SendActionOptions = {},
   ): string {
@@ -665,7 +652,7 @@ export class CompanionGatewayClient {
     if (!this.ready || !socket || socket.readyState !== SOCKET_OPEN) {
       throw this.emitLocalError('Companion gateway is not ready', false);
     }
-    const requestId = options.requestId ?? this.requestIdFactory();
+    const requestId = this.requestIdFactory();
     if (!validCompanionRequestId(requestId) || this.pending.has(requestId)
       || this.activeAudio?.requestId === requestId) {
       throw this.emitLocalError('Companion request identifier is invalid', false);
@@ -678,7 +665,6 @@ export class CompanionGatewayClient {
     }
     this.pending.set(requestId, {
       resource,
-      ...(options.artifactId ? { artifactId: options.artifactId } : {}),
       ...(options.shardId ? { shardId: options.shardId } : {}),
       ...(options.interactionId ? { interactionId: options.interactionId } : {}),
     });
@@ -995,21 +981,6 @@ export class CompanionGatewayClient {
             status: resolved.status,
             resolvedAt: this.clock().toISOString(),
           },
-        });
-        return;
-      }
-      case 'artifact.preview': {
-        const preview = parseArtifactPreview(result, pending.artifactId);
-        if (!preview) {
-          this.failProtocol('Artifact preview result was malformed');
-          return;
-        }
-        this.emitInbound({
-          type: 'artifact.preview.result',
-          requestId,
-          artifactId: preview.artifactId,
-          mediaType: preview.mediaType,
-          data: preview.dataBase64,
         });
       }
     }

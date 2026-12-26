@@ -84,6 +84,7 @@ import {
   resolveFleetSsoGardenUpstreams,
 } from '../../boundary/fleet-auth/fleet-sso-transport.js';
 import { CompanionAvatarRoute } from '../../boundary/gateway/companion-avatar-route.js';
+import { CompanionPictureRoute } from '../../boundary/gateway/companion-picture-route.js';
 import { CompanionUiFrameDispatcher } from '../../boundary/gateway/companion-ui-dispatch.js';
 import { FleetAuthHttpRoutes } from '../../channels/api/server/fleet-auth-routes.js';
 import type { GatewayOperatorAccountAuthorityService } from '../../boundary/fleet-auth/operator-account-authority.js';
@@ -843,15 +844,12 @@ export async function startOptionalGatewayApiServer(
     });
     return screened.effectiveText;
   };
-  const companionUiDispatcher = options.companionRelay
-    ? new CompanionUiFrameDispatcher({
-        runtime: gatewayApiRuntime,
-        gateway: options.gateway,
-        relay: options.companionRelay.relay,
-      })
-    : undefined;
+  const companionUiDispatcher = new CompanionUiFrameDispatcher({
+    runtime: gatewayApiRuntime,
+    gateway: options.gateway,
+  });
   const companionUiWebSocket = companionUiWebSocketComposable && companionUiOrigin
-    && options.companionRelay && companionUiDispatcher
+    && options.companionRelay
     ? new CompanionUiWebSocketAdapter({
         canonicalOrigin: companionUiOrigin,
         eventRelay: options.companionRelay.relay,
@@ -963,6 +961,17 @@ export async function startOptionalGatewayApiServer(
       }
     : undefined;
 
+  const companionScreenDoor = companionUiOrigin ? {
+    canonicalOrigin: companionUiOrigin,
+    ...(env.ADMIN_TOKEN?.trim() ? { adminToken: env.ADMIN_TOKEN } : {}),
+    ...(options.fleetAuthBroker ? {
+      fleet: {
+        broker: options.fleetAuthBroker,
+        trustProxy: isExplicitTrue(env.FLEET_SSO_TRUST_PROXY),
+      },
+    } : {}),
+  } : undefined;
+
   const inertEventBus = {
     on: () => () => {},
     emit: async () => undefined,
@@ -1024,20 +1033,21 @@ export async function startOptionalGatewayApiServer(
     // fleet-auth one.
     confirmationOperatorRequiresCompanionId: options.multiCompanion === true,
     ...(fleetSsoRouter ? { fleetSsoRouter } : {}),
-    ...(companionUiOrigin ? {
+    ...(companionScreenDoor ? {
       companionAvatars: new CompanionAvatarRoute({
-        canonicalOrigin: companionUiOrigin,
+        ...companionScreenDoor,
         companions: options.config.companionFleet?.companions ?? [{
           companionId: resolveCoreCompanionIdFromConfig(options.config),
           companionDataDir: resolveConfiguredCompanionDataDir(options.config),
         }],
-        ...(env.ADMIN_TOKEN?.trim() ? { adminToken: env.ADMIN_TOKEN } : {}),
-        ...(options.fleetAuthBroker ? {
-          fleet: {
-            broker: options.fleetAuthBroker,
-            trustProxy: isExplicitTrue(env.FLEET_SSO_TRUST_PROXY),
-          },
-        } : {}),
+      }),
+    } : {}),
+    ...(companionScreenDoor && options.companionRelay ? {
+      companionPictures: new CompanionPictureRoute({
+        ...companionScreenDoor,
+        relay: options.companionRelay.relay,
+        operatorKeys: companionUiOperatorKeys,
+        disabledActionsByRole: options.config.fleetAuth?.rolePolicy.disabledActionsByRole,
       }),
     } : {}),
     ...(options.fleetAuthChildAssertions

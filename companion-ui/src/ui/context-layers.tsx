@@ -8,6 +8,7 @@ import {
   Paperclip,
   RefreshCw,
 } from 'lucide-react';
+import { useState } from 'react';
 import type { ApprovalPanelState, ApprovalRequestView } from '../lib/approvals.js';
 import type { ArtifactShelfItem, ArtifactShelfState } from '../lib/artifacts.js';
 import { SightChoices, SightNote } from './sight-view.js';
@@ -19,7 +20,6 @@ export function ToastLayer({
   error,
   locationNotice,
   onApprovalDecision,
-  onArtifactPreview,
   updateReady,
   voiceNotice,
 }: {
@@ -28,7 +28,6 @@ export function ToastLayer({
   error: string | null;
   locationNotice: string | null;
   onApprovalDecision: (id: string, decision: 'approve' | 'deny') => void;
-  onArtifactPreview: (artifactId: string) => void;
   updateReady: boolean;
   voiceNotice: string | null;
 }) {
@@ -82,7 +81,7 @@ export function ToastLayer({
         <ApprovalCard key={request.id} request={request} onDecision={onApprovalDecision} />
       ))}
       {artifacts.items.map((item) => (
-        <ArtifactCard key={item.id} item={item} onPreview={onArtifactPreview} />
+        <ArtifactCard key={item.id} item={item} />
       ))}
     </section>
   );
@@ -193,15 +192,7 @@ function formatApprovalTimestamp(timestamp: string): string {
   }).format(Date.parse(timestamp));
 }
 
-function ArtifactCard({
-  item,
-  onPreview,
-}: {
-  item: ArtifactShelfItem;
-  onPreview: (artifactId: string) => void;
-}) {
-  const { preview } = item;
-  const canFetch = item.previewable && (preview.state === 'idle' || preview.state === 'error');
+function ArtifactCard({ item }: { item: ArtifactShelfItem }) {
   return (
     <article className="context-toast artifact-toast">
       <FileText aria-hidden />
@@ -209,49 +200,39 @@ function ArtifactCard({
         <strong>Artifact Created</strong>
         <p>{item.label} · {item.mediaType}</p>
         <p className="artifact-provenance">{item.provenance}</p>
-        <ArtifactPreview item={item} />
-        {(canFetch || preview.state === 'loading') && (
-          <div className="toast-actions">
-            <button
-              type="button"
-              onClick={() => onPreview(item.id)}
-              disabled={preview.state === 'loading'}
-            >
-              {preview.state === 'loading' ? 'Loading…' : preview.state === 'error' ? 'Retry' : 'View'}
-            </button>
-          </div>
-        )}
+        {item.picture
+          ? <ArtifactPicture address={item.picture} label={item.label} />
+          : <p className="artifact-preview-note">Preview unavailable</p>}
       </div>
     </article>
   );
 }
 
-function ArtifactPreview({ item }: { item: ArtifactShelfItem }) {
-  const { preview } = item;
-  switch (preview.state) {
-    case 'ready':
-      if (preview.mediaType?.startsWith('image/') && preview.data) {
-        return (
-          <img
-            className="artifact-preview-image"
-            src={`data:${preview.mediaType};base64,${preview.data}`}
-            alt={`Preview of ${item.label}`}
-          />
-        );
-      }
-      return <p className="artifact-preview-note">Preview ready ({preview.mediaType ?? item.mediaType})</p>;
-    case 'denied':
-      return <p className="artifact-preview-note denied">Preview denied by hub</p>;
-    case 'expired':
-      return <p className="artifact-preview-note expired">Preview expired</p>;
-    case 'error':
-      return <p className="artifact-preview-note error">{preview.message ?? 'Preview failed'}</p>;
-    case 'unavailable':
-      return <p className="artifact-preview-note">Preview unavailable</p>;
-    case 'loading':
-    case 'idle':
-      return null;
-  }
+function ArtifactPicture({ address, label }: { address: string; label: string }) {
+  const [state, setState] = useState<'closed' | 'loading' | 'shown' | 'failed'>('closed');
+  return (
+    <>
+      {(state === 'loading' || state === 'shown') && (
+        <img
+          className="artifact-preview-image"
+          src={address}
+          alt={`Preview of ${label}`}
+          onLoad={() => setState('shown')}
+          onError={() => setState('failed')}
+        />
+      )}
+      {state === 'failed' && (
+        <p className="artifact-preview-note error">This picture could not be opened. It may no longer be available here.</p>
+      )}
+      {state !== 'shown' && (
+        <div className="toast-actions">
+          <button type="button" onClick={() => setState('loading')} disabled={state === 'loading'}>
+            {state === 'loading' ? 'Loading…' : state === 'failed' ? 'Retry' : 'View'}
+          </button>
+        </div>
+      )}
+    </>
+  );
 }
 
 function approvalStatusLabel(status: ApprovalRequestView['status']): string {

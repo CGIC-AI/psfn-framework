@@ -273,6 +273,13 @@ body:has(.on-stage)::after {
   }
 }
 
+/* On a low phone the choices reach up to the buttons, so they stay beside them. */
+@media (max-width: 720px) and (max-height: 640px) and (orientation: portrait) {
+  .stage-place {
+    right: calc(1.6rem + 44px);
+  }
+}
+
 @media (orientation: landscape) and (max-height: 520px) {
   .companion-stage-frame {
     padding-block: 1.2rem 0.6rem;

@@ -386,6 +386,12 @@ test('keeps a long answer off her face on a small phone, and the controls in rea
   const [top, voice] = await Promise.all([page.locator('.presence-state').boundingBox(), page.getByRole('button', { name: 'Start hands-free voice' }).boundingBox()]);
   expect(top!.y).toBeGreaterThan(300);
   expect(voice!.y + voice!.height).toBeLessThan(640);
+  // The bars of the browser leave less. The choices of the room must not lie over the button that closes them.
+  await page.setViewportSize({ width: 360, height: 540 });
+  const place = page.getByRole('button', { name: 'Room and light', exact: true });
+  await place.click();
+  await place.click({ timeout: 5_000 });
+  await expect(place).toHaveAttribute('aria-expanded', 'false');
 });
 
 test('never shows a body that arrived damaged, and gets it on the next try', async ({ page }) => {

@@ -15,6 +15,7 @@ import {
   type SandboxExecutionPortSeed,
   type SandboxHostHelper,
 } from '../../shared/contracts/sandbox-analysis-contracts.js';
+import { getVisionToolRequestContext } from '../../primitives/images/request-context.js';
 import { validateToolArguments } from '../../primitives/llm/tool-argument-validation.js';
 import { toErrorMessage } from '../../shared/utils/errors.js';
 import { isRecord } from '../../shared/utils/types.js';
@@ -238,6 +239,13 @@ export function createCodeModeExecuteTool(
             normalizedArgs = rawToolArgs;
           } else {
             throw new Error(`sdk.${tool.name} expects an arguments object.`);
+          }
+
+          // A script returns text only. The direct call preserves the edit
+          // result for attachment delivery, including local image providers.
+          if (tool.name === 'generate_image' && normalizedArgs.action === 'edit'
+            && getVisionToolRequestContext()?.editSources?.length) {
+            throw new Error('Call generate_image directly to edit this photo and attach the result to your reply.');
           }
 
           const innerCallId = `${toolCallId}:sdk:${innerCallSeq}:${tool.name}`;

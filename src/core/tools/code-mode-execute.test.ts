@@ -2,6 +2,7 @@ import { Type } from '@sinclair/typebox';
 import { fromPartial } from '@total-typescript/shoehorn';
 import { describe, expect, it, vi } from 'vitest';
 import type { AgentTool } from '../../boundary/pi-agent/index.js';
+import { runWithVisionToolRequestContext } from '../../primitives/images/request-context.js';
 import { getRequestContext, runWithRequestContext } from '../../primitives/llm/request-context.js';
 import { withViewerReadGate } from '../agent/tool-surface/viewer-read-gate.js';
 import {
@@ -34,6 +35,16 @@ function makeJsonTool(
 }
 
 describe('createCodeModeExecuteTool (Hybrid Code Mode REPL)', () => {
+  it('redirects attached photo edits to the direct tool before dispatching a paid call', async () => {
+    const edit = vi.fn();
+    const tool = createCodeModeExecuteTool({ getCallableTools: () => [makeJsonTool('generate_image', edit)] });
+    const result = await runWithVisionToolRequestContext({
+      userMessageText: 'Change the sky', imageAttachmentUrls: ['inline:image:1'], editSources: ['data:image/png;base64,YQ=='],
+    }, async () => tool.execute('photo', { code: 'return await sdk.generate_image({action:"edit",prompt:"Change the sky"});' }));
+    expect(JSON.stringify(result.content)).toContain('Call generate_image directly');
+    expect(edit).not.toHaveBeenCalled();
+  });
+
   it('classifies direct wire egress and meta tools as non-SDK-callable', () => {
     for (const directWire of ['notify', 'mcp', 'publication', 'response_control']) {
       expect(isCodeModeSdkCallableTool(directWire)).toBe(false);

@@ -272,9 +272,9 @@ export function createJevDecisionService(
           buildJevDecisionsRequestBody(settings.jev.model, input.state, input.questions),
         )
         : undefined;
-      // The reservation is held until the write of the call's usage row has
-      // begun, and a spend read waits for such rows: the next admission reads
-      // either the reservation or the row, never neither.
+      // The reservation is held until the booking of the call's usage row has
+      // begun, and a spend read counts the row from then on: the next admission
+      // reads either the reservation or the row, never neither.
       const releaseBudget = await admitWithinDailyBudget(input, settings, bounds?.worstCaseUsd, startedAtMs);
       try {
         return await dispatch(input, settings, { apiKey, apiBaseUrl, bounds, startedAtMs }, signal);

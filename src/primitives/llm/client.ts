@@ -1633,8 +1633,8 @@ export class LLMClient {
         try {
           enforceImportRoutingPolicy(this.config, purpose, effectiveCandidate);
           // `execute` begins to book every attempt's usage before it settles,
-          // and a spend read waits for the rows begun before it: the hold is
-          // released only once later admissions see the call in the ledger.
+          // and a spend read counts a row from then on: the hold is released
+          // only once later admissions see the call there.
           const result = await this.runWithModelCallGate(
             purpose,
             effectiveCandidate,

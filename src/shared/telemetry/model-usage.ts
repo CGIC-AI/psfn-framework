@@ -511,8 +511,8 @@ export interface ModelUsageBudgetScope {
 
 /**
  * Canonical budget projection over immutable PostgreSQL model attempts. Rows are
- * booked beside the answers they belong to, so a query first waits for every
- * booking that began before it: a limit must never be checked against too
+ * booked beside the answers they belong to, so a row counts from the moment its
+ * recorder has it, written or not: a limit must never be checked against too
  * little spend.
  */
 export interface ModelUsageBudgetQueryPort {
@@ -620,7 +620,10 @@ export interface IcpConversationCostBreakerEvent {
 
 /** Fleet-only atomic reservation/query surface owned by canonical model accounting. */
 export interface IcpConversationCostAccountingPort {
-  /** Waits, like a budget query, for every booking that began before it. */
+  /**
+   * A reserved call counts with its projected cost until its usage row settles
+   * it. Rows of the same conversation still being written get a moment for that.
+   */
   reserveIcpConversationCost(
     input: IcpConversationCostReservationInput,
   ): Promise<IcpConversationCostReservationResult>;

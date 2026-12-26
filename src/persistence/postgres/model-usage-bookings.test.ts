@@ -6,14 +6,18 @@ const database = vi.hoisted(() => ({
   sent: [] as string[],
   /** The ids of the usage rows sent, in order. */
   rowIds: [] as unknown[],
+  /** What the latest spend question adds to the rows of the ledger. */
+  added: [] as Record<string, unknown>[],
   /** What the database answers to a usage row. */
   insert: async (): Promise<void> => undefined,
 }));
 
 vi.mock('../postgres.js', () => ({
   ensurePostgresSchemaWithAdvisoryLock: async () => undefined,
-  queryOne: async (_pool: unknown, sql: string) => {
-    database.sent.push(sql.includes('budget_events') ? 'spend' : 'other');
+  queryOne: async (_pool: unknown, sql: string, values: unknown[]) => {
+    if (!sql.includes('budget_events')) throw new Error('Not a spend question');
+    database.sent.push('spend');
+    database.added = JSON.parse(String(values.at(-1))) as Record<string, unknown>[];
     return undefined;
   },
   withPostgresClient: async (_pool: unknown, operation: (client: unknown) => Promise<unknown>) => await operation({
@@ -71,12 +75,14 @@ const RESERVATION: IcpConversationCostReservationInput = {
   },
 };
 
-function row(logicalCallId = 'finished-call'): ModelUsageEventInput {
+function row(logicalCallId = 'finished-call', conversationId?: string): ModelUsageEventInput {
   return {
     logicalCallId,
     status: 'success',
     callKind: 'chat',
-    attribution: { companionId: COMPANION, callType: 'chat', purpose: 'chat' },
+    attribution: {
+      companionId: COMPANION, callType: 'chat', purpose: 'chat', ...(conversationId ? { conversationId } : {}),
+    },
     provider: 'provider-a',
     model: 'model-a',
     inputTokens: 100,
@@ -87,6 +93,10 @@ function row(logicalCallId = 'finished-call'): ModelUsageEventInput {
 
 function store(): PostgresModelUsageStore {
   return new PostgresModelUsageStore({} as Pool, { fleetAggregation: true });
+}
+
+async function askWhatWasSpent(usage: PostgresModelUsageStore): Promise<void> {
+  await usage.getModelBudgetSpend(Date.now(), { companionId: COMPANION });
 }
 
 function connectionLost(): Error {
@@ -102,6 +112,7 @@ describe('model usage rows that are still being written', () => {
     vi.useFakeTimers();
     database.sent.length = 0;
     database.rowIds.length = 0;
+    database.added = [];
     database.insert = async () => undefined;
   });
 
@@ -109,22 +120,50 @@ describe('model usage rows that are still being written', () => {
     vi.useRealTimers();
   });
 
-  it.each([
-    ['a budget', (usage: PostgresModelUsageStore) => usage.getModelBudgetSpend(Date.now(), { companionId: COMPANION }), 'spend'],
-    ['a conversation between companions', (usage: PostgresModelUsageStore) => usage.reserveIcpConversationCost(RESERVATION), 'reservation'],
-  ] as const)('are in the ledger before %s reads what was spent', async (_reader, read, statement) => {
+  it('count as spent from the start, and a question about it does not wait for them', async () => {
     const written = Promise.withResolvers<void>();
     database.insert = () => written.promise;
     const usage = store();
 
     const booking = usage.recordUsageEvent(row());
-    const answer = read(usage);
+    await askWhatWasSpent(usage);
+    expect(database.sent).not.toContain('row booked');
+    expect(database.added).toEqual([expect.objectContaining({ id: database.rowIds[0], provider_cost_usd: 0.02 })]);
+
+    written.resolve();
+    await booking;
+    await askWhatWasSpent(usage);
+    expect(database.added).toEqual([]);
+  });
+
+  it('are waited for by the next call of the conversation they settle', async () => {
+    const written = Promise.withResolvers<void>();
+    database.insert = () => written.promise;
+    const usage = store();
+
+    const booking = usage.recordUsageEvent(row('settling', RESERVATION.correlation.conversationId));
+    const reserved = usage.reserveIcpConversationCost(RESERVATION);
     await vi.advanceTimersByTimeAsync(0);
     expect(database.sent).toEqual(['row']);
 
     written.resolve();
-    await Promise.all([booking, answer]);
-    expect(database.sent).toEqual(['row', 'row booked', statement]);
+    await Promise.all([booking, reserved]);
+    expect(database.sent).toEqual(['row', 'row booked', 'reservation']);
+  });
+
+  it('hold up no call of another conversation, and none for long', async () => {
+    database.insert = () => new Promise<void>(() => undefined);
+    const usage = store();
+
+    void usage.recordUsageEvent(row('elsewhere', 'another-conversation'));
+    await usage.reserveIcpConversationCost(RESERVATION);
+
+    void usage.recordUsageEvent(row('settling', RESERVATION.correlation.conversationId));
+    const reserved = usage.reserveIcpConversationCost(RESERVATION);
+    await vi.runAllTimersAsync();
+    await reserved;
+    expect(database.sent.filter(statement => statement === 'reservation')).toHaveLength(2);
+    expect(database.sent).not.toContain('row booked');
   });
 
   it('are written again when the database was away, as the same row', async () => {
@@ -138,29 +177,45 @@ describe('model usage rows that are still being written', () => {
     usage.onBookingLost(lost);
 
     const booking = usage.recordUsageEvent(row());
-    const spend = usage.getModelBudgetSpend(Date.now(), { companionId: COMPANION });
     await vi.runAllTimersAsync();
-    await Promise.all([booking, spend]);
+    await booking;
 
-    expect(database.sent).toEqual(['row', 'row', 'row', 'row booked', 'spend']);
+    expect(database.sent).toEqual(['row', 'row', 'row', 'row booked']);
     expect(new Set(database.rowIds).size).toBe(1);
     expect(lost).not.toHaveBeenCalled();
   });
 
-  it('are given up loudly after a bounded number of tries, and hold nobody up from then on', async () => {
+  it('are given up loudly after a bounded number of tries, and go on counting as spent', async () => {
     database.insert = async () => { throw connectionLost(); };
     const usage = store();
     const lost = vi.fn();
     usage.onBookingLost(lost);
 
     const booking = expect(usage.recordUsageEvent(row())).rejects.toThrow('Connection terminated unexpectedly');
-    const spend = usage.getModelBudgetSpend(Date.now(), { companionId: COMPANION });
     await vi.runAllTimersAsync();
-    await Promise.all([booking, spend]);
+    await booking;
 
     expect(database.rowIds).toHaveLength(4);
-    expect(database.sent.at(-1)).toBe('spend');
     expect(lost).toHaveBeenCalledOnce();
+    await askWhatWasSpent(usage);
+    expect(database.added).toEqual([expect.objectContaining({ provider_cost_usd: 0.02 })]);
+  });
+
+  it('do not fill the memory while the ledger takes none', async () => {
+    database.insert = async () => { throw refused('42501'); };
+    const usage = store();
+
+    for (let call = 0; call < 50; call += 1) {
+      await expect(usage.recordUsageEvent(row(`priced-${String(call)}`))).rejects.toThrow('refused');
+      await expect(usage.recordUsageEvent({ ...row(`unpriced-${String(call)}`), estimatedCostUsd: undefined }))
+        .rejects.toThrow('refused');
+    }
+
+    await askWhatWasSpent(usage);
+    expect(database.added).toEqual([
+      expect.objectContaining({ provider_cost_usd: expect.closeTo(1, 9) as unknown }),
+      expect.objectContaining({ provider_cost_usd: null, input_tokens: 5_000, output_tokens: 1_000 }),
+    ]);
   });
 
   it.each([

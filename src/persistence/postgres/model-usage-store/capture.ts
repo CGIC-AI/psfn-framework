@@ -42,6 +42,7 @@ import type {
   IcpConversationCostProjectionRow,
   IcpConversationCostReservationRow,
 } from './rows.js';
+import type { UnwrittenModelUsage } from './unwritten.js';
 
 const log = createComponentLogger('ModelUsageStore');
 
@@ -281,6 +282,7 @@ export class PostgresModelUsageCapture {
     private readonly pool: Pool,
     private readonly companionId: string | undefined,
     private readonly waitUntilReady: () => Promise<void>,
+    private readonly unwritten: UnwrittenModelUsage,
   ) {}
 
   private requireFleetIcpCostAccounting(): void {
@@ -653,12 +655,34 @@ export class PostgresModelUsageCapture {
 
   async recordUsageEvent(input: ModelUsageEventInput): Promise<void> {
     const event = normalizeEvent(input, this.companionId);
+    this.unwritten.begin(event);
+    try {
+      await this.writeUsageEventWithRetries(event);
+    } catch (error) {
+      this.unwritten.giveUp(event);
+      throw error;
+    }
+    this.unwritten.written(event);
+    if (event.attribution.chargeLane === MODEL_USAGE_UNKNOWN_DIMENSION) {
+      log.warn('Model usage recorded with unknown charge-lane attribution', {
+        reason: 'unknown_charge_lane',
+        provider: event.provider,
+        model: event.model,
+        originStage: event.attribution.originStage,
+        sessionAttribution: event.attribution.sessionId === MODEL_USAGE_UNKNOWN_DIMENSION
+          ? 'unknown'
+          : 'known',
+      });
+    }
+  }
+
+  private async writeUsageEventWithRetries(event: ModelUsageEvent): Promise<void> {
     await this.waitUntilReady();
     // Every try sends the same row, so one whose acknowledgement got lost is found and not booked twice.
     for (let failures = 0; ; failures += 1) {
       try {
         await this.writeUsageEvent(event);
-        break;
+        return;
       } catch (error) {
         const pauseMs = PAUSES_BETWEEN_TRIES_MS.at(failures);
         if (pauseMs === undefined || isLastingRefusal(error)) throw error;
@@ -672,17 +696,6 @@ export class PostgresModelUsageCapture {
         });
         await sleep(pauseMs);
       }
-    }
-    if (event.attribution.chargeLane === MODEL_USAGE_UNKNOWN_DIMENSION) {
-      log.warn('Model usage recorded with unknown charge-lane attribution', {
-        reason: 'unknown_charge_lane',
-        provider: event.provider,
-        model: event.model,
-        originStage: event.attribution.originStage,
-        sessionAttribution: event.attribution.sessionId === MODEL_USAGE_UNKNOWN_DIMENSION
-          ? 'unknown'
-          : 'known',
-      });
     }
   }
 

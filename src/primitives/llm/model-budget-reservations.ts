@@ -7,8 +7,8 @@
  * admitted against the same snapshot, so the limit is overshot by the sum of
  * their bookings. Each admitted call therefore holds its worst-case estimate
  * here until the booking of its usage has begun, and admission counts what is
- * held. The booking goes on beside the call's answer; a spend query waits for
- * every booking that began before it.
+ * held. The booking goes on beside the call's answer; a spend query counts the
+ * row from its beginning.
  *
  * Booking and release are not atomic with an admission's spend query: a call
  * can begin its booking after a concurrent admission's query has begun, then

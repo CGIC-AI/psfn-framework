@@ -15,7 +15,7 @@
 //   * the ceiling would be crossed              -> budget exceeded.
 //
 // The in-flight reservation closes the window between "spend read" and "row
-// written", so concurrent calls on one gateway cannot all pass the same read.
+// booked", so concurrent calls on one gateway cannot all pass the same read.
 // Reservations are per gateway process: two gateways sharing one ledger could
 // each admit one call past the same read.
 // A crossed ceiling is reported on the health plane once per companion per UTC

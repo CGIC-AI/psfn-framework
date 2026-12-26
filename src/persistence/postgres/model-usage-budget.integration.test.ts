@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { LLMContext } from '../../shared/contracts/runtime.js';
-import type { ModelUsageBudgetQueryPort } from '../../shared/telemetry/model-usage.js';
+import type { ModelUsageBudgetQueryPort, ModelUsageEventInput } from '../../shared/telemetry/model-usage.js';
 import type { SubstrateConfig } from '../../system/config/runtime-config-contracts.js';
 import {
   startPostgresTestHarness,
@@ -33,6 +33,7 @@ import { createDefaultDecisionBackendSettings } from '../../system/config/decisi
 
 const TEST_IMAGE = 'postgres:16.8-alpine';
 const INTEGRATION_TIMEOUT_MS = 120_000;
+const SEQUENCING_TIMEOUT_MS = 10_000;
 
 let harness: PostgresTestHarness | null = null;
 
@@ -484,6 +485,96 @@ describe('Postgres model-usage budget projection', () => {
     }
   }, INTEGRATION_TIMEOUT_MS);
 
+  it('counts a row alike while it is being written, once the ledger has it, and after it was given up', async () => {
+    if (!harness) throw new Error('Postgres test harness is unavailable');
+    const nowMs = Date.UTC(2026, 6, 20, 12);
+    const row = {
+      attempt: 1,
+      recordedAtMs: nowMs - 1_000,
+      status: 'success' as const,
+      callKind: 'chat' as const,
+      attribution: { companionId: 'companion-a', callType: 'chat' as const, purpose: 'chat', service: 'chat', process: 'reply' },
+      provider: MODEL_ENTRY.identity.provider,
+      model: MODEL_ENTRY.identity.model,
+      slotKey: MODEL_ENTRY.id,
+      inputTokens: 100_000,
+      outputTokens: 10_000,
+    };
+    const decision = { ...row.attribution, service: 'decision', process: 'jev' };
+    const rows: ModelUsageEventInput[] = [
+      { ...row, logicalCallId: 'estimated', estimatedCostUsd: 0.25 },
+      { ...row, logicalCallId: 'estimated-again', estimatedCostUsd: 0.5, recordedAtMs: nowMs - 2_000 },
+      { ...row, logicalCallId: 'billed-otherwise-than-estimated', attribution: decision, callKind: 'completion', estimatedCostUsd: 9, providerCostUsd: 1 },
+      { ...row, logicalCallId: 'priced-by-the-registry' },
+      { ...row, logicalCallId: 'priced-by-the-registry-again', inputTokens: 200_000 },
+      { ...row, logicalCallId: 'price-unknown', status: 'failure' },
+      { ...row, logicalCallId: 'earlier-this-month', recordedAtMs: Date.UTC(2026, 6, 2), estimatedCostUsd: 4 },
+      { ...row, logicalCallId: 'last-month', recordedAtMs: Date.UTC(2026, 5, 30), estimatedCostUsd: 100 },
+      { ...row, logicalCallId: 'later-than-asked', recordedAtMs: nowMs + 1, estimatedCostUsd: 100 },
+      { ...row, logicalCallId: 'not-a-call-kind-that-counts', callKind: 'embedding', estimatedCostUsd: 100 },
+      { ...row, logicalCallId: 'another-companion', attribution: { ...row.attribution, companionId: 'companion-b' }, estimatedCostUsd: 100 },
+    ];
+    const { currency: _currency, ...rates } = MODEL_ENTRY.cost;
+    const pricing = [{ slotKey: row.slotKey, provider: row.provider, model: row.model, ...rates }];
+    const spent = async (store: PostgresModelUsageStore) => {
+      const all = await store.getModelBudgetSpend(nowMs, { companionId: 'companion-a' }, pricing);
+      const decisions = await store.getModelBudgetSpend(nowMs, {
+        companionId: 'companion-a',
+        accountingStartMs: Date.UTC(2026, 6, 20),
+        attribution: { service: 'decision', process: 'jev' },
+      }, pricing);
+      return {
+        day: all.dailyEstimatedCostUsd,
+        month: all.monthlyEstimatedCostUsd,
+        unknownToday: all.dailyUnknownCostAttempts,
+        unknownThisMonth: all.monthlyUnknownCostAttempts,
+        decisions: decisions.monthlyEstimatedCostUsd,
+      };
+    };
+    const expected = { day: 2.95, month: 6.95, unknownToday: 1, unknownThisMonth: 1, decisions: 1 };
+
+    const { databaseUrl } = await harness.createDatabase();
+    const pool = createPostgresPool(databaseUrl, { applicationName: 'model-usage-unwritten', allowExitOnIdle: true, max: 16 });
+    try {
+      const stores = [1, 2, 3].map(() => new PostgresModelUsageStore(pool, { fleetAggregation: true }));
+      const [store, unacknowledged, refused] = stores as [PostgresModelUsageStore, PostgresModelUsageStore, PostgresModelUsageStore];
+      await Promise.all(stores.map(async each => await each.waitUntilReady()));
+      /** Books the rows and asks what was spent while none of them can be written. */
+      const spentWhileOpen = async (booking: PostgresModelUsageStore) => {
+        const writeLock = await pool.connect();
+        try {
+          await writeLock.query('BEGIN');
+          await writeLock.query('LOCK TABLE model_usage_events IN SHARE MODE');
+          const booked = Promise.all(rows.map(async each => await booking.recordUsageEvent(each)));
+          const answer = await Promise.race([
+            spent(booking),
+            new Promise(resolve => setTimeout(resolve, SEQUENCING_TIMEOUT_MS, 'no answer')),
+          ]);
+          await writeLock.query('COMMIT');
+          await booked;
+          return answer;
+        } finally {
+          writeLock.release(true);
+        }
+      };
+
+      expect(await spentWhileOpen(store)).toEqual(expected);
+      expect(await spent(store)).toEqual(expected);
+      // The same rows again: the ledger has them, this store has not heard so yet.
+      expect(await spentWhileOpen(unacknowledged)).toEqual(expected);
+
+      await pool.query('TRUNCATE model_usage_events');
+      await pool.query('ALTER TABLE model_usage_events ADD CONSTRAINT takes_no_row CHECK (false) NOT VALID');
+      const outcomes = await Promise.allSettled(rows
+        .filter(each => each.logicalCallId !== 'later-than-asked')
+        .map(async each => await refused.recordUsageEvent(each)));
+      expect(new Set(outcomes.map(outcome => outcome.status))).toEqual(new Set(['rejected']));
+      expect(await spent(refused)).toEqual(expected);
+    } finally {
+      await pool.end();
+    }
+  }, INTEGRATION_TIMEOUT_MS);
+
   it('prices only a registry-matched historical success before budget preflight', async () => {
     if (!harness) throw new Error('Postgres test harness is unavailable');
     const { databaseUrl } = await harness.createDatabase();
@@ -840,8 +931,6 @@ function reservationContext(requestId: string): LLMContext {
   };
 }
 
-const SEQUENCING_TIMEOUT_MS = 10_000;
-
 /** Observe a call's outcome without awaiting it. */
 function track(call: Promise<unknown>) {
   let outcome: unknown;
@@ -939,19 +1028,43 @@ describe('model budget in-flight reservations through the real LLMClient (z18rx)
       // One worst case of ~$1.02 fits under $1.50, a second one does not. The
       // first call holds nothing any more, only its row can speak for it.
       const next = complete('judged-by-the-open-row');
+      await vi.waitFor(() => expect(next.settled).toBe(true), { timeout: SEQUENCING_TIMEOUT_MS });
+      expect(next.outcome).toBeInstanceOf(ModelBudgetExceededError);
+      expect(provider.dispatched()).toBe(1);
       const otherReader = new PostgresModelUsageStore(pool, { companionId: 'companion-a' }, { access: 'read_only' });
       const seenByOthers = await otherReader.getModelBudgetSpend(Date.now(), { companionId: 'companion-a' });
       expect(seenByOthers.dailyEstimatedCostUsd).toBe(0);
-      expect(next.settled).toBe(false);
-      expect(provider.dispatched()).toBe(1);
+      const whileOpen = await bookedUsd();
+      expect(whileOpen).toBeGreaterThan(1);
 
       await writeLock.query('COMMIT');
-      expect(await next.result()).toBeInstanceOf(ModelBudgetExceededError);
-      expect(provider.dispatched()).toBe(1);
-      expect(await bookedUsd()).toBeGreaterThan(1);
+      await vi.waitFor(async () => {
+        expect((await pool.query('SELECT id FROM model_usage_events')).rows).toHaveLength(1);
+      }, { timeout: SEQUENCING_TIMEOUT_MS });
+      expect(await bookedUsd()).toBe(whileOpen);
     } finally {
       writeLock.release(true);
     }
+  }, INTEGRATION_TIMEOUT_MS);
+
+  it('keeps an enforced limit while the ledger takes no row', async () => {
+    const { provider, complete, bookedUsd, pool } = await setup({ dailyUsdLimit: 2.5, capacity: 8 });
+    await bookedUsd();
+    await pool.query('ALTER TABLE model_usage_events ADD CONSTRAINT takes_no_row CHECK (false) NOT VALID');
+
+    for (const round of [0, 1]) {
+      const call = complete(`round-${String(round)}`);
+      await provider.untilDispatched(round + 1);
+      provider.held[round]?.answer('complete');
+      expect(await call.result()).toBe('completed');
+    }
+
+    // Two calls of ~$1.02 are spent, and no row says so.
+    const next = complete('round-2');
+    await vi.waitFor(() => expect(next.settled).toBe(true), { timeout: SEQUENCING_TIMEOUT_MS });
+    expect(next.outcome).toBeInstanceOf(ModelBudgetExceededError);
+    expect(provider.dispatched()).toBe(2);
+    expect((await pool.query('SELECT id FROM model_usage_events')).rows).toEqual([]);
   }, INTEGRATION_TIMEOUT_MS);
 
   it('admits only the calls whose worst cases fit while earlier admissions are unbooked', async () => {

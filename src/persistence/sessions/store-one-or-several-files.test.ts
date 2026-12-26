@@ -305,7 +305,6 @@ function drawLooks(random: Random, talk: Talk, sides: readonly [Side, Side]): Ar
     [`${String(limit)} questions since ${String(stop)}`, ({ store }) => store.findLatestEntries(
       CHANNEL, entry => entry.role === 'user', limit, stop === undefined ? {} : { stopBeforeTimestamp: stop },
     )],
-    [`platform ids in the newest ${String(length)}`, ({ store }) => store.getRecentDiscordMessageIds(CHANNEL, length)],
     ['summaries', ({ store }) => store.getCompactionSummaries(CHANNEL)],
     ['count', ({ store }) => store.count(CHANNEL)],
     ['activity', ({ store }) => store.getSessionActivity(CHANNEL)],

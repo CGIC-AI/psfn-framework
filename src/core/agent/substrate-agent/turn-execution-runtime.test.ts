@@ -12,6 +12,7 @@ import { getVisionToolRequestContext } from '../../../primitives/images/request-
 import { buildFocusMemoryScopeQuery } from '../../session/focus-knowledge.js';
 import { resolveConversationScopeFromMetadata } from '../../session/conversation-scope.js';
 import { SessionManager } from '../../session/manager.js';
+import { SubstrateAgent } from '../substrate-agent.js';
 import {
   CapturedSessionReads,
   type CapturedSessionOwnerIdentity,
@@ -5881,6 +5882,7 @@ describe('handleMessageForTurn compaction scheduling', () => {
       null,
       undefined,
       undefined,
+      [],
     );
     expect(buildContext.mock.calls[0]?.[4]).toBe('contact-123');
     expect(scheduleAutoCompactionBetweenTurns).not.toHaveBeenCalled();
@@ -8659,7 +8661,7 @@ describe('handleMessageForTurn pre-response concurrency', () => {
   it('persists forced vision-failure provenance at the session and turn record boundary', async () => {
     const dataDir = makeTempDir();
     const eventBus = new EventBus();
-    const { runtime, store } = createPersistenceBackedRuntime(dataDir, eventBus);
+    const { runtime, store, sessionManager } = createPersistenceBackedRuntime(dataDir, eventBus);
     runtime.agent.prompt = vi.fn(async () => {
       throw new Error('vision provider unavailable');
     });
@@ -8712,6 +8714,14 @@ describe('handleMessageForTurn pre-response concurrency', () => {
       disposition: 'reject',
       reasonCodes: ['runtime_fallback_notice'],
     });
+    // pj8v1: an interrupted message is answered by a new turn, not by this notice.
+    expect(sessionManager.findAssistantEntryForSourceMessage('ch1', 'msg-vision-persisted-fallback'))
+      .not.toBeNull();
+    expect(SubstrateAgent.prototype.findRecordedReply.call(
+      fromAny({ sessionManager }),
+      'ch1',
+      'msg-vision-persisted-fallback',
+    )).toBeNull();
   });
 
   it('preserves a contradictory retry verbatim and surfaces the concern as a system note', async () => {

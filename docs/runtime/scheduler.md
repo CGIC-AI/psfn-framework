@@ -484,6 +484,14 @@ A prompt that is refused because the companion answers somebody else is tried ag
 because its tools may have acted. `markCompleted` must succeed or the task throws
 (fail-closed so a fired prompt is never left pending).
 
+When the channel refuses the reply (`ChannelSendRefusedError`), the scheduler run fails
+and a system note in the conversation tells the companion that the message above it was
+not delivered. A `permanent` refusal (the channel is gone, takes no messages, or
+Discord denies the bot access to it) also stores status `failed` with the reason through
+`markFailed`, and no restart runs that prompt again. After a refusal that may pass, such
+as an unfinished or rejected bot login or a rate limit, or after any other send error,
+the row stays pending and the prompt runs again after a restart.
+
 The record alone decides where the reply goes, so a restart cannot redirect it. A
 `schedule_prompt` record carries its own `deliveryChannelId`. A long-horizon follow-up
 belongs to the conversation it was formed in: its reply is sent only when that

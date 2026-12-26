@@ -543,6 +543,7 @@ export function createTurnExecutionRuntimeAdapter(
       emotionSnapshot,
       recoveryResponse,
       runtimeFallbackProvenance,
+      attachments,
     ) => options.turnSupportRuntime.recordAssistantMessage(
       message,
       turnSessionIdentity,
@@ -554,6 +555,7 @@ export function createTurnExecutionRuntimeAdapter(
       emotionSnapshot,
       recoveryResponse,
       runtimeFallbackProvenance,
+      attachments,
     ),
     buildTurnToolSummary: (turnMessages) => options.turnSupportRuntime.buildTurnToolSummary(turnMessages),
     inferPostTurnActions: (context) => options.turnSupportRuntime.inferPostTurnActions(context),

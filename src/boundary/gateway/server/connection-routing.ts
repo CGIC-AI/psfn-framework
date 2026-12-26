@@ -44,6 +44,22 @@ export class GatewayConnectionRouter {
     return conn;
   }
 
+  /**
+   * Single-companion mode: the newest healthy agent connection whose runtime
+   * declared its handlers installed, or null. Here a connection counts as ready
+   * from the moment it opens, and may still turn out to be another client.
+   */
+  resolveListeningSoleAgentConnection(): GatewayRpcConnection | null {
+    let listening: GatewayRpcConnection | null = null;
+    for (const [conn, status] of this.ports.connectionStatuses) {
+      if (status.role === 'agent' && status.state === 'ready' && status.health === 'healthy'
+        && status.runtimeReadyDeclared) {
+        listening = conn;
+      }
+    }
+    return listening;
+  }
+
   requireAuthenticatedAgentCompanionId(conn: GatewayRpcConnection): string {
     const status = this.ports.connectionStatuses.get(conn);
     if (status?.role !== 'agent' || !status.companionId) {

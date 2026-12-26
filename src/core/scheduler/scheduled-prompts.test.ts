@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { ChannelSendRefusedError } from '../../shared/channel-send-refused.js';
 import { EventBus } from '../../shared/event-bus.js';
 import { Scheduler } from './scheduler.js';
 import {
@@ -38,6 +39,12 @@ function createStore(records: ScheduledPromptRecord[]): ScheduledPromptStorePort
       record.completedAt = options.completedAt ?? new Date().toISOString();
       return record;
     }),
+    markFailed: vi.fn(async (id: string, { failedAt, failureReason }) => {
+      const record = records.find(candidate => candidate.id === id && candidate.status === 'pending');
+      if (!record) return null;
+      Object.assign(record, { status: 'failed', completedAt: failedAt, failureReason });
+      return record;
+    }),
   };
 }
 
@@ -49,6 +56,7 @@ function createRuntime(records: ScheduledPromptRecord[]) {
   const store = createStore(records);
   const agentLoop = {
     handleMessage: vi.fn(async () => ({ content: 'scheduled response' })),
+    recordUndeliveredReply: vi.fn(),
   };
   const sender = {
     send: vi.fn(async () => undefined),
@@ -204,5 +212,54 @@ describe('a scheduled prompt that comes due while she answers somebody else', ()
     expect(waitForIdle).toHaveBeenCalledTimes(status === 'completed' ? refusals.length : turns - 1);
     expect(sender.send.mock.calls).toEqual(status === 'completed' || unsent ? [['discord:heartbeat', 'scheduled response']] : []);
     expect(records[0]?.status).toBe(status);
+  });
+});
+
+describe('a scheduled prompt whose reply the channel refuses', () => {
+  it('stays pending when the channel cannot be reached yet, and she knows that nobody got it', async () => {
+    const record = createRecord({ runAt: '2020-01-01T00:00:00.000Z' });
+    const runtime = createRuntime([record]);
+    runtime.sender.send.mockRejectedValue(new ChannelSendRefusedError('not logged in'));
+    await rehydrateScheduledPromptTasks({
+      ...runtime,
+      scheduledPromptStore: runtime.store,
+      isApprovedPrimaryChannel: () => false,
+    });
+
+    await runtime.scheduler.tick();
+
+    expect(record.status).toBe('pending');
+    expect(runtime.agentLoop.recordUndeliveredReply)
+      .toHaveBeenCalledExactlyOnceWith(record.channelId, 'not logged in');
+  });
+
+  it('is recorded as failed with the reason, noted to her, and not asked again after a restart', async () => {
+    const record = createRecord({ runAt: '2020-01-01T00:00:00.000Z' });
+    const reason = 'The Discord channel does not exist or is not visible to the bot';
+    const run = async () => {
+      const runtime = createRuntime([record]);
+      runtime.sender.send.mockRejectedValue(new ChannelSendRefusedError(reason, { permanent: true }));
+      await rehydrateScheduledPromptTasks({
+        ...runtime,
+        scheduledPromptStore: runtime.store,
+        isApprovedPrimaryChannel: () => false,
+        now: () => Date.parse('2026-03-09T12:00:00.000Z'),
+      });
+      await runtime.scheduler.tick();
+      return runtime;
+    };
+
+    const { agentLoop, store } = await run();
+
+    expect(record).toMatchObject({
+      status: 'failed',
+      completedAt: '2026-03-09T12:00:00.000Z',
+      failureReason: reason,
+    });
+    expect(store.markCompleted).not.toHaveBeenCalled();
+    expect(agentLoop.recordUndeliveredReply).toHaveBeenCalledExactlyOnceWith(record.channelId, reason);
+
+    const restarted = await run();
+    expect(restarted.agentLoop.handleMessage).not.toHaveBeenCalled();
   });
 });

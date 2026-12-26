@@ -48,6 +48,9 @@ import {
 } from '../../system/capabilities/requirements.js';
 import { buildAgentControlPlane } from '../../app/agent/control-plane.js';
 import { Scheduler } from '../scheduler/scheduler.js';
+import { registerScheduledPromptTask } from '../scheduler/scheduled-prompts.js';
+import type { ScheduledPromptRecord } from '../scheduler/scheduled-prompt-store-port.js';
+import { ChannelSendRefusedError } from '../../shared/channel-send-refused.js';
 import { wirePostTurnActionRuntime } from '../../app/startup/composition/post-turn-actions.js';
 import { createAgentFacingIcpAutonomyRuntime } from '../icp/agent-facing-autonomy.js';
 import { CapabilityRuntime } from '../../system/capabilities/runtime.js';
@@ -682,6 +685,61 @@ describe('SubstrateAgent real-SessionManager turn (B1 regression)', () => {
       // The turn ran end-to-end through prompt assembly and durably recorded the
       // new user+assistant turn on the owner session (2 seeded + 2 this turn).
       expect(sessionManager.getMessageCount('test-channel')).toBeGreaterThanOrEqual(4);
+    } finally {
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it('tells her in the conversation that a scheduled reply its channel refused reached nobody', async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), 'psfn-refused-follow-up-'));
+    try {
+      const config = makeConfig({ dataDir, databasePath: join(dataDir, 'test.db') });
+      const sessionManager = new RuntimeSessionManager(new SessionStore(dataDir), config);
+      sessionManager.recordUserMessage('test-channel', 'My interview is tomorrow.', 'user-1', 'TestUser');
+      const eventBus = new EventBus();
+      const agent = new SubstrateAgent(eventBus, makeMockLLMProvider(), sessionManager, 'test', config);
+      mockAssistantResponse('How did the interview go?');
+      const record: ScheduledPromptRecord = {
+        id: 'follow-up',
+        name: 'Follow-up',
+        prompt: 'Ask how the interview went.',
+        runAt: '2020-01-01T00:00:00.000Z',
+        createdAt: '2020-01-01T00:00:00.000Z',
+        source: 'intention_appraisal',
+        channelId: 'test-channel',
+        channelType: 'discord',
+        authorId: 'system:intention',
+        authorName: 'Whisper',
+        status: 'pending',
+        deliveryChannelId: 'test-channel',
+      };
+      const markFailed = vi.fn(async () => record);
+      const scheduler = new Scheduler(eventBus, { tickIntervalMs: 100, heartbeatIntervalMs: 500 });
+      registerScheduledPromptTask({
+        scheduler,
+        agentLoop: agent,
+        sender: { send: async () => { throw new ChannelSendRefusedError('The channel is gone', { permanent: true }); } },
+        scheduledPromptStore: { listPending: vi.fn(), markCompleted: vi.fn(), markFailed },
+        isApprovedPrimaryChannel: () => true,
+        record,
+        rehydrated: false,
+      });
+
+      await scheduler.tick();
+
+      expect(markFailed).toHaveBeenCalledExactlyOnceWith('follow-up', {
+        failedAt: expect.any(String),
+        failureReason: 'The channel is gone',
+      });
+      const snapshot = await sessionManager.captureTurnSessionContext({ channelId: 'test-channel' });
+      const context = await sessionManager.buildContext(
+        'test-channel', 'SYS', '', undefined, undefined, undefined, [], snapshot,
+      );
+      const messages = context.messages.map(message => JSON.stringify(message));
+      const said = messages.findIndex(message => message.includes('How did the interview go?'));
+      expect(said).toBeGreaterThanOrEqual(0);
+      expect(messages.slice(said).join('\n'))
+        .toContain('Your message above was not delivered: The channel is gone');
     } finally {
       rmSync(dataDir, { recursive: true, force: true });
     }

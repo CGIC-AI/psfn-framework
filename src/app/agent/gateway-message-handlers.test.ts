@@ -210,6 +210,7 @@ function createHarness(overrides?: {
     }),
     discordSend: vi.fn(overrides?.discordSend ?? (async () => {})),
     discordSendMedia: vi.fn(overrides?.discordSendMedia ?? (async () => {})),
+    isConnected: vi.fn(() => true),
     companionSend: vi.fn(overrides?.companionSend ?? (async channelId => ({
       channelId,
       messageId: 'companion-reply-test',
@@ -236,6 +237,7 @@ function createHarness(overrides?: {
     findRecordedCompanionSourceMessage: vi.fn(
       overrides?.findRecordedCompanionSourceMessage ?? (async () => null),
     ),
+    findRecordedReply: vi.fn(() => null),
     recordIcpDeliveryObservation: vi.fn(
       overrides?.recordIcpDeliveryObservation ?? (async () => {}),
     ),

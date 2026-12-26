@@ -3,6 +3,7 @@ import { fromAny } from '@total-typescript/shoehorn';
 import { EventEmitter } from 'node:events';
 import { createHash } from 'node:crypto';
 import { GatewayServer, type GatewayServerOptions } from './server.js';
+import { FLEET_RECENT_VIOLATION_WINDOW_MS } from './server/companion-violations.js';
 import { GatewayErrors } from './protocol.js';
 import type { GatewayRpcConnection } from './transport.js';
 import type { SessionHmacKeyring } from '../../persistence/journals/journal-utils.js';
@@ -25,6 +26,7 @@ import { createGatewayRoomReplyOutbound, resolveRoomReplyOutboundTargets } from 
 import type { SatelliteRegistryConfig } from '../../shared/contracts/satellite-registry.js';
 import type { SubstrateMessage } from '../../shared/contracts/runtime.js';
 import { deriveCompanionAuthToken } from './companion-auth.js';
+import { ChannelSendRefusedError } from '../../shared/channel-send-refused.js';
 import { EventBus } from '../../shared/event-bus.js';
 import { testShadowIntakeScreening } from '../../test-support/intake-screening.js';
 import {
@@ -1836,6 +1838,26 @@ describe('GatewayServer multi-companion identify (flag on)', () => {
     expect(providerCalls.find(call => call.kind === 'chat')?.signal.aborted).toBe(true);
   });
 
+  it.each([true, false])('tells the agent whether a refused Discord send is permanent (%s)', async (permanent) => {
+    const companionId = '11111111-1111-4111-8111-111111111111';
+    const { connectClient } = await setupServer({
+      ...createMinimalOptions(),
+      discordAdapter: fromAny({
+        id: 'discord',
+        outbound: {
+          textChunkLimit: 2_000,
+          sendText: async () => { throw new ChannelSendRefusedError('The channel is gone', { permanent }); },
+        },
+      }),
+      multiCompanion: multiCompanion({ discord: companionId }),
+    });
+    const client = await connectClient(companionId);
+
+    await expect(client.discordSend('room', 'hello')).rejects.toMatchObject({
+      name: 'ChannelSendRefusedError', message: 'The channel is gone', permanent,
+    });
+  });
+
   it('zn2iy: aborts an in-flight client embed on connection disconnect', async () => {
     let providerSignal: AbortSignal | undefined;
     const embedBatch = vi.fn(async (
@@ -2371,6 +2393,69 @@ describe('GatewayServer multi-companion routing (flag on)', () => {
 
     expect(methodFrames(connA, 'discord.message')).toHaveLength(1);
     expect(methodFrames(connB, 'discord.message')).toHaveLength(0);
+  });
+
+  it('alarms every operator sink about a violation, once per window while it keeps repeating', async () => {
+    vi.useFakeTimers({ now: 1_900_000_000_000, toFake: ['Date'] });
+    try {
+      const sendText = vi.fn(async () => undefined);
+      const { server } = await setupServer({
+        ...createMinimalOptions(),
+        operatorDiscordDock: { id: 'discord:operator', outbound: { textChunkLimit: 2_000, sendText } },
+        operatorDiscordChannelId: '222222222222222222',
+        multiCompanion: multiCompanion({}),
+      });
+      const violate = (surface: 'telegram' | 'api'): void => {
+        expect(() => server.notifyChannelMessage(surface, 'channel.message', {})).toThrow('has no companion for channel surface');
+      };
+      sendText.mockRejectedValueOnce(new Error('Discord is down'));
+      violate('telegram');
+      await vi.waitFor(() => { expect(sendText).toHaveBeenCalledOnce(); });
+      await new Promise(resolve => setTimeout(resolve, 5));
+
+      // Nobody was told yet, so the next one is sent; the repeats after it are not.
+      violate('telegram');
+      await vi.waitFor(() => { expect(sendText).toHaveBeenCalledTimes(2); });
+      violate('telegram');
+      violate('api');
+      await vi.waitFor(() => { expect(sendText).toHaveBeenCalledTimes(3); });
+      vi.setSystemTime(Date.now() + FLEET_RECENT_VIOLATION_WINDOW_MS + 1);
+      violate('telegram');
+      await vi.waitFor(() => { expect(sendText).toHaveBeenCalledTimes(4); });
+
+      const expected = (surface: string) => [
+        { channelId: '222222222222222222' },
+        expect.stringContaining(`Channel surface "${surface}" has no companion routing entry`),
+      ];
+      expect(sendText.mock.calls).toEqual(['telegram', 'telegram', 'api', 'telegram'].map(expected));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('alarms about each companion even when only the details of the violation name her', async () => {
+    const first = '11111111-1111-4111-8111-111111111111';
+    const second = '22222222-2222-4222-8222-222222222222';
+    const sendText = vi.fn(async (_target: unknown, _text: string) => undefined);
+    const { connect } = await setupServer({
+      ...createMinimalOptions(),
+      operatorDiscordDock: { id: 'discord:operator', outbound: { textChunkLimit: 2_000, sendText } },
+      operatorDiscordChannelId: '222222222222222222',
+      multiCompanion: multiCompanion({}),
+    });
+    const claim = async (companionId: string): Promise<void> => {
+      const response = await invokeRpc(await connect(), 1, 'gateway.client.identify', {
+        role: 'agent', companionId, authToken: 'wrong',
+      });
+      expect(response.error).toBeDefined();
+    };
+    await claim(first);
+    await claim(first);
+    await claim(second);
+    await vi.waitFor(() => { expect(sendText).toHaveBeenCalledTimes(2); });
+    expect(sendText.mock.calls.map(([, text]) => text)).toEqual([
+      expect.stringContaining(first), expect.stringContaining(second),
+    ]);
   });
 
   it('fails closed for unrouted channel surfaces and audits the violation', async () => {
@@ -4208,5 +4293,89 @@ describe('GatewayServer agent-initiated external channel delivery (mgsaf)', () =
       await sms.stop();
       await pager.stop();
     }
+  });
+
+  it('tells the owning companion that its bridge fetched a reply, also when she was away then', async () => {
+    const sms = externalAdapter('sms', COMPANION_A, 'sms-bridge-token');
+    const pager = externalAdapter('pager', COMPANION_B, 'pager-bridge-token');
+    void new ExternalChannelMcpRoute([sms, pager], []);
+    await sms.start();
+    await pager.start();
+    const { server, connect, connectClient } = await setupServer({
+      ...createMinimalOptions(),
+      multiCompanion: multiCompanion({}, {}, { external: { sms: COMPANION_A, pager: COMPANION_B } }),
+      roomReplyOutbound: createGatewayRoomReplyOutbound({
+        multiCompanion: true,
+        targets: resolveRoomReplyOutboundTargets({ multiCompanion: true, externalAdapters: [sms, pager] }),
+      }),
+    });
+    for (const adapter of [sms, pager]) {
+      adapter.onOutboundFetched(reply => {
+        server.notifyRoomReplyFetched(reply, { pluginId: 'external', accountId: adapter.instanceId });
+      });
+    }
+    const fetchedBy = (client: GatewayClient): string[] => {
+      const contents: string[] = [];
+      client.onRoomReplyFetched(reply => { contents.push(`${reply.channelId} ${reply.content}`); });
+      return contents;
+    };
+    try {
+      const first = await connectClient(COMPANION_A);
+      const forA = fetchedBy(first);
+      const forB = fetchedBy(await connectClient(COMPANION_B));
+      await first.channelSendRoomReply('external', 'external:sms:room', 'one');
+      await first.channelSendRoomReply('external', 'external:sms:room', 'two');
+      expect(forA).toEqual([]);
+
+      sms.pullOutbound({ protocolVersion: 1, maxItems: 1 });
+      await vi.waitFor(() => { expect(forA).toEqual(['external:sms:room one']); });
+
+      first.destroy();
+      await vi.waitFor(() => { expect(first.isConnected()).toBe(false); });
+      await new Promise(resolve => setTimeout(resolve, 5));
+      sms.pullOutbound({ protocolVersion: 1 });
+      const returned = await connect();
+      await identifyAgent(returned, COMPANION_A);
+      await vi.waitFor(() => {
+        expect(returned.sent.filter((sent: any) => sent.method === 'channel.roomReplyFetched')).toMatchObject([
+          { params: { channelId: 'external:sms:room', content: 'two' } },
+        ]);
+      });
+      expect(forB).toEqual([]);
+    } finally {
+      await sms.stop();
+      await pager.stop();
+    }
+  });
+
+  it('holds a fetched reply for a single companion until her restarted runtime listens', async () => {
+    const { server, connect } = await setupServer(createMinimalOptions());
+    const fetched = (content: string): void => server.notifyRoomReplyFetched({
+      channelId: 'external:sms:room', content, fetchedAt: '2026-01-02T03:04:05.000Z',
+    });
+    const heard = (conn: MockConnection): string[] => conn.sent
+      .filter((sent: any) => sent.method === 'channel.roomReplyFetched')
+      .map((sent: any) => sent.params.content);
+
+    fetched('while away');
+    const agent = await connect();
+    await invokeRpc(agent, 1, 'gateway.client.identify', { role: 'agent' });
+    // Connected is not listening yet: her handlers are only installed once she declares herself ready.
+    fetched('while starting');
+    expect(heard(agent)).toEqual([]);
+
+    await invokeRpc(agent, 2, 'gateway.client.ready', {});
+    expect(heard(agent)).toEqual(['while away', 'while starting']);
+    fetched('while listening');
+    expect(heard(agent)).toEqual(['while away', 'while starting', 'while listening']);
+
+    // Nothing is held yet when this one arrives, and it must still wait for the runtime.
+    agent._emitClose();
+    const restarted = await connect();
+    await invokeRpc(restarted, 1, 'gateway.client.identify', { role: 'agent' });
+    fetched('while restarting');
+    expect(heard(restarted)).toEqual([]);
+    await invokeRpc(restarted, 2, 'gateway.client.ready', {});
+    expect(heard(restarted)).toEqual(['while restarting']);
   });
 });

@@ -299,10 +299,9 @@ support, and `requiresMentionForChannelMessages: true`. The manifest entry is
 from per-account env vars; a per-account bot missing its token refuses to
 start rather than silently disabling a companion identity). It hosts the
 Discord voice runtime, an optional evidence-lifecycle adapter surface,
-startup backfill with a 100-message limit and 500ms dedup window, typing at
-9s intervals with a 3-strike failure disable, per-channel turn locking with
-contention telemetry, and coalescing of same-author turns by message
-addressing. Clarifications render as buttons bound to the originating Partner's
+typing at 9s intervals with a 3-strike failure disable, per-channel turn
+locking with contention telemetry, and coalescing of same-author turns by
+message addressing. Clarifications render as buttons bound to the originating Partner's
 id; reactions resolve from the curated surface plus guild-custom emojis that
 carry configured meanings.
 

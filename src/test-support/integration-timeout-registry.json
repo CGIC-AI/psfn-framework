@@ -56,6 +56,13 @@
       "note": "Garden memory list, search and managed scopes over 5 and over 60 memories, and the managed scopes of operator, owner and member, against the real containerized PostgreSQL harness. Focused local test time was 0.7s on 2026-12-25 with a warm harness slot; 120s matches the repo integration cap and preserves headroom for cold image startup and shared harness-slot contention."
     },
     {
+      "file": "src/persistence/postgres/scheduled-prompt-store.integration.test.ts",
+      "timeoutMs": 120000,
+      "measuredBaselineMs": 11000,
+      "baselineSource": "measured",
+      "note": "psfn-framework-wv1c5: scheduled-prompt schema upgrade and refused follow-ups across restarts against the real containerized PostgreSQL harness. Local full-file wall baseline was 10.91s on 2026-12-25; 120s matches the repo integration cap and preserves headroom for cold image startup and shared harness-slot contention."
+    },
+    {
       "file": "src/persistence/postgres/doing-mirror-migration.integration.test.ts",
       "timeoutMs": 120000,
       "measuredBaselineMs": 500,
@@ -824,6 +831,13 @@
       "measuredBaselineMs": 12000,
       "baselineSource": "measured",
       "note": "GitHub #699: Automata coverage after gated extraction skips, terminal job failures and restart-orphaned runs, through the real extractor, Bus writer and Garden read against the real containerized pgvector PostgreSQL harness. Focused local full-file wall was 5.2s warm on 2026-12-24; the 12s baseline is the sibling automata restart suite's cold-harness measurement on the same image, and the 120s cap matches the repo integration cap for cold image startup and shared harness-slot contention."
+    },
+    {
+      "file": "src/app/agent/interrupted-discord-message.integration.test.ts",
+      "timeoutMs": 120000,
+      "measuredBaselineMs": 6770,
+      "baselineSource": "measured",
+      "note": "psfn-framework-pj8v1: recovery of an interrupted Discord message over a real gateway socket and the containerized PostgreSQL queue. Four local runs took 6.31-6.77s on 2026-12-25 with a warm harness slot; 120s covers a cold image start and contention for a harness slot."
     },
     {
       "file": "src/app/agent/external-group-arbiter.integration.test.ts",

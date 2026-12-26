@@ -1876,6 +1876,7 @@ export async function handleMessageForTurn(
         preTurnState.emotionSnapshot,
         durableRecoveryResponse,
         runtimeFallbackProvenance,
+        responseAttachments,
       );
       durableRecoveryResponsePersisted = durableRecoveryResponse !== undefined;
     }

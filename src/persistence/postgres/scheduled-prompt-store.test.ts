@@ -38,6 +38,7 @@ const ROW = {
   status: 'pending',
   delivery_channel_id: 'discord:heartbeat',
   completed_at: null,
+  failure_reason: null,
 };
 
 describe('PostgresScheduledPromptStore', () => {

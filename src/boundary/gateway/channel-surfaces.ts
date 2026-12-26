@@ -565,7 +565,10 @@ export interface WireGatewayChannelMessagesInput {
   discordAccounts?: Array<{ accountId: string; adapter: Pick<DiscordAdapter, 'onMessage'> }>;
   telegram?: Pick<TelegramAdapter, 'onMessage'>;
   plugins?: ChannelPluginHost;
-  gateway: Pick<GatewayServer, 'notifyChannelMessage' | 'requestAgentVoiceStream' | 'notifyOperator'>;
+  gateway: Pick<
+    GatewayServer,
+    'notifyChannelMessage' | 'notifyRoomReplyFetched' | 'requestAgentVoiceStream' | 'notifyOperator'
+  >;
   serializeMessage: (message: SubstrateMessage) => Record<string, unknown>;
   /**
    * Companion-initiated block gate (htm9.16). When present, inbound from a
@@ -695,6 +698,9 @@ export function wireGatewayChannelMessages(input: WireGatewayChannelMessagesInpu
         ? input.gateway.requestAgentVoiceStream(message, options)
         : input.gateway.requestAgentVoiceStream(message)
     ),
+    notifyRoomReplyFetched: (message, accountRoute) => {
+      input.gateway.notifyRoomReplyFetched(message, accountRoute);
+    },
     notifyOperator: params => input.gateway.notifyOperator(params),
   });
 }
@@ -710,8 +716,7 @@ export async function startGatewayChannelSurfaces(
     await surfaces.isolation.start({
       ...surfaces.discordSurfaces[index]!,
       start: () => discord.start(),
-      // A failed start (e.g. login succeeded, backfill threw) is released
-      // before any retry logs in again.
+      // A failed start is released before any retry logs in again.
       cleanup: () => discord.stop(),
       onStarted: attempts => log.info('Discord surface started', {
         attempts,

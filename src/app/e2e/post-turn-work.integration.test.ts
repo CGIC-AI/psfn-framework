@@ -139,15 +139,15 @@ it('answers the next message while a job of the last answer is still running', a
   const readJobs = async () => (await pool.query(`
     SELECT kind, state, attempt_count FROM agent_background_work_jobs ORDER BY created_at_ms, kind
   `)).rows;
-  /** Every change of her availability and every queued message leaves a trace here. */
+  /** Every change of her availability leaves a trace here. A message in hand has a row until it is answered. */
   const readDoor = async () => (await pool.query(`
     SELECT state, revision,
-      (SELECT is_called FROM companion_protected_message_queue_sequence_seq) AS ever_queued
+      (SELECT count(*)::integer FROM companion_protected_message_queue) AS unanswered
     FROM companion_availability_state
   `)).rows;
   try {
     const openDoor = await readDoor();
-    expect(openDoor).toMatchObject([{ state: 'available', ever_queued: false }]);
+    expect(openDoor).toMatchObject([{ state: 'available', unanswered: 0 }]);
     await say('bench-1', 'Good morning.');
     await say('bench-2', 'The beans are up.');
     await vi.waitFor(() => expect(extractionsStarted).toBe(1), { timeout: 10_000, interval: 50 });
@@ -163,8 +163,8 @@ it('answers the next message while a job of the last answer is still running', a
         FINISHED_AT_ONCE.filter(job => job.kind !== 'auto_compaction')
       )));
     }, { timeout: 10_000, interval: 100 });
-    // No job closed the door, not even for a moment.
-    expect(await readDoor()).toEqual(openDoor);
+    // No job closed the door, not even for a moment, and nothing is left to answer.
+    await vi.waitFor(async () => expect(await readDoor()).toEqual(openDoor), { timeout: 10_000, interval: 50 });
     expect(statuses).toEqual(['available']);
   } finally {
     extraction.resolve();

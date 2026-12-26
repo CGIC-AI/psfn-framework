@@ -1,15 +1,18 @@
 import type { GatewayChannelSurface } from './multi-companion.js';
+import type { DEFAULT_COMPANION_ID } from '../../core/identity/companion-naming.js';
 import type { CompanionId } from '../../shared/routing/companion-id.js';
 import { isRecord } from '../../shared/utils/types.js';
 
 const MAX_INBOUND_CHANNEL_REPLAY_MESSAGES_PER_COMPANION = 100;
 
+/** Whose queue it is; a single-companion gateway may run without a configured id. */
+export type InboundChannelReplayOwner = CompanionId | typeof DEFAULT_COMPANION_ID;
+
 export interface QueuedInboundChannelNotification {
-  companionId: CompanionId;
+  companionId: InboundChannelReplayOwner;
   surface: GatewayChannelSurface;
   method: string;
   params: unknown;
-  discordAccountId?: string;
   enqueuedAt: number;
 }
 
@@ -28,7 +31,7 @@ export interface GatewayInboundChannelReplayOptions {
  */
 export class GatewayInboundChannelReplay {
   private readonly onDrop: GatewayInboundChannelReplayOptions['onDrop'];
-  private readonly queues = new Map<CompanionId, QueuedInboundChannelNotification[]>();
+  private readonly queues = new Map<InboundChannelReplayOwner, QueuedInboundChannelNotification[]>();
 
   constructor(options: GatewayInboundChannelReplayOptions) {
     this.onDrop = options.onDrop;
@@ -47,12 +50,12 @@ export class GatewayInboundChannelReplay {
     return queue.length;
   }
 
-  peek(companionId: CompanionId): QueuedInboundChannelNotification | undefined {
+  peek(companionId: InboundChannelReplayOwner): QueuedInboundChannelNotification | undefined {
     return this.queues.get(companionId)?.[0];
   }
 
   removeHead(
-    companionId: CompanionId,
+    companionId: InboundChannelReplayOwner,
     expected: QueuedInboundChannelNotification,
   ): void {
     const queue = this.queues.get(companionId);
@@ -65,7 +68,7 @@ export class GatewayInboundChannelReplay {
     }
   }
 
-  size(companionId: CompanionId): number {
+  size(companionId: InboundChannelReplayOwner): number {
     return this.queues.get(companionId)?.length ?? 0;
   }
 }

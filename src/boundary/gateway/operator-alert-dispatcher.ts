@@ -130,7 +130,8 @@ export class GatewayOperatorAlertDispatcher {
       const title = params.title?.trim();
       const content = title ? `**${escapeDiscordMarkdown(title)}**\n\n${message}` : message;
       attempts.push(
-        this.discordDock.outbound.sendText({ channelId: target }, content)
+        // Discord channel ids carry no channel prefix, unlike Telegram's.
+        this.discordDock.outbound.sendText({ channelId: this.discordChannelId }, content)
           .then(() => ({ sink: 'discord' as const, status: 'sent' as const, target }))
           .catch(error => this.recordFailure('discord', error, sender.provenance)),
       );

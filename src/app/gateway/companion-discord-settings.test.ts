@@ -74,7 +74,7 @@ async function startDiscord(overlays: { first?: EditableSettings | string; secon
     ...speech.settings, speechServerVoice: 'house-voice', discordTriggerReactions: '👆',
   };
   const config = withSettings(fromPartial<SubstrateConfig>({
-    multiCompanion: true, discordBackfillOnStartup: false, companionFleet: { companions },
+    multiCompanion: true, companionFleet: { companions },
   }), sharedSettings);
   const bootstrap = fromPartial<Parameters<typeof startGatewayChannelSurfaces>[1]>({
     channelsConfig: loadRuntimeChannelsConfig(root, { FIRST_TOKEN: 'first-token', SECOND_TOKEN: 'second-token' }),

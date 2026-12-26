@@ -36,19 +36,18 @@ export function createExternalChannelPlugin(): ChannelPlugin<ExternalChannelInst
           { instanceId: config.instanceId, companionId: config.companionId },
         );
       }
-      return {
-        adapter: new ExternalChannelAdapter({
-          config,
-          token,
-          observer: externalObserverIdentity({
-            instanceId: config.instanceId,
-            displayName: context.companionDisplayName ?? config.companionId,
-          }),
-          intakeScreening: context.intakeScreening,
-          log: context.log,
-          reportRuntimeFailure,
+      const adapter = new ExternalChannelAdapter({
+        config,
+        token,
+        observer: externalObserverIdentity({
+          instanceId: config.instanceId,
+          displayName: context.companionDisplayName ?? config.companionId,
         }),
-      };
+        intakeScreening: context.intakeScreening,
+        log: context.log,
+        reportRuntimeFailure,
+      });
+      return { adapter, onOutboundFetched: handler => adapter.onOutboundFetched(handler) };
     },
   };
 }

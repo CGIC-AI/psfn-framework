@@ -12,6 +12,7 @@ import {
 import { POSTGRES_SCHEDULED_PROMPT_MIGRATIONS } from './migrations.js';
 import type {
   ScheduledPromptCreateInput,
+  ScheduledPromptFailure,
   ScheduledPromptListOptions,
   ScheduledPromptRecord,
   ScheduledPromptSource,
@@ -42,6 +43,7 @@ interface ScheduledPromptRow extends QueryResultRow {
   status: string;
   delivery_channel_id: string | null;
   completed_at: string | null;
+  failure_reason: string | null;
 }
 
 function normalizeRequiredText(value: unknown, fieldName: string, maxLength: number): string {
@@ -84,8 +86,8 @@ function normalizeSource(value: unknown): ScheduledPromptSource {
 }
 
 function normalizeStatus(value: unknown): ScheduledPromptStatus {
-  if (value !== 'pending' && value !== 'completed') {
-    throw new Error('Scheduled prompt status must be pending or completed');
+  if (value !== 'pending' && value !== 'completed' && value !== 'failed') {
+    throw new Error('Scheduled prompt status must be pending, completed or failed');
   }
   return value;
 }
@@ -125,6 +127,9 @@ function mapRow(row: ScheduledPromptRow): ScheduledPromptRecord {
       ? { deliveryChannelId: normalizeRequiredText(row.delivery_channel_id, 'deliveryChannelId', MAX_CHANNEL_ID_CHARS) }
       : {}),
     ...(completedAt ? { completedAt } : {}),
+    ...(row.failure_reason !== null
+      ? { failureReason: normalizeRequiredText(row.failure_reason, 'failureReason', MAX_PROMPT_CHARS) }
+      : {}),
   };
 }
 
@@ -173,7 +178,7 @@ export class PostgresScheduledPromptStore implements ScheduledPromptStorePort {
       )
       RETURNING
         id, name, prompt, run_at, created_at, source, channel_id, channel_type,
-        author_id, author_name, status, delivery_channel_id, completed_at
+        author_id, author_name, status, delivery_channel_id, completed_at, failure_reason
     `, [
       id,
       name,
@@ -198,7 +203,7 @@ export class PostgresScheduledPromptStore implements ScheduledPromptStorePort {
     const row = await queryOne<ScheduledPromptRow>(this.pool, `
       SELECT
         id, name, prompt, run_at, created_at, source, channel_id, channel_type,
-        author_id, author_name, status, delivery_channel_id, completed_at
+        author_id, author_name, status, delivery_channel_id, completed_at, failure_reason
       FROM scheduler_scheduled_prompts
       WHERE id = $1
     `, [normalizedId]);
@@ -213,7 +218,7 @@ export class PostgresScheduledPromptStore implements ScheduledPromptStorePort {
     const rows = await queryRows<ScheduledPromptRow>(this.pool, `
       SELECT
         id, name, prompt, run_at, created_at, source, channel_id, channel_type,
-        author_id, author_name, status, delivery_channel_id, completed_at
+        author_id, author_name, status, delivery_channel_id, completed_at, failure_reason
       FROM scheduler_scheduled_prompts
       WHERE status = 'pending'${sourcePredicate}
       ORDER BY run_at ASC, created_at ASC, id ASC
@@ -238,8 +243,31 @@ export class PostgresScheduledPromptStore implements ScheduledPromptStorePort {
         AND status = 'pending'
       RETURNING
         id, name, prompt, run_at, created_at, source, channel_id, channel_type,
-        author_id, author_name, status, delivery_channel_id, completed_at
+        author_id, author_name, status, delivery_channel_id, completed_at, failure_reason
     `, [normalizedId, completedAt]);
+    return row ? mapRow(row) : null;
+  }
+
+  async markFailed(id: string, failure: ScheduledPromptFailure): Promise<ScheduledPromptRecord | null> {
+    const row = await queryOne<ScheduledPromptRow>(this.pool, `
+      UPDATE scheduler_scheduled_prompts
+      SET status = 'failed',
+          completed_at = $2,
+          failure_reason = $3
+      WHERE id = $1
+        AND status = 'pending'
+      RETURNING
+        id, name, prompt, run_at, created_at, source, channel_id, channel_type,
+        author_id, author_name, status, delivery_channel_id, completed_at, failure_reason
+    `, [
+      normalizeRequiredText(id, 'id', MAX_ID_CHARS),
+      normalizeIsoTimestamp(failure.failedAt, 'failedAt'),
+      normalizeRequiredText(
+        failure.failureReason.trim().slice(0, MAX_PROMPT_CHARS),
+        'failureReason',
+        MAX_PROMPT_CHARS,
+      ),
+    ]);
     return row ? mapRow(row) : null;
   }
 }

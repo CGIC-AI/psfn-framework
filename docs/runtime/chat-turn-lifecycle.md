@@ -136,11 +136,13 @@ The gateway then notifies the agent over RPC:
   (`src/boundary/gateway/client.ts#L1727-L1732`)
 - `companion.message` / `companion.message.delivery_failure` → the
   inter-companion lane
+- `channel.roomReplyFetched` → the room transcript: an external bridge took a
+  queued reply (`recordFetchedRoomReplies` in `src/app/agent/egress-reply-sender.ts`)
 - `voice.handleMessage` (and `voice.transcript.*`) arrive as **reverse RPCs**
   (`src/boundary/gateway/reverse-methods.ts#L164-L195`) and are dispatched to the
   same `onHandleMessage` handler.
 
-All of these land in `registerGatewayMessageHandlers`
+All message notifications land in `registerGatewayMessageHandlers`
 (`src/app/agent/gateway-message-handlers.ts`), the single inbound wiring point
 installed by `src/app/agent/main.ts#L1872-L1892`.
 

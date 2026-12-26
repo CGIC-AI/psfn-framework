@@ -582,6 +582,8 @@ export interface MessageRoutingMetadata {
   responseMode?: 'respond' | 'observe';
   /** Bounded, factual queue context attached once when protected time ends. */
   protectedTimeReturn?: ProtectedTimeReturnContext;
+  /** An earlier process stopped while handling this message and may have recorded it already. */
+  redelivered?: true;
   /** Channel-authoritative mentions, including mentions of other companions. */
   addressing?: MessageAddressingMetadata;
   /**

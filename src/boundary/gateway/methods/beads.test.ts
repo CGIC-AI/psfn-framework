@@ -55,8 +55,9 @@ function queueSpawnResult(options: { stdout?: string; stderr?: string; exitCode?
         child.emit('error', options.emitError);
         return;
       }
-      if (options.stdout) child.stdout.write(options.stdout);
-      if (options.stderr) child.stderr.write(options.stderr);
+      // Byte by byte: a pipe may cut a letter anywhere.
+      for (const byte of Buffer.from(options.stdout ?? '')) child.stdout.write(Buffer.of(byte));
+      for (const byte of Buffer.from(options.stderr ?? '')) child.stderr.write(Buffer.of(byte));
       child.stdout.end();
       child.stderr.end();
       child.emit('close', options.exitCode ?? 0);
@@ -234,6 +235,17 @@ describe('registerBeadsMethods', () => {
     await expect(harness.invoke('beads.ready', { actor: 'agent-main' })).rejects.toMatchObject({
       message: expect.stringContaining('failed and its audit record could not be persisted'),
     });
+  });
+
+  it('keeps the letters of a bead whole, wherever the pipe cuts them', async () => {
+    const title = 'größer – 5 € 🌿';
+    queueSpawnResult({ stdout: JSON.stringify([{ id: 'PSFN-1', title }]) });
+    queueSpawnResult({ stderr: title, exitCode: 1 });
+    const harness = createHarness(makePolicy(['ready']));
+
+    await expect(harness.invoke('beads.ready', { actor: 'agent-main' }))
+      .resolves.toMatchObject({ payload: [{ title }] });
+    await expect(harness.invoke('beads.ready', { actor: 'agent-main' })).rejects.toThrow(title);
   });
 
   it('denies disallowed beads action via policy gate', async () => {

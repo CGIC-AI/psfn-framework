@@ -140,52 +140,6 @@ export function parseJournalLine(line: string): JournalEntry {
   return entry as JournalEntry;
 }
 
-function scanJournalLinesForward(
-  filePath: string,
-  onLine: (line: string, lineNumber: number) => boolean | void,
-): boolean {
-  const fd = openSync(filePath, 'r');
-  let stoppedEarly = false;
-  try {
-    const fileSize = fstatSync(fd).size;
-    if (fileSize <= 0) return false;
-
-    const buffer = Buffer.allocUnsafe(DEFAULT_JOURNAL_SCAN_CHUNK_BYTES);
-    let offset = 0;
-    let remainder = '';
-    let lineNumber = 0;
-
-    while (offset < fileSize) {
-      const bytesToRead = Math.min(DEFAULT_JOURNAL_SCAN_CHUNK_BYTES, fileSize - offset);
-      const bytesRead = readSync(fd, buffer, 0, bytesToRead, offset);
-      if (bytesRead <= 0) break;
-      offset += bytesRead;
-
-      const chunk = buffer.toString('utf8', 0, bytesRead);
-      const parts = (remainder + chunk).split('\n');
-      remainder = parts.pop() ?? '';
-
-      for (const line of parts) {
-        lineNumber += 1;
-        if (onLine(line, lineNumber)) {
-          stoppedEarly = true;
-          return stoppedEarly;
-        }
-      }
-    }
-
-    if (remainder.length > 0) {
-      lineNumber += 1;
-      if (onLine(remainder, lineNumber)) {
-        stoppedEarly = true;
-      }
-    }
-  } finally {
-    closeSync(fd);
-  }
-  return stoppedEarly;
-}
-
 export function scanJournalLinesBackward(
   filePath: string,
   onLine: (line: string) => boolean | void,
@@ -355,23 +309,19 @@ export function readJournalFirstEntry(
   filePath: string,
   options: { malformedRow?: 'return-null' | 'throw' } = {},
 ): JournalEntry | null {
+  const scan = { chunkBytes: DEFAULT_JOURNAL_SCAN_CHUNK_BYTES };
   for (const path of listJournalArchivePaths(filePath)) {
-    let first: JournalEntry | null = null;
-    const foundEntry = scanJournalLinesForward(path, (line) => {
-      if (line.trim().length === 0) return false;
-      try {
-        first = parseJournalLine(line);
-      } catch (error) {
-        if (options.malformedRow === 'throw') {
-          throw error;
-        }
-        first = null;
-      }
-      // The first nonblank physical row is boundary authority. A malformed
-      // row cannot authorize skipping forward to a later parseable id.
-      return true;
-    });
-    if (foundEntry) return first;
+    let row = readJsonlLineAtOrAfter(path, 0, scan);
+    while (row && row.line.trim().length === 0) row = readJsonlLineAtOrAfter(path, row.endOffset, scan);
+    if (!row) continue;
+    // The first nonblank physical row is boundary authority. A malformed
+    // row cannot authorize skipping forward to a later parseable id.
+    try {
+      return parseJournalLine(row.line);
+    } catch (error) {
+      if (options.malformedRow === 'throw') throw error;
+      return null;
+    }
   }
   return null;
 }

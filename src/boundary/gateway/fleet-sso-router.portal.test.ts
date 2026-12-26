@@ -1,6 +1,7 @@
 import { generateKeyPairSync } from 'node:crypto';
 import { createServer, request as httpRequest, type IncomingHttpHeaders, type Server } from 'node:http';
 import { once } from 'node:events';
+import { gzipSync } from 'node:zlib';
 import { fromAny } from '@total-typescript/shoehorn';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -26,8 +27,10 @@ function listen(server: Server): Promise<number> {
 function request(
   port: number,
   path: string,
-  options: { method?: string; session?: string; origin?: string; accept?: string } = {},
-): Promise<{ status: number; headers: IncomingHttpHeaders; body: string }> {
+  options: {
+    method?: string; session?: string; origin?: string; accept?: string; headers?: Record<string, string>;
+  } = {},
+): Promise<{ status: number; headers: IncomingHttpHeaders; body: string; bytes: Buffer }> {
   return new Promise((resolve, reject) => {
     const outgoing = httpRequest({
       hostname: '127.0.0.1',
@@ -43,15 +46,17 @@ function request(
         ...(options.session ? { cookie: `__Host-psfn_session=${options.session}` } : {}),
         ...(options.origin ? { origin: options.origin } : {}),
         ...(options.accept ? { accept: options.accept } : {}),
+        ...options.headers,
       },
     }, (response) => {
       const chunks: Buffer[] = [];
       response.on('data', chunk => chunks.push(Buffer.from(chunk)));
-      response.on('end', () => resolve({
-        status: response.statusCode ?? 0,
-        headers: response.headers,
-        body: Buffer.concat(chunks).toString('utf8'),
-      }));
+      response.on('end', () => {
+        const bytes = Buffer.concat(chunks);
+        resolve({
+          status: response.statusCode ?? 0, headers: response.headers, body: bytes.toString('utf8'), bytes,
+        });
+      });
     });
     outgoing.once('error', reject);
     outgoing.end();
@@ -194,6 +199,54 @@ describe('unified-origin fleet portal routing', () => {
     expect(signedIn.headers.vary).toBeUndefined();
     expect(signedIn.headers['set-cookie']).toBeUndefined();
     expect(asked).toEqual([path]);
+  });
+
+  it('hands a compressed file of the companion app on as it is, and the plain file to whoever takes no gzip', async () => {
+    const plain = Buffer.from('export const greeting = "Grüße";\n'.repeat(20));
+    const packed = gzipSync(plain);
+    // As nginx does it with a compressed copy beside the file.
+    const files = createServer((incoming, response) => {
+      const takesGzip = incoming.headers['accept-encoding']?.includes('gzip') === true;
+      const body = takesGzip ? packed : plain;
+      const headers = {
+        'Cache-Control': 'no-cache', ETag: takesGzip ? '"packed"' : '"plain"', Vary: 'Accept-Encoding',
+      };
+      if (incoming.headers['if-none-match'] === headers.ETag) {
+        response.writeHead(304, headers).end();
+        return;
+      }
+      response.writeHead(200, {
+        ...headers, 'Content-Length': body.length, ...(takesGzip ? { 'Content-Encoding': 'gzip' } : {}),
+      }).end(body);
+    });
+    servers.push(files);
+    const harness = await start({
+      companionUi: { companionId: COMPANION_ID, origin: new URL(`http://127.0.0.1:${await listen(files)}`) },
+      broker: {
+        resolveAuthorizationContext: async input => fromAny({
+          companionId: COMPANION_ID,
+          authorization: { action: fromAny<{ action: string }>(input).action },
+        }),
+      },
+    });
+    const get = (headers: Record<string, string>) => (
+      request(harness.port, '/companion-ui/index.html', { session: SESSION_TOKEN, headers })
+    );
+
+    const compressed = await get({ 'accept-encoding': 'gzip, deflate, br, zstd' });
+    expect(compressed.bytes.equals(packed)).toBe(true);
+    expect(compressed.headers).toMatchObject({
+      'content-encoding': 'gzip', 'content-length': String(packed.length), etag: '"packed"', vary: 'Accept-Encoding',
+    });
+
+    const unchanged = await get({ 'accept-encoding': 'gzip', 'if-none-match': '"packed"' });
+    expect([unchanged.status, unchanged.body]).toEqual([304, '']);
+    expect(unchanged.headers).toMatchObject({ etag: '"packed"', vary: 'Accept-Encoding' });
+
+    const uncompressed = await get({});
+    expect(uncompressed.bytes.equals(plain)).toBe(true);
+    expect(uncompressed.headers).toMatchObject({ etag: '"plain"', vary: 'Accept-Encoding' });
+    expect(uncompressed.headers['content-encoding']).toBeUndefined();
   });
 
   it('renders the login landing without fleet disclosure and authenticates both portal surfaces', async () => {

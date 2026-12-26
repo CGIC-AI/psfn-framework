@@ -49,9 +49,7 @@ export async function runConfiguredLifecycleCommand(
     let timedOut = false;
     let settled = false;
 
-    const appendOutput = (value: Buffer | string): void => {
-      const text = typeof value === 'string' ? value : value.toString('utf8');
-      if (!text) return;
+    const appendOutput = (text: string): void => {
       const remaining = maxOutputChars - combinedOutput.length;
       if (remaining <= 0) {
         truncated = true;
@@ -70,8 +68,8 @@ export async function runConfiguredLifecycleCommand(
       setTimeout(() => child.kill('SIGKILL'), PROCESS_TERMINATION_GRACE_TIMEOUT_MS).unref();
     }, timeoutMs);
 
-    child.stdout.on('data', appendOutput);
-    child.stderr.on('data', appendOutput);
+    child.stdout.setEncoding('utf8').on('data', appendOutput);
+    child.stderr.setEncoding('utf8').on('data', appendOutput);
     child.once('error', (error) => {
       if (settled) return;
       settled = true;

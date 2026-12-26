@@ -12,6 +12,14 @@ import {
 const TEST_MODEL = 'SamLowe/roberta-base-go_emotions-onnx';
 const TEST_DTYPE = 'fp32';
 
+const { startModel, askModel } = vi.hoisted(() => ({ startModel: vi.fn(), askModel: vi.fn() }));
+vi.mock('../../shared/model-thread.js', () => ({
+  createModelThread: (options: unknown) => {
+    startModel(options);
+    return askModel;
+  },
+}));
+
 function sampleScores(): TextEmotionClassification[] {
   return [
     { label: 'neutral', score: 0.12 },
@@ -40,6 +48,17 @@ function sorted(scores: TextEmotionClassification[]): TextEmotionClassification[
 }
 
 describe('TextEmotionClassifier', () => {
+  it('runs the model on a thread of its own unless another pipeline is given', async () => {
+    askModel.mockResolvedValue(sampleScores());
+    const classifier = new TextEmotionClassifier({ model: TEST_MODEL, dtype: TEST_DTYPE, cacheDir: '/models' });
+
+    await expect(classifier.classify('what a day')).resolves.toEqual(sorted(sampleScores()));
+    expect(startModel).toHaveBeenCalledExactlyOnceWith({
+      task: 'text-classification', model: TEST_MODEL, dtype: TEST_DTYPE, cacheDir: '/models',
+    });
+    expect(askModel).toHaveBeenCalledExactlyOnceWith('what a day', { top_k: TEXT_EMOTION_TOP_K });
+  });
+
   it('lazily loads the model pipeline and returns sorted label scores', async () => {
     const pipeline: TextEmotionPipeline = vi.fn().mockResolvedValue([
       ...sampleScores(),

@@ -149,10 +149,13 @@ npm run preview
 ```
 
 Build output goes to `dist/`. Static manifest and icon sources are in `public/`.
-Vite renders the production `dist/sw.js` from `service-worker/sw.js`, injects
-the current hashed asset list, and versions its cache with
-`COMPANION_UI_BUILD_REVISION`. Container builds set that value to the pinned
-source commit; local builds fall back to a deterministic bundle hash.
+Vite renders the production `dist/sw.js` from `service-worker/sw.js`, injects the
+list of the files that the app needs without a network, each with the hash of its
+content, and names the cache after that list. A release that changes none of them
+leaves the worker as it is. After any other release a device takes over what it
+already has and loads only the files that have changed; the new worker takes over
+once it has them all. The libraries are built into files of their own, because
+every script of the app gets a new name when one line of the app changes.
 Updates activate without navigating an open client. The current page keeps its
 draft, local appearance choices, and live session state, and
 shows an update-ready notice so the Partner can reload at a safe point.
@@ -167,9 +170,11 @@ cache and redirects only a foreground client already at the canonical shell.
 Generated-worker updates remain passive and never navigate an open client.
 
 Every production URL is rooted at `/companion-ui/`. The service worker is
-registered with that exact scope and handles only the query-free shell and its
-build-generated static allowlist. The files of a room behind her are not on that
-list: a device fetches them when it first shows the room. Fleet, Garden, callback, authentication,
+registered with that exact scope and handles only the query-free shell and the
+static files of the build. The files of a room behind her are not among those it
+keeps: a device fetches them when it first shows the room, and the cache of the
+browser holds them. The worker passes these requests on itself, because WebKit does
+not use that cache for a request that a worker leaves alone. Fleet, Garden, callback, authentication,
 WebSocket, query-bearing, credential-header, and no-store request traffic stays
 on the browser network. Online shell responses are never written to Cache
 Storage; offline mode serves only the build-time unauthenticated shell.

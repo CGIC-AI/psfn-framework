@@ -880,9 +880,14 @@ itself. Transcripts and drafts are kept in memory only, never on the device.
 
 The service worker is generated at build time (`vite/companion-service-worker.ts`)
 from `service-worker/sw.js`, registered with the exact `/companion-ui/`
-scope, and versioned by `COMPANION_UI_BUILD_REVISION` (pinned commit in
-container builds, deterministic bundle hash locally):
+scope. Its cache is named after the content of the files in it, so a release
+that changes none of them brings no new worker:
 
+- at install it compares every file of the new release with what earlier ones
+  have left on the device, takes over what has the same content, and loads the
+  rest. If one file is missing, or the page still comes from another release
+  while this one is being rolled out, the worker in use stays, and the browser
+  tries again at its next check;
 - it precaches only the build-time static shell (scope, index, manifest,
   icons, hashed assets), refusing any response that is not a public static
   asset (no-store, private, cookie-varied, or set-cookie responses are
@@ -890,8 +895,9 @@ container builds, deterministic bundle hash locally):
   to somebody who is signed in, so the worker asks for it with the session of
   the page that installs it, and `index.html` names the manifest with
   `crossorigin="use-credentials"`;
-- it handles only query-free same-origin GET shell navigations and the
-  allowlisted assets; Fleet, Garden, callback, authentication, WebSocket,
+- it handles only query-free same-origin GET shell navigations, the
+  precached files, and the other hashed assets, which it passes on without
+  keeping them; Fleet, Garden, callback, authentication, WebSocket,
   query-bearing, credential-header, and no-store traffic stays on the
   browser network;
 - offline mode serves only the build-time unauthenticated shell; online shell
@@ -975,6 +981,8 @@ The repository ships an optional static web container
 (`docker/companion-ui/`): a multi-stage image that builds this package and
 serves only the built `dist/` tree at `/companion-ui/` on a pinned
 `nginx-unprivileged` base (port 8080, uid 999); `build-image.sh` tags commits
-and refuses dirty trees. Ingress, service, and network-policy configuration
+and refuses dirty trees. The build leaves a gzip copy beside every file that
+gets smaller by it; nginx hands that copy to browsers that accept it, and the
+gateway passes it on as it is. Ingress, service, and network-policy configuration
 belongs in the consuming deployment repository — the container holds no
 server logic.

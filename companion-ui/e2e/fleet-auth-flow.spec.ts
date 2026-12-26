@@ -31,19 +31,12 @@ class FakeFleetProcess {
 
   async start(): Promise<string> {
     this.buildDir = await mkdtemp(resolve(tmpdir(), 'psfn-companion-ui-auth-'));
-    const previousRevision = process.env.COMPANION_UI_BUILD_REVISION;
-    process.env.COMPANION_UI_BUILD_REVISION = 'fleet-auth-e2e';
-    try {
-      await build({
-        root: ROOT,
-        configFile: resolve(ROOT, 'vite.config.ts'),
-        logLevel: 'silent',
-        build: { emptyOutDir: true, outDir: this.buildDir },
-      });
-    } finally {
-      if (previousRevision === undefined) delete process.env.COMPANION_UI_BUILD_REVISION;
-      else process.env.COMPANION_UI_BUILD_REVISION = previousRevision;
-    }
+    await build({
+      root: ROOT,
+      configFile: resolve(ROOT, 'vite.config.ts'),
+      logLevel: 'silent',
+      build: { emptyOutDir: true, outDir: this.buildDir },
+    });
     this.server = createServer((request, response) => {
       void this.handle(request, response).catch((error: unknown) => {
         response.writeHead(500, { 'Cache-Control': 'no-store' });

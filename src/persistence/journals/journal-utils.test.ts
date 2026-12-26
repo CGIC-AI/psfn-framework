@@ -202,6 +202,19 @@ describe('journal utils', () => {
       .toThrow();
   });
 
+  it('finds the first entry behind blank rows and without a line end', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'psfn-journal-utils-'));
+    dirs.push(dir);
+    const filePath = join(dir, 'first-entry.jsonl');
+
+    writeFileSync(filePath, '\n  \n', 'utf-8');
+    expect(readJournalFirstEntry(filePath)).toBeNull();
+    writeFileSync(filePath, '\n  \n' + JSON.stringify(buildMessageJournalEntry(7, {
+      channelId: 'ch1', role: 'user', content: 'hello', timestamp: 1000,
+    })), 'utf-8');
+    expect(readJournalFirstEntry(filePath)?.id).toBe(7);
+  });
+
   it('scans journal metadata with bounded memory', () => {
     const dir = mkdtempSync(join(tmpdir(), 'psfn-journal-utils-'));
     dirs.push(dir);
@@ -273,14 +286,30 @@ describe('journal utils', () => {
     expect(tail.entries.filter(entry => entry.type === 'message').map(entry => entry.id)).toEqual([3, 5]);
   });
 
-  it.each([
+  const LETTERS_CUT_BY_A_BLOCK: Array<[string, string, number]> = [
     ['2-byte', 'é', 1],
     ['3-byte', '€', 1],
     ['3-byte', '€', 2],
     ['4-byte', '🦊', 1],
     ['4-byte', '🦊', 2],
     ['4-byte', '🦊', 3],
-  ])('preserves %s UTF-8 split after byte %i in a backward scan', (_label, character, split) => {
+  ];
+
+  it.each(LETTERS_CUT_BY_A_BLOCK)('preserves the %s letter %s split after byte %i in the first entry', (_label, character, split) => {
+    const dir = mkdtempSync(join(tmpdir(), 'psfn-journal-utils-'));
+    dirs.push(dir);
+    const filePath = join(dir, 'first-entry.jsonl');
+    const row = (content: string): string => JSON.stringify(buildMessageJournalEntry(1, {
+      channelId: 'ch1', role: 'user', content, timestamp: 1000,
+    }));
+    const contentStart = row('').indexOf('"content":"') + '"content":"'.length;
+    const content = `${'x'.repeat(64 * 1024 - split - contentStart)}${character} and more`;
+    writeFileSync(filePath, `${row(content)}\n${row('the second entry')}\n`, 'utf8');
+
+    expect(readJournalFirstEntry(filePath)?.content).toBe(content);
+  });
+
+  it.each(LETTERS_CUT_BY_A_BLOCK)('preserves the %s letter %s split after byte %i in a backward scan', (_label, character, split) => {
     const dir = mkdtempSync(join(tmpdir(), 'psfn-journal-utils-'));
     dirs.push(dir);
     const filePath = join(dir, 'utf8-boundary.jsonl');

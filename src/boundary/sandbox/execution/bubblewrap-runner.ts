@@ -135,8 +135,7 @@ function runBounded(
     let deadlineTimer: NodeJS.Timeout | undefined;
     let drainTimer: NodeJS.Timeout | undefined;
 
-    const appendOutput = (target: 'stdout' | 'stderr', value: Buffer | string): void => {
-      const text = typeof value === 'string' ? value : value.toString('utf8');
+    const appendOutput = (target: 'stdout' | 'stderr', text: string): void => {
       const remaining = request.maxOutputChars - totalChars;
       if (remaining <= 0) {
         truncated = true;
@@ -200,8 +199,8 @@ function runBounded(
       });
     });
 
-    child.stdout.on('data', chunk => appendOutput('stdout', chunk));
-    child.stderr.on('data', chunk => appendOutput('stderr', chunk));
+    child.stdout.setEncoding('utf8').on('data', (text: string) => appendOutput('stdout', text));
+    child.stderr.setEncoding('utf8').on('data', (text: string) => appendOutput('stderr', text));
     child.once('error', (error) => {
       settle(() => rejectResult(error));
     });

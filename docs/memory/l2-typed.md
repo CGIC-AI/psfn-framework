@@ -154,6 +154,12 @@ config. API credentials resolve through the credential vault
 (`EMBEDDING_API_KEY` / `OPENAI_API_KEY` env-name references or an explicit
 `embeddingApiKeyRef`).
 
+The `transformers` provider computes inside the process, on a thread of its own
+(`src/shared/model-thread.ts`), one text after the other. Under a processor limit
+the model uses as many threads as the limit allows, without one it uses one per
+core; none of them turns while it waits, because that would use up the limit and
+stop the whole process.
+
 ### Fail-closed warmup and dimension checks
 
 `warmupEmbeddingProvider` embeds the sentinel `__psfn_startup_embedding_warmup__`

@@ -61,15 +61,15 @@ class IdlePurityProductionAgent {
       resolveReady = resolvePromise;
       rejectReady = rejectPromise;
     });
-    const capture = (chunk: Buffer | string): void => {
-      output = `${output}${String(chunk)}`.slice(-MAX_CAPTURED_OUTPUT_CHARS);
+    const capture = (text: string): void => {
+      output = `${output}${text}`.slice(-MAX_CAPTURED_OUTPUT_CHARS);
       if (!ready && output.includes(READY_LOG_LINE)) {
         ready = true;
         resolveReady();
       }
     };
-    child.stdout.on('data', capture);
-    child.stderr.on('data', capture);
+    child.stdout.setEncoding('utf8').on('data', capture);
+    child.stderr.setEncoding('utf8').on('data', capture);
     child.once('error', error => rejectReady(error));
     child.once('exit', (code, signal) => {
       if (!ready) {

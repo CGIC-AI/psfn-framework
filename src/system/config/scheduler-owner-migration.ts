@@ -71,6 +71,11 @@ const RETIRED_SMALL_MODEL_OUTPUT_BUDGETS: ReadonlyArray<{
   retired: 1_024,
   current: () => createDefaultFreeTimeChooserSettings().chooserMaxOutputTokens,
 }, {
+  // The first shipped seed. Owner files older than the 1024 seed still carry it.
+  path: ['socialAutonomy', 'freeTimeChooser', 'chooserMaxOutputTokens'],
+  retired: 200,
+  current: () => createDefaultFreeTimeChooserSettings().chooserMaxOutputTokens,
+}, {
   path: ['introspectionAudit', 'estimatorMaxTokens'],
   retired: 500,
   current: () => DEFAULT_INTROSPECTION_AUDIT_CONFIG.estimatorMaxTokens,
@@ -107,6 +112,11 @@ const RETIRED_SCHEDULER_DEFAULTS: ReadonlyArray<{
   path: ['socialAutonomy', 'appraiser', 'appraisalMaxOutputTokens'],
   retired: RETIRED_APPRAISAL_MAX_OUTPUT_TOKENS,
   current: () => createDefaultParticipationAppraiserSettings().appraisalMaxOutputTokens,
+}, {
+  // Shipped with the 200-token chooser budget; too short for a reasoning model.
+  path: ['socialAutonomy', 'freeTimeChooser', 'chooserDeadlineMs'],
+  retired: 8_000,
+  current: () => createDefaultFreeTimeChooserSettings().chooserDeadlineMs,
 }, ...RETIRED_SMALL_MODEL_OUTPUT_BUDGETS];
 
 function upgradeRetiredValue(

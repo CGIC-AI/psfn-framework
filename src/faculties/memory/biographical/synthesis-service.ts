@@ -290,6 +290,9 @@ export function stageCursorKeyForTarget(target: BiographySynthesisTarget): strin
 }
 
 export class BiographySynthesisService {
+  /** Pages whose last answer was cut off. */
+  private readonly cutOffPages = new Set<string>();
+
   constructor(private readonly options: BiographySynthesisServiceOptions) {}
 
   private now(): Date {
@@ -517,6 +520,20 @@ export class BiographySynthesisService {
     const groupParticipants = groupParticipantsForTarget(target);
     const now = this.now();
     const response = await this.synthesize({ target, collection, candidateLimit, admittedKinds });
+    if (response === null) {
+      // A cut-off answer parses as "no candidates", which would mark evidence
+      // nobody read as done. Failing here keeps the cursor for one more try. A
+      // page that never fits must not block the older pages behind it forever,
+      // even if new evidence reaches it between the two tries.
+      if (!this.cutOffPages.has(pageKey)) {
+        this.cutOffPages.add(pageKey);
+        throw new Error('Biography synthesis answer was cut off by the output limit');
+      }
+      this.cutOffPages.delete(pageKey);
+      await advance();
+      throw new Error('Biography synthesis answer was cut off twice; skipping this evidence until it changes');
+    }
+    this.cutOffPages.delete(pageKey);
     const resolution = await resolveLiveBiographicalCandidates({
       responseContent: response,
       memoryStore: this.options.memoryStore,
@@ -580,7 +597,7 @@ export class BiographySynthesisService {
     readonly collection: Awaited<ReturnType<typeof collectAuthorizedBiographicalSources>>;
     readonly candidateLimit: number;
     readonly admittedKinds: readonly BiographicalClaimKind[];
-  }): Promise<string> {
+  }): Promise<string | null> {
     const template = this.options.promptRegistry?.getPrompt(
       BIOGRAPHY_CANDIDATE_SYNTHESIS_PROMPT_KEY,
     ) ?? getDefaultPromptText(BIOGRAPHY_CANDIDATE_SYNTHESIS_PROMPT_KEY);
@@ -614,7 +631,10 @@ export class BiographySynthesisService {
         },
       }),
     );
-    return response.content;
+    // Text after a finished candidate block may be cut off without any loss.
+    const cutOff = response.stopReason === 'length'
+      && !/<\/biographical_candidates>/iu.test(response.content);
+    return cutOff ? null : response.content;
   }
 
   /**

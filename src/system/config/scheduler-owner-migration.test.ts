@@ -501,12 +501,20 @@ describe('migrateLegacySchedulerOwner', () => {
       .toBe(DEFAULT_BLIND_REVIEWER_CONFIG.cost.maxOutputTokens);
     expect(migrateLegacySchedulerOwner({ dataDir, apply: true })).toMatchObject({ status: 'not_needed' });
 
-    const writeChooser = (chooserMaxOutputTokens: number, estimatorMaxTokens: number) => {
+    const writeChooser = (
+      chooserMaxOutputTokens: number,
+      estimatorMaxTokens: number,
+      chooserDeadlineMs = createDefaultFreeTimeChooserSettings().chooserDeadlineMs,
+    ) => {
       const owner = JSON.parse(readFileSync(filePath, 'utf8')) as Record<string, unknown>;
       const socialAutonomy = (owner.socialAutonomy ?? {}) as Record<string, unknown>;
       owner.socialAutonomy = {
         ...socialAutonomy,
-        freeTimeChooser: { ...createDefaultFreeTimeChooserSettings(), chooserMaxOutputTokens },
+        freeTimeChooser: {
+          ...createDefaultFreeTimeChooserSettings(),
+          chooserDeadlineMs,
+          chooserMaxOutputTokens,
+        },
       };
       owner.introspectionAudit = {
         ...(owner.introspectionAudit as Record<string, unknown>),
@@ -522,6 +530,18 @@ describe('migrateLegacySchedulerOwner', () => {
       .toBe(createDefaultFreeTimeChooserSettings().chooserMaxOutputTokens);
     // An operator-chosen value is never rewritten.
     expect(after.introspectionAudit?.estimatorMaxTokens).toBe(777);
+
+    // The first shipped seed: 200 tokens within 8 seconds.
+    writeChooser(200, 777, 8_000);
+    expect(new Set(migrateLegacySchedulerOwner({ dataDir, apply: true }).upgradedPaths)).toEqual(new Set([
+      'socialAutonomy.freeTimeChooser.chooserDeadlineMs',
+      'socialAutonomy.freeTimeChooser.chooserMaxOutputTokens',
+    ]));
+    expect(loadSchedulerConfig(dataDir).socialAutonomy.freeTimeChooser)
+      .toEqual(createDefaultFreeTimeChooserSettings());
+    expect(migrateLegacySchedulerOwner({ dataDir, apply: true })).toMatchObject({ status: 'not_needed' });
+    writeChooser(300, 777, 9_000);
+    expect(migrateLegacySchedulerOwner({ dataDir, apply: true })).toMatchObject({ status: 'not_needed' });
   });
 
   it('plans then removes only the retired artifactLifecycle block, idempotently (cziwg)', () => {

@@ -20,7 +20,11 @@ import {
   createAutomataTerminalLifecycleAdapter,
   parseTerminalClaim,
 } from './production-worker-adapter.js';
-import { createAutomataBusReviewerModelAdapter } from './production-reviewer-adapters.js';
+import {
+  createAutomataBusReviewerModelAdapter,
+  createAutomataBusReviewerOutcomeAdapter,
+} from './production-reviewer-adapters.js';
+import type { AutomataBusReviewerOutcome } from './reviewer-service.js';
 import {
   AUTOMATA_BUS_WORKER_BRIEFING_SCHEMA_VERSION,
   buildAutomataBusWorkerScope,
@@ -718,5 +722,64 @@ describe('production Automata Bus reviewer model composition', () => {
       })
     );
     await expect(review(complete, options)).rejects.toMatchObject({ name });
+  });
+});
+
+describe('production reviewer outcomes', () => {
+  it('reports a cluster as handled only once a review ended with an answer', async () => {
+    const { store, writer } = createHarness();
+    const registry = await createRegistry();
+    for (const runId of ['review-1', 'review-2', 'review-3']) {
+      await registry.register({
+        runId,
+        automatonClass: 'scheduler.automata_bus_reviewer',
+        workerId: runId,
+        taskId: 'automata-bus-review',
+        taskLabel: 'Automata Bus review',
+        taskSummary: 'Review nominated findings',
+        sessionIds: [],
+        createdAtMs: 1_700_000_000_000,
+      });
+    }
+    const outcomes = createAutomataBusReviewerOutcomeAdapter({
+      companionId: 'companion-a', registry, store, writer,
+    });
+    const record = async (
+      reviewerRunId: string,
+      clusterId: string,
+      status: AutomataBusReviewerOutcome['status'],
+    ) => await outcomes.record({
+      attemptId: `${reviewerRunId}:${clusterId}`,
+      clusterId,
+      reviewerRunId,
+      companionId: 'companion-a',
+      candidateKind: 'duplicate',
+      eventIds: ['event-a'],
+      status,
+      occurredAt: '2026-08-11T00:00:00.000Z',
+      reason: 'invented reason',
+      evidenceRefs: [],
+    });
+    const attempted = async () => await outcomes.findAttemptedClusters({
+      scope: { companionId: 'companion-a', audience: 'operator', maxSensitivity: 'confidential' },
+      clusterIds: ['cluster-a', 'cluster-b', 'cluster-c', 'cluster-new'],
+    });
+
+    await record('review-1', 'cluster-a', 'failed');
+    await record('review-1', 'cluster-b', 'partial');
+    await record('review-1', 'cluster-elsewhere', 'failed');
+    await expect(attempted()).resolves.toEqual({ handledIds: ['cluster-b'], failedIds: ['cluster-a'] });
+
+    // Least recently attempted first.
+    await record('review-1', 'cluster-c', 'failed');
+    await expect(attempted()).resolves.toMatchObject({ failedIds: ['cluster-a', 'cluster-c'] });
+    await record('review-2', 'cluster-a', 'failed');
+    await expect(attempted()).resolves.toMatchObject({ failedIds: ['cluster-c', 'cluster-a'] });
+
+    await record('review-3', 'cluster-c', 'uncertain');
+    await record('review-3', 'cluster-a', 'no-change');
+    const settled = await attempted();
+    expect(new Set(settled.handledIds)).toEqual(new Set(['cluster-a', 'cluster-b', 'cluster-c']));
+    expect(settled.failedIds).toEqual([]);
   });
 });

@@ -123,11 +123,19 @@ export interface AutomataBusReviewerHealth {
   outcomes: AutomataBusReviewerOutcomeCounts;
 }
 
+/** The requested clusters that earlier runs already attempted. */
+interface AutomataBusReviewerAttemptedClusters {
+  /** At least one attempt ended with an answer about the cluster. */
+  handledIds: readonly string[];
+  /** Every attempt failed, so nothing is known yet. Least recently attempted first. */
+  failedIds: readonly string[];
+}
+
 export interface AutomataBusReviewerOutcomePort {
-  findHandledClusterIds(input: {
+  findAttemptedClusters(input: {
     scope: AutomataBusReviewerScope;
     clusterIds: readonly string[];
-  }): Promise<readonly string[]>;
+  }): Promise<AutomataBusReviewerAttemptedClusters>;
   /** Durable idempotent insert keyed by attemptId. */
   record(outcome: AutomataBusReviewerOutcome): Promise<void>;
   readHealth(input: {
@@ -268,11 +276,15 @@ function parseExecutionEnvelope(value: unknown): {
   if (value.status !== 'complete' && value.status !== 'failed' && value.status !== 'partial') {
     throw new Error('Automata Bus reviewer model status is invalid');
   }
-  const allowed = value.status === 'complete'
-    ? new Set(['status', 'decision'])
-    : new Set(['status', 'reason']);
-  assertExactKeys(value, allowed, 'model result');
-  return { status: value.status, value };
+  if (value.status === 'complete') {
+    assertExactKeys(value, new Set(['status', 'decision']), 'model result');
+    return { status: value.status, value };
+  }
+  // Models also put the reason of a declined review inside the decision block.
+  // Only the reason is read from it: a declined review never changes a finding.
+  assertExactKeys(value, new Set(['status', 'reason', 'decision']), 'model result');
+  const reason = value.reason ?? (isRecord(value.decision) ? value.decision.reason : undefined);
+  return { status: value.status, value: { status: value.status, reason } };
 }
 
 function validateReplacement(
@@ -497,16 +509,24 @@ export class AutomataBusReviewerService implements AutomataBusReviewerTaskPort {
       throw new Error('Automata Bus reviewer candidate generator exceeded maxClustersPerRun');
     }
     const clusterIds = batch.clusters.map(cluster => cluster.clusterId);
-    const handledIds = await this.options.outcomes.findHandledClusterIds({ scope, clusterIds });
+    const { handledIds, failedIds } = await this.options.outcomes.findAttemptedClusters({ scope, clusterIds });
+    const attemptedIds = [...handledIds, ...failedIds];
     if (
-      handledIds.length > clusterIds.length
-      || new Set(handledIds).size !== handledIds.length
-      || handledIds.some(clusterId => !clusterIds.includes(clusterId))
+      new Set(attemptedIds).size !== attemptedIds.length
+      || attemptedIds.some(clusterId => !clusterIds.includes(clusterId))
     ) {
-      throw new Error('Automata Bus reviewer outcome port returned invalid handled cluster ids');
+      throw new Error('Automata Bus reviewer outcome port returned invalid attempted cluster ids');
     }
     const handled = new Set(handledIds);
-    const pending = batch.clusters.filter(cluster => !handled.has(cluster.clusterId));
+    // Clusters that were never attempted go first, then failed ones in turn, so
+    // clusters that always fail cannot use up the run's reviews.
+    const lastAttempt = new Map(failedIds.map((clusterId, index) => [clusterId, index]));
+    const turnOf = (cluster: AutomataBusReviewerCandidateCluster): number => (
+      lastAttempt.get(cluster.clusterId) ?? -1
+    );
+    const pending = batch.clusters
+      .filter(cluster => !handled.has(cluster.clusterId))
+      .sort((left, right) => turnOf(left) - turnOf(right));
     const selected = pending.slice(0, this.policy.maxReviewsPerRun);
     const counts = emptyCounts();
     const occurredAt = (this.options.now?.() ?? new Date()).toISOString();
@@ -537,6 +557,12 @@ export class AutomataBusReviewerService implements AutomataBusReviewerTaskPort {
       let findings: readonly AutomataBusReviewerCurrentFinding[];
       try {
         findings = await this.options.findings.loadCurrent({ scope, eventIds: cluster.eventIds });
+      } catch (error) {
+        // The findings could not be read; that says nothing about the cluster.
+        await record(cluster, 'failed', toErrorMessage(error));
+        continue;
+      }
+      try {
         assertCurrentFindings(findings, cluster, scope);
         const byEventId = new Map(findings.map(finding => [
           finding.effectiveFinding.eventId,
@@ -583,7 +609,9 @@ export class AutomataBusReviewerService implements AutomataBusReviewerTaskPort {
         continue;
       }
       if (execution.status !== 'complete') {
-        await record(cluster, execution.status, execution.reason ?? execution.status);
+        // The reviewer answered that it could not settle the cluster. Asking
+        // again gives the same answer; `failed` is for reviews without one.
+        await record(cluster, 'partial', execution.reason ?? execution.status);
         continue;
       }
       const decision = execution.decision;

@@ -1682,6 +1682,7 @@ function throwIfFallbackAborted(signal: AbortSignal | undefined): void {
   if (!signal?.aborted) return;
   throw new NonRecoverableFallbackError(
     abortError(signal.reason, 'LLM request aborted before fallback'),
+    { callerCancelled: true },
   );
 }
 

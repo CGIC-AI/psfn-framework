@@ -120,7 +120,12 @@ export function createDecisionRuntime(options: DecisionRuntimeOptions): Decision
     const controller = new AbortController();
     const abortFromCaller = (): void => controller.abort();
     request.signal?.addEventListener('abort', abortFromCaller, { once: true });
-    const timer = setTimeout(() => controller.abort(), settings.jev.timeoutMs);
+    let lastLook: ReturnType<typeof setImmediate> | undefined;
+    const timer = setTimeout(() => {
+      // After a busy stretch the timers run before the network: an answer may
+      // be waiting. The immediates come after both.
+      lastLook = setImmediate(() => controller.abort());
+    }, settings.jev.timeoutMs);
     try {
       const usage = {
         lane: request.workSpec.lane,
@@ -150,6 +155,7 @@ export function createDecisionRuntime(options: DecisionRuntimeOptions): Decision
       };
     } finally {
       clearTimeout(timer);
+      clearImmediate(lastLook);
       request.signal?.removeEventListener('abort', abortFromCaller);
     }
   }

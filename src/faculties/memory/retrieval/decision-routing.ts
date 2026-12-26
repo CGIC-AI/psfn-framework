@@ -10,7 +10,9 @@
 //
 // Each step is bounded by the site's latency budget; a timeout, failure or
 // malformed answer leaves today's ranking exactly as it was. Every call
-// reports a content-free DecisionSiteTrace for the retrieval trace (d5e0p.25).
+// reports a content-free DecisionSiteTrace for the retrieval trace (d5e0p.25),
+// but for one: a refresh asks for the intent while the memories still load, and
+// when it then has nothing to rank the answer is dropped without a trace.
 
 import type { CorrelationMetadata } from '../../../shared/contracts/runtime.js';
 import { createComponentLogger } from '../../../shared/logger.js';

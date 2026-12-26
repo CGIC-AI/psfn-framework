@@ -180,6 +180,22 @@ describe('createDecisionRuntime', () => {
     expect(seenSignal?.aborted).toBe(true);
   });
 
+  it('takes a remote answer that came within the time limit while the process was busy', async () => {
+    const { runtime, local } = rig(settingsWith('jev', {}, { timeoutMs: 5 }), (_request, signal) => (
+      new Promise((resolve, reject) => {
+        signal.addEventListener('abort', () => reject(new Error('aborted')));
+        setImmediate(() => resolve(JEV_OUTCOME));
+      })
+    ));
+    // Started among the immediates, so that the expired limit comes first and the waiting answer after it.
+    await new Promise(resolve => setImmediate(resolve));
+    const answer = runtime.decide(makeRequest());
+    const startedAt = performance.now();
+    while (performance.now() - startedAt < 10) { /* busy for longer than the limit */ }
+    await expect(answer).resolves.toEqual(JEV_OUTCOME);
+    expect(local.decide).not.toHaveBeenCalled();
+  });
+
   it('does not send a state larger than the request bound', async () => {
     const { runtime, jev } = rig(settingsWith('jev', {}, { maxRequestChars: 1_000 }));
     const outcome = await runtime.decide(makeRequest({ state: { message: 'x'.repeat(2_000) } }));

@@ -1,5 +1,5 @@
 import { join } from 'node:path';
-import { listJournalFolder } from '../../journals/journal-utils.js';
+import { listJournalFolder, type JournalFolderListing } from '../../journals/journal-utils.js';
 import {
   isReadableSessionJournalFilename,
   isSessionJournalFilename,
@@ -38,6 +38,7 @@ export function discoverSessionFileChains(
 ): {
   chains: SessionFileChain[];
   incompleteChains: IncompleteSessionFileChain[];
+  archivePathsOf: JournalFolderListing['archivePathsOf'];
 } {
   const { filenames, archivePathsOf } = listJournalFolder(sessionsDir);
   const scanned = filenames
@@ -106,5 +107,5 @@ export function discoverSessionFileChains(
 
   chains.sort((left, right) => left.rootFilename.localeCompare(right.rootFilename));
   incompleteChains.sort((left, right) => left.rootFilename.localeCompare(right.rootFilename));
-  return { chains, incompleteChains };
+  return { chains, incompleteChains, archivePathsOf };
 }

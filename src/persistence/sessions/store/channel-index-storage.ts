@@ -50,6 +50,14 @@ export function fingerprintArchivePaths(
   }));
 }
 
+export function fingerprintIndexedFiles(
+  sessionsDir: string,
+  entry: Pick<ChannelIndexEntry, 'filenames'>,
+  archivePathsOf?: JournalFolderListing['archivePathsOf'],
+): string | null {
+  return fingerprintArchivePaths(entry.filenames.map(filename => join(sessionsDir, filename)), archivePathsOf);
+}
+
 /** The fingerprint of a chain from those of its files; null when there is none of one of them. */
 export function joinArchiveFingerprints(fingerprints: ReadonlyArray<string | null>): string | null {
   return fingerprints.length > 0 && fingerprints.every(Boolean) ? fingerprints.join('|') : null;
@@ -251,33 +259,42 @@ export function upsertChannelIndex(
   changeChannelIndex(channelIndexPath, channelIndex, latest => putEntry(latest, channelId, entry));
 }
 
+/** An entry of the list that does not fit the folder, and the state its files were in when that was seen. */
+export interface OutdatedIndexEntry {
+  entry: ChannelIndexEntry;
+  archiveFingerprint: string | null;
+}
+
 /**
- * For entries read without that lock. Somebody can have written into a
- * conversation since and put a newer entry into the list, so each one counts
- * only while its files are still as it describes them. For the same reason an
- * `outdated` entry leaves the list only while it stands there unchanged. Writes
- * the file once for all of them, and not at all when there is nothing to change.
+ * For what was found out without that lock. Somebody can have written into a
+ * conversation since and put a newer entry into the list, so each change counts
+ * only while the files are still as they were. An `outdated` entry must stand
+ * there unchanged as well. Writes the file once for all of them, and not at all
+ * when there is nothing to change.
  */
 export function upsertChannelIndexEntries(
   entries: ReadonlyMap<string, ChannelIndexEntry>,
   channelIndexPath: string,
   channelIndex: Map<string, ChannelIndexEntry>,
-  outdated: ReadonlyMap<string, ChannelIndexEntry> = new Map(),
+  outdated: ReadonlyMap<string, OutdatedIndexEntry> = new Map(),
 ): void {
   if (entries.size === 0 && outdated.size === 0) return;
   const sessionsDir = dirname(channelIndexPath);
   changeChannelIndex(channelIndexPath, channelIndex, (latest) => {
+    const { archivePathsOf } = listJournalFolder(sessionsDir);
+    const isAsSeen = (entry: ChannelIndexEntry, archiveFingerprint: string | null): boolean => (
+      fingerprintIndexedFiles(sessionsDir, entry, archivePathsOf) === archiveFingerprint
+    );
     let changed = false;
-    for (const [channelId, entry] of outdated) {
+    for (const [channelId, { entry, archiveFingerprint }] of outdated) {
+      if (!isAsSeen(entry, archiveFingerprint)) continue;
       changed = deleteEntryIfUnchanged(latest, channelId, entry) || changed;
     }
-    const { archivePathsOf } = listJournalFolder(sessionsDir);
     for (const [channelId, entry] of entries) {
-      const filePaths = entry.filenames.map(filename => join(sessionsDir, filename));
-      const fingerprint = fingerprintArchivePaths(filePaths, archivePathsOf);
-      if ((entry.archiveFingerprint ?? null) !== fingerprint) continue;
+      const archiveFingerprint = entry.archiveFingerprint ?? null;
+      if (!isAsSeen(entry, archiveFingerprint)) continue;
       // That its files have gone is no reason to bring a conversation back into the list.
-      if (!fingerprint && !latest.has(channelId)) continue;
+      if (!archiveFingerprint && !latest.has(channelId)) continue;
       changed = putEntry(latest, channelId, entry) || changed;
     }
     return changed;

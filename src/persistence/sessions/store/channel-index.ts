@@ -43,8 +43,10 @@ import { discoverSessionFileChains, type NamedChannels } from './session-file-ch
 import { foldStoredChannelPrivacy } from './session-cache-metadata.js';
 import {
   fingerprintArchivePaths,
+  fingerprintIndexedFiles,
   upsertChannelIndex,
   upsertChannelIndexEntries,
+  type OutdatedIndexEntry,
 } from './channel-index-storage.js';
 
 export {
@@ -631,7 +633,7 @@ export function primeChannelIndexFromDisk(params: {
       session.filenames.map(filename => [filename, session] as const)
     )),
   );
-  const outdated = new Map<string, ChannelIndexEntry>();
+  const outdated = new Map<string, OutdatedIndexEntry>();
   for (const [sessionId, entry] of params.channelIndex.entries()) {
     const expected = expectedByFilename.get(entry.filename);
     // A scratch owner index proves prior journal authority even if its file is missing.
@@ -646,7 +648,10 @@ export function primeChannelIndexFromDisk(params: {
       || expected.sessionId !== sessionId
       || indexedChannelId(sessionId, entry) !== expected.channelId
     ) {
-      outdated.set(sessionId, entry);
+      outdated.set(sessionId, {
+        entry,
+        archiveFingerprint: fingerprintIndexedFiles(params.sessionsDir, entry, discovered.archivePathsOf),
+      });
     }
   }
 

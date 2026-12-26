@@ -11,6 +11,7 @@ import {
   deleteChannelIndexEntryIfUnchanged,
   fingerprintArchivePaths,
   loadChannelIndex,
+  upsertChannelIndex,
 } from './store/channel-index.js';
 import { SessionStore } from './store.js';
 
@@ -199,6 +200,26 @@ describe('several processes with the same list', () => {
     await store.reloadChannelFromDisk(room(0));
 
     expect(readList()[room(0)]?.maxId).toBe(2);
+  });
+
+  it('keeps a conversation whose first line is written while the folder is looked through', () => {
+    const { dir, listPath, readList } = openFolder(1);
+    const filename = '20260101_api-new-room_unknown_000001.jsonl';
+    // Another process has named the file of a new conversation, and writes into it next.
+    upsertChannelIndex('api:new-room', { filename, filenames: [filename], maxId: 0 }, listPath, new Map());
+    vi.spyOn(fileCalls.opened, 'push').mockImplementation((path) => {
+      if (path.endsWith('.jsonl')) {
+        writeFileSync(join(dir, filename), `${JSON.stringify({
+          type: 'message', id: 1, channelId: 'api:new-room', role: 'user', content: 'first', timestamp: 5_000,
+        })}\n`);
+      }
+      return 0;
+    });
+
+    const started = new SessionStore(dir);
+
+    expect(Object.keys(readList())).toEqual([room(0), 'api:new-room']);
+    expect(started.listChannels().map(channel => channel.messageCount)).toEqual([1, 1]);
   });
 
   it('does not take a line for read that arrived while the file was read', () => {

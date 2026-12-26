@@ -389,7 +389,6 @@ function readEntriesInRangeFromJournalArchiveChainAttempt(
   archives: readonly SessionArchiveHandle[],
   startId: number,
   endId: number,
-  tombstones: ReadonlySet<string>,
   retriesRemaining: number,
 ): SessionEntry[] {
   if (archives.length === 0 || endId < startId) return [];
@@ -530,7 +529,6 @@ function readEntriesInRangeFromJournalArchiveChainAttempt(
         archives,
         startId,
         endId,
-        tombstones,
         retriesRemaining - 1,
       );
     }
@@ -542,7 +540,7 @@ function readEntriesInRangeFromJournalArchiveChainAttempt(
     const loaded = loadJournalArchiveChain(context, archives);
     return loaded.entries.filter(entry => entry.id >= startId && entry.id <= endId);
   }
-  return applyTurnTombstones(messages, tombstones);
+  return messages;
 }
 
 /** `newestId` is the newest line that the unsigned channel index knows. */
@@ -555,15 +553,9 @@ export function readEntriesInRangeFromJournalArchiveChain(
   tombstones: ReadonlySet<string> = new Set(),
 ): SessionEntry[] {
   const newest = endId >= newestId ? readNewestEntries(context, archives, startId, newestId) : null;
-  if (newest) return applyTurnTombstones(newest, tombstones);
-  return readEntriesInRangeFromJournalArchiveChainAttempt(
-    context,
-    archives,
-    startId,
-    endId,
-    tombstones,
-    1,
-  );
+  const messages = newest
+    ?? readEntriesInRangeFromJournalArchiveChainAttempt(context, archives, startId, endId, 1);
+  return applyTurnTombstones(messages, tombstones);
 }
 
 export function rewriteJournalArchiveChain(

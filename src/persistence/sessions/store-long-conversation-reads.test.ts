@@ -581,6 +581,22 @@ describe('what a store remembers of a conversation between reads', () => {
     expect(store.getCompactionSummaries(CHANNEL)).toEqual(summaries);
   });
 
+  it('keeps a turn out of a range when the line that withdrew it was cut out by hand', () => {
+    const dir = newDir();
+    const lines = signAll(Array.from({ length: 60 }, (_, index) => (
+      index === 30 ? tombstoneLine(31, 25, 'redact') : messageLine(index + 1)
+    ))).map(entry => JSON.stringify(entry));
+    writeFileSync(join(dir, ROOT_FILE), toText(lines), 'utf8');
+    // The first start makes the list of conversations, from which the second one knows the withdrawal.
+    openCountingStore(dir);
+    const { store } = openCountingStore(dir);
+    writeFileSync(join(dir, ROOT_FILE), toText(lines.filter((_, index) => index !== 30)), 'utf8');
+
+    const ids = store.getEntriesInRange(CHANNEL, 23, 33).map(entry => entry.id);
+
+    expect(ids).toEqual([23, 24, 26, 27, 28, 29, 30, 32, 33]);
+  });
+
   it('does not carry what it knows over lines of another process', async () => {
     const { store, other } = openTwoStores();
 

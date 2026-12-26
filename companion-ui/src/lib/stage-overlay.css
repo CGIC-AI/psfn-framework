@@ -119,7 +119,7 @@ p.full-screen-hint button {
    long as the keyboard is there, and not only while the field has the focus: an iPhone takes that away when somebody
    presses the button, which must not move under the finger. */
 @container (max-height: 36rem) {
-  [data-covered] .fades:not(.full-screen-button, [data-in-use], :has(input:not([hidden]))) {
+  [data-covered] .fades:not(.full-screen-button, .room-exit, [data-in-use][aria-pressed="true"], :has(input:not([hidden]))) {
     display: none;
   }
 }

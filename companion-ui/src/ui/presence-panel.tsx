@@ -168,7 +168,7 @@ export function PresencePanel({
           <button type="button" className={`presence-voice fades ${hearing ? 'active' : ''}`} aria-pressed={hearing} data-in-use={hearing || undefined}
             aria-label={hearing ? 'Stop hands-free voice' : 'Start hands-free voice'}
             disabled={!voiceAvailable && !hearing} onClick={onToggleVoice}><Mic aria-hidden /></button>
-          <div className="presence-hearing fades">
+          <div className="presence-hearing fades" data-in-use={onStop ? true : undefined}>
             {onToggleReadAloud && <ReadAloudButton className="read-aloud" on={readAloud} onToggle={onToggleReadAloud} />}
             {onStop && (
               <button type="button" className="presence-stop" onClick={onStop}

@@ -45,6 +45,7 @@ function giveScreenBack(): void {
 export function createFullScreen(installation: Pick<typeof appInstallation, 'getSnapshot'> = appInstallation) {
   let state: FullScreenState = { on: false, hint: false };
   let view: HTMLElement | null = null;
+  let closeCamera: (() => void) | undefined;
   let life = new AbortController();
   let quietTimer: ReturnType<typeof setTimeout> | undefined;
   const listeners = new Set<(state: FullScreenState) => void>();
@@ -57,10 +58,17 @@ export function createFullScreen(installation: Pick<typeof appInstallation, 'get
   /** Brings the controls back. They fade again when nothing happens for a while. */
   function wake(): void {
     if (!view) return;
-    const { dataset } = view;
+    const target = view;
+    const { dataset } = target;
     clearTimeout(quietTimer);
     if (dataset.fullScreen !== 'on') dataset.fullScreen = 'on';
-    quietTimer = setTimeout(() => { dataset.fullScreen = 'quiet'; }, QUIET_AFTER_MS);
+    quietTimer = setTimeout(() => {
+      if (closeCamera && !('keys' in dataset)) {
+        const settings = target.querySelector<HTMLDetailsElement>('details.room-settings[open]');
+        if (settings) settings.open = false;
+      }
+      dataset.fullScreen = 'quiet';
+    }, QUIET_AFTER_MS);
   }
 
   async function fillScreen(): Promise<void> {
@@ -85,7 +93,7 @@ export function createFullScreen(installation: Pick<typeof appInstallation, 'get
     return true;
   }
 
-  function enter(target: HTMLElement): void {
+  function enter(target: HTMLElement, windowOnly = false): void {
     view = target;
     life = new AbortController();
     const { signal } = life;
@@ -95,10 +103,20 @@ export function createFullScreen(installation: Pick<typeof appInstallation, 'get
     // What has faded lets a touch through to her. It is back before the browser makes a click of that touch,
     // and nobody has aimed at it.
     let waking = false;
-    document.addEventListener('pointerdown', ({ target: touched }) => {
-      waking = target.dataset.fullScreen === 'quiet' && !(touched as Element).closest('a, button, input, select, textarea');
+    document.addEventListener('pointerdown', event => {
+      const touched = event.target as Element;
+      const menu = closeCamera && target.querySelector<HTMLDetailsElement>('details.room-menu[open]');
+      const dismiss = menu && !menu.contains(touched);
+      if (dismiss) menu.open = false;
+      waking = (target.dataset.fullScreen === 'quiet' || Boolean(dismiss)) &&
+        !touched.closest('a, button, input, select, textarea, summary');
       delete target.dataset.keys;
-      wake();
+      if (!closeCamera || !touched.closest('.room-shutter')) wake();
+      // A tap to reveal the controls or dismiss a menu must not send her walking.
+      if (waking && closeCamera) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
     }, first);
     for (const type of ['mousedown', 'click']) {
       document.addEventListener(type, (event) => {
@@ -110,7 +128,8 @@ export function createFullScreen(installation: Pick<typeof appInstallation, 'get
     for (const type of ['pointermove', 'change']) document.addEventListener(type, wake, first);
     // Whoever reaches the page behind the view with the keyboard has to see it.
     document.addEventListener('focusin', ({ target: focused }) => {
-      if (target.contains(focused as Node)) wake(); else leave();
+      if (!target.contains(focused as Node)) leave();
+      else if (!closeCamera || !(focused as Element).closest('.room-shutter')) wake();
     }, first);
     document.addEventListener('keydown', () => {
       waking = false;
@@ -121,7 +140,10 @@ export function createFullScreen(installation: Pick<typeof appInstallation, 'get
     root.addEventListener('keydown', (event) => {
       if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
       event.preventDefault();
-      leave();
+      const menu = closeCamera && target.querySelector<HTMLDetailsElement>('details.room-menu[open]');
+      if (menu) menu.open = false;
+      else if (closeCamera) closeCamera();
+      else leave();
     }, { signal });
 
     const meta = document.querySelector<HTMLMetaElement>('meta[name="viewport"]');
@@ -147,19 +169,23 @@ export function createFullScreen(installation: Pick<typeof appInstallation, 'get
       document.addEventListener(type, () => { if (!isFilled()) leave(); }, { signal });
     }
     wake();
-    update({ on: true, hint: needsHint() });
-    if (canFill()) void fillScreen();
+    update({ on: true, hint: !windowOnly && needsHint() });
+    if (!windowOnly && canFill()) void fillScreen();
   }
 
   function leave(): void {
     if (!view) return;
     clearTimeout(quietTimer);
+    const stop = closeCamera;
+    closeCamera = undefined;
+    delete view.dataset.liveRoom;
     delete view.dataset.fullScreen;
     delete view.dataset.keys;
     view = null;
     life.abort();
     giveScreenBack();
     update({ on: false, hint: false });
+    stop?.();
   }
 
   return {
@@ -171,8 +197,23 @@ export function createFullScreen(installation: Pick<typeof appInstallation, 'get
       return () => { listeners.delete(listener); };
     },
     toggle(target: HTMLElement): void { if (view) leave(); else enter(target); },
+    /** The camera fills the window without asking for native full screen. Restore the previous view on exit. */
+    forCamera(target: HTMLElement, close: () => void): () => void {
+      const alreadyFull = view === target;
+      if (!alreadyFull) enter(target, true);
+      target.dataset.liveRoom = '';
+      closeCamera = close;
+      wake();
+      return () => {
+        if (closeCamera !== close) return;
+        closeCamera = undefined;
+        delete target.dataset.liveRoom;
+        if (alreadyFull) wake(); else leave();
+      };
+    },
     leave,
-    wake,
+    // Subtitles stay readable without waking all the camera controls on each word.
+    wake(): void { if (!closeCamera) wake(); },
     dismissHint(): void { update({ ...state, hint: false }); },
   };
 }

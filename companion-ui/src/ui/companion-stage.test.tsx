@@ -15,7 +15,7 @@ const show = vi.mocked(showAvatar);
 const stageHandle = () => ({
   deviceClass: 'phone' as const, load: vi.fn(async () => undefined), addMotions: vi.fn(async () => undefined),
   setTurn: vi.fn(), act: vi.fn(() => true), react: vi.fn(() => true), setSpeech: vi.fn(), setShot: vi.fn(),
-  toggleLiveRoom: vi.fn(), centerLiveRoom: vi.fn(), toggleRoomTracking: vi.fn(), turnInRoom: vi.fn(),
+  toggleLiveRoom: vi.fn(), closeLiveRoom: vi.fn(), centerLiveRoom: vi.fn(), toggleRoomTracking: vi.fn(), turnInRoom: vi.fn(),
   resetView: vi.fn(), togglePassthrough: vi.fn(), prepareQuickLook: vi.fn(),
   setBackdrop: vi.fn(async () => undefined), setLight: vi.fn(), setLook: vi.fn(),
   setPaused: vi.fn(), setStill: vi.fn(), dispose: vi.fn(),
@@ -103,6 +103,7 @@ describe('her body on the page', () => {
     click('Live AR');
     act(() => { tell().onLiveRoom?.({ phase: 'opening' }); tell().onLiveRoom?.({ phase: 'active', tracking: 'off' }); });
     expect(view.queryByRole('dialog')).toBeNull();
+    fireEvent.click(view.getByLabelText('AR settings'));
     click('Follow phone');
     click('Center');
     click('Turn left');

@@ -1,79 +1,149 @@
-/* The shutter and the temporary photo strip are shared by both Live AR stages. */
-.stage-turn button.room-shutter,
-.presence-turn button.room-shutter {
+/* Shared by the app and Garden. The preview itself stays touchable between controls. */
+[data-live-room] :is(.full-screen-button, .full-screen-hint) { display: none; }
+[data-live-room][data-covered] .room-dock { display: none; }
+.room-bar > *, .room-dock > * { pointer-events: auto; }
+
+.room-ui {
+  position: absolute;
+  inset: max(0.75rem, env(safe-area-inset-top)) max(0.75rem, env(safe-area-inset-right))
+    max(0.75rem, env(safe-area-inset-bottom)) max(0.75rem, env(safe-area-inset-left));
+  z-index: 8;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  color: white;
+  font-size: 0.875rem;
+  pointer-events: none;
+  --room-glass: rgb(22 26 34 / 72%);
+}
+
+.room-bar {
+  display: flex;
+  justify-content: space-between;
+  width: 100%;
+}
+
+.room-ui :is(button, summary, a) {
   display: grid;
   place-items: center;
-  width: 46px;
-  height: 46px;
-  padding: 0;
-  border: 3px solid white;
-  border-radius: 50%;
-  background: #fff;
-  box-shadow: inset 0 0 0 2px #273039, 0 1px 5px #0005;
-  color: #19232d;
-  touch-action: manipulation;
-  pointer-events: auto;
-  cursor: pointer;
-}
-
-button.room-shutter:active { transform: scale(0.94); }
-button.room-shutter:disabled { opacity: 0.65; }
-.room-shutter svg { width: 1.3rem; height: 1.3rem; }
-
-.room-photos {
-  display: flex;
-  flex-basis: 100%;
-  min-width: 0;
-  align-items: center;
-  gap: 0.35rem;
-  pointer-events: none;
-}
-
-.room-photos button,
-.room-photos a {
-  display: inline-flex;
   flex: none;
-  justify-content: center;
-  align-items: center;
-  min-height: 44px;
   min-width: 44px;
-  padding: 0 0.7rem;
-  border: 1px solid var(--stage-line);
+  min-height: 44px;
+  padding: 0;
+  border: 0;
   border-radius: 999px;
-  background: var(--stage-glass);
   color: inherit;
-  backdrop-filter: blur(16px);
+  background: transparent;
+  backdrop-filter: none;
+  font: inherit;
   text-decoration: none;
   white-space: nowrap;
   cursor: pointer;
-  pointer-events: auto;
   touch-action: manipulation;
 }
 
-.room-photos svg { height: 1.1rem; width: 1.1rem; }
+.room-ui summary::-webkit-details-marker { display: none; }
+.room-ui svg { width: 1.25rem; height: 1.25rem; }
+.room-ui button:disabled { opacity: 0.65; }
+.room-ui :is(button.room-exit, .room-settings summary, .room-options, .room-turns, .room-photos, p) {
+  background: var(--room-glass);
+  backdrop-filter: blur(16px);
+  box-shadow: inset 0 0 0 1px #fff3, 0 2px 8px #0002;
+}
 
+.room-options,
+.room-photos {
+  position: absolute;
+  top: 3.25rem;
+  right: 0;
+  display: flex;
+  gap: 0.25rem;
+  align-items: center;
+  padding: 0.25rem;
+  border-radius: 1rem;
+  max-width: 100%;
+}
+
+.room-options button,
+.room-photos :is(button, a) { padding-inline: 0.7rem; }
+.room-ui :is(button, summary, a):active,
+.room-options button[aria-pressed="true"] { background: #ffffff30; }
+.room-ui p {
+  margin: 0.5rem 0;
+  padding: 0.45rem 0.8rem;
+  border-radius: 1rem;
+  font-size: 0.8rem;
+}
+.room-ui p[data-hint] { animation: room-hint 4s forwards; }
+.room-ui:has(details[open]) p[data-hint] { visibility: hidden; }
+.room-ui:has(details[open]) p:not([data-hint]) { margin-top: 4.25rem; }
+@keyframes room-hint {
+  0%, 80% { opacity: 1; }
+  100% { opacity: 0; }
+}
+
+.room-dock {
+  margin-top: auto;
+  display: grid;
+  grid-template-columns: 46px auto 46px;
+  align-items: center;
+  gap: clamp(0.35rem, 2vw, 0.8rem);
+}
+
+.room-turns {
+  grid-column: 2;
+  display: flex;
+  align-items: center;
+  border-radius: 999px;
+}
+.room-turns button:nth-child(2) { padding-inline: 0.45rem; }
+.room-dock button.room-shutter {
+  grid-column: 3;
+  width: 46px;
+  height: 46px;
+  border: 3px solid white;
+  background: white;
+  box-shadow: inset 0 0 0 2px #273039, 0 1px 5px #0005;
+  color: #19232d;
+}
+
+.room-dock button.room-shutter:active { transform: scale(0.94); }
+.room-gallery { grid-column: 1; }
+.room-gallery summary {
+  position: relative;
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  border: 2px solid white;
+  box-shadow: 0 1px 5px #0005;
+}
+.room-gallery summary img { width: 40px; height: 40px; object-fit: cover; border-radius: 10px; }
+.room-gallery summary span {
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  padding: 0 0.35rem;
+  border-radius: 1rem;
+  color: #19232d;
+  background: white;
+  font: bold 0.75rem/1.5 system-ui, sans-serif;
+}
+
+.room-photos { left: 0; width: fit-content; margin-inline: auto; }
 .room-thumbnails {
   display: flex;
   gap: 4px;
   overflow-x: auto;
   overscroll-behavior: contain;
   scrollbar-width: none;
-  pointer-events: auto;
 }
-
 .room-photos .room-thumbnails button {
   width: 44px;
   height: 44px;
   padding: 2px;
   border: 2px solid transparent;
   border-radius: 12px;
-  background: #19232dcc;
 }
-
-.room-photos .room-thumbnails button[aria-pressed="true"] { border-color: white; }
+.room-thumbnails button[aria-pressed="true"] { border-color: white; }
 .room-thumbnails button:focus-visible { outline-offset: -4px; }
-.room-thumbnails img { width: 100%; height: 100%; object-fit: contain; border-radius: 7px; }
-
-@media (max-width: 360px) {
-  .stage-turn:has(.room-shutter) button:not(.room-shutter) { padding-inline: 0.55rem; }
-}
+.room-thumbnails img { width: 36px; height: 36px; object-fit: contain; border-radius: 7px; }

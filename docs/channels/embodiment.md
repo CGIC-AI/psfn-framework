@@ -353,22 +353,26 @@ moment. The Garden forgets these choices with the page.
 **Live AR.** In the 3D view, open **Room and light** (the lamp) or use the
 room controls in Garden Presence. Choose **Live AR** and allow camera access.
 Aim slightly down at an open floor. Tap a nearby spot to have her walk over.
-Speech, gestures and touch reactions continue. Use **Left** or **Right** at the
-bottom to turn her 30° in place, even mid-walk. **Face me** turns her toward you
+Speech, gestures and touch reactions continue. The view fills the window.
+After four seconds of inactivity, the controls fade. Tap once to bring
+them back without moving her. Use the curved arrows at the bottom to turn
+her 30° in place, even mid-walk. **Face me** turns her toward you
 without changing her spot. With reduced motion she moves directly to each spot.
 
-Tap the **camera button** next to **Right** to take a photo while she moves.
+The **camera button** stays visible at bottom right. Tap it to take a photo while she moves.
 It captures the current view of her in the room, without the controls or chat.
-Tap a thumbnail to select it, then **Save or share** (on iPhone, choose **Save
+Tap the bottom-left thumbnail to open the strip. Pick a photo and tap
+**Save or share** (on iPhone, choose **Save
 Image**) or **Download**. The strip holds up to eight shots on this device.
 Use **Remove photo** to free a spot. Save pictures you want to keep before
 leaving Live AR or switching apps. The strip clears when the camera closes.
 Photos never go to chat automatically.
 
-The browser estimates a level floor. **Follow phone** can use motion permission
+The browser estimates a level floor. Open **AR settings** (top-right sliders)
+to find **Center** and **Follow phone**. **Follow phone** can use motion permission
 to follow the angle of the phone. Use **Center** to bring her back in front of
 you after changing where you stand. The preview stays on this device. Starting
-Live AR stops camera and screen sharing in chat. **Exit AR** or leaving the view
+Live AR stops camera and screen sharing in chat. **Exit AR** (top-left ×) or leaving the view
 stops the camera. You can start sharing again separately.
 
 **Still pose on iPhone.** In Safari, open **Room and light** in the 3D view (or the room

@@ -268,4 +268,20 @@ describe('model usage rows that are still being written', () => {
     expect(finished).toHaveBeenCalledOnce();
     expect(database.sent.filter(statement => statement === 'row booked')).toHaveLength(2);
   });
+
+  it('hold up a stop only as long as asked for, and the rows still open are counted', async () => {
+    const written = Promise.withResolvers<void>();
+    database.insert = () => written.promise;
+    const usage = store();
+    await expect(usage.finishOpenBookings(1_000)).resolves.toBe(0);
+
+    const booking = usage.recordUsageEvent(row('stuck'));
+    const finished = usage.finishOpenBookings(1_000);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await expect(finished).resolves.toBe(1);
+
+    written.resolve();
+    await booking;
+    await expect(usage.finishOpenBookings()).resolves.toBe(0);
+  });
 });

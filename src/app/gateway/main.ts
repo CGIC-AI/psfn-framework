@@ -188,6 +188,9 @@ import {
 } from '../../persistence/postgres/runtime-readiness.js';
 
 const log = createComponentLogger('Gateway');
+
+/** Long enough for a second try at a row; a database that stays away must not hold up the stop. */
+const BOOKING_SHUTDOWN_GRACE_MS = 3_000;
 const postgresPoolOwner = new PostgresPoolOwner('gateway');
 
 assertRuntimeCredentials(process.env);
@@ -1477,7 +1480,10 @@ async function main(): Promise<void> {
         { step: 'dispose intake screening', action: () => privilegedCore.intakeScreening.dispose() },
         {
           step: 'finish open usage bookings',
-          action: async () => { await privilegedServices.modelUsageStore?.finishOpenBookings(); },
+          action: async () => {
+            const open = await privilegedServices.modelUsageStore?.finishOpenBookings(BOOKING_SHUTDOWN_GRACE_MS);
+            if (open) log.error('Stopping with usage bookings that are not written', { open });
+          },
         },
         { step: 'stop runtime incident alerts', action: () => detachIncidentAlerts() },
         { step: 'stop runtime health stream', action: () => detachHealthEventStream() },

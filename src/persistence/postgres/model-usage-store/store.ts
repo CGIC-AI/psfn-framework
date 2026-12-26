@@ -232,9 +232,16 @@ export class PostgresModelUsageStore implements ModelUsageRecorder, ModelUsageQu
     this.reportLostBooking = report;
   }
 
-  /** Waits until every row whose booking has begun is written or given up. */
-  async finishOpenBookings(): Promise<void> {
-    await Promise.all(this.openBookings.keys());
+  /**
+   * Waits until every row whose booking has begun is written or given up, at
+   * most as long as asked for. Answers how many are still open then.
+   */
+  async finishOpenBookings(longestWaitMs?: number): Promise<number> {
+    const open = [...this.openBookings.keys()];
+    if (open.length === 0) return 0;
+    const written = Promise.all(open);
+    await (longestWaitMs === undefined ? written : Promise.race([written, sleep(longestWaitMs)]));
+    return open.filter(booking => this.openBookings.has(booking)).length;
   }
 
   async getUsageData<P extends ModelUsagePart>(

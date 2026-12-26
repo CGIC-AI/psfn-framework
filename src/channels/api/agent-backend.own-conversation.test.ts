@@ -483,6 +483,7 @@ describe('the app and the private messages of one person', () => {
       await world.onDiscord('the kettle is on');
       await world.inTheApp('conversation.interact', { content: 'I am in the app now' });
       await world.onDiscord('back on my phone');
+      world.dispose();
       return JSON.stringify(world.wire);
     };
     expect(await promptsOf(true)).toBe(await promptsOf(false));

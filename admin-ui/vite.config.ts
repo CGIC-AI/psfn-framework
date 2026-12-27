@@ -20,7 +20,7 @@ export default defineConfig({
     })
   ],
   resolve: { dedupe },
-  optimizeDeps: { include: ['three/addons/exporters/USDZExporter.js'] },
+  optimizeDeps: { include: ['three/addons/exporters/USDZExporter.js', 'three/addons/libs/fflate.module.js'] },
   server: {
     proxy: {
       '/api': 'http://localhost:3001',

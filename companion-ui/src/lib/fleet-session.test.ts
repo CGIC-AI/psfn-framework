@@ -88,6 +88,22 @@ describe('fleet session protocol', () => {
     expect(JSON.stringify(fetchImpl.mock.calls)).not.toContain(SIGNED_IN.displayStateBinding);
   });
 
+  it('discovers a display only from a signed-in status header without changing the JSON contract', async () => {
+    const read = (origin: string, status: unknown = SIGNED_IN) => new FleetSessionClient(async () => {
+      const response = json(status);
+      response.headers.set('X-PSFN-Display-Origin', origin);
+      return response;
+    }).readStatus();
+    const displayOrigin = 'https://display.example.test';
+    await expect(read(displayOrigin)).resolves.toEqual({ ...SIGNED_IN, displayOrigin });
+    await expect(read(displayOrigin, { schemaVersion: 1, state: 'signed_out' }))
+      .resolves.toEqual({ schemaVersion: 1, state: 'signed_out' });
+    expect(() => parseFleetSessionStatus({ ...SIGNED_IN, displayOrigin })).toThrow(FleetSessionProtocolError);
+    for (const invalid of ['http://display.example.test', displayOrigin + '/elsewhere', 'https://', 'https://u@display.example.test']) {
+      await expect(read(invalid)).resolves.toEqual(SIGNED_IN);
+    }
+  });
+
   it('reads no-store status and keeps cookies browser-owned', async () => {
     const fetchImpl = vi.fn(async () => json({
       schemaVersion: 1,

@@ -156,7 +156,7 @@ export class FleetAuthHttpRoutes {
   private readonly callbackPath: string;
   private readonly trustProxy: boolean;
   private readonly escalationRoutes?: FleetAuthEscalationHttpRoutes;
-  private readonly companionUi?: Readonly<{ companionId: string }>;
+  private readonly companionUi?: Readonly<{ companionId: string; displayOrigin?: string }>;
   private readonly rosterSource?: FleetAuthRosterSource;
   private readonly approvalsSource?: FleetAuthApprovalsSource;
   private readonly recoveryRoutes?: FleetAuthRecoveryHttpRoutes;
@@ -172,7 +172,7 @@ export class FleetAuthHttpRoutes {
     trustedHostRecovery?: GatewayTrustedHostGardenRecoveryService;
     lifecycleCeremonies?: GatewayFleetAuthLifecycleCeremonyService;
     trustProxy?: boolean;
-    companionUi?: Readonly<{ companionId: string }>;
+    companionUi?: Readonly<{ companionId: string; displayOrigin?: string }>;
     /**
      * Authenticated fleet roster projection. Backs `GET .../companions` and the
      * companion attribution + non-enumeration filter of `GET .../approvals`.
@@ -471,6 +471,7 @@ export class FleetAuthHttpRoutes {
         }
         response.setHeader('Vary', 'Cookie');
         if (this.matchesAdminToken(request)) {
+          if (this.companionUi.displayOrigin) response.setHeader('X-PSFN-Display-Origin', this.companionUi.displayOrigin);
           // The audited ADMIN_TOKEN key is the deployment operator; no SSO
           // session or Discord identity is involved (key-or-SSO ruling).
           sendJson(response, 200, {
@@ -506,6 +507,7 @@ export class FleetAuthHttpRoutes {
             || context.authorization.action !== 'companion.read') {
             throw new Error('Companion UI session authority changed');
           }
+          if (this.companionUi.displayOrigin) response.setHeader('X-PSFN-Display-Origin', this.companionUi.displayOrigin);
           sendJson(response, 200, {
             schemaVersion: 1,
             state: 'signed_in',

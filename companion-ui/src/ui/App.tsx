@@ -311,6 +311,20 @@ export function App({ onAccessSettled }: {
 
   // A link has done its work now. A reload follows what the person chooses from here on.
   useEffect(() => { if (!hud) rememberView(activeView); }, []);
+  // A glasses shortcut may arrive before the roster, or while the app is already open.
+  useEffect(() => {
+    if (hud || access.state === 'loading') return;
+    function openGlasses() {
+      if (window.location.hash !== '#glasses') return;
+      window.history.replaceState(window.history.state, '', window.location.pathname + window.location.search);
+      setOverlay('settings');
+      document.querySelector('.glasses-settings')?.scrollIntoView?.({ block: 'start' });
+    }
+    openGlasses();
+    window.addEventListener('hashchange', openGlasses);
+    return () => window.removeEventListener('hashchange', openGlasses);
+  }, [hud, access.state]);
+
   function chooseView(view: CompanionView) {
     setActiveView(view);
     rememberView(view);
@@ -884,6 +898,7 @@ export function App({ onAccessSettled }: {
           {overlay === 'settings' ? (
             <SettingsDrawer
               access={accessPresentation}
+              displayOrigin={access.state === 'signed_in' ? access.displayOrigin : undefined}
               activeCompanionId={fleet.activeCompanionId}
               companions={fleet.roster}
               connecting={connecting}

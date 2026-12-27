@@ -3,7 +3,13 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <meta name="theme-color" content="#fafafa" />
+    <meta name="color-scheme" content="dark" />
+    <meta name="theme-color" content="#000000" />
+    <style>
+      html { background: #000; }
+      html:has(#root:empty), body:has(#root:empty) { background: #000; color-scheme: dark; }
+      body:has(#root:empty)::before, body:has(#root:empty)::after { display: none; }
+    </style>
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-title" content="PSFN Chat" />
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />

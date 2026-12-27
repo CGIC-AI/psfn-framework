@@ -131,12 +131,14 @@ describe('A signed-in browser at the gateway', () => {
 
   it('learns from the session status whether and where to connect', async () => {
     await surface.close();
-    surface = await startCompanionUiSurface({ env: PWA_ENV });
+    const displayOrigin = 'https://display.example.test';
+    surface = await startCompanionUiSurface({ env: { ...PWA_ENV, COMPANION_UI_DISPLAY_ORIGIN: displayOrigin } });
     surface.authority.grant(PERSON_ONE, COMPANION_ONE, 'member');
     const status = async (headers: Record<string, string>): Promise<Record<string, unknown>> => {
       const [response] = await once(get({
         host: '127.0.0.1', port: surface.port, path: '/v1/fleet-auth/session/status', headers: { Host: HOST, ...headers },
       }), 'response') as [IncomingMessage];
+      expect(response.headers['x-psfn-display-origin']).toBe(headers.Cookie ? displayOrigin : undefined);
       let body = '';
       for await (const chunk of response) body += String(chunk);
       return JSON.parse(body) as Record<string, unknown>;
@@ -152,6 +154,14 @@ describe('A signed-in browser at the gateway', () => {
       websocketPath: `/companion-ui/companions/${COMPANION_ONE}/ws`,
     });
     await expect(surface.upgrade(COMPANION_ONE, { Cookie: cookie })).resolves.not.toBeTypeOf('number');
+    const control = new WebSocket(`ws://127.0.0.1:${surface.port}/companion-ui/companions/${COMPANION_ONE}/display`,
+      { headers: { Host: HOST, Origin: SURFACE_ORIGIN, Cookie: cookie } });
+    try {
+      const [initial] = await once(control, 'message') as [Buffer];
+      expect(JSON.parse(initial.toString())).toEqual({ type: 'idle' });
+    } finally {
+      control.close();
+    }
   });
 
   it('is told which companions admit it, whether or not the gateway hosts the PWA', async () => {

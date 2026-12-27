@@ -76,6 +76,7 @@ import type {
   GatewayRequestCapabilitySigner,
   RequestCapabilityVerifier,
 } from '../../boundary/fleet-auth/request-capability.js';
+import { companionDisplayOrigin } from '../../channels/api/companion-display.js';
 import { CompanionUiWebSocketAdapter } from '../../channels/api/companion-ui-websocket.js';
 import type { RequestCapabilityReplayPort } from '../../boundary/fleet-auth/request-capability-replay.js';
 import {
@@ -647,6 +648,7 @@ export async function startOptionalGatewayApiServer(
       })
     : undefined;
   const apiTlsConfig = resolveApiHttpServerTlsConfig(env);
+  const displayOrigin = companionDisplayOrigin(env.COMPANION_UI_DISPLAY_ORIGIN);
   const fleetSsoCompanionUi = options.config.fleetAuth && fleetAuthFleet
     ? resolveFleetSsoCompanionUi(fleetAuthFleet, env)
     : undefined;
@@ -695,6 +697,7 @@ export async function startOptionalGatewayApiServer(
         ...(env.ADMIN_TOKEN
           ? {
               adminToken: env.ADMIN_TOKEN,
+              onAdminTokenSignOut: () => companionUiWebSocket?.signOutOperatorDisplays(),
               ...(options.fleetAuthGardenDoorAuthorizationAudit
                 ? { adminTokenAudit: options.fleetAuthGardenDoorAuthorizationAudit }
                 : {}),
@@ -871,6 +874,9 @@ export async function startOptionalGatewayApiServer(
     && options.companionRelay
     ? new CompanionUiWebSocketAdapter({
         canonicalOrigin: companionUiOrigin,
+        ...(displayOrigin && fleetSsoCompanionUi && fleetAuthFleet ? {
+          display: { origin: displayOrigin, roster: fleetAuthFleet.companions },
+        } : {}),
         eventRelay: options.companionRelay.relay,
         ...(companionUiAudioIngress ? {
           audioIngress: companionUiAudioIngress,
@@ -1164,7 +1170,10 @@ export async function startOptionalGatewayApiServer(
             ...(env.ADMIN_TOKEN ? { adminToken: env.ADMIN_TOKEN } : {}),
             trustProxy: isExplicitTrue(env.FLEET_SSO_TRUST_PROXY),
             ...(fleetSsoCompanionUi ? {
-              companionUi: { companionId: fleetSsoCompanionUi.companionId },
+              companionUi: {
+                companionId: fleetSsoCompanionUi.companionId,
+                ...(companionUiWebSocket && displayOrigin ? { displayOrigin } : {}),
+              },
             } : {}),
             // Companion roster wire: the authenticated fleet portal projection
             // is the single least-authority, non-enumerating roster source, and

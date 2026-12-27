@@ -3,6 +3,7 @@ import {
   Mesh, MeshStandardMaterial, Vector3, type Material, type Object3D,
 } from 'three';
 import { USDZExporter } from 'three/addons/exporters/USDZExporter.js';
+import { strFromU8, strToU8, unzipSync, zipSync, type Zippable } from 'three/addons/libs/fflate.module.js';
 
 /** Carry the surface colour and cutouts of unlit and VRM toon materials into Quick Look. */
 function surface(source: Material): MeshStandardMaterial {
@@ -84,6 +85,47 @@ function capture(mesh: Mesh, pose: Group, bounds: Box3): void {
   }
 }
 
+/**
+ * Three r180 writes token-valued UV inputs and leaves PNG normals in [0, 1].
+ * Correct only the shader declarations in our own export. Geometry and images
+ * have already been baked for this frame.
+ */
+function quickLookMaterials(archive: Uint8Array<ArrayBuffer>): Uint8Array<ArrayBuffer> {
+  const root = 'model.usda';
+  const scene = unzipSync(archive, { filter: entry => entry.name === root })[root];
+  if (!scene) return archive;
+  const original = strFromU8(scene);
+  const corrected = original
+    .replaceAll('token inputs:varname =', 'string inputs:varname =')
+    .replaceAll('token inputs:in.connect =', 'float2 inputs:in.connect =')
+    .replace(/def Shader "Texture_\d+_normal"\s*\{[^{}]*\}/gu, shader => {
+      if (shader.includes('inputs:scale') || shader.includes('inputs:bias')) return shader;
+      return shader.replace(/token inputs:sourceColorSpace = "[^"]*"/u, [
+        'float4 inputs:scale = (2, 2, 2, 1)',
+        'float4 inputs:bias = (-1, -1, -1, 0)',
+        'token inputs:sourceColorSpace = "raw"',
+      ].join('\n\t\t\t'));
+    });
+  if (corrected === original) return archive;
+
+  // USDZ stores the scene first, then uncompressed files on 64-byte boundaries.
+  // Each ZIP header uses 30 bytes plus the name and 4 bytes for an extra field.
+  const files: Zippable = {};
+  // The previous payload starts aligned. Only its length affects the next start.
+  let previous = 0;
+  function add(name: string, data: Uint8Array): void {
+    const start = previous + 30 + strToU8(name).length;
+    const padding = (64 - (start + 4) % 64) % 64;
+    // Match the padding field ID used by USDZExporter.
+    files[name] = start % 64 === 0 ? data : [data, { extra: { 12345: new Uint8Array(padding) } }];
+    previous = data.byteLength;
+  }
+  add(root, strToU8(corrected));
+  const assets = unzipSync(archive, { filter: entry => entry.name !== root });
+  for (const [name, data] of Object.entries(assets)) add(name, data);
+  return zipSync(files, { level: 0 });
+}
+
 export async function exportPose(root: Object3D): Promise<Blob> {
   const pose = new Group();
   const bounds = new Box3();
@@ -103,5 +145,5 @@ export async function exportPose(root: Object3D): Promise<Blob> {
     quickLookCompatible: true,
     ar: { anchoring: { type: 'plane' }, planeAnchoring: { alignment: 'horizontal' } },
   });
-  return new Blob([bytes], { type: 'model/vnd.usdz+zip' });
+  return new Blob([quickLookMaterials(bytes)], { type: 'model/vnd.usdz+zip' });
 }

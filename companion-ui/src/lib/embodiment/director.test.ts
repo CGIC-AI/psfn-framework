@@ -246,6 +246,21 @@ describe('director', () => {
     expect(subject.wish.tail).toBeNull();
   });
 
+  it('finishes blending out of a held gesture even when the first pictures back are slow', () => {
+    const subject = director([...LIBRARY, DANCE]);
+    subject.act(action({ motion: 'dance', holdMs: 5000 }));
+    run(subject, 2);
+    expect(subject.layers).toMatchObject([{ motion: { id: 'dance' }, weight: 1 }]);
+    subject.skip(3.1);
+    subject.advance(0); // The first frame after resuming starts the return to idle.
+    // The companion simulates at most 100 ms of each 300 ms frame.
+    for (let frame = 0; frame < 4; frame++) {
+      subject.skip(0.2);
+      subject.advance(0.1);
+    }
+    expect(subject.layers).toMatchObject([{ motion: { id: 'idle-1' }, weight: 1 }]);
+  });
+
   it('does not finish a motion that was over while nobody saw her', () => {
     const subject = director();
     subject.act(action({ expression: 'joy', pose: 'mood', holdMs: 6000 }));

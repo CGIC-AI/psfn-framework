@@ -138,7 +138,7 @@ describe('A signed-in browser at the gateway', () => {
       const [response] = await once(get({
         host: '127.0.0.1', port: surface.port, path: '/v1/fleet-auth/session/status', headers: { Host: HOST, ...headers },
       }), 'response') as [IncomingMessage];
-      expect(response.headers['x-psfn-display-origin']).toBe(headers.Cookie ? displayOrigin : undefined);
+      expect(response.headers['x-companion-display-origin']).toBe(headers.Cookie ? displayOrigin : undefined);
       let body = '';
       for await (const chunk of response) body += String(chunk);
       return JSON.parse(body) as Record<string, unknown>;

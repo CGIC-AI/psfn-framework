@@ -91,7 +91,7 @@ describe('fleet session protocol', () => {
   it('discovers a display only from a signed-in status header without changing the JSON contract', async () => {
     const read = (origin: string, status: unknown = SIGNED_IN) => new FleetSessionClient(async () => {
       const response = json(status);
-      response.headers.set('X-PSFN-Display-Origin', origin);
+      response.headers.set('X-Companion-Display-Origin', origin);
       return response;
     }).readStatus();
     const displayOrigin = 'https://display.example.test';

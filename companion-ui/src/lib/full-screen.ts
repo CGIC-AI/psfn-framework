@@ -112,8 +112,9 @@ export function createFullScreen(installation: Pick<typeof appInstallation, 'get
         !touched.closest('a, button, input, select, textarea, summary');
       delete target.dataset.keys;
       if (!closeCamera || !touched.closest('.room-shutter')) wake();
-      // A tap to reveal the controls or dismiss a menu must not send her walking.
-      if (waking && closeCamera && (dismiss || !touched.hasAttribute('data-photo-frame'))) {
+      // A photo drag or a tap on the tracked scene works on the first touch.
+      // Closing a menu never places her. The overlay still needs a wake tap.
+      if (waking && closeCamera && (dismiss || !touched.matches('[data-photo-frame], [data-floor="placed"] canvas'))) {
         event.preventDefault();
         event.stopPropagation();
       }

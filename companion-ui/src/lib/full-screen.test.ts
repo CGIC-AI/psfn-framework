@@ -140,6 +140,27 @@ describe('the full view', () => {
 });
 
 describe('Live AR', () => {
+  it('lets a placed avatar receive the first floor tap after the controls fade', () => {
+    const fullScreen = open({ platform: 'ios' });
+    const place = vi.fn();
+    picture().addEventListener('pointerdown', place);
+    view.dataset.floor = 'placed';
+    fullScreen.forCamera(view, vi.fn());
+    vi.advanceTimersByTime(4_000);
+    expect(shown()).toBe('quiet');
+    send(picture(), 'pointerdown');
+    expect(shown()).toBe('on');
+    expect(place).toHaveBeenCalledOnce();
+
+    const menu = document.createElement('details');
+    menu.className = 'room-menu';
+    menu.open = true;
+    view.append(menu);
+    send(picture(), 'pointerdown');
+    expect(menu.open).toBe(false);
+    expect(place).toHaveBeenCalledOnce();
+  });
+
   it('lets a drag start in one touch even when the photo controls have faded', () => {
     const fullScreen = open({ platform: 'ios' });
     const drag = vi.fn();

@@ -3,7 +3,7 @@ import { useId, useRef, useState, type ReactNode, type Ref } from 'react';
 import { AR_ICON, type QuickLookState } from '../lib/embodiment/quick-look.js';
 import '../lib/embodiment/room-photos.css';
 import type { PhotoPoseControls } from '../lib/embodiment/photo-poses.js';
-import { ROOM_MODES, roomHint, type RoomMode } from '../lib/embodiment/room-modes.js';
+import { roomNames, roomHint, type RoomMode } from '../lib/embodiment/room-modes.js';
 import type { LiveRoomState } from '../lib/embodiment/live-room.js';
 import type { PassthroughState } from '../lib/embodiment/passthrough.js';
 import { STAGE_SHOTS, type StageShot } from '../lib/embodiment/framing.js';
@@ -118,7 +118,7 @@ function PlacePanel({ scene, hasPicture, problem, live, poses, onLive, ar, onAR,
         <div className="stage-choice stage-camera" role="group" aria-label="Photos and AR">
           <h3>Photos and AR</h3>
           <div>
-            {Object.entries(ROOM_MODES).map(([mode, name]) => {
+            {Object.entries(roomNames(live.native)).map(([mode, name]) => {
               if (live.cameraAvailable === false && mode !== 'scene') return null;
               const Icon = CAMERA_ICONS[mode as RoomMode];
               return <button type="button" key={mode} onClick={() => { onLive(mode as RoomMode); }}>
@@ -127,10 +127,11 @@ function PlacePanel({ scene, hasPicture, problem, live, poses, onLive, ar, onAR,
             })}
           </div>
           {live.problem ? <p role="alert">{live.problem}</p>
-            : <p>Photos stay local. Camera and screen sharing will stop.</p>}
+            : <p>{live.native ? 'Live AR and Photo use the floor. Captures save to Photos.'
+              : 'Camera overlays use manual placement. Photos download to this device.'}</p>}
         </div>
       )}
-      {ar && (
+      {ar && !live?.native && (
         <details className="stage-xr stage-floor" onToggle={event => {
           if (!event.currentTarget.open && poses?.selected) poses.choose('');
         }}>
@@ -143,7 +144,7 @@ function PlacePanel({ scene, hasPicture, problem, live, poses, onLive, ar, onAR,
           <button type="button" onClick={onAR} disabled={ar.preparing}>
             {ar.preparing ? 'Preparing…' : ar.href ? 'Refresh pose' : 'Prepare AR pose'}
           </button>
-          {ar.problem ? <p role="alert">{ar.problem}</p> : <p>Still pose. In AR, aim at a clear patch of floor and move your phone slowly.</p>}
+          {ar.problem ? <p role="alert">{ar.problem}</p> : <p>Use iPhone Quick Look to place a still pose on the floor.</p>}
         </details>
       )}
       {xr && (
@@ -190,18 +191,23 @@ export function StageControls({ scene, onShot, onCenter, onTracking, onTurn, ...
   if (live && live.phase !== 'ready') {
     const active = live.phase === 'active';
     const { photos, mode = 'live' } = live;
-    const action = !active ? 'Cancel' : mode === 'live' ? 'Exit AR' : 'Exit photo mode';
+    const action = !active ? 'Cancel' : mode === 'live' ? live.native ? 'Exit AR' : 'Exit overlay' : 'Exit photo mode';
+    const waiting = Boolean(live.floor && live.floor.tracking !== 'placed');
+    const floorHint = live.floor?.message ?? (live.floor?.tracking === 'failed' ? 'Floor tracking stopped. Reopen the camera.'
+      : live.floor?.tracking === 'limited' ? 'Tracking paused. Bring the floor back into view.'
+        : waiting ? 'Move your phone slowly over a clear patch of floor.' : undefined);
+    const status = photos?.problem ?? live.problem ?? floorHint;
     return (
-      <div className="room-ui" role="group" aria-label={ROOM_MODES[mode]}>
+      <div className="room-ui" role="group" aria-label={roomNames(live.native)[mode]}>
         <div className="room-bar">
           <button type="button" className="room-exit fades" aria-label={action}
             title={action} onClick={() => { setOpen(null); place.onLive(); }}><X aria-hidden /></button>
           {active && (
             <div className="room-composition fades">
               <label><span>Mode</span>
-                <select aria-label="Photo mode" value={mode} disabled={live.switching || photos?.busy}
+                <select aria-label="Photo mode" value={mode} disabled={live.switching || photos?.busy || photos?.recording}
                   onChange={event => { place.onLive(event.currentTarget.value as RoomMode); }}>
-                  {Object.entries(ROOM_MODES).map(([key, name]) => (live.cameraAvailable !== false || key === 'scene')
+                  {Object.entries(roomNames(live.native)).map(([key, name]) => (live.cameraAvailable !== false || key === 'scene')
                     && <option key={key} value={key}>{name}</option>)}
                 </select>
               </label>
@@ -233,9 +239,10 @@ export function StageControls({ scene, onShot, onCenter, onTracking, onTurn, ...
             </details>
           )}
         </div>
-        {(photos?.problem || live.problem || !photos?.selected) &&
-          <p role="status" key={mode + live.phase + String(live.switching)} data-hint={active && !live.switching && !live.problem && !photos?.problem || undefined}>
-            {photos?.problem ?? live.problem ?? (active && !live.switching ? roomHint(mode) : 'Opening camera…')}
+        {(status || !photos?.selected) &&
+          <p role="status" key={mode + live.phase + String(live.switching) + (status ?? photos?.saved ?? '')}
+            data-hint={active && !live.switching && !status || undefined}>
+            {status ?? photos?.saved ?? (active && !live.switching ? roomHint(mode, Boolean(live.floor)) : 'Opening camera…')}
           </p>}
         {active && !live.switching && <div className="room-dock">
           {photos?.selected && (
@@ -243,7 +250,7 @@ export function StageControls({ scene, onShot, onCenter, onTracking, onTurn, ...
               <summary aria-label="View photos" title="View photos">
                 <img src={photos.selected.href} alt="" /><span>{photos.shots.length}</span>
               </summary>
-              <div className="room-photos" role="group" aria-label="Live AR photos">
+              <div className="room-photos" role="group" aria-label="Camera photos">
                 <div className="room-thumbnails" key={photos.shots.length} aria-live="polite">
                   {photos.shots.map((shot, i) => (
                     <button type="button" key={shot.href} aria-label={`Photo ${photos.shots.length - i}`} aria-pressed={photos.selected === shot}
@@ -253,19 +260,22 @@ export function StageControls({ scene, onShot, onCenter, onTracking, onTurn, ...
                   ))}
                 </div>
                 {photos.share
-                  ? <button type="button" onClick={photos.share} disabled={photos.busy}>Save or share</button>
+                  ? <button type="button" onClick={photos.share} disabled={photos.busy}>Share</button>
                   : <a href={photos.selected.href} download={photos.selected.file.name}>Download</a>}
                 <button type="button" aria-label="Remove photo" disabled={photos.busy} onClick={photos.remove} title="Remove photo"><Trash2 aria-hidden /></button>
               </div>
             </details>
           )}
+          {photos?.toggleRecording && <button type="button" className="room-record"
+            aria-label={photos.recording ? 'Stop recording' : 'Record video'} aria-pressed={photos.recording}
+            disabled={photos.busy || (waiting && !photos.recording)} onClick={photos.toggleRecording}><span aria-hidden /></button>}
           <div className="room-turns fades" role="group" aria-label="Turn avatar">
             <button type="button" aria-label="Turn left" onClick={() => { onTurn(-1); }}><RotateCcw aria-hidden /></button>
             <button type="button" onClick={() => { onTurn(0); }}>Face me</button>
             <button type="button" aria-label="Turn right" onClick={() => { onTurn(1); }}><RotateCw aria-hidden /></button>
           </div>
           {photos && <button type="button" className="room-shutter" aria-label="Take photo" title="Take photo"
-            disabled={photos.busy} onClick={photos.take}><Camera aria-hidden /></button>}
+            disabled={waiting || photos.busy} onClick={photos.take}><Camera aria-hidden /></button>}
         </div>}
       </div>
     );

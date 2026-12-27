@@ -230,6 +230,10 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
     if (!calm && governor.frame(elapsed)) sharpen(governor);
     const room = live.view;
     if (room) {
+      if (room.measured && room.frameId === undefined) {
+        renderer.clear();
+        return;
+      }
       const stride = room.advance(elapsed, calm);
       reportFraming(room.photo?.shot ?? 'full', calm);
       const relit = studio.advance(elapsed);
@@ -300,7 +304,7 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
     if (!performer || live.view?.photo || !event.isPrimary || event.button !== 0) return;
     const { companion } = performer;
     if (!live.view && (!companion || !options.onTouch)) return;
-    const region = companion?.touched(cast(event).ray);
+    const region = live.view?.measured && live.view.frameId === undefined ? null : companion?.touched(cast(event).ray);
     if (region) view.turnable = !options.onTouch?.(region, event);
     else if (live.view) floorTap = event;
   }
@@ -309,7 +313,10 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
     const down = floorTap;
     floorTap = null;
     if (!down || event.pointerId !== down.pointerId || Math.hypot(event.clientX - down.clientX, event.clientY - down.clientY) > 12) return;
-    live.view?.walkTo(cast(event).ray);
+    if (live.view?.measured) {
+      const { left, top, width, height } = canvas.getBoundingClientRect();
+      live.place((event.clientX - left) / width, (event.clientY - top) / height);
+    } else live.view?.walkTo(cast(event).ray);
   }, { signal: ended });
   canvas.addEventListener('pointercancel', () => { floorTap = null; }, { signal: ended });
 
@@ -464,7 +471,7 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
       } else if (performer && !lost && !paused && !ended.aborted && !headsetBusy) void live.open(performer.figure, mode);
     },
     closeLiveRoom() { live.close(); },
-    centerLiveRoom() { live.view?.center(); },
+    centerLiveRoom() { live.center(); },
     turnInRoom(direction) { live.view?.turn(direction); },
     toggleRoomTracking() { void live.toggleTracking(); },
     togglePassthrough() { if (performer && !lost && !paused && !live.busy) passthrough.toggle(performer.figure); },

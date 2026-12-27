@@ -1,6 +1,6 @@
 import type { ReplyPart } from './reply-parts.js';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { fromAny } from '@total-typescript/shoehorn';
+import { fromAny, fromPartial } from '@total-typescript/shoehorn';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -7526,8 +7526,16 @@ describe('handleMessageForTurn pre-response concurrency', () => {
         continuityFallbackKeys: [],
       })),
     });
+    const rolling = vi.fn(async () => [{
+      event_id: 'event-1', revision: 2, title: 'Walked the pier', owner: 'shared' as const,
+      status: 'completed' as const, starts: '2026-05-21', ends: '2026-05-21', tags: ['experience'],
+    }]);
+    runtime.calendarStore = fromPartial({ rolling });
     vi.mocked(runtime.agent.prompt).mockImplementationOnce(async () => {
       observedAudiences.push(getRequestContext()?.requestAudience);
+      expect(runtime.getCurrentTurnDisclosureLineage()).toMatchObject({
+        effectiveSensitivity: 'confidential', subjectContactIds: expect.arrayContaining(['contact-v']),
+      });
       runtime.agent.state.messages.push({ role: 'assistant', content: 'hello Morgan' });
     });
 
@@ -7538,6 +7546,14 @@ describe('handleMessageForTurn pre-response concurrency', () => {
     }));
 
     expect(observedAudiences).toEqual(['primary_contact']);
+    expect(rolling).toHaveBeenCalledWith(expect.objectContaining({
+      channelId: 'api:primary-contact', contactId: 'contact-v',
+    }), expect.any(Date));
+    const plan = vi.mocked(runtime.buildTurnRecord).mock.calls[0]![0].turnSnapshot!.plan as PromptPlan;
+    expect(getPromptPlanBlockText(plan, 'calendar.context')).toContain('Walked the pier');
+    expect(serializePromptPlanSystemPrompt(plan)).toContain('Walked the pier');
+    expect(getPromptPlanBlockText(plan, 'static_prefix')).not.toContain('Walked the pier');
+    expect(JSON.stringify(plan.messages)).not.toContain('Walked the pier');
   });
 
   it('keeps the foreground response path open when active memory refresh rejects', async () => {

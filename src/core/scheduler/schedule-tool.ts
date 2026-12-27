@@ -1,3 +1,4 @@
+import { calendarFields, runCalendarAction } from './calendar-actions.js';
 import { Type, type Static } from '@sinclair/typebox';
 import {
   assertViewerMayScheduleInto,
@@ -69,6 +70,9 @@ const SCHEDULE_CONTINUITY_CHANNEL_TYPES = CHANNEL_TYPES.filter(supportsScheduled
 
 const SCHEDULE_TOOL_ACTIONS = [
   'list',
+  'calendar_list',
+  'calendar_create',
+  'calendar_update',
   'create_follow_up',
   'activate_follow_up',
   'create_reminder',
@@ -81,6 +85,9 @@ const SCHEDULE_TOOL_ACTIONS = [
 
 type ScheduleToolAction =
   | 'list'
+  | 'calendar_list'
+  | 'calendar_create'
+  | 'calendar_update'
   | 'create_follow_up'
   | 'activate_follow_up'
   | 'create_reminder'
@@ -138,7 +145,7 @@ export interface ScheduleToolOptions {
   > | null;
   scheduledPromptStore?: Pick<
     ScheduledPromptStorePort,
-    'create' | 'listPending' | 'markCompleted' | 'markFailed'
+    'calendar' | 'create' | 'listPending' | 'markCompleted' | 'markFailed'
   > | null;
 }
 
@@ -215,6 +222,9 @@ function normalizeAction(value: unknown): ScheduleToolAction {
   const normalized = value.trim();
   switch (normalized) {
     case 'list':
+    case 'calendar_list':
+    case 'calendar_create':
+    case 'calendar_update':
     case 'create_follow_up':
     case 'activate_follow_up':
     case 'create_reminder':
@@ -474,7 +484,10 @@ function resolveScheduleRequirement(params: Record<string, unknown>): Capability
     case '':
     case 'list':
     case 'list_templates':
+    case 'calendar_list':
       return 'identity.read';
+    case 'calendar_create':
+    case 'calendar_update':
     case 'create_follow_up':
     case 'activate_follow_up':
     case 'create_reminder':
@@ -498,6 +511,7 @@ export function createScheduleTool(options: ScheduleToolOptions): SubstrateAgent
         SCHEDULE_TOOL_ACTIONS.map(action => Type.Literal(action)),
         { description: 'Required schedule action.' },
       ),
+      ...calendarFields,
       limit: Type.Optional(Type.Integer({
         minimum: 1,
         maximum: MAX_LIST_LIMIT,
@@ -537,7 +551,7 @@ export function createScheduleTool(options: ScheduleToolOptions): SubstrateAgent
       )),
       follow_up_id: Type.Optional(Type.String({ minLength: 1, description: 'Pending follow-up id for action=activate_follow_up.' })),
       activation_reason: Type.Optional(Type.String({ minLength: 1, description: 'Optional activation reason for action=activate_follow_up.' })),
-      title: Type.Optional(Type.String({ minLength: 1, description: 'Reminder title for action=create_reminder.' })),
+      title: Type.Optional(Type.String({ minLength: 1, description: 'Short reminder or calendar title.' })),
       kind: Type.Optional(Type.Union(
         CARE_REMINDER_KINDS.map(kind => Type.Literal(kind)),
         { description: 'Reminder kind. Defaults to self_reminder.' },
@@ -598,6 +612,10 @@ export function createScheduleTool(options: ScheduleToolOptions): SubstrateAgent
 
       try {
         switch (action) {
+          case 'calendar_list':
+          case 'calendar_create':
+          case 'calendar_update':
+            return textResult(await runCalendarAction(options.scheduledPromptStore?.calendar, action, params));
           case 'list': {
             const limit = normalizeListLimit(params.limit);
             const contactId = normalizeOptionalString(params.contact_id);

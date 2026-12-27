@@ -381,6 +381,9 @@ export const CANONICAL_FIRST_PARTY_TOOL_SURFACES: readonly CanonicalToolSurfaceE
     description: CANONICAL_TOOL_SURFACE_DESCRIPTIONS.schedule,
     actions: [
       'list',
+      'calendar_list',
+      'calendar_create',
+      'calendar_update',
       'create_follow_up',
       'activate_follow_up',
       'create_reminder',

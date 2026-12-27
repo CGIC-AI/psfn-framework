@@ -66,6 +66,30 @@ export const POSTGRES_SCHEDULED_PROMPT_MIGRATIONS = [
   CREATE INDEX IF NOT EXISTS idx_scheduler_scheduled_prompts_created_at
     ON scheduler_scheduled_prompts (created_at DESC, id DESC);
   `,
+  `
+  CREATE TABLE IF NOT EXISTS scheduler_calendar (
+    event_id UUID PRIMARY KEY,
+    contact_id TEXT NOT NULL,
+    channel_id TEXT NOT NULL,
+    source_turn TEXT NOT NULL,
+    creation_key TEXT NOT NULL,
+    updated_turn TEXT NOT NULL,
+    revision INTEGER NOT NULL DEFAULT 1 CHECK (revision > 0),
+    owner TEXT NOT NULL CHECK (owner IN ('companion', 'partner', 'shared')),
+    status TEXT NOT NULL CHECK (status IN ('tentative', 'planned', 'ongoing', 'completed', 'cancelled')),
+    title TEXT NOT NULL,
+    tags TEXT[] NOT NULL CHECK (cardinality(tags) BETWEEN 1 AND 8),
+    starts TEXT NOT NULL,
+    ends TEXT NOT NULL CHECK (length(ends) = length(starts) AND ends >= starts),
+    parent_id UUID REFERENCES scheduler_calendar(event_id),
+    CHECK (parent_id IS DISTINCT FROM event_id),
+    UNIQUE (contact_id, channel_id, source_turn, creation_key)
+  );
+  `,
+  `CREATE INDEX IF NOT EXISTS idx_scheduler_calendar_window
+    ON scheduler_calendar (contact_id, channel_id, ends, starts);`,
+  `CREATE INDEX IF NOT EXISTS idx_scheduler_calendar_children
+    ON scheduler_calendar (parent_id, ends DESC) WHERE parent_id IS NOT NULL;`,
 ];
 
 /** Companion-private availability projection and non-preempting inbound queue (a95pm). */

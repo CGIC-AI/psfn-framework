@@ -1,3 +1,4 @@
+import { readCalendarContext, type CalendarContext } from '../../../scheduler/calendar-context.js';
 import { capConversationScopeToCeiling } from '../../../session/viewer-ceiling.js';
 import { resolveProvenSpeakerContactId } from '../../../session/speaker-attribution.js';
 import { isCompanionSelfReflectionContext } from '../../../../primitives/llm/request-context.js';
@@ -185,6 +186,7 @@ export interface PreTurnComputationResult {
    * and assembled into the prompt AFTER memory context, never displacing it.
    */
   wikiContextBlock: string;
+  calendarContext?: CalendarContext;
   /**
    * jp36.1.1.3: content-free outbound-disclosure facts for every wiki document
    * rendered into `wikiContextBlock`, folded into the generation disclosure
@@ -825,6 +827,13 @@ export async function computePreTurnState(input: {
   const perceptionCue = input.perceptionCue ?? null;
   const { ownConversation } = input.viewerRequestContext;
 
+  const calendarRead = readCalendarContext(runtime.calendarStore, {
+    ...turnCorrelationBase, ...input.viewerRequestContext,
+  }, new Date(), runtime.config.activeMemoryInlineBudgetMs).catch(() => {
+    log.warn('Calendar unavailable for this turn', { turnId });
+    runtime.emitTelemetry('calendar.read_failed', { turnId, requestId });
+    return undefined;
+  });
   const memoryProvider = runtime.memoryProvider;
   const activeMemorySurface = requireTurnActiveMemorySurface(memoryProvider);
   // lpxg3.1: an image on the turn used to switch OFF active memory, the
@@ -1307,6 +1316,7 @@ export async function computePreTurnState(input: {
       });
     });
   }
+  const calendarContext = await calendarRead;
   const wikiContextBlock = wikiContext?.block ?? '';
   // Only notes written in this conversation (or marked companion-global)
   // render here (psfn-framework-yy0r2).
@@ -1364,6 +1374,7 @@ export async function computePreTurnState(input: {
     })),
     ...(activeMemoryContext?.manifestSeed ? { memoryManifestSeed: activeMemoryContext.manifestSeed } : {}),
     wikiContextBlock,
+    ...(calendarContext ? { calendarContext } : {}),
     disclosureWikiSources: wikiContext?.disclosureWikiSources?.map(source => ({ ...source })) ?? [],
     scratchpadBlock,
   };

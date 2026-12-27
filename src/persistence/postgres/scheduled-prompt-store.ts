@@ -1,3 +1,4 @@
+import { PostgresCalendarStore } from './calendar-store.js';
 import type { Pool, QueryResultRow } from 'pg';
 import {
   CHANNEL_TYPES,
@@ -134,7 +135,11 @@ function mapRow(row: ScheduledPromptRow): ScheduledPromptRecord {
 }
 
 export class PostgresScheduledPromptStore implements ScheduledPromptStorePort {
-  private constructor(private readonly pool: Pool) {}
+  readonly calendar: PostgresCalendarStore;
+
+  private constructor(private readonly pool: Pool) {
+    this.calendar = new PostgresCalendarStore(pool);
+  }
 
   static async connect(
     databaseUrl: string,

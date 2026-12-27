@@ -158,6 +158,7 @@ export interface TurnExecutionRuntime {
     destination: ArtifactEgressDestination,
   ) => Promise<void>;
   memoryExtractor: MemoryExtractor | null;
+  calendarStore?: import('../../../scheduler/calendar.js').CalendarStore;
   /** E8.3: supplemental wiki RAG provider; null until the projection is wired. */
   wikiRetrieval: WikiRetrievalPort | null;
   /**

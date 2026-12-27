@@ -51,6 +51,7 @@ export interface ScheduledPromptFailure {
 }
 
 export interface ScheduledPromptStorePort {
+  readonly calendar?: import('./calendar.js').CalendarStore;
   create(input: ScheduledPromptCreateInput): Promise<ScheduledPromptRecord>;
   getById(id: string): Promise<ScheduledPromptRecord | null>;
   listPending(options?: ScheduledPromptListOptions): Promise<ScheduledPromptRecord[]>;

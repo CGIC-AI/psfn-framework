@@ -245,6 +245,7 @@ export async function assembleTurnPrompt(input: {
    */
   disclosureMemorySources: readonly DisclosureMemorySource[];
   disclosureBiographicalSources: readonly DisclosureSourceContribution[];
+  calendarContext?: import('../../../scheduler/calendar-context.js').CalendarContext;
   disclosureWikiSources: readonly DisclosureWikiSource[];
   scratchpadBlock: string;
   turnBudgetCharacteristics: ContextBudgetTurnCharacteristics;
@@ -656,6 +657,17 @@ export async function assembleTurnPrompt(input: {
       producer: 'wiki.retrieval-service',
       renderedText: wikiContextBlock,
       ...(wikiBlockSources.length > 0 ? { sources: wikiBlockSources } : {}),
+    }));
+  }
+  // Never put private dates in the reusable background prefix or in persisted dialogue.
+  if (input.calendarContext) {
+    planBlocks.push(createPromptPlanBlock({
+      id: 'calendar.context',
+      layer: 'session',
+      volatility: 'turn',
+      producer: 'schedule.calendar',
+      renderedText: input.calendarContext.block,
+      sources: buildRefOnlySources(input.calendarContext.sources),
     }));
   }
   const {

@@ -477,6 +477,7 @@ export class SubstrateAgent {
     destination: ArtifactEgressDestination,
   ) => Promise<void>) | null = null;
   memoryExtractor: MemoryExtractor | null = null;
+  calendarStore?: import('../scheduler/calendar.js').CalendarStore;
   // E8.3: supplemental wiki RAG — null until the pgvector projection is wired.
   wikiRetrieval: WikiRetrievalPort | null = null;
   scratchpadProvider: ScratchpadProvider | null = null;
@@ -1944,6 +1945,7 @@ export class SubstrateAgent {
         ? { shareApprovedArtifacts: this.shareApprovedArtifacts }
         : {}),
       memoryExtractor: this.memoryExtractor,
+      calendarStore: this.calendarStore,
       wikiRetrieval: this.wikiRetrieval,
       placesRegistry: this.placesRegistryConfig,
       resolveSituatedFallbackPlaceId: (message) => this.resolveSituatedFallbackPlaceIdForTurn(message),

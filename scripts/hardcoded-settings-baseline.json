@@ -5653,6 +5653,20 @@
       "value": "6 * 60 * 60_000"
     },
     {
+      "file": "src/core/scheduler/calendar-actions.ts",
+      "name": "calendarFields.tags.maxItems",
+      "value": "8",
+      "form": "object-member",
+      "note": "The calendar tool matches the scheduler_calendar storage limit of eight tags per entry."
+    },
+    {
+      "file": "src/core/scheduler/calendar-actions.ts",
+      "name": "calendarFields.tags.minItems",
+      "value": "1",
+      "form": "object-member",
+      "note": "The calendar tool matches the scheduler_calendar tags constraint. Every entry requires at least one tag."
+    },
+    {
       "file": "src/core/scheduler/free-time-chooser.ts",
       "name": "parseFreeTimeChoiceOptionId.optionIdCap",
       "value": "128",

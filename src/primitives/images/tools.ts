@@ -870,7 +870,7 @@ export function createGenerateImageTool(
       use_turbo: Type.Optional(Type.Boolean()),
       ...referenceSelectionSchema(),
       use_default_reference: Type.Optional(Type.Boolean({
-        description: 'Include the configured default reference photo as an additional edit input.',
+        description: 'For edits, set true to add yourself to a photo. Your saved reference follows the selected images automatically.',
       })),
       wardrobe_look_ref: Type.Optional(Type.String({
         minLength: 1,

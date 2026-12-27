@@ -9,15 +9,15 @@ always: false
 Use this skill when an image workflow needs more than the generic `generate_image` surface.
 
 Creator skills sit above execution tools:
-- Keep execution on `generate_image`.
+- Use `selfie_create` for a new selfie or self-portrait. It cannot use attached photos.
 - Load this skill with `skill action="view"` when you need workflow-specific prompt craft, composition guidance, continuity rules, or provider quirks.
 - Treat the same pattern as reusable for other creator domains such as music or future media workflows. Add or load another creator skill instead of inventing a new top-level tool.
 
 ## Action Selection
-- Use `generate_image action="generate"` for a brand-new image or image set.
+- Use `generate_image action="generate"` for other new images.
 - Use `generate_image action="edit"` with a prompt to change a photo the participant just sent. Omit `input_urls` for a single attachment. With several photos, select the requested ones in order with handles such as `["attachment:2","attachment:1"]`. These refer only to images in this message, starting at 1. Ask for the photo again if it is unavailable. You can also pass explicit source URLs.
+- When asked to join an existing photo, call `generate_image` directly with `action="edit"` and `use_default_reference=true`. Put the base photo first. Your saved portrait is appended last, so leave it out of `input_urls`. With one attachment, ask the editor to keep the person and scene in image 1 and add the person from image 2 beside them, matching scale, light and perspective. Omit the flag for ordinary edits.
 - Use `generate_image action="analyze"` to inspect generated output, a remote image URL, or a user-provided image when the runtime tells you to analyze instead of directly inspecting attachments.
-- Do not ask for a separate image-generation tool. Image creation remains a skill-guided workflow on `generate_image`.
 
 ## Prompt Craft
 - Treat the prompt as the target result, not a vague theme.

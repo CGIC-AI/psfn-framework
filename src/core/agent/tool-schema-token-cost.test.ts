@@ -141,13 +141,15 @@ describe('full callable catalog schema token cost', () => {
       // psfn-framework-efgd5 describes current photo handles on generate_image.
       // +98 bytes / +20 tokens before, +300 bytes / +65 tokens after.
       // Calendar actions on schedule add 285 tokens before and 387 after descriptions.
-      beforeTokens: 19_204,
-      afterTokens: 23_532,
-      deltaTokens: 4_328,
-      beforeBytes: 89_668,
-      afterBytes: 106_798,
-      providerSchemaHash: '386ac3d8837fedd178e4b33d4b90150d8c139b4b7d0fcc9f4f3169a9dc6a143d',
-      parameterSchemaHash: 'ee039608c9e283016b071843d5d9efad44778ae6ef771785b62a31b0ba2f72e0',
+      // psfn-framework-4qqtf shows how to add the companion to an attached photo.
+      // +36 bytes / +9 tokens before, +147 bytes / +32 tokens after.
+      beforeTokens: 19_213,
+      afterTokens: 23_564,
+      deltaTokens: 4_351,
+      beforeBytes: 89_704,
+      afterBytes: 106_945,
+      providerSchemaHash: '0338a3ee8a046b36af710371e6c2ef93e80fe215a6642a4861898efa414fbb68',
+      parameterSchemaHash: '40c095633ff494ae622a625a7c15c1824dd64ee6371c9afc2a1d85971c51f3de',
     });
 
     // The additional description tokens affect an uncached request. A stable

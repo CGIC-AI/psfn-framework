@@ -815,7 +815,7 @@ test.describe('on a phone', () => {
         const video = page.locator('video.room-camera');
         expect(await wholePixels(video)).toEqual(await wholePixels(canvas));
         const track = await video.evaluateHandle(node => ((node as HTMLVideoElement).srcObject as MediaStream).getVideoTracks()[0]!);
-        const across = () => canvas.evaluate(async node => {
+        const silhouette = () => canvas.evaluate(async node => {
           await new Promise(requestAnimationFrame);
           const gl = (node as HTMLCanvasElement).getContext('webgl2')!;
           const { drawingBufferWidth: width, drawingBufferHeight: height } = gl;
@@ -828,8 +828,9 @@ test.describe('on a phone', () => {
             total += (i / 4) % width;
             count += 1;
           }
-          return total / count / width;
+          return { center: total / count / width, area: count / (width * height) };
         });
+        const across = async () => (await silhouette()).center;
         await expect.poll(across).toBeCloseTo(0.5, 1);
         const size = (await canvas.boundingBox())!;
         const shutter = button('Take photo');
@@ -843,13 +844,17 @@ test.describe('on a phone', () => {
         await canvas.tap({ position: { x: size.width * 0.8, y: size.height * 0.72 } });
         await expect.poll(() => opacityOf(button('Exit AR'))).toBe(1);
         await expect(settings).toBeInViewport({ ratio: 1 });
-        expect(await across()).toBeCloseTo(0.5, 1);
+        const centered = await silhouette();
+        expect(centered.center).toBeCloseTo(0.5, 1);
         if (name === 'app') {
           await canvas.tap({ position: { x: size.width / 2, y: size.height * 0.28 } });
           await expect(page.locator('[data-reaction="headpat"]')).toBeVisible();
         }
         await canvas.tap({ position: { x: size.width * 0.8, y: size.height * 0.72 } });
         await expect.poll(across).toBeGreaterThan(0.69);
+        // The fixture is a flat triangle. As it turns back after walking, it can be
+        // edge-on for one frame. Wait for the body to face us before taking the JPEG.
+        await expect.poll(async () => (await silhouette()).area).toBeGreaterThan(centered.area / 2);
         await page.evaluate(() => {
           Object.defineProperties(navigator, {
             canShare: { value: ({ files }: ShareData) => files?.[0]?.type === 'image/jpeg' },

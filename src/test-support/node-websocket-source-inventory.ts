@@ -50,6 +50,10 @@ function mayContainStaticWsSpecifier(source: string): boolean {
 
 /** True for static ESM, CommonJS, aliased loaders, and dynamic imports of `ws`. */
 function importsNodeWebSocket(source: string, path: string): boolean {
+  // Every static specifier is quoted. Keep parsing sources with escapes,
+  // including worker templates and encoded specifiers, but avoid allocating
+  // a TypeScript syntax tree for the rest of the repository.
+  if (!source.includes('\\') && !mayContainStaticWsSpecifier(source)) return false;
   const sourceFile = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true);
   let found = false;
   const visit = (node: ts.Node): void => {

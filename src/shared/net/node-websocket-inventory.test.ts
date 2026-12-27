@@ -81,6 +81,8 @@ describe('production Node WebSocket inventory', () => {
       'factory.tsx': "import * as sockets from 'ws'; const make = () => new sockets.WebSocket('ws://local');",
       'require.js': "const { WebSocket: Alias } = require('ws'); new Alias('ws://local');",
       'loader.mjs': "import { createRequire } from 'node:module'; const load = createRequire(import.meta.url); const Socket = load('ws'); Socket.createWebSocketStream?.();",
+      'encoded.ts': String.raw`import { WebSocket } from "w\x73";`,
+      'embedded.ts': "const worker = `import { WebSocket } from 'ws';`;",
       'dynamic.cjs': "async function make() { const socketFactory = await import('ws'); return socketFactory; }",
     };
     for (const [name, source] of Object.entries(fixtures)) {

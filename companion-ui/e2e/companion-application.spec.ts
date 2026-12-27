@@ -851,7 +851,7 @@ test.describe('on a phone', () => {
     await body.evaluate(node => { node.dataset.tracking = 'placed'; });
     await expect(shutter).toBeEnabled();
     await expect(canvas).toHaveCSS('opacity', '1');
-    await revealCamera(page);
+    await expect(page.locator('[data-live-room]')).toHaveAttribute('data-full-screen', 'quiet', { timeout: 10_000 });
     await canvas.tap({ position: { x: 335, y: 640 } });
     await expect(body).toHaveAttribute('data-moves', '1');
     await revealCamera(page);

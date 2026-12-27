@@ -312,6 +312,30 @@ describe('the view the app opens with', () => {
     expect(herView()).toBe(true);
   });
 
+  it('opens Glasses in Settings from a shortcut on first load and while already running', async () => {
+    const request = fetch;
+    vi.stubGlobal('fetch', async (url: string) => {
+      const response = await request(url);
+      if (url.endsWith('/session/status')) response.headers.set('X-PSFN-Display-Origin', 'https://display.example.test');
+      return response;
+    });
+    await openAgain('/companion-ui/#glasses');
+    const pairing = () => sockets.filter(socket => socket.url.endsWith('/display')).at(-1)!;
+    await waitFor(() => expect(pairing()?.url).toBe('ws://' + window.location.host + pathOf(CANOPY).replace('/ws', '/display')));
+    expect(pairing().frames).toEqual([]);
+    expect(screen.getByRole('region', { name: 'Glasses' }).previousElementSibling).toBeNull();
+    expect(window.location.hash).toBe('');
+    await press('Close Settings');
+    expect(pairing().readyState).toBe(3);
+    await act(async () => {
+      window.history.replaceState(null, '', '/companion-ui/#glasses');
+      window.dispatchEvent(new HashChangeEvent('hashchange'));
+    });
+    expect(pairing().readyState).toBe(1);
+    expect(screen.getByRole('button', { name: 'Generate pairing code' })).toBeTruthy();
+    expect(window.location.hash).toBe('');
+  });
+
   it('is still known when somebody signs in again', async () => {
     await openAgain(HER_VIEW_LINK);
     await press('Open settings');

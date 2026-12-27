@@ -137,7 +137,9 @@ function createNoSsoRouter(config: FleetAuthConfig, options: { companionUi?: boo
   });
   const resolveAdminToken = vi.fn(async () => adminPortalProjection());
   const resolveAdminTokenUsage = vi.fn(async () => ({ schemaVersion: 1, generatedAt: 'now' }));
+  const signOut = vi.fn();
   const router = new GatewayFleetSsoRouter({
+    onAdminTokenSignOut: signOut,
     canonicalOrigin: config.canonicalOrigin,
     trustProxy: true,
     adminToken: ADMIN_TOKEN,
@@ -177,7 +179,7 @@ function createNoSsoRouter(config: FleetAuthConfig, options: { companionUi?: boo
       ? { companionUi: { companionId: COMPANION_ID, origin: new URL('http://127.0.0.1:3212') } }
       : {}),
   } as ConstructorParameters<typeof GatewayFleetSsoRouter>[0]);
-  return { router, audit, lifecycleHandle, resolveAdminToken, resolveAdminTokenUsage };
+  return { router, audit, lifecycleHandle, resolveAdminToken, resolveAdminTokenUsage, signOut };
 }
 
 const ADMIN_BEARER = { authorization: `Bearer ${ADMIN_TOKEN}` };
@@ -318,6 +320,10 @@ describe('fleet with no SSO provider: full ADMIN_TOKEN access', () => {
     const hud = responseProbe();
     await router.handle(gatewayRequest({ method: 'GET', path: '/companion-ui/hud' }), hud.response as never);
     expect(hud.body()).toContain('<form action="/fleet/login/companion-hud" method="post">');
+    for (const page of [anonymous, hud]) {
+      expect(page.body()).toContain('<meta name="color-scheme" content="dark">');
+      expect(page.body()).toContain('html { background: #000; color-scheme: dark; }');
+    }
   });
 
   it.each([
@@ -356,7 +362,7 @@ describe('fleet with no SSO provider: full ADMIN_TOKEN access', () => {
   });
 
   it('signs the key operator out by clearing the HttpOnly key cookie and the door marker', async () => {
-    const { router } = createNoSsoRouter(config);
+    const { router, signOut } = createNoSsoRouter(config);
     const probe = responseProbe();
     await router.handle(
       gatewayRequest({ method: 'POST', path: '/fleet/logout', headers: { origin: CANONICAL_ORIGIN } }),
@@ -373,6 +379,15 @@ describe('fleet with no SSO provider: full ADMIN_TOKEN access', () => {
       foreign.response as never,
     );
     expect(foreign.response.statusCode).toBe(400);
+    expect(signOut).not.toHaveBeenCalled();
+    await router.handle(
+      gatewayRequest({
+        method: 'POST', path: '/fleet/logout',
+        headers: { origin: CANONICAL_ORIGIN, cookie: 'psfn_token=' + ADMIN_TOKEN },
+      }),
+      responseProbe().response as never,
+    );
+    expect(signOut).toHaveBeenCalledOnce();
   });
 
   it('routes the lifecycle UI routes to the ADMIN_TOKEN operator and 401s anonymous callers', async () => {

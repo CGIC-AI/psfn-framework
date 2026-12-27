@@ -71,7 +71,7 @@ function jsonRequest(body: unknown, headers: IncomingMessage['headers']): Incomi
 
 function routes(
   overrides: Partial<Record<keyof GatewayFleetAuthBroker, unknown>> = {},
-  options: { trustProxy?: boolean } = {},
+  options: { trustProxy?: boolean; displayOrigin?: string; adminToken?: string } = {},
 ) {
   const broker = {
     beginLogin: vi.fn(async () => ({
@@ -133,7 +133,8 @@ function routes(
       canonicalOrigin: 'https://fleet.example.test',
       callbackPath: '/auth/discord/callback',
       ...(options.trustProxy ? { trustProxy: true } : {}),
-      companionUi: { companionId: COMPANION_ID },
+      companionUi: { companionId: COMPANION_ID, displayOrigin: options.displayOrigin },
+      adminToken: options.adminToken,
     }),
   };
 }
@@ -158,6 +159,18 @@ describe('gateway-only fleet auth HTTP routes', () => {
     });
     expect(broker.resolveAuthorizationContext).not.toHaveBeenCalled();
     expect(res.body).not.toMatch(/companion|device|session|subject|token/iu);
+  });
+
+  it('advertises the display on signed-in sessions only, without changing the status body', async () => {
+    const displayOrigin = 'https://display.example.test';
+    const adminToken = 'synthetic-key-for-display-test';
+    const { handler } = routes({}, { displayOrigin, adminToken });
+    for (const cookie of ['', 'psfn_token=' + adminToken, '__Host-psfn_session=' + 'a'.repeat(43)]) {
+      const res = response();
+      await handler.handle(request('GET', { cookie }), res, new URL('https://fleet.example.test/v1/fleet-auth/session/status'));
+      expect(res.headers.get('x-psfn-display-origin')).toBe(cookie ? displayOrigin : undefined);
+      expect(res.body).not.toContain(displayOrigin);
+    }
   });
 
   it('projects only sanitized current human authority for the configured Companion UI', async () => {

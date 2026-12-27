@@ -179,6 +179,7 @@ export interface GatewayFleetSsoRouterOptions extends FleetSsoTrustedOriginOptio
    * mints is durably audited through {@link adminTokenAudit} first.
    */
   readonly adminToken?: string;
+  readonly onAdminTokenSignOut?: () => void;
   /** Required whenever {@link adminToken} is configured. */
   readonly adminTokenAudit?: GardenDoorAuthorizationAuditPort;
   /**
@@ -827,6 +828,9 @@ export class GatewayFleetSsoRouter {
         }
         if (singleHeader(request.headers.origin) !== this.options.canonicalOrigin) {
           throw new FleetSsoRequestError(400, 'Browser origin is invalid');
+        }
+        if (this.options.adminToken && hasCookieValue(request, 'psfn_token', this.options.adminToken)) {
+          this.options.onAdminTokenSignOut?.();
         }
         response.writeHead(204, {
           'Cache-Control': 'no-store',

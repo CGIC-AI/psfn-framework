@@ -184,7 +184,7 @@ h1 {
 .emergency input:focus-visible { outline: 2px solid var(--gold-600); outline-offset: 2px; }
 .emergency button { border: 0; cursor: pointer; }
 .login-error { margin: 0; color: #9f2d20; font-size: 13px; text-align: center; }
-body.glasses {
+body.mobile, body.glasses {
   color-scheme: dark;
   --surface: #000;
   --sunken: #141414;
@@ -193,6 +193,15 @@ body.glasses {
   --line: #555;
   background: #000;
 }
+body.mobile {
+  --surface: #161616;
+  --line: #433927;
+  --gold-50: #2b2419;
+  --gold-600: #e7c77b;
+  --muted: #c2b8a8;
+}
+.mobile .login-error, .glasses .login-error { color: #ffb2a1; }
+.mobile .emergency input, .glasses .emergency input { background: #0a0a0a; }
 .glasses main { padding: 16px; }
 .glasses .login { padding: 24px; border: 0; }
 .glasses .intro, .glasses .privacy, .glasses .rule { display: none; }
@@ -254,6 +263,7 @@ function pageBody(
       </div>`
     : '';
   const hud = signIn === FLEET_SIGN_INS.companionHud;
+  const companion = signIn === FLEET_SIGN_INS.companionUi;
   const adminToken = adminTokenEnabled
     ? `
       <div class="emergency">
@@ -272,18 +282,19 @@ function pageBody(
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="light">
+  <meta name="color-scheme" content="${hud || companion ? 'dark' : 'light'}">
+  ${hud || companion ? '<meta name="theme-color" content="#000000">' : ''}
   <title>Sign in · PSFN Cluster Portal</title>
-  <style>${PAGE_STYLE}</style>
+  <style>${PAGE_STYLE}${hud || companion ? 'html { background: #000; color-scheme: dark; }' : ''}</style>
 </head>
-<body${hud ? ' class="glasses"' : ''}>
+<body${hud ? ' class="glasses"' : companion ? ' class="mobile"' : ''}>
   <main>
     <section class="login" aria-labelledby="login-title">
       <div class="brand" aria-label="PSFN Cluster Portal">
         <span class="mark" aria-hidden="true">P</span>
         <div>
           <div class="wordmark">PSFN</div>
-          <div class="product">Cluster Portal</div>
+          <div class="product">${hud || companion ? 'Companion' : 'Cluster Portal'}</div>
         </div>
       </div>
       <div class="rule" aria-hidden="true"></div>

@@ -24,6 +24,8 @@ export type FleetSessionStatus = Readonly<{
   state: 'signed_in';
   /** Opaque local display ownership comparison; never sent as action authority. */
   displayStateBinding: string;
+  /** Display address shown to the user. All pairing requests stay on this site. */
+  displayOrigin?: string;
   websocketPath: string;
   human: Readonly<{
     /** `admin_token`: the deployment ADMIN_TOKEN key, no SSO (key-or-SSO ruling). */
@@ -167,6 +169,11 @@ export class FleetSessionClient {
       }
       const status = parseFleetSessionStatus(await response.json());
       this.keyMode = status.state === 'signed_in' && status.human.provider === 'admin_token';
+      const displayOrigin = response.headers.get('X-PSFN-Display-Origin');
+      if (status.state === 'signed_in' && displayOrigin?.startsWith('https://')
+        && URL.canParse(displayOrigin) && new URL(displayOrigin).origin === displayOrigin) {
+        return Object.freeze({ ...status, displayOrigin });
+      }
       return status;
     });
   }

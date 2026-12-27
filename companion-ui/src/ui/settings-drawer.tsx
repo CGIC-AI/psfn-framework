@@ -15,6 +15,7 @@ import type { DeviceLocationStatus } from './use-device-location.js';
 import type { Z02LinkState } from './use-z02-link.js';
 import { Z02LinkSection } from './z02-link-section.js';
 import { HUD_PATH } from './config.js';
+import { GlassesSettings } from './glasses-settings.js';
 import { AvatarDisplaySettings } from './avatar-display-settings.js';
 import { InstallAppSection } from './install-app-section.js';
 import type { CompanionDisplayController } from './use-companion-display.js';
@@ -27,6 +28,7 @@ export type CompanionUiAccessPresentation = Readonly<{
 
 export function SettingsDrawer({
   access,
+  displayOrigin,
   activeCompanionId,
   companions,
   connecting,
@@ -50,6 +52,7 @@ export function SettingsDrawer({
   onZ02Link,
 }: {
   access: CompanionUiAccessPresentation;
+  displayOrigin?: string;
   activeCompanionId: string | null;
   companions: readonly FleetRosterCompanion[];
   connecting: boolean;
@@ -73,10 +76,14 @@ export function SettingsDrawer({
   onZ02Link: () => void;
 }) {
   const attached = streamState.session;
+  const companion = companions.find(entry => entry.companionId === activeCompanionId);
   return (
     <aside className="overlay-drawer" aria-label="Settings">
       <DrawerHeader icon={<Settings aria-hidden />} title="Settings" onClose={onClose} />
       <div className="drawer-content">
+        {access.state === 'signed_in' && displayOrigin && companion && (
+          <GlassesSettings key={companion.companionId} companion={companion} displayOrigin={displayOrigin} />
+        )}
         <section className="settings-section" aria-label="Account and device authority">
           <h2>Account</h2>
           <ReadOnlyAuthority label="Partner" value={access.humanLabel} detail={access.humanDetail} />
@@ -160,11 +167,13 @@ export function SettingsDrawer({
         </section>
 
         <AvatarDisplaySettings key={activeCompanionId} display={display} label={companionLabel} />
-        <section className="settings-section" aria-label="Glasses">
-          <h2>Meta Ray-Ban Display</h2>
-          <p>Save this link as a glasses shortcut. You can also try it here with the arrow keys and Enter.</p>
-          <a href={HUD_PATH}>Open glasses HUD</a>
-        </section>
+        {!displayOrigin && (
+          <section className="settings-section" aria-label="Glasses">
+            <h2>Meta Ray-Ban Display</h2>
+            <p>Save this link as a glasses shortcut. You can also try it here with the arrow keys and Enter.</p>
+            <a href={HUD_PATH}>Open glasses HUD</a>
+          </section>
+        )}
         <InstallAppSection />
 
         <section className="settings-section" aria-label="Location awareness">

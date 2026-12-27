@@ -4,7 +4,7 @@
 // readiness, lifecycle routes, Garden admin and Garden chat — through the
 // unified origin, while every OAuth entry point fails closed with a typed
 // `provider_disabled` error.
-import { generateKeyPairSync } from 'node:crypto';
+import { createHash, generateKeyPairSync } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import type { IncomingHttpHeaders, IncomingMessage, RequestOptions, ServerResponse } from 'node:http';
 import { Readable } from 'node:stream';
@@ -322,7 +322,10 @@ describe('fleet with no SSO provider: full ADMIN_TOKEN access', () => {
     expect(hud.body()).toContain('<form action="/fleet/login/companion-hud" method="post">');
     for (const page of [anonymous, hud]) {
       expect(page.body()).toContain('<meta name="color-scheme" content="dark">');
-      expect(page.body()).toContain('html { background: #000; color-scheme: dark; }');
+      const css = /<style>([\s\S]+?)<\/style>/u.exec(page.body())?.[1];
+      expect(css).toContain('background: #000; color-scheme: dark;');
+      const digest = createHash('sha256').update(css ?? '').digest('base64');
+      expect(page.header('content-security-policy')).toContain(`style-src 'sha256-${digest}'`);
     }
   });
 

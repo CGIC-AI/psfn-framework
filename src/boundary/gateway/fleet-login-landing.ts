@@ -184,6 +184,7 @@ h1 {
 .emergency input:focus-visible { outline: 2px solid var(--gold-600); outline-offset: 2px; }
 .emergency button { border: 0; cursor: pointer; }
 .login-error { margin: 0; color: #9f2d20; font-size: 13px; text-align: center; }
+:root:has(meta[name="color-scheme"][content="dark"]) { background: #000; color-scheme: dark; }
 body.mobile, body.glasses {
   color-scheme: dark;
   --surface: #000;
@@ -285,7 +286,7 @@ function pageBody(
   <meta name="color-scheme" content="${hud || companion ? 'dark' : 'light'}">
   ${hud || companion ? '<meta name="theme-color" content="#000000">' : ''}
   <title>Sign in · PSFN Cluster Portal</title>
-  <style>${PAGE_STYLE}${hud || companion ? 'html { background: #000; color-scheme: dark; }' : ''}</style>
+  <style>${PAGE_STYLE}</style>
 </head>
 <body${hud ? ' class="glasses"' : companion ? ' class="mobile"' : ''}>
   <main>

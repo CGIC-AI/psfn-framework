@@ -24,7 +24,7 @@ export type FleetSessionStatus = Readonly<{
   state: 'signed_in';
   /** Opaque local display ownership comparison; never sent as action authority. */
   displayStateBinding: string;
-  /** Display address shown to the user. All pairing requests stay on this site. */
+  /** Display address shown in Settings. All pairing requests stay on this site. */
   displayOrigin?: string;
   websocketPath: string;
   human: Readonly<{

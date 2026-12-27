@@ -1,9 +1,10 @@
 /** The browser can discard WebGL pixels on presentation. Copy both layers in
  * the same animation frame as the avatar render, then encode asynchronously. */
-async function photograph(video: HTMLVideoElement, avatar: HTMLCanvasElement): Promise<File> {
-  const { videoWidth, videoHeight } = video;
+async function photograph(video: HTMLVideoElement | null, avatar: HTMLCanvasElement): Promise<File> {
+  const videoWidth = video?.videoWidth ?? avatar.width;
+  const videoHeight = video?.videoHeight ?? avatar.height;
   const { clientWidth: width, clientHeight: height } = avatar;
-  if (video.readyState < 2 || !videoWidth || !videoHeight || !width || !height || !avatar.width || !avatar.height) {
+  if ((video && video.readyState < 2) || !videoWidth || !videoHeight || !width || !height || !avatar.width || !avatar.height) {
     throw new Error('No picture yet');
   }
   // Match the centered object-fit: cover preview, including portrait crops of landscape video.
@@ -18,7 +19,17 @@ async function photograph(video: HTMLVideoElement, avatar: HTMLCanvasElement): P
   try {
     const context = photo.getContext('2d', { alpha: false });
     if (!context) throw new Error('No drawing surface');
-    context.drawImage(video, (videoWidth - w) / 2, (videoHeight - h) / 2, w, h, 0, 0, photo.width, photo.height);
+    if (video) {
+      // Only the front lens is a mirror. Her pose and placement already match the screen.
+      const mirror = video.hasAttribute('data-selfie');
+      if (mirror) {
+        context.save();
+        context.translate(photo.width, 0);
+        context.scale(-1, 1);
+      }
+      context.drawImage(video, (videoWidth - w) / 2, (videoHeight - h) / 2, w, h, 0, 0, photo.width, photo.height);
+      if (mirror) context.restore();
+    }
     context.drawImage(avatar, 0, 0, photo.width, photo.height);
     const name = `Live-AR-${new Date().toISOString().replace(/[:.]/gu, '-')}.jpg`;
     const blob = await new Promise<Blob | null>(resolve => { photo.toBlob(resolve, 'image/jpeg', 0.94); });
@@ -57,7 +68,7 @@ export class RoomPhotos {
   private downloadOnly = false;
 
   constructor(
-    private readonly video: HTMLVideoElement,
+    private video: HTMLVideoElement | null,
     private readonly canvas: HTMLCanvasElement,
     private readonly signal: AbortSignal,
     private readonly changed: () => void,
@@ -68,6 +79,12 @@ export class RoomPhotos {
       this.selected = undefined;
       this.pending = false;
     }, { once: true });
+  }
+
+  /** Changing lenses does not end the session or discard any unsaved photographs. */
+  setSource(video: HTMLVideoElement | null): void {
+    this.video = video;
+    this.problem = undefined;
   }
 
   get controls(): RoomPhotoControls {

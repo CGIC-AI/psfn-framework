@@ -124,12 +124,43 @@ describe('her body on the page', () => {
     expect(view.getByRole('button', { name: 'Room and light' })).toBeTruthy();
   });
 
+  it('lets a person replace the backdrop without leaving a camera-free scene', async () => {
+    const { stage, tell } = nextStage();
+    const view = render(<CompanionStage {...props} />);
+    fireEvent.click(await view.findByRole('button', { name: 'Room and light' }));
+    act(() => { tell().onLiveRoom?.({ phase: 'ready', cameraAvailable: false }); });
+    expect(view.queryByRole('button', { name: 'Selfie' })).toBeNull();
+    fireEvent.click(view.getByRole('button', { name: 'Scene' }));
+    expect(stage.toggleLiveRoom).toHaveBeenCalledExactlyOnceWith('scene');
+    act(() => { tell().onLiveRoom?.({ phase: 'active', mode: 'scene', cameraAvailable: false }); });
+    fireEvent.click(view.getByLabelText('AR settings'));
+    const input = view.getByLabelText('Picture for the background');
+    const asked = vi.spyOn(input, 'click');
+    fireEvent.click(view.getByRole('button', { name: 'Choose scene picture' }));
+    expect(asked).toHaveBeenCalledOnce();
+    const picture = new File(['the hills'], 'hills.png');
+    fireEvent.change(input, { target: { files: [picture] } });
+    expect(props.onPicture).toHaveBeenCalledExactlyOnceWith(picture);
+    expect(stage.toggleLiveRoom).toHaveBeenCalledOnce();
+  });
+
   it('prepares a still pose before offering a native AR link with just an image inside', async () => {
     const { stage, tell } = nextStage();
     const view = render(<CompanionStage {...props} />);
     fireEvent.click(await view.findByRole('button', { name: 'Room and light' }));
     expect(view.queryByRole('button', { name: 'Prepare AR pose' })).toBeNull();
-    act(() => { tell().onQuickLook?.({ preparing: false }); });
+    const choose = vi.fn();
+    const choices = [{ id: '', label: 'Natural' }, { id: 'motion:wave', label: 'Wave' }];
+    act(() => {
+      tell().onQuickLook?.({ preparing: false });
+      tell().onPhotoPoses?.({ choices, selected: '', choose });
+    });
+    fireEvent.click(view.getByText('Floor placement'));
+    fireEvent.change(view.getByLabelText('Photo pose'), { target: { value: 'motion:wave' } });
+    expect(choose).toHaveBeenCalledWith('motion:wave');
+    act(() => { tell().onPhotoPoses?.({ choices, selected: 'motion:wave', moment: 0.5, choose }); });
+    fireEvent.change(view.getByLabelText('Moment'), { target: { value: '73' } });
+    expect(choose).toHaveBeenLastCalledWith('motion:wave', 0.73);
     fireEvent.click(view.getByRole('button', { name: 'Prepare AR pose' }));
     expect(stage.prepareQuickLook).toHaveBeenCalledOnce();
     act(() => { tell().onQuickLook?.({ preparing: true }); });
@@ -145,6 +176,8 @@ describe('her body on the page', () => {
     act(() => { tell().onQuickLook?.({ preparing: false, problem: 'Try again.' }); });
     expect(view.getByRole('alert').textContent).toBe('Try again.');
     expect(view.queryByRole('link')).toBeNull();
+    fireEvent.click(view.getByRole('button', { name: 'Room and light' }));
+    expect(choose).toHaveBeenLastCalledWith('');
   });
 
   it('offers passthrough after the headset check and restores the room controls on exit or denial', async () => {

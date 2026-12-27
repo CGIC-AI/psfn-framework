@@ -5,6 +5,8 @@ import { Companion, measure, type StageMotion } from './companion.js';
 import type { Reaction, TurnState } from './director.js';
 import type { Figure, StageInsets, StageShot } from './framing.js';
 import { LiveRoom, type LiveRoomState } from './live-room.js';
+import type { PhotoPoseControls } from './photo-poses.js';
+import type { RoomMode } from './room-modes.js';
 import type { Stride } from './walk.js';
 import { loadModel } from './load-model.js';
 import { AvatarModelError } from './model-file.js';
@@ -41,6 +43,7 @@ export interface StageOptions {
   /** Available only on devices that support immersive AR. */
   readonly onPassthrough?: (next: PassthroughState) => void;
   readonly onLiveRoom?: (next: LiveRoomState) => void;
+  readonly onPhotoPoses?: (next: PhotoPoseControls | null) => void;
   readonly onQuickLook?: (next: QuickLookState) => void;
   /** The stage has stopped for good and waits to be disposed. */
   readonly onFailed?: (error: unknown) => void;
@@ -68,7 +71,8 @@ export interface EmbodimentStage {
   resetView: () => void;
   /** Enter from the button press or return to the regular camera. */
   togglePassthrough: () => void;
-  toggleLiveRoom: () => void;
+  /** A mode opens or changes the composition. A second press with no mode closes it. */
+  toggleLiveRoom: (mode?: RoomMode) => void;
   closeLiveRoom: () => void;
   centerLiveRoom: () => void;
   turnInRoom: (direction: -1 | 0 | 1) => void;
@@ -138,15 +142,42 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
 
   let headsetBusy = false;
   let floorTap: PointerEvent | null = null;
+  let roomMode: RoomMode | undefined;
+  const quickLook = new QuickLook(options.onQuickLook);
+
+  function reportPoses(): void {
+    const poses = performer?.companion?.poses;
+    options.onPhotoPoses?.(poses ? {
+      choices: poses.choices, selected: poses.selected, moment: poses.moment,
+      choose(id, moment) {
+        if (ended.aborted || poses !== performer?.companion?.poses) return;
+        poses.choose(id, moment);
+        quickLook.clear(true);
+        stale = true;
+        reportPoses();
+      },
+    } : null);
+  }
+
   const live = new LiveRoom(canvas, next => {
     view.enabled = next.phase !== 'active';
-    if (next.phase !== 'active') floorTap = null;
+    if (next.phase !== 'active' || next.switching) floorTap = null;
+    const poses = performer?.companion?.poses;
+    if (next.phase !== 'opening' && !next.switching && roomMode !== next.mode) {
+      const previous = roomMode;
+      roomMode = next.mode;
+      if (poses) {
+        if (!next.mode || (previous && next.mode === 'live')) poses.choose('');
+        else if (next.mode !== 'live' && (!previous || previous === 'live') && !poses.layer) poses.choose('portrait');
+        quickLook.clear(true);
+        reportPoses();
+      }
+    }
     stale = true;
     if (next.phase === 'ready') picture.refresh();
     options.onLiveRoom?.(next);
   });
 
-  const quickLook = new QuickLook(options.onQuickLook);
   const passthrough = new Passthrough(renderer, (next) => {
     headsetBusy = next.phase !== 'ready';
     options.onPassthrough?.(next);
@@ -200,11 +231,15 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
     const room = live.view;
     if (room) {
       const stride = room.advance(elapsed, calm);
-      reportFraming('full', calm);
-      studio.advance(elapsed);
+      reportFraming(room.photo?.shot ?? 'full', calm);
+      const relit = studio.advance(elapsed);
       current.advance(elapsed, room.camera.position, calm, stride);
       studio.ground(companion?.feet() ?? [], current.figure.floor);
-      picture.drawPassthrough(room.camera);
+      if (room.backdrop) {
+        if (relit) picture.refresh();
+        picture.advance(room.backdrop.camera, elapsed);
+        picture.draw(room.camera, room.backdrop.distance, governor.step.glow, room.backdrop.camera);
+      } else picture.drawPassthrough(room.camera);
       live.afterDraw();
       return;
     }
@@ -262,7 +297,7 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
 
   function touch(event: PointerEvent): void {
     floorTap = null;
-    if (!performer || !event.isPrimary || event.button !== 0) return;
+    if (!performer || live.view?.photo || !event.isPrimary || event.button !== 0) return;
     const { companion } = performer;
     if (!live.view && (!companion || !options.onTouch)) return;
     const region = companion?.touched(cast(event).ray);
@@ -401,6 +436,7 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
       }
       performer?.dispose();
       performer = next;
+      reportPoses();
       next.companion?.setTurn(turn);
       next.companion?.mouth.hear(speech);
       studio.scene.add(next.root);
@@ -408,7 +444,10 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
       view.show(next.figure);
       resize();
     }, signal),
-    addMotions: (motions, signal) => queue(async (own) => { await performer?.companion?.learn(motions, own); }, signal),
+    addMotions: (motions, signal) => queue(async (own) => {
+      await performer?.companion?.learn(motions, own);
+      if (!own.aborted && motions.some(motion => motion.kind === 'gesture' || motion.kind === 'idle')) reportPoses();
+    }, signal),
     setTurn(next) { turn = next; performer?.companion?.setTurn(next); },
     act: action => performer?.companion?.act(action) ?? false,
     react: reaction => performer?.companion?.react(reaction) ?? false,
@@ -418,9 +457,11 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
     setLook(look) { studio.set({ look }); },
     setShot(next, insets = NO_INSETS) { view.setShot(next, insets); },
     resetView() { view.reset(); },
-    toggleLiveRoom() {
-      if (live.busy) live.close();
-      else if (performer && !lost && !paused && !ended.aborted && !headsetBusy) void live.open(performer.figure);
+    toggleLiveRoom(mode) {
+      if (live.busy) {
+        if (mode) void live.switchTo(mode);
+        else live.close();
+      } else if (performer && !lost && !paused && !ended.aborted && !headsetBusy) void live.open(performer.figure, mode);
     },
     closeLiveRoom() { live.close(); },
     centerLiveRoom() { live.view?.center(); },
@@ -428,7 +469,10 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
     toggleRoomTracking() { void live.toggleTracking(); },
     togglePassthrough() { if (performer && !lost && !paused && !live.busy) passthrough.toggle(performer.figure); },
     prepareQuickLook() {
-      if (performer && !lost && !paused && !ended.aborted && !live.busy) void quickLook.prepare(performer.root);
+      if (performer && !lost && !paused && !ended.aborted && !live.busy) {
+        if (performer.companion?.poses.layer) step(0);
+        if (performer) void quickLook.prepare(performer.root);
+      }
     },
     setPaused(next) {
       if (next === paused) return;

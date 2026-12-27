@@ -1,6 +1,8 @@
 import { Euler, PerspectiveCamera, Plane, Quaternion, Vector3, type Ray } from 'three';
 import { clamp, smoothstep } from './ease.js';
 import type { Figure } from './framing.js';
+import type { RoomMode } from './room-modes.js';
+import { PhotoFrame } from './photo-frame.js';
 import type { Stride } from './walk.js';
 
 const up = new Vector3(0, 1, 0);
@@ -24,6 +26,9 @@ export function phoneRotation(event: DeviceOrientationEvent, angle: number): Qua
  */
 export class RoomView {
   readonly camera = new PerspectiveCamera(64, 1, 0.04, 50);
+  readonly photo?: PhotoFrame;
+  /** A separate view keeps the room fixed when she is dragged, resized or turned. */
+  readonly backdrop?: PhotoFrame;
   private readonly floor: Plane;
   private readonly origin: Vector3;
   private readonly at = new Vector3();
@@ -37,22 +42,30 @@ export class RoomView {
   private travelled = 0;
   private distance = 0;
 
-  constructor(figure: Figure, aspect: number) {
+  constructor(figure: Figure, aspect: number, mode: RoomMode = 'live') {
     this.height = figure.crown - figure.floor;
     this.origin = new Vector3(figure.x, figure.floor, figure.z);
     this.floor = new Plane(up, -figure.floor);
+    if (mode !== 'live') this.photo = new PhotoFrame(this.camera, figure, mode === 'selfie');
+    if (mode === 'scene') this.backdrop = new PhotoFrame(this.camera.clone(), figure, false);
     this.resize(aspect);
   }
 
   resize(aspect: number): void {
     const rotated = (this.camera.aspect > 1) !== (aspect > 1);
     this.camera.aspect = aspect || 1;
+    if (this.backdrop) {
+      this.backdrop.camera.aspect = this.camera.aspect;
+      this.backdrop.resize();
+    }
+    if (this.photo) return this.photo.resize();
     this.camera.fov = 2 * Math.atan(Math.tan(32 * radians) / Math.max(1, aspect)) / radians;
     this.camera.updateProjectionMatrix();
     if (rotated || this.at.lengthSq() === 0) this.center();
   }
 
   center(): void {
+    if (this.photo) return this.photo.reset();
     const half = this.camera.fov * radians / 2;
     this.at.set(0, 0, -this.height / (1.16 * Math.tan(half)));
     this.target.copy(this.at);
@@ -70,6 +83,7 @@ export class RoomView {
 
   /** A button press stops a walk here. Further presses add up, even mid-turn. */
   turn(direction: -1 | 0 | 1): void {
+    if (this.photo) return this.photo.turn(direction);
     if (this.distance > this.travelled) {
       this.target.copy(this.at);
       this.distance = this.travelled = 0;
@@ -80,6 +94,7 @@ export class RoomView {
 
   /** A tap above the horizon cannot be a spot on the floor. */
   walkTo(ray: Ray): boolean {
+    if (this.photo) return false;
     const spot = ray.intersectPlane(this.floor, new Vector3());
     if (!spot) return false;
     spot.sub(this.origin).applyAxisAngle(up, this.yaw).add(this.at);
@@ -97,6 +112,7 @@ export class RoomView {
 
   /** Turn towards the destination, step at walking pace, then look back at the phone. */
   advance(elapsed: number, still: boolean): Stride | undefined {
+    if (this.photo) return;
     const dt = clamp(elapsed, 0, 0.1);
     const remaining = this.distance - this.travelled;
     const delta = this.target.clone().sub(this.at);

@@ -189,6 +189,7 @@
 /* Room, light and look, beside the button that opens it. */
 .stage-place {
   position: absolute;
+  z-index: 1;
   right: calc(100% + 0.75rem);
   bottom: 0;
   display: grid;
@@ -223,7 +224,40 @@
   background: var(--stage-pressed);
 }
 
-.stage-xr p {
+.stage-place:has(.stage-floor[open]) > :not(.stage-floor) { display: none; }
+.stage-floor summary {
+  cursor: pointer;
+  padding: 0.8rem;
+  border-radius: 14px;
+  font-size: 0.9rem;
+  background: var(--stage-hover);
+}
+
+.stage-floor[open] summary,
+.stage-pose { margin-bottom: 0.4rem; }
+
+.stage-pose label {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding-inline: 0.3rem;
+  font-size: 0.85rem;
+}
+
+.stage-pose select {
+  flex: 1;
+  min-width: 0;
+  min-height: 44px;
+  padding-inline: 0.7rem;
+  border: 1px solid var(--stage-line);
+  border-radius: 14px;
+  font-size: 16px;
+  color: inherit;
+  background: var(--stage-pressed);
+}
+
+.stage-xr p,
+.stage-camera p {
   margin: 0.4rem 0 0;
   color: var(--stage-quiet);
   font-size: 0.8rem;
@@ -310,6 +344,8 @@ body:has(.on-stage)::after {
   .stage-controls .stage-controls-toggle {
     display: inline-flex;
   }
+
+  .stage-controls[data-open="place"] .stage-controls-toggle { display: none; }
 
   .stage-controls:not([data-open="shots"]) .stage-shots {
     display: none;

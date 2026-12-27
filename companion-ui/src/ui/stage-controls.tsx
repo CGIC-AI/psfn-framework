@@ -1,7 +1,9 @@
-import { Camera, Glasses, ImagePlus, LampFloor, Moon, RotateCcw, RotateCw, SlidersHorizontal, Sofa, Sparkles, Spotlight, Sun, Sunset, Trash2, X, type LucideIcon } from 'lucide-react';
-import { useId, useRef, useState, type ReactNode } from 'react';
+import { Camera, GalleryHorizontal, Glasses, ImagePlus, LampFloor, Moon, RotateCcw, RotateCw, ScanFace, SlidersHorizontal, Sofa, Sparkles, Spotlight, Sun, Sunset, SwitchCamera, Trash2, X, type LucideIcon } from 'lucide-react';
+import { useId, useRef, useState, type ReactNode, type Ref } from 'react';
 import { AR_ICON, type QuickLookState } from '../lib/embodiment/quick-look.js';
 import '../lib/embodiment/room-photos.css';
+import type { PhotoPoseControls } from '../lib/embodiment/photo-poses.js';
+import { ROOM_MODES, roomHint, type RoomMode } from '../lib/embodiment/room-modes.js';
 import type { LiveRoomState } from '../lib/embodiment/live-room.js';
 import type { PassthroughState } from '../lib/embodiment/passthrough.js';
 import { STAGE_SHOTS, type StageShot } from '../lib/embodiment/framing.js';
@@ -53,13 +55,46 @@ function Choice<Word extends string>({ title, words, names, icons, chosen, onCho
   );
 }
 
+const CAMERA_ICONS: Record<RoomMode, LucideIcon> = { live: SwitchCamera, photo: Camera, selfie: ScanFace, scene: GalleryHorizontal };
+
+function BackgroundFile({ input, onPicture }: { input: Ref<HTMLInputElement>; onPicture: (file: File) => void }) {
+  return (
+    <input ref={input} type="file" accept="image/*" hidden aria-label="Picture for the background"
+      onChange={({ currentTarget }) => {
+        const file = currentTarget.files?.[0];
+        currentTarget.value = '';
+        if (file) onPicture(file);
+      }} />
+  );
+}
+
+function PosePicker({ poses }: { poses: PhotoPoseControls }) {
+  return (
+    <select className="room-pose" aria-label="Photo pose" value={poses.selected}
+      onChange={event => { poses.choose(event.currentTarget.value); }}>
+      {poses.choices.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
+    </select>
+  );
+}
+
+function PoseMoment({ poses }: { poses: PhotoPoseControls }) {
+  if (poses.moment === undefined) return null;
+  return (
+    <label className="pose-moment">Moment
+      <input type="range" min={0} max={100} value={Math.round(poses.moment * 100)}
+        onChange={event => { poses.choose(poses.selected, event.currentTarget.valueAsNumber / 100); }} />
+    </label>
+  );
+}
+
 /** What she stands in: the room, its light, and how she is drawn. */
-function PlacePanel({ scene, hasPicture, problem, live, onLive, ar, onAR, xr, onXR, onScene, onPicture }: {
+function PlacePanel({ scene, hasPicture, problem, live, poses, onLive, ar, onAR, xr, onXR, onScene, onPicture }: {
   scene: StageScene;
   hasPicture: boolean;
   problem: string | null;
   live: LiveRoomState | null;
-  onLive: () => void;
+  poses: PhotoPoseControls | null;
+  onLive: (mode?: RoomMode) => void;
   ar: QuickLookState | null;
   onAR: () => void;
   xr: PassthroughState | null;
@@ -77,28 +112,39 @@ function PlacePanel({ scene, hasPicture, problem, live, onLive, ar, onAR, xr, on
   return (
     <div className="stage-place" role="dialog" aria-label="Room and light">
       <Choice title="Room" words={STAGE_BACKDROPS} names={BACKDROP_NAMES} icons={BACKDROP_ICONS} chosen={backdrop} onChoose={place} />
-      <input ref={fileRef} type="file" accept="image/*" hidden aria-label="Picture for the background"
-        onChange={({ currentTarget }) => {
-          const file = currentTarget.files?.[0];
-          currentTarget.value = '';
-          if (file) onPicture(file);
-        }} />
+      <BackgroundFile input={fileRef} onPicture={onPicture} />
       {problem && <p role="alert">{problem}</p>}
       {live && (!xr || xr.phase === 'ready') && (
-        <div className="stage-xr">
-          <button type="button" onClick={onLive}><Camera aria-hidden />Live AR</button>
+        <div className="stage-choice stage-camera" role="group" aria-label="Photos and AR">
+          <h3>Photos and AR</h3>
+          <div>
+            {Object.entries(ROOM_MODES).map(([mode, name]) => {
+              if (live.cameraAvailable === false && mode !== 'scene') return null;
+              const Icon = CAMERA_ICONS[mode as RoomMode];
+              return <button type="button" key={mode} onClick={() => { onLive(mode as RoomMode); }}>
+                <Icon aria-hidden /><span>{name}</span>
+              </button>;
+            })}
+          </div>
           {live.problem ? <p role="alert">{live.problem}</p>
-            : <p>Walk and talk in your room. The preview stays on this device. Camera and screen sharing will stop.</p>}
+            : <p>Photos stay local. Camera and screen sharing will stop.</p>}
         </div>
       )}
       {ar && (
-        <div className="stage-xr">
+        <details className="stage-xr stage-floor" onToggle={event => {
+          if (!event.currentTarget.open && poses?.selected) poses.choose('');
+        }}>
+          <summary>Floor placement</summary>
+          {poses && <div className="stage-pose">
+            <label>AR pose<PosePicker poses={poses} /></label>
+            <PoseMoment poses={poses} />
+          </div>}
           {ar.href && <a rel="ar" href={ar.href} aria-label="Place on floor"><img src={AR_ICON} alt="" width="24" height="24" /></a>}
           <button type="button" onClick={onAR} disabled={ar.preparing}>
             {ar.preparing ? 'Preparing…' : ar.href ? 'Refresh pose' : 'Prepare AR pose'}
           </button>
           {ar.problem ? <p role="alert">{ar.problem}</p> : <p>Still pose. In AR, aim at a clear patch of floor and move your phone slowly.</p>}
-        </div>
+        </details>
       )}
       {xr && (
         <div className="stage-xr">
@@ -124,7 +170,8 @@ export function StageControls({ scene, onShot, onCenter, onTracking, onTurn, ...
   /** Why the last choice of a room did not work. */
   problem: string | null;
   live: LiveRoomState | null;
-  onLive: () => void;
+  poses: PhotoPoseControls | null;
+  onLive: (mode?: RoomMode) => void;
   ar: QuickLookState | null;
   onAR: () => void;
   xr: PassthroughState | null;
@@ -138,32 +185,59 @@ export function StageControls({ scene, onShot, onCenter, onTracking, onTurn, ...
   onPicture: (file: File) => void;
 }) {
   const [open, setOpen] = useState<'shots' | 'place' | null>(null);
-  const { live } = place;
+  const fileRef = useRef<HTMLInputElement>(null);
+  const { live, poses } = place;
   if (live && live.phase !== 'ready') {
     const active = live.phase === 'active';
-    const { photos } = live;
+    const { photos, mode = 'live' } = live;
+    const action = !active ? 'Cancel' : mode === 'live' ? 'Exit AR' : 'Exit photo mode';
     return (
-      <div className="room-ui" role="group" aria-label="Live AR">
+      <div className="room-ui" role="group" aria-label={ROOM_MODES[mode]}>
         <div className="room-bar">
-          <button type="button" className="room-exit fades" aria-label={active ? 'Exit AR' : 'Cancel'}
-            title={active ? 'Exit AR' : 'Cancel'} onClick={() => { setOpen(null); place.onLive(); }}><X aria-hidden /></button>
+          <button type="button" className="room-exit fades" aria-label={action}
+            title={action} onClick={() => { setOpen(null); place.onLive(); }}><X aria-hidden /></button>
+          {active && (
+            <div className="room-composition fades">
+              <label><span>Mode</span>
+                <select aria-label="Photo mode" value={mode} disabled={live.switching || photos?.busy}
+                  onChange={event => { place.onLive(event.currentTarget.value as RoomMode); }}>
+                  {Object.entries(ROOM_MODES).map(([key, name]) => (live.cameraAvailable !== false || key === 'scene')
+                    && <option key={key} value={key}>{name}</option>)}
+                </select>
+              </label>
+              {poses && <label><span>Pose</span><PosePicker poses={poses} /></label>}
+            </div>
+          )}
           {active && (
             <details className="room-menu room-settings fades" name="room-menu">
               <summary aria-label="AR settings" title="AR settings"><SlidersHorizontal aria-hidden /></summary>
               <div className="room-options">
                 <button type="button" onClick={onCenter}>Center</button>
+                {live.swapSides && <button type="button" onClick={live.swapSides}>Swap sides</button>}
+                {mode === 'scene' && <>
+                  <select aria-label="Scene background" value={scene.backdrop}
+                    onChange={event => { place.onScene({ backdrop: event.currentTarget.value as StageBackdrop }); }}>
+                    {STAGE_BACKDROPS.filter(key => key !== 'picture' || place.hasPicture).map(key =>
+                      <option key={key} value={key}>{BACKDROP_NAMES[key]}</option>)}
+                  </select>
+                  <BackgroundFile input={fileRef} onPicture={place.onPicture} />
+                  <button type="button" aria-label="Choose scene picture" title="Choose scene picture"
+                    onClick={() => { fileRef.current?.click(); }}><ImagePlus aria-hidden /></button>
+                  {place.problem && <span role="alert">{place.problem}</span>}
+                </>}
                 {live.tracking && <button type="button" aria-pressed={live.tracking === 'on'} disabled={live.tracking === 'waiting'} onClick={onTracking}>
                   {live.tracking === 'waiting' ? 'Waiting…' : live.tracking === 'on' ? 'Stop tracking' : 'Follow phone'}
                 </button>}
+                {poses && <PoseMoment poses={poses} />}
               </div>
             </details>
           )}
         </div>
         {(photos?.problem || live.problem || !photos?.selected) &&
-          <p role="status" key={live.phase} data-hint={active && !live.problem && !photos?.problem || undefined}>
-            {photos?.problem ?? live.problem ?? (active ? 'Tap the floor to walk. Tap to show controls.' : 'Opening camera…')}
+          <p role="status" key={mode + live.phase + String(live.switching)} data-hint={active && !live.switching && !live.problem && !photos?.problem || undefined}>
+            {photos?.problem ?? live.problem ?? (active && !live.switching ? roomHint(mode) : 'Opening camera…')}
           </p>}
-        {active && <div className="room-dock">
+        {active && !live.switching && <div className="room-dock">
           {photos?.selected && (
             <details className="room-menu room-gallery" name="room-menu">
               <summary aria-label="View photos" title="View photos">
@@ -196,12 +270,15 @@ export function StageControls({ scene, onShot, onCenter, onTracking, onTurn, ...
       </div>
     );
   }
-  const toggle = (part: 'shots' | 'place'): void => { setOpen(open === part ? null : part); };
+  const toggle = (part: 'shots' | 'place'): void => {
+    if (open === 'place' && poses?.selected) poses.choose('');
+    setOpen(open === part ? null : part);
+  };
   return (
     <div className="stage-controls fades" data-open={open ?? 'nothing'} onKeyDown={(event) => {
       if (event.key !== 'Escape' || !open) return;
       event.preventDefault();
-      setOpen(null);
+      toggle(open);
     }}>
       <button type="button" className="stage-place-toggle" aria-label="Room and light" title="Room and light" aria-expanded={open === 'place'}
         onClick={() => { toggle('place'); }}>

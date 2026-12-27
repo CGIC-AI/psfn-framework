@@ -18,6 +18,11 @@ continues to come from the server.
 It does not run PSFN server logic, does not own memory or identity, and does
 not talk to PSFN core directly.
 
+Open **Avatar → Room and light** to pose a VRM avatar over the rear camera,
+take a mirrored selfie together, or photograph a scene without the camera.
+The [photo and AR guide](../docs/channels/embodiment.md) covers placement,
+gestures, iPhone floor tracking and saving a shot locally.
+
 ## Boundaries
 
 - All realtime traffic goes through the gateway's Companion UI WebSocket.

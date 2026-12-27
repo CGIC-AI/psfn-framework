@@ -34,6 +34,7 @@ const NODE_WS_INVENTORY: Readonly<Record<string, InventoryDisposition>> = Object
   'src/boundary/gateway/fleet-sso-router.ts': 'bounded-acceptor',
   'src/boundary/gateway/session-integrity-worker-source.ts': 'bounded-single-client',
   'src/boundary/gateway/transport.ts': 'preexisting-gateway-owner',
+  'src/channels/api/companion-display.ts': 'bounded-single-client',
   'src/channels/api/companion-ui-websocket.ts': 'bounded-acceptor',
   'src/channels/api/voice-websocket.ts': 'separate-api-voice-bead',
   'src/operator/garden/server-telemetry-transport.ts': 'bounded-acceptor',

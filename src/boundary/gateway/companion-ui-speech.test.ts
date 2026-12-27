@@ -120,6 +120,47 @@ describe('Her voice on one Companion UI socket', () => {
       for (const word of text.split(/(?<=\s)/u)) turn.write(word);
     };
 
+    it('waits for the HUD reply and reads only the dialogue, leaving the transcript intact', async () => {
+      const { events, session } = socketOn(service(voice));
+      session.setWanted(true, true);
+      const turn = session.beginTurn();
+      const content = 'She looks out through the open door. _Her ears twitch._ “Welcome back!” *waves*';
+      words(turn, content);
+      await settle();
+      expect(voice.asked).toEqual([]);
+      const result = reply(content);
+      turn.answer(result);
+      turn.end();
+      await settle();
+      expect(voice.asked).toEqual(['Welcome back!']);
+      expect(clips(events)).toHaveLength(1);
+      expect(result.content).toBe(content);
+    });
+
+    it('keeps a HUD action silent and still reads a plain response', async () => {
+      const { events, session } = socketOn(service(voice));
+      session.setWanted(true, true);
+      session.beginTurn().answer(reply('_She folds the letter._ [pause]'));
+      await settle();
+      expect(events).toEqual([]);
+      session.beginTurn().answer(reply('I am here. *waves*'));
+      await settle();
+      expect(voice.asked).toEqual(['I am here.']);
+    });
+
+    it('does not let a queued HUD fragment come through after a mode switch', async () => {
+      const { session } = socketOn(service(voice));
+      session.setWanted(true, true);
+      const turn = session.beginTurn();
+      words(turn, 'She reads through the entire letter. Then she turns. ');
+      session.setWanted(true);
+      await settle();
+      expect(voice.asked).toEqual([]);
+      turn.answer(reply('I finished the letter.'));
+      await settle();
+      expect(voice.asked).toEqual(['I finished the letter.']);
+    });
+
     it('says the first sentence before the last is written, and every sentence once', async () => {
       const { events, session } = socketOn(service(voice));
       const turn = session.beginTurn();

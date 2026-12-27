@@ -88,6 +88,8 @@ vi.mock('discord.js', () => {
       ButtonBuilder: MockButtonBuilder,
       ButtonStyle: { Primary: 1, Secondary: 2, Success: 3, Danger: 4, Link: 5 },
       ComponentType: { Button: 2 },
+      ChannelType: { DM: 1 },
+      MessageFlags: { SuppressEmbeds: 4, SuppressNotifications: 4096 },
       Events: {
         MessageCreate: 'messageCreate',
         MessageReactionAdd: 'messageReactionAdd',
@@ -2115,6 +2117,48 @@ describe('DiscordAdapter status visibility', () => {
 
     expect(interactive.sent).toContain('facet reply');
     expect(interactive.typingCalls).toBeGreaterThan(0);
+  });
+
+  it('checks the live one-to-one DM and suppresses mentions, embeds and alerts on every copy chunk', async () => {
+    const adapter = new DiscordAdapter(makeConfig(), new EventBus());
+    await adapter.init();
+    const channelId = '200000000000000002';
+    const expectedDmRecipient = '100000000000000001';
+    const send = vi.fn(async () => undefined);
+    discordMock.channelsById.set(channelId, {
+      id: channelId, type: 1, recipientIds: [expectedDmRecipient], isTextBased: () => true, send,
+    });
+    const content = 'x'.repeat(2000) + '@everyone https://example.org/';
+    await adapter.outbound.sendText({ channelId, expectedDmRecipient }, content);
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(send).toHaveBeenNthCalledWith(1, {
+      content: content.slice(0, 2000), allowedMentions: { parse: [] }, flags: [4, 4096],
+    });
+    expect(send).toHaveBeenNthCalledWith(2, {
+      content: content.slice(2000), allowedMentions: { parse: [] }, flags: [4, 4096],
+    });
+  });
+
+  it('refuses a server, group, unresolved recipient or different DM before sending any private text', async () => {
+    const adapter = new DiscordAdapter(makeConfig(), new EventBus());
+    await adapter.init();
+    const channelId = '200000000000000002';
+    const expectedDmRecipient = '100000000000000001';
+    const other = '100000000000000003';
+    const send = vi.fn();
+    for (const target of [
+      { type: 0, recipientIds: [expectedDmRecipient] },
+      { type: 3, recipientIds: [expectedDmRecipient] },
+      { type: 1, recipientIds: [expectedDmRecipient, other] },
+      { type: 1, recipientIds: [other] },
+      { type: 1, recipientIds: [expectedDmRecipient], id: 'another' },
+      { type: 1 },
+    ]) {
+      discordMock.channelsById.set(channelId, { id: channelId, isTextBased: () => true, send, ...target });
+      await expect(adapter.outbound.sendText({ channelId, expectedDmRecipient }, 'private'))
+        .rejects.toMatchObject({ name: 'ChannelSendRefusedError', permanent: true });
+    }
+    expect(send).not.toHaveBeenCalled();
   });
 
   it('marks a failed send as refused only when Discord cannot have created a message', async () => {

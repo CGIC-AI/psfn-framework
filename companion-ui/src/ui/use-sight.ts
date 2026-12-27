@@ -84,7 +84,9 @@ export function useSight(connected: boolean, send: (views: readonly CompanionVie
       if (attemptRef.current !== attempt) { end(feed); return; }
       // The browser has a way of its own to end it.
       stream.getVideoTracks()[0]?.addEventListener('ended', () => {
-        if (feedsRef.current[kind] === feed) replace(kind, undefined);
+        if (feedsRef.current[kind] !== feed) return;
+        replace(kind, undefined);
+        if (glasses) setProblem('Camera stopped. Start it again to share pictures.');
       });
       replace(kind, feed);
     } catch (error) {
@@ -95,7 +97,9 @@ export function useSight(connected: boolean, send: (views: readonly CompanionVie
       // Closing the browser's own question about the desktop is an answer, not a problem.
       if (kind === 'desktop' && refused) return;
       if (glasses) {
-        setProblem(refused ? 'Camera blocked. Check permissions or use Message.' : 'Camera unavailable. Check Developer Mode or use Message.');
+        const busy = error instanceof DOMException && error.name === 'NotReadableError';
+        setProblem(refused ? 'Camera blocked. Check permissions or use Message.'
+          : busy ? 'Camera busy. Close other captures or use Message.' : 'Camera unavailable. Check Developer Mode or use Message.');
         return;
       }
       setProblem(kind === 'desktop' ? 'Your screen could not be shared.'
@@ -141,7 +145,7 @@ export function useSight(connected: boolean, send: (views: readonly CompanionVie
       const track = feed.stream.getVideoTracks()[0];
       if (video?.paused && !document.hidden) void video.play()?.catch(() => {});
       const jpegBase64 = video && !video.paused && track && track.readyState !== 'ended' && !track.muted
-        ? stillOf(video, feed.source) : null;
+        ? stillOf(video, feed.source, glasses ? 131_072 : undefined) : null;
       if (!jpegBase64) {
         sendRef.current([]);
         setDelivery('No picture. Check the preview and retry.');
@@ -157,7 +161,7 @@ export function useSight(connected: boolean, send: (views: readonly CompanionVie
     }
     setDelivery('Picture queued');
     return true;
-  }, []);
+  }, [glasses]);
 
   // Take a fresh frame at the start of speech, even for a quick follow-up.
   // A partial transcript also covers quiet speech below the local volume gate.

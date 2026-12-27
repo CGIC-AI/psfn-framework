@@ -85,8 +85,10 @@ async function connectClient(
   socket: FakeSocket,
   requestIds = ['request-1'],
   ready: Record<string, unknown> = READY,
+  hud = false,
 ) {
   const client = new CompanionGatewayClient({
+    hud,
     url: 'wss://fleet.example.test/companion-ui/companions/11111111-1111-4111-8111-111111111111/ws',
     webSocketFactory: () => socket,
     requestIdFactory: () => requestIds.shift() ?? 'request-fallback',
@@ -784,6 +786,21 @@ describe('showing her something', () => {
     await flushAsyncMessage();
     expect(client.showViews([DESKTOP])).toBe(true);
     expect(looks(socket)).toMatchObject([{ views: [] }, { views: [DESKTOP] }]);
+  });
+
+  it('lets the HUD send a small outward picture when relay acknowledgements lag but the socket is clear', async () => {
+    const socket = new FakeSocket();
+    const client = await connectClient(socket, ['mic-1'], SEEING_READY, true);
+    await microphoneOn(client, socket, 'mic-1');
+    const requested = framesOf(socket).find(frame => frame.type === 'session.configure');
+    expect(requested?.eventCapabilities).toContain('speech.dialogue.v1');
+    for (let sequence = 1; sequence < MAX_UNANSWERED_PCM_CHUNKS; sequence += 1) void client.pcmAudio.write(new Uint8Array(640));
+    const camera = { ...DESKTOP, source: 'back_camera' } as const;
+    expect(client.showViews([camera])).toBe(true);
+    expect(client.showViews([{ ...camera, jpegBase64: 'a'.repeat(131_073) }])).toBe(false);
+    socket.bufferedAmount = 262_145;
+    expect(client.showViews([camera])).toBe(false);
+    expect(looks(socket)).toMatchObject([{ views: [camera] }]);
   });
 
   it('waits behind speech on a slow line, but taking it back does not', async () => {

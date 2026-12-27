@@ -308,6 +308,8 @@ export type ContactLifecycleExecuteResult = ContactAuthorityLifecycleResult;
 export interface DiscordSendParams {
   channelId: string;
   content: string;
+  /** Require a silent 1:1 DM to this verified Discord user or refuse delivery. */
+  expectedDmRecipient?: string;
 }
 
 /** psfn-framework-ze2fx: an egress-leased autonomous room reply off Discord. */

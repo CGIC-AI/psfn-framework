@@ -82,6 +82,7 @@ const decodeFilesystemSearchParams = gatewayDecoder('fs.search', strictObject({
 export const gatewayOperationalParamDecoders = {
   'discord.send': gatewayDecoder('discord.send', strictObject({
     channelId: Type.String(), content: Type.String(), companionId: optionalString,
+    expectedDmRecipient: Type.Optional(Type.String({ pattern: '^[1-9][0-9]{16,19}$' })),
   })),
   'channel.sendRoomReply': gatewayDecoder('channel.sendRoomReply', strictObject({
     channelType: enumSchema(['telegram', 'external']),

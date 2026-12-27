@@ -39,6 +39,8 @@ export interface ChannelConfigAdapter {
 
 export interface OutboundContext {
   channelId: string;
+  /** Discord text only. Require this sole DM recipient and suppress notifications and embeds. */
+  expectedDmRecipient?: string;
   replyToMessageId?: string;
   threadId?: string;
 }

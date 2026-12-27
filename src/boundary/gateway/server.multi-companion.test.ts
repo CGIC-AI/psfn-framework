@@ -3749,6 +3749,18 @@ describe('GatewayServer multi-account discord routing (flag on, W1-P2)', () => {
       .rejects.toThrow('Multi-account discord routing requires an accountId');
   });
 
+  it('carries the Discord DM recipient constraint through the calling companion’s bot and rejects malformed IDs', async () => {
+    const { options, dockA, dockB } = createMultiAccountOptions();
+    const { connectClient } = await setupServer(options);
+    const client = await connectClient('11111111-1111-4111-8111-111111111111');
+    const channelId = '200000000000000002';
+    const expectedDmRecipient = '100000000000000001';
+    await client.discordSend(channelId, 'private', expectedDmRecipient);
+    await expect(client.discordSend(channelId, 'invalid', '')).rejects.toThrow();
+    expect(dockA.sendText).toHaveBeenCalledExactlyOnceWith({ channelId, expectedDmRecipient }, 'private');
+    expect(dockB.sendText).not.toHaveBeenCalled();
+  });
+
   it('sends outbound discord.send through the calling companion\'s own bot account', async () => {
     const { options, dockA, dockB } = createMultiAccountOptions();
     const { connect } = await setupServer(options);

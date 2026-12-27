@@ -30,9 +30,10 @@ const discordDescriptors = [
     name: 'discord.send',
     decode: gatewayMethodParamDecoders['discord.send'],
     handler: async (params: DiscordSendParams, runtime) => {
+      const { channelId, content, expectedDmRecipient } = params;
       await reportRefusal(() => runtime.discordAdapter.outbound.sendText(
-        { channelId: params.channelId },
-        params.content,
+        { channelId, ...(expectedDmRecipient !== undefined ? { expectedDmRecipient } : {}) },
+        content,
       ));
       return { success: true };
     },

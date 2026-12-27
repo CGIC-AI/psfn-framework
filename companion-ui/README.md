@@ -195,6 +195,8 @@ and conversation protocol. There is no room tracking or cross-app overlay.
 - Pinch to open the controls, swipe to choose and pinch to select. On a
   computer, use the arrow keys and Enter. Tap the display area on a phone.
 - **Message** uses the system text field for dictation, handwriting or typing.
+  HUD subtitles, **Last reply** and read-aloud replies use dialogue without
+  stage directions. The regular thread keeps the original message.
   Captions clear automatically. Choose **Last reply** and swipe through the
   pages to read it again. Open the regular app for approvals and history.
 - **Headpat** sends a touch. **3D avatar** loads her model on demand if she
@@ -202,9 +204,10 @@ and conversation protocol. There is no room tracking or cross-app overlay.
   **Mini avatar** to release it. The lightweight portrait works without WebGL.
 - **Talk** streams mic audio for transcription. **Camera** shows a preview
   and sends stills to the vision provider with messages and during speech.
-  Both need confirmation. With the camera alone, pinch twice to ask **What
+  Both need confirmation. With the camera on, pinch twice to ask **What
   do you see?** with a fresh picture, or pinch, swipe left and select **Stop
-  camera**. While listening, pinch with controls closed to stop both inputs.
+  camera**. With both inputs on, pinch, swipe right and select **Stop both**.
+  Finishing a sentence needs no gesture. The microphone stays on until stopped.
   You can also swipe to choose a single input. Hiding the HUD or losing its
   connection stops capture. It stays off until you start it again.
 

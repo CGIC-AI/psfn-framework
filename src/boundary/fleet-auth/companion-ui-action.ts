@@ -12,6 +12,7 @@ import {
   COMPANION_APPROVALS_V2_CAPABILITY,
   COMPANION_EMBODIMENT_CAPABILITY,
   COMPANION_UI_CONTACT_UNLINKED_CAPABILITY,
+  COMPANION_UI_DIALOGUE_CAPABILITY,
   COMPANION_UI_OPTIONAL_EVENT_CAPABILITIES,
   COMPANION_UI_REPLY_DELTAS_CAPABILITY,
   COMPANION_UI_SPEECH_CAPABILITY,
@@ -140,6 +141,7 @@ export interface CompanionUiSessionConfigureFrame {
   readonly embodiment: boolean;
   /** The page wants to hear her replies (granted only where the gateway can speak). */
   readonly speech: boolean;
+  readonly dialogueOnly?: true;
   /** The page has words for a sign-in that is linked to no contact here. */
   readonly contactUnlinked: boolean;
   /** How the page shows her, if it says so. */
@@ -331,6 +333,8 @@ export function parseCompanionUiSessionConfigureFrame(
     || order.some((position, index) => position < 0 || (index > 0 && position <= order[index - 1]!))) {
     deny();
   }
+  const dialogueOnly = optional.includes(COMPANION_UI_DIALOGUE_CAPABILITY);
+  if (dialogueOnly && !optional.includes(COMPANION_UI_SPEECH_CAPABILITY)) deny();
   const embodiment = optional.includes(COMPANION_EMBODIMENT_CAPABILITY);
   return Object.freeze({
     schemaVersion: 1,
@@ -340,6 +344,7 @@ export function parseCompanionUiSessionConfigureFrame(
     threadHistory: optional.includes(COMPANION_UI_THREAD_HISTORY_CAPABILITY),
     embodiment,
     speech: optional.includes(COMPANION_UI_SPEECH_CAPABILITY),
+    ...(dialogueOnly ? { dialogueOnly: true as const } : {}),
     contactUnlinked: optional.includes(COMPANION_UI_CONTACT_UNLINKED_CAPABILITY),
     ...(value.screen !== undefined ? { screen: embodiment ? describedScreen(value.screen) : deny() } : {}),
   });

@@ -46,6 +46,8 @@ const screened: Array<Parameters<IntakeScreeningService['screen']>[1]> = [];
 const historyReads: string[] = [];
 
 function backend(options: {
+  mirrorConversation?: () => void;
+  holdForApproval?: boolean;
   externalChannelProfiles?: Record<string, unknown>;
   shardDirectory?: Record<string, unknown>;
   contactStore?: null;
@@ -55,7 +57,13 @@ function backend(options: {
     agentLoop: fromAny({
       handleMessage: async (message: SubstrateMessage) => {
         handled.push(message);
-        return { content: 'reply', channelId: message.channelId, metadata: { inputTokens: 1, outputTokens: 1 } };
+        return {
+          content: 'reply', channelId: message.channelId,
+          metadata: {
+            inputTokens: 1, outputTokens: 1,
+            ...(options.holdForApproval ? { broadcastSafety: { approvalRequired: true } } : {}),
+          },
+        };
       },
       abort: vi.fn(),
     }),
@@ -130,6 +138,7 @@ function backend(options: {
       }),
     },
     ...(options.externalChannelProfiles ? { externalChannelProfiles: options.externalChannelProfiles } : {}),
+    ...(options.mirrorConversation ? { mirrorConversation: options.mirrorConversation } : {}),
     ...(options.sight ? { sight: options.sight } : {}),
     ...(options.shardDirectory ? { shardDirectory: fromAny(options.shardDirectory) } : {}),
   });
@@ -221,6 +230,30 @@ describe('a signed-in browser at the agent', () => {
         contactTrust: { contactId: CONTACT, trustLevel: 'trusted' },
       },
     }]);
+  });
+
+  it('offers only verified owner text and speech to an enabled private mirror', async () => {
+    const mirrorConversation = vi.fn();
+    const agent = backend({ mirrorConversation });
+    const attachment = browser();
+    const owner = { ...attachment, actor: { ...attachment.actor, operator: { ...attachment.actor.operator, role: 'owner' } } };
+    const ask = (resource: string, body: Record<string, unknown>, content: string) => agent.handleChatCompletion(
+      browserTurn(content, { browserAttachment: owner, companionUiCapability: capability(resource, body, { role: 'owner' }).signed }),
+    );
+    await expect(agent.handleChatCompletion(browserTurn())).resolves.toMatchObject({ ok: true });
+    await expect(ask('conversation.touch', { kind: 'hug', region: 'body', count: 1, durationMs: 200 },
+      '[Authenticated device touch: kind=hug, region=body, count=1, durationMs=200]')).resolves.toMatchObject({ ok: true });
+    expect(mirrorConversation).not.toHaveBeenCalled();
+    await expect(ask('conversation.audio', { transcript: 'hello' }, 'hello')).resolves.toMatchObject({ ok: true });
+    expect(mirrorConversation).toHaveBeenCalledExactlyOnceWith({ attachment: owner, question: 'hello', reply: 'reply' });
+    mirrorConversation.mockImplementationOnce(() => { throw new Error('offline'); });
+    await expect(ask('conversation.interact', { content: 'typed' }, 'typed')).resolves.toMatchObject({ ok: true });
+    const held = backend({ mirrorConversation, holdForApproval: true });
+    await held.handleChatCompletion(browserTurn('held', {
+      browserAttachment: owner,
+      companionUiCapability: capability('conversation.interact', { content: 'held' }, { role: 'owner' }).signed,
+    }));
+    expect(mirrorConversation).toHaveBeenCalledTimes(2);
   });
 
   it('shows her something for this message only, and the message that can be stored knows nothing of it', async () => {

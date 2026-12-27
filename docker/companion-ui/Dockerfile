@@ -48,7 +48,7 @@ COPY src/shared/contracts/approval-envelope.ts \
      src/shared/contracts/trust-contracts.ts \
      /build/src/shared/contracts/
 COPY src/shared/routing/companion-id.ts /build/src/shared/routing/
-COPY src/shared/utils/broken-off.ts src/shared/utils/types.ts /build/src/shared/utils/
+COPY src/shared/utils/broken-off.ts src/shared/utils/hud-speech.ts src/shared/utils/types.ts /build/src/shared/utils/
 COPY src/system/trust/context-envelope.ts /build/src/system/trust/
 RUN npm run build
 # nginx hands these copies out as they are. The plain files stay for whoever takes no gzip.

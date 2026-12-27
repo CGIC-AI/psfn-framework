@@ -1,9 +1,14 @@
 import type { Figure } from './framing.js';
+import type { RoomMode } from './room-modes.js';
 import { RoomPhotos, type RoomPhotoControls } from './room-photos.js';
 import { phoneRotation, RoomView } from './room-view.js';
 
 export interface LiveRoomState {
   readonly phase: 'ready' | 'opening' | 'active';
+  readonly mode?: RoomMode;
+  readonly switching?: boolean;
+  readonly cameraAvailable?: boolean;
+  readonly swapSides?: () => void;
   readonly tracking?: 'off' | 'waiting' | 'on';
   readonly problem?: string;
   readonly photos?: RoomPhotoControls;
@@ -19,72 +24,134 @@ export class LiveRoom {
   private session?: AbortController;
   private tracking?: AbortController;
 
+  private lens?: AbortController;
+  private framing?: AbortController;
+  private video: HTMLVideoElement | null = null;
+  private figure?: Figure;
+  private mode: RoomMode = 'live';
+  private readonly cameraAvailable = typeof navigator.mediaDevices?.getUserMedia === 'function';
+
   constructor(private readonly canvas: HTMLCanvasElement, private readonly changed: (state: LiveRoomState) => void) {
-    if (typeof navigator.mediaDevices?.getUserMedia === 'function') changed({ phase: 'ready' });
+    changed({ phase: 'ready', cameraAvailable: this.cameraAvailable });
   }
 
   get busy(): boolean { return !!this.session; }
 
-  async open(figure: Figure): Promise<void> {
+  async open(figure: Figure, mode: RoomMode = 'live'): Promise<void> {
     if (this.session || document.hidden) return;
-    const { canvas } = this;
-    const session = this.session = new AbortController();
-    const { signal } = session;
-    this.changed({ phase: 'opening' });
-    const interrupted = (): void => this.close('Camera interrupted. Tap Live AR to try again.');
+    const { signal } = this.session = new AbortController();
+    this.figure = figure;
+    this.status = { phase: 'opening', mode };
+    this.changed(this.status);
     window.addEventListener('pagehide', () => this.close(), { signal });
     document.addEventListener('visibilitychange', () => { if (document.hidden) this.close(); }, { signal });
+    await this.show(mode);
+  }
+
+  async switchTo(mode: RoomMode): Promise<void> {
+    if (!this.session || !this.view || this.photos?.controls.busy || this.status.switching || this.mode === mode) return;
+    this.tracking?.abort();
+    this.tracking = undefined;
+    this.framing?.abort();
+    this.status = { phase: 'active', mode, switching: true };
+    this.report();
+    await this.show(mode);
+  }
+
+  private async show(mode: RoomMode): Promise<void> {
+    const session = this.session;
+    if (!session) return;
+    const selfie = mode === 'selfie';
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } },
-      });
-      const stop = (): void => stream.getTracks().forEach(track => track.stop());
-      if (signal.aborted) { stop(); return; }
-      signal.addEventListener('abort', stop, { once: true });
-      const track = stream.getVideoTracks()[0];
-      if (!track || track.readyState === 'ended') { interrupted(); return; }
-      track.addEventListener('ended', interrupted, { signal });
-      const video = document.createElement('video');
-      video.muted = video.autoplay = video.playsInline = true;
-      video.setAttribute('aria-hidden', 'true');
-      video.className = 'room-camera';
-      video.addEventListener('error', interrupted, { signal });
-      signal.addEventListener('abort', () => {
-        video.pause();
-        video.srcObject = null;
-        video.remove();
-      }, { once: true });
-      canvas.before(video);
-      video.srcObject = stream;
-      await video.play();
-      if (signal.aborted) return;
-      this.photos = new RoomPhotos(video, canvas, signal, () => this.report());
-      this.view = new RoomView(figure, canvas.clientWidth / (canvas.clientHeight || 1));
-      this.active();
+      if (mode === 'scene' || !this.video || selfie !== (this.mode === 'selfie')) {
+        // Release the old track before asking iOS for the other camera.
+        this.lens?.abort();
+        this.video = null;
+        if (mode !== 'scene') {
+          const lens = this.lens = new AbortController();
+          const video = await this.openLens(selfie, lens.signal);
+          if (lens.signal.aborted) return;
+          this.video = video;
+        }
+      }
+      this.frame(mode);
     } catch (error) {
-      if (signal.aborted) return;
-      this.close(error instanceof DOMException && error.name === 'NotAllowedError'
-        ? 'Allow camera access in the browser to use Live AR.'
-        : 'Could not open the camera. Close other camera apps and try again.');
+      if (session.signal.aborted) return;
+      this.lens?.abort();
+      this.video = null;
+      const problem = error instanceof DOMException && error.name === 'NotAllowedError'
+        ? 'Allow camera access in the browser to use the camera.'
+        : selfie ? 'Could not open the front camera. Close other camera apps or choose another mode.'
+          : 'Could not open the camera. Close other camera apps and try again.';
+      if (this.photos) this.frame('scene', problem);
+      else this.close(problem);
     }
+  }
+
+  private frame(mode: RoomMode, problem?: string): void {
+    if (!this.session || !this.figure) return;
+    const { canvas, video } = this;
+    this.mode = mode;
+    this.photos ??= new RoomPhotos(video, canvas, this.session.signal, () => this.report());
+    this.photos.setSource(video);
+    this.view = new RoomView(this.figure, canvas.clientWidth / (canvas.clientHeight || 1), mode);
+    this.framing = new AbortController();
+    this.view.photo?.bind(canvas, this.framing.signal);
+    this.active(problem);
+  }
+
+  private async openLens(selfie: boolean, signal: AbortSignal): Promise<HTMLVideoElement> {
+    const facingMode = selfie ? 'user' : 'environment';
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: false, video: { facingMode: { ideal: facingMode }, width: { ideal: 1280 }, height: { ideal: 720 } },
+    });
+    const stop = (): void => stream.getTracks().forEach(track => track.stop());
+    if (signal.aborted) { stop(); throw signal.reason; }
+    signal.addEventListener('abort', stop, { once: true });
+    const track = stream.getVideoTracks()[0];
+    if (!track || track.readyState === 'ended') throw new Error('Camera interrupted');
+    const actual = track.getSettings?.().facingMode;
+    if (selfie && actual && actual !== 'user') throw new Error('No front camera');
+    const interrupted = (): void => this.close('Camera interrupted. Open the camera to try again.');
+    track.addEventListener('ended', interrupted, { signal });
+    const video = document.createElement('video');
+    video.muted = video.autoplay = video.playsInline = true;
+    video.setAttribute('aria-hidden', 'true');
+    video.className = 'room-camera';
+    video.toggleAttribute('data-selfie', selfie);
+    video.addEventListener('error', interrupted, { signal });
+    signal.addEventListener('abort', () => {
+      video.pause();
+      video.srcObject = null;
+      video.remove();
+    }, { once: true });
+    this.canvas.before(video);
+    video.srcObject = stream;
+    await video.play();
+    return video;
   }
 
   afterDraw(): void { this.photos?.afterDraw(); }
 
   private report(): void {
-    this.changed({ ...this.status, photos: this.photos?.controls });
+    const selfie = this.mode === 'selfie' && !this.status.switching;
+    this.changed({
+      ...this.status, cameraAvailable: this.cameraAvailable,
+      photos: this.status.switching ? undefined : this.photos?.controls,
+      swapSides: selfie ? () => this.view?.photo?.swapSides() : undefined,
+    });
   }
 
   private active(problem?: string): void {
-    const available = typeof window.DeviceOrientationEvent !== 'undefined';
-    this.status = { phase: 'active', tracking: available ? this.tracking ? 'on' : 'off' : undefined, problem };
+    const available = this.mode === 'live' && typeof window.DeviceOrientationEvent !== 'undefined';
+    this.status = { phase: 'active', mode: this.mode, tracking: available ? this.tracking ? 'on' : 'off' : undefined, problem };
     this.report();
   }
 
   /** Request motion separately, in the tap handler. Denial leaves manual placement usable. */
   async toggleTracking(): Promise<void> {
     const { view } = this;
-    if (!view) return;
+    if (!view || view.photo || this.status.switching) return;
     if (this.tracking) {
       this.tracking.abort();
       this.tracking = undefined;
@@ -94,7 +161,7 @@ export class LiveRoom {
     }
     const tracking = this.tracking = new AbortController();
     const { signal } = tracking;
-    this.status = { phase: 'active', tracking: 'waiting' };
+    this.status = { phase: 'active', mode: this.mode, tracking: 'waiting' };
     this.report();
     const unavailable = (): void => {
       if (signal.aborted) return;
@@ -122,10 +189,14 @@ export class LiveRoom {
     if (!this.session) return;
     this.tracking?.abort();
     this.tracking = undefined;
+    this.framing?.abort();
+    this.lens?.abort();
+    this.video = null;
+    this.figure = undefined;
     this.session.abort();
     this.session = undefined;
     this.photos = undefined;
     this.view = null;
-    this.changed({ phase: 'ready', problem });
+    this.changed({ phase: 'ready', cameraAvailable: this.cameraAvailable, problem });
   }
 }

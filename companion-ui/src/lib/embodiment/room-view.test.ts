@@ -15,6 +15,86 @@ function orientation(alpha: number | null, beta: number | null = 90, gamma = 0, 
   return phoneRotation({ alpha, beta, gamma } as DeviceOrientationEvent, angle);
 }
 
+describe('photo framing', () => {
+  const eyes = new Vector3(figure.x, figure.eyes, figure.z);
+  const crown = new Vector3(figure.x, figure.crown, figure.z);
+  it.each(['photo', 'scene'] as const)('starts %s at full length and holds the crop while turning', mode => {
+    const view = new RoomView(figure, 0.45, mode);
+    const { camera, photo } = view;
+    expect(feet.clone().project(camera).y).toBeGreaterThan(-0.9);
+    expect(crown.clone().project(camera).y).toBeLessThan(0.9);
+    expect(tap(view, 0.6, -0.5)).toBe(false);
+    const start = eyes.clone().project(camera);
+    photo!.move(0.15, 0.1);
+    view.turn(-1);
+    view.advance(0.1, false);
+    const end = eyes.clone().project(camera);
+    expect(end.x - start.x).toBeCloseTo(0.3);
+    expect(end.y - start.y).toBeCloseTo(-0.2);
+    expect(camera.position.x).toBeGreaterThan(figure.x);
+    view.resize(1.6);
+    expect(eyes.clone().project(camera).distanceTo(end)).toBeLessThan(1e-5);
+    view.turn(0);
+    expect(camera.position.x).toBeCloseTo(figure.x);
+    view.center();
+    expect(eyes.clone().project(camera).distanceTo(start)).toBeLessThan(1e-5);
+  });
+
+  it('leaves room in the selfie, swaps sides and zooms around a pinch without drifting', () => {
+    const { camera, photo } = new RoomView(figure, 0.48, 'selfie');
+    const before = eyes.clone().project(camera);
+    expect(before.x).toBeGreaterThan(0.35);
+    expect(crown.clone().project(camera).y).toBeLessThan(0.95);
+    expect(feet.clone().project(camera).y).toBeLessThan(-1);
+    photo!.swapSides();
+    const swapped = eyes.clone().project(camera);
+    expect(swapped.x).toBeCloseTo(-before.x);
+    const distance = photo!.distance;
+    photo!.move(0, 0, 1.5, (1 + swapped.x) / 2, (1 - swapped.y) / 2);
+    expect(photo!.distance).toBeCloseTo(distance / 1.5);
+    const now = eyes.clone().project(camera);
+    expect(now.x).toBeCloseTo(swapped.x);
+    expect(now.y).toBeCloseTo(swapped.y);
+  });
+
+  it('keeps a scene anchored when the subject moves or turns', () => {
+    const view = new RoomView(figure, 0.5, 'scene');
+    const background = view.backdrop!.camera;
+    const initial = eyes.clone().project(background);
+    view.photo!.move(0.2, 0.25, 1.3);
+    view.turn(1);
+    expect(eyes.clone().project(background)).toEqual(initial);
+    expect(eyes.clone().project(view.camera)).not.toEqual(initial);
+    view.resize(1.8);
+    expect(background.aspect).toBe(1.8);
+    expect(background.position.x).toBe(figure.x);
+  });
+
+  it('tracks two fingers, continues dragging after one lifts and releases on exit', () => {
+    const { camera, photo } = new RoomView(figure, 0.5, 'photo');
+    const canvas = document.createElement('canvas');
+    canvas.getBoundingClientRect = () => new DOMRect(15, 20, 400, 800);
+    canvas.setPointerCapture = () => {};
+    const session = new AbortController();
+    photo!.bind(canvas, session.signal);
+    const touch = (type: string, pointerId: number, clientX: number) =>
+      canvas.dispatchEvent(new PointerEvent(type, { pointerId, clientX, clientY: 300 }));
+    const before = photo!.distance;
+    touch('pointerdown', 1, 165);
+    touch('pointerdown', 2, 265);
+    touch('pointermove', 1, 115);
+    touch('pointermove', 2, 315);
+    expect(photo!.distance).toBeCloseTo(before / 2);
+    expect(eyes.clone().project(camera).x).toBeCloseTo(0);
+    touch('pointerup', 1, 115);
+    touch('pointermove', 2, 355);
+    expect(eyes.clone().project(camera).x).toBeCloseTo(0.2);
+    session.abort();
+    touch('pointermove', 2, 395);
+    expect(eyes.clone().project(camera).x).toBeCloseTo(0.2);
+  });
+});
+
 describe('live camera placement', () => {
   it('turns before stepping, walks to the tapped floor point and turns back to face the phone', () => {
     const view = new RoomView(figure, 0.5);

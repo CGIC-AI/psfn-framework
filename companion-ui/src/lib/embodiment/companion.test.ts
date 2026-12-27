@@ -33,6 +33,62 @@ beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'] }); });
 afterEach(() => { vi.useRealTimers(); });
 
 describe('Companion', () => {
+  it('uses her own resting stance for portraits and offers one-off actions as stills', async () => {
+    const { companion } = await open();
+    await companion.learn([
+      { id: 'rest', kind: 'idle', loop: true, data: motionFile() },
+      { id: 'touch-hair', kind: 'idle', loop: false, data: motionFile({ lift: 1.2 }) },
+    ], signal);
+    const { poses } = companion;
+    poses.choose('portrait');
+    expect(poses.layer?.motion.id).toBe('rest');
+    expect(poses.choices.map(item => item.label)).toEqual(['Natural', 'Portrait', 'Head tilt', 'Hands up', 'Touch hair']);
+    poses.choose('motion:touch-hair', 1);
+    expect(poses.layer?.time).toBeLessThan(1);
+    expect(poses.layer?.time).toBeGreaterThan(0.99);
+    poses.choose('absent');
+    expect(poses.selected).toBe('motion:touch-hair');
+  });
+
+  it.each(['0', '1'] as const)('holds a portrait pose on a bare VRM %s without stopping speech', async version => {
+    const { vrm, companion } = await open(humanoidModel(version));
+    const hands = () => (['left', 'right'] as const).map(side => place(vrm, `${side}Hand`));
+    run(companion, 0.2);
+    const before = hands();
+    companion.poses.choose('cheer');
+    companion.setTurn('talking');
+    companion.mouth.hear(() => 0.7);
+    run(companion, 0.5);
+    const raised = hands();
+    raised.forEach((hand, i) => expect(hand.y).toBeGreaterThan(before[i]!.y + 0.6));
+    expect(companion.mouth.open).toBeGreaterThan(0);
+    run(companion, 1);
+    hands().forEach((hand, i) => expect(hand.distanceTo(raised[i]!)).toBeLessThan(1e-5));
+    companion.poses.choose('');
+    run(companion, 0.1);
+    hands().forEach((hand, i) => expect(hand.distanceTo(before[i]!)).toBeLessThan(0.04));
+  });
+
+  it('holds a chosen frame of a loaded gesture, including in reduced motion, and resumes the conversation', async () => {
+    const { companion, vrm } = await open();
+    await companion.learn([{ id: 'gesture-wave', kind: 'gesture', gesture: 'wave', loop: false,
+      data: motionFile({ seconds: 2, lift: 1.4 }) }], signal);
+    const wave = companion.poses.choices.find(choice => choice.label === 'Wave')!;
+    companion.poses.choose(wave.id);
+    run(companion, 0.2, { still: true });
+    const lifted = place(vrm, 'rightHand');
+    expect(companion.liftedHands()).toHaveLength(1);
+    companion.act(action({ expression: 'joy', holdMs: 1000 }));
+    run(companion, 3);
+    expect(place(vrm, 'rightHand').distanceTo(lifted)).toBeLessThan(1e-5);
+    companion.poses.choose(wave.id, 0.2);
+    run(companion, 0.1, { still: true });
+    expect(place(vrm, 'rightHand').distanceTo(lifted)).toBeGreaterThan(0.1);
+    companion.poses.choose('');
+    run(companion, 0.1);
+    expect(companion.liftedHands()).toBeNull();
+  });
+
   it.each(['0', '1'] as const)('stands with her arms down when a VRM %s comes without motions', async (version) => {
     const { vrm, companion } = await open(humanoidModel(version));
     run(companion, 0.1);

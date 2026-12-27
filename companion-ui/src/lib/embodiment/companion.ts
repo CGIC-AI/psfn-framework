@@ -13,6 +13,7 @@ import { Gaze } from './gaze.js';
 import { loadMotion, type LoadedModel } from './load-model.js';
 import { AvatarModelError } from './model-file.js';
 import { Mouth } from './mouth.js';
+import { PhotoPoses } from './photo-poses.js';
 import { Poise } from './poise.js';
 import { touchedRegion, type BodyRegion } from './touch.js';
 
@@ -27,6 +28,7 @@ export interface StageMotion extends Omit<MotionInfo, 'duration'> {
 
 /** One companion on the stage: what she is asked to do, says and looks at, as a pose for every frame. */
 export class Companion {
+  readonly poses: PhotoPoses;
   readonly mouth = new Mouth();
   readonly figure: Figure;
   private readonly director = new Director();
@@ -49,7 +51,12 @@ export class Companion {
     this.walk = new Walk(vrm);
     this.body = new Body(vrm, this.figure);
     this.face = new FaceRig(vrm);
-    this.add({ id: STANDING, kind: 'idle', loop: true }, standingClip(vrm));
+    const standing = standingClip(vrm);
+    const rest = { id: STANDING, kind: 'idle', loop: true, duration: standing.duration } as const;
+    const cheer = { ...rest, id: '@photo-cheer' };
+    this.poses = new PhotoPoses(rest, cheer);
+    this.add(rest, standing);
+    this.body.addClip(cheer.id, standingClip(vrm, true));
   }
 
   static async from({ gltf }: LoadedModel, vrm: VRM): Promise<Companion> {
@@ -66,7 +73,9 @@ export class Companion {
 
   private add(motion: Omit<MotionInfo, 'duration'>, clip: AnimationClip): void {
     this.body.addClip(motion.id, clip);
-    this.director.addMotion({ ...motion, duration: clip.duration });
+    const info = { ...motion, duration: clip.duration };
+    this.director.addMotion(info);
+    this.poses.add(info);
   }
 
   setTurn(turn: TurnState): void { this.director.setTurn(turn); }
@@ -108,25 +117,28 @@ export class Companion {
     director.advance(dt, still);
     mouth.advance(dt);
     this.walk.restore();
-    body.pose(director.layers);
+    const pose = this.poses.layer;
+    body.pose(pose ? [pose] : director.layers);
     if (stride && !still) this.walk.pose(stride);
     const moods = director.moods.weights();
-    if (!still) {
+    if (!still && !pose) {
       poise.advance(dt, director.state, moods);
       body.breathe(poise.breath);
     }
     const partner = body.lookTo(eye);
-    if (still) { gaze.rest(partner); blink.rest(); }
+    if (still || pose) { gaze.rest(partner); blink.rest(); }
     else {
       if (gaze.advance(dt, director.gaze, director.state, partner)) blink.now();
       blink.advance(dt);
     }
     // Eyes stay on their mark while the head nods or shakes around them.
-    const gesture = headTurn(director);
-    body.turnHead({ yaw: gaze.head.yaw + gesture.yaw, pitch: gaze.head.pitch + gesture.pitch }, still ? 0 : poise.tilt);
+    const gesture = pose ? { yaw: 0, pitch: 0 } : headTurn(director);
+    const tilt = this.poses.selected === 'tilt' ? 13 : still || pose ? 0 : poise.tilt;
+    body.turnHead({ yaw: gaze.head.yaw + gesture.yaw, pitch: gaze.head.pitch + gesture.pitch }, tilt);
     const eyes = { yaw: gaze.eyes.yaw - gesture.yaw, pitch: gaze.eyes.pitch - gesture.pitch };
     body.turnEyes(eyes, this.headPlace().distanceTo(eye));
-    const face = still || poise.smile < 0.01 ? moods : new Map(moods).set(HINT.mood, (moods.get(HINT.mood) ?? 0) + poise.smile * HINT.share);
+    const smile = pose ? 1 : still ? 0 : poise.smile;
+    const face = smile < 0.01 ? moods : new Map(moods).set(HINT.mood, (moods.get(HINT.mood) ?? 0) + smile * HINT.share);
     // The upper lid follows an eye that looks down.
     this.face.apply(face, mouth, Math.max(blink.value, clamp(eyes.pitch / 11, 0, 1) * 0.25));
     this.accessories.apply(moods, dt, still, director.state, director.wish);
@@ -152,7 +164,7 @@ export class Companion {
 
   /** The fingertips of the hands she lifts, for a camera that wants to show them; null while she makes no gesture. */
   liftedHands(): Vector3[] | null {
-    if (!this.director.performing) return null;
+    if (!this.poses.layer && !this.director.performing) return null;
     return (['left', 'right'] as const).flatMap((side) => {
       const elbow = this.place(`${side}LowerArm`);
       const forearm = elbow && this.place(`${side}Hand`)?.sub(elbow);

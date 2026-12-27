@@ -140,6 +140,19 @@ describe('the full view', () => {
 });
 
 describe('Live AR', () => {
+  it('lets a drag start in one touch even when the photo controls have faded', () => {
+    const fullScreen = open({ platform: 'ios' });
+    const drag = vi.fn();
+    picture().setAttribute('data-photo-frame', '');
+    picture().addEventListener('pointerdown', drag);
+    fullScreen.forCamera(view, vi.fn());
+    vi.advanceTimersByTime(4_000);
+    expect(shown()).toBe('quiet');
+    send(picture(), 'pointerdown');
+    expect(shown()).toBe('on');
+    expect(drag).toHaveBeenCalledOnce();
+  });
+
   it('fills the window only while the camera is open and does not request native full screen', () => {
     const browser = browserWithFullScreen();
     const fullScreen = open();

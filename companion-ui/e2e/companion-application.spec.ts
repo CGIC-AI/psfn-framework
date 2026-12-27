@@ -31,6 +31,7 @@ function keptAvatar() {
     motions: [
       { id: 'idle-1', kind: 'idle', loop: true, ...keep(motionFile({ seconds: 2, lift: 0.2 })) },
       { id: 'talking-1', kind: 'talking', loop: true, ...keep(motionFile({ seconds: 3, lift: 0.4 })) },
+      { id: 'gesture-wave', kind: 'gesture', gesture: 'wave', loop: false, ...keep(motionFile({ seconds: 2, lift: 1.4 })) },
     ],
   };
   const asked: string[] = [];
@@ -939,6 +940,108 @@ test.describe('on a phone', () => {
         await expect(page.getByRole('img', { name: /Canopy in 3D/u })).toBeVisible();
       });
 
+      test('photo poses, mirrored selfies and scenes share one local gallery', async ({ page }) => {
+        await page.addInitScript(() => {
+          Object.defineProperty(navigator.mediaDevices, 'getUserMedia', { value: async (request: MediaStreamConstraints) => {
+            const device = (request.video as MediaTrackConstraints).facingMode as ConstrainDOMStringParameters;
+            document.body.dataset.lens = String(device.ideal);
+            const lens = document.createElement('canvas');
+            const draw = lens.getContext('2d')!;
+            const stream = lens.captureStream(12);
+            const paint = () => {
+              draw.fillStyle = 'red';
+              draw.fillRect(0, 0, 150, 150);
+              draw.fillStyle = 'blue';
+              draw.fillRect(150, 0, 150, 150);
+              if (stream.active) requestAnimationFrame(paint);
+            };
+            paint();
+            return stream;
+          } });
+          Object.defineProperties(navigator, {
+            canShare: { value: () => true },
+            share: { value: async () => { throw new DOMException('Canceled', 'AbortError'); } },
+          });
+        });
+        const { opened, frames } = await attachCluster(page, {}, open);
+        const button = (label: string) => page.getByRole('button', { name: label, exact: true });
+        const select = (label: string) => page.getByRole('combobox', { name: label, exact: true });
+        if (name === 'app') {
+          await button('Room and light').tap();
+          await button('Photo').tap();
+        } else await select('Open photo mode').selectOption('photo');
+        const mode = select('Photo mode');
+        const pose = select('Photo pose');
+        const settings = page.getByLabel('AR settings', { exact: true });
+        await expect(mode).toHaveValue('photo');
+        await expect(pose).toHaveValue('portrait');
+        await expect(page.locator('body')).toHaveAttribute('data-lens', 'environment');
+        await pose.selectOption({ label: 'Wave' });
+        await settings.tap();
+        await page.getByLabel('Moment').fill('72');
+        await settings.tap();
+        await mode.selectOption('selfie');
+        const camera = page.locator('video.room-camera');
+        await expect(camera).toHaveCSS('transform', 'matrix(-1, 0, 0, 1, 0, 0)');
+        await expect(page.locator('body')).toHaveAttribute('data-lens', 'user');
+        await expect(pose).toHaveValue('motion:gesture-wave');
+        await expect(pose).toBeInViewport({ ratio: 1 });
+        const shutter = button('Take photo');
+        const gallery = page.getByLabel('View photos', { exact: true });
+        await shutter.tap();
+        await expect(gallery).toHaveText('1');
+        const sides = await gallery.locator('img').evaluate(async node => {
+          const image = node as HTMLImageElement;
+          await image.decode();
+          const bitmap = document.createElement('canvas');
+          const draw = bitmap.getContext('2d')!;
+          draw.drawImage(image, 0, 0, 300, 150);
+          return [8, 292].map(x => [...draw.getImageData(x, 5, 1, 1).data].slice(0, 3));
+        });
+        expect(sides[0]![2]).toBeGreaterThan(245);
+        expect(sides[1]![0]).toBeGreaterThan(245);
+        await settings.tap();
+        await expect(page.getByLabel('Moment')).toHaveValue('72');
+        await button('Swap sides').tap();
+        await settings.tap();
+        await mode.selectOption('scene');
+        await expect(camera).toHaveCount(0);
+        await settings.tap();
+        await select('Scene background').selectOption('studio');
+        await settings.tap();
+        await shutter.tap();
+        await expect(gallery).toHaveText('2');
+        await mode.selectOption('live');
+        await expect(pose).toHaveValue('');
+        await expect(gallery).toHaveText('2');
+        await button('Exit AR').tap();
+        await expect(camera).toHaveCount(0);
+        expect(opened).toHaveLength(1);
+        expect(frames.filter(frame => frame.resource === 'conversation.interact')).toEqual([]);
+      });
+
+      test('floor placement exports the chosen pose and drops stale AR links when it changes', async ({ page }) => {
+        await page.addInitScript(() => {
+          const supports = DOMTokenList.prototype.supports;
+          DOMTokenList.prototype.supports = function (feature) {
+            return feature === 'ar' || supports.call(this, feature);
+          };
+        });
+        await attachCluster(page, {}, open);
+        if (name === 'app') await page.getByRole('button', { name: 'Room and light', exact: true }).tap();
+        const floor = page.getByText('Floor placement', { exact: true });
+        const pose = page.getByLabel('Photo pose', { exact: true });
+        const link = page.getByRole('link', { name: 'Place on floor' });
+        await floor.tap();
+        await pose.selectOption({ label: 'Wave' });
+        await page.getByRole('button', { name: 'Prepare AR pose' }).tap();
+        await expect(link).toHaveAttribute('href', /^blob:.*#allowsContentScaling=0$/u);
+        await page.getByLabel('Moment').fill('30');
+        await expect(link).toHaveCount(0);
+        await floor.tap();
+        await expect(pose).toHaveValue('');
+      });
+
       test('she fills the window of an iPhone, and nothing is loaded again for it', async ({ page }) => {
         // Safari on an iPhone has real full screen for videos only.
         await page.addInitScript(() => {
@@ -981,7 +1084,7 @@ test.describe('on a phone', () => {
           const light = page.getByLabel('Light', { exact: true });
           await light.focus();
           await page.keyboard.press('Shift');
-          await expect.poll(() => notFaded(page), { timeout: 10_000 }).toEqual(['Room and light', 'Room', 'Light', 'Look', 'Live AR']);
+          await expect.poll(() => notFaded(page), { timeout: 10_000 }).toEqual(['Room and light', 'Room', 'Light', 'Look', 'Live AR', 'Open photo mode']);
           await light.tap();
           await light.selectOption('night');
           await light.tap();

@@ -350,8 +350,29 @@ deletes them when they sign out. A picture of their own lies in the browser's ca
 storage (`companion-ui.picture`), is never sent anywhere, and goes at the same
 moment. The Garden forgets these choices with the page.
 
-**Live AR.** In the 3D view, open **Room and light** (the lamp) or use the
-room controls in Garden Presence. Choose **Live AR** and allow camera access.
+**Photo and Selfie.** In the app, open **Avatar → Room and light** (the lamp).
+In Garden Presence, open **Photos**. Choose a starting frame.
+
+| Mode | What you see |
+| --- | --- |
+| **Photo** | Her full body over the rear camera. Drag her feet to the spot you want. |
+| **Selfie** | A closer portrait to one side of the front camera. Your view and the saved image use the same mirror effect. Use **AR settings → Swap sides** to switch places. |
+| **Scene** | The current backdrop with no camera access. Change it under **AR settings**. In the app, use **Choose scene picture** there to pick a background from your device. |
+
+Drag to move her and pinch to resize. With a mouse, drag and scroll.
+With the canvas focused, use the arrow keys and + or −. The curved arrows
+turn her in place. **Center** in **AR settings** restores the starting frame.
+These modes let you compose the shot by hand. For a tracked floor on iPhone,
+use **Place on floor** below.
+
+On a VRM avatar, **Pose** holds a portrait, head tilt, raised arms or one of
+her gestures. Gestures appear as the avatar's motion files load. Choose a
+gesture and drag **Moment** under **AR settings** to pick the exact instant.
+She can still talk. Choose **Natural** to let her move freely again.
+Unrigged models support placement and rotation only.
+
+**Live AR.** Choose **Live AR** from the room controls or the **Mode** menu
+and allow camera access. Returning to Live AR releases a held photo pose.
 Aim slightly down at an open floor. Tap a nearby spot to have her walk over.
 Speech, gestures and touch reactions continue. The view fills the window.
 After four seconds of inactivity, the controls fade. Tap once to bring
@@ -359,26 +380,32 @@ them back without moving her. Use the curved arrows at the bottom to turn
 her 30° in place, even mid-walk. **Face me** turns her toward you
 without changing her spot. With reduced motion she moves directly to each spot.
 
-The **camera button** stays visible at bottom right. Tap it to take a photo while she moves.
+**Taking a photo.** The **camera button** stays visible at bottom right
+in all four modes. Tap it to take a photo while she moves or holds a pose.
 It captures the current view of her in the room, without the controls or chat.
 On iPhone the shutter opens the system sheet. Choose **Save Image** to put
 the photo in Photos. Browsers without file sharing start a download.
 If you cancel or the sheet fails to open, tap the bottom-left thumbnail,
 pick the photo and tap **Save or share** or **Download**. The strip holds up to
 eight shots. New shots can replace the oldest one handed off to the system.
-Use **Remove photo** to free a spot if needed. Save pictures you want to keep before
-leaving Live AR or switching apps. The strip clears when the camera closes.
-Photos never go to chat automatically.
+Use **Remove photo** to free a spot if needed. Switch with **Mode** at the top
+to keep the strip open across lenses and scenes. A failed lens switch returns
+you to Scene with the same photos. Save pictures you want to keep before
+exiting or switching apps. The strip clears when the session closes. Photos
+never go to chat automatically.
 
-The browser estimates a level floor. Open **AR settings** (top-right sliders)
+**Motion tracking.** In Live AR the browser estimates a level floor.
+Open **AR settings** (top-right sliders)
 to find **Center** and **Follow phone**. **Follow phone** can use motion permission
 to follow the angle of the phone. Use **Center** to bring her back in front of
 you after changing where you stand. The preview stays on this device. Starting
-Live AR stops camera and screen sharing in chat. **Exit AR** (top-left ×) or leaving the view
+any of the four modes stops camera and screen sharing in chat. The top-left × or leaving the view
 stops the camera. You can start sharing again separately.
 
 **Still pose on iPhone.** In Safari, open **Room and light** in the 3D view (or the room
-controls in Garden Presence). Choose **Prepare AR pose**, then **Place on floor**.
+controls in Garden Presence). Open **Floor placement**. On a VRM avatar you
+can choose a pose and adjust a gesture's **Moment** before exporting.
+Choose **Prepare AR pose**, then **Place on floor**.
 In Apple's AR Quick Look, select **AR** and move the phone slowly over a clear
 patch of floor. Aim away from tables, which are horizontal surfaces too. The
 preview holds the current pose at the model's size, with its lowest visible

@@ -5,6 +5,8 @@
   import { AR_ICON, type QuickLookState } from '$companion/embodiment/quick-look.js';
   import '$companion/embodiment/room-photos.css';
   import type { LiveRoomState } from '$companion/embodiment/live-room.js';
+  import type { PhotoPoseControls } from '$companion/embodiment/photo-poses.js';
+  import { ROOM_MODES, roomHint, roomLabel, type RoomMode } from '$companion/embodiment/room-modes.js';
   import { fullScreen } from '$companion/full-screen.js';
   import { TOUCH_REACTIONS } from '$companion/touch-reactions.js';
   import type { PassthroughState } from '$companion/embodiment/passthrough.js';
@@ -46,6 +48,7 @@
   let status = $state.raw<Status>({ phase: 'loading', percent: 0 });
   let attempt = $state(0);
   let ar = $state.raw<QuickLookState | null>(null);
+  let poses = $state.raw<PhotoPoseControls | null>(null);
   let live = $state.raw<LiveRoomState | null>(null);
   let xr = $state.raw<PassthroughState | null>(null);
   let pageVisible = $state(document.visibilityState === 'visible');
@@ -84,6 +87,7 @@
     };
     live = null;
     ar = null;
+    poses = null;
     xr = null;
     report({ phase: 'loading', percent: 0 });
     try {
@@ -111,9 +115,10 @@
           },
           onFailed: fail,
           onQuickLook: next => { ar = next; },
+          onPhotoPoses: next => { poses = next; },
           onLiveRoom: next => {
             live = next;
-            canvas.setAttribute('aria-label', next.phase === 'active' ? `${label} in Live AR. Tap the floor to walk or touch the avatar.` : instructions);
+            canvas.setAttribute('aria-label', next.phase === 'active' ? roomLabel(label, next.mode) : instructions);
           },
           onTouch: region => live?.phase === 'active' && created.react(TOUCH_REACTIONS[region === 'head' ? 'headpat' : region === 'cheek' ? 'petting' : 'hug']),
           onPassthrough: next => { xr = next; },
@@ -171,6 +176,21 @@
 
 <svelte:document onvisibilitychange={() => { pageVisible = document.visibilityState === 'visible'; }} />
 
+{#snippet posePicker(controls: PhotoPoseControls)}
+  <select class="room-pose" aria-label="Photo pose" value={controls.selected} onchange={e => controls.choose(e.currentTarget.value)}>
+    {#each controls.choices as pose (pose.id)}<option value={pose.id}>{pose.label}</option>{/each}
+  </select>
+{/snippet}
+
+{#snippet poseMoment(controls: PhotoPoseControls)}
+  {#if controls.moment !== undefined}
+    <label class="pose-moment">Moment
+      <input type="range" min="0" max="100" value={Math.round(controls.moment * 100)}
+        oninput={e => controls.choose(controls.selected, e.currentTarget.valueAsNumber / 100)} />
+    </label>
+  {/if}
+{/snippet}
+
 <div class="presence-stage" data-stage={status.phase}>
   <div class="presence-canvas" bind:this={frame}></div>
   {#if status.phase === 'loading'}
@@ -192,13 +212,26 @@
     </div>
   {:else if live && live.phase !== 'ready'}
     {@const photos = live.photos}
-    <div class="room-ui" role="group" aria-label="Live AR">
+    {@const mode = live.mode ?? 'live'}
+    {@const action = !inRoom ? 'Cancel' : mode === 'live' ? 'Exit AR' : 'Exit photo mode'}
+    <div class="room-ui" role="group" aria-label={ROOM_MODES[mode]}>
       <div class="room-bar">
-        <button type="button" class="room-exit fades" aria-label={inRoom ? 'Exit AR' : 'Cancel'}
-          title={inRoom ? 'Exit AR' : 'Cancel'} onclick={() => { stage?.toggleLiveRoom(); }}>
+        <button type="button" class="room-exit fades" aria-label={action}
+          title={action} onclick={() => { stage?.toggleLiveRoom(); }}>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6" /></svg>
         </button>
         {#if inRoom}
+          <div class="room-composition fades">
+            <label><span>Mode</span>
+              <select aria-label="Photo mode" value={mode} disabled={live.switching || photos?.busy}
+                onchange={e => stage?.toggleLiveRoom(e.currentTarget.value as RoomMode)}>
+                {#each Object.entries(ROOM_MODES) as [key, name] (key)}
+                  {#if live.cameraAvailable !== false || key === 'scene'}<option value={key}>{name}</option>{/if}
+                {/each}
+              </select>
+            </label>
+            {#if poses}<label><span>Pose</span>{@render posePicker(poses)}</label>{/if}
+          </div>
           <details class="room-menu room-settings fades" name="room-menu">
             <summary aria-label="AR settings" title="AR settings">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
@@ -207,22 +240,31 @@
             </summary>
             <div class="room-options">
               <button type="button" onclick={() => { stage?.centerLiveRoom(); }}>Center</button>
+              {#if live.swapSides}<button type="button" onclick={live.swapSides}>Swap sides</button>{/if}
+              {#if mode === 'scene'}
+                <select aria-label="Scene background" bind:value={scene.backdrop}>
+                  {#each EMBODIMENT_BACKDROPS as word (word)}<option value={word}>{BACKDROP_NAMES[word]}</option>{/each}
+                </select>
+              {/if}
               {#if live.tracking}
                 <button type="button" aria-pressed={live.tracking === 'on'} disabled={live.tracking === 'waiting'}
                   onclick={() => { stage?.toggleRoomTracking(); }}>
                   {live.tracking === 'waiting' ? 'Waiting…' : live.tracking === 'on' ? 'Stop tracking' : 'Follow phone'}
                 </button>
               {/if}
+              {#if poses}{@render poseMoment(poses)}{/if}
             </div>
           </details>
         {/if}
       </div>
       {#if photos?.problem || live.problem || !photos?.selected}
-        <p data-hint={inRoom && !live.problem && !photos?.problem || undefined} role="status">
-          {photos?.problem ?? live.problem ?? (inRoom ? 'Tap the floor to walk. Tap to show controls.' : 'Opening camera…')}
-        </p>
+        {#key mode + live.phase + String(live.switching)}
+          <p data-hint={inRoom && !live.switching && !live.problem && !photos?.problem || undefined} role="status">
+            {photos?.problem ?? live.problem ?? (inRoom && !live.switching ? roomHint(mode) : 'Opening camera…')}
+          </p>
+        {/key}
       {/if}
-      {#if inRoom}
+      {#if inRoom && !live.switching}
         <div class="room-dock">
           {#if photos?.selected}
             <details class="room-menu room-gallery" name="room-menu">
@@ -298,21 +340,40 @@
         {#each STAGE_LOOKS as word (word)}<option value={word}>{LOOK_NAMES[word]}</option>{/each}
       </select>
       {#if live && (!xr || xr.phase === 'ready')}
-        <button type="button" class="presence-xr" aria-label="Live AR" onclick={() => { stage?.toggleLiveRoom(); }}>Live AR</button>
+        {#if live.cameraAvailable !== false}
+          <button type="button" class="presence-xr" aria-label="Live AR" onclick={() => { stage?.toggleLiveRoom('live'); }}>Live AR</button>
+        {/if}
+        <select aria-label="Open photo mode" value="" onchange={e => stage?.toggleLiveRoom(e.currentTarget.value as RoomMode)}>
+          <option disabled value="">Photos</option>
+          {#if live.cameraAvailable !== false}
+            <option value="photo">Photo</option>
+            <option value="selfie">Selfie</option>
+          {/if}
+          <option value="scene">Scene</option>
+        </select>
         {#if live.problem}<p class="presence-xr" role="alert">{live.problem}</p>{/if}
       {/if}
       {#if ar}
-        {#if ar.href}
-          <a rel="ar" class="presence-xr" href={ar.href} aria-label="Place on floor"><img src={AR_ICON} alt="" width="24" height="24" /></a>
-        {/if}
-        <button type="button" class="presence-xr" disabled={ar.preparing} onclick={() => { stage?.prepareQuickLook(); }}>
-          {ar.preparing ? 'Preparing…' : ar.href ? 'Refresh pose' : 'Prepare AR pose'}
-        </button>
-        {#if ar.problem}
-          <p class="presence-xr" role="alert">{ar.problem}</p>
-        {:else if ar.href}
-          <p class="presence-xr">Still pose. In AR, aim at a clear patch of floor and move your phone slowly.</p>
-        {/if}
+        <details class="presence-floor" ontoggle={e => {
+          if (!e.currentTarget.open && poses?.selected) poses.choose('');
+        }}>
+          <summary class="presence-xr">Floor placement</summary>
+          {#if poses}
+            {@render posePicker(poses)}
+            {#if poses.moment !== undefined}<div class="presence-xr">{@render poseMoment(poses)}</div>{/if}
+          {/if}
+          {#if ar.href}
+            <a rel="ar" class="presence-xr" href={ar.href} aria-label="Place on floor"><img src={AR_ICON} alt="" width="24" height="24" /></a>
+          {/if}
+          <button type="button" class="presence-xr" disabled={ar.preparing} onclick={() => { stage?.prepareQuickLook(); }}>
+            {ar.preparing ? 'Preparing…' : ar.href ? 'Refresh pose' : 'Prepare AR pose'}
+          </button>
+          {#if ar.problem}
+            <p class="presence-xr" role="alert">{ar.problem}</p>
+          {:else if ar.href}
+            <p class="presence-xr">Still pose. In AR, aim at a clear patch of floor and move your phone slowly.</p>
+          {/if}
+        </details>
       {/if}
       {#if xr}
         <button type="button" class="presence-xr" aria-pressed={xr.phase === 'active'}
@@ -418,6 +479,7 @@
   }
   /* Without the browser's own look, which may put a white ground under pale words. The arrow is two corners. */
   .presence-place select {
+    max-width: 100%;
     min-height: 2.75rem;
     appearance: none;
     border: 1px solid var(--stage-line);
@@ -430,6 +492,9 @@
     color: inherit;
     backdrop-filter: blur(16px);
   }
+  .presence-place:has(.presence-floor[open]) > :not(.presence-floor) { display: none; }
+  .presence-floor summary { padding-block: 0.65rem; cursor: pointer; }
+  .presence-floor[open] { display: grid; min-width: 0; gap: 0.4rem; max-height: 55dvh; overflow: auto; }
   a.presence-xr { display: inline-flex; align-items: center; gap: 0.5rem; text-decoration: none; }
   a.presence-xr::after { content: attr(aria-label); }
   .presence-xr {

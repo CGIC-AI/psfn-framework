@@ -160,7 +160,7 @@ export class Body {
 }
 
 /** Standing and breathing with the arms down, for a model that came without motions. */
-export function standingClip({ humanoid, meta }: VRM): AnimationClip {
+export function standingClip({ humanoid, meta }: VRM, raised = false): AnimationClip {
   const front = meta.metaVersion === '0' ? -1 : 1;
   const times = [0, 0.7, 1.4, 2.1, 2.8, 3.5, 4.2];
   const turn = (name: VRMHumanBoneName, angles: (breath: number) => readonly [number, number, number]): QuaternionKeyframeTrack[] => {
@@ -176,8 +176,8 @@ export function standingClip({ humanoid, meta }: VRM): AnimationClip {
     ...turn('spine', breath => [0.012 * breath, 0, 0]),
     ...turn('chest', breath => [-0.03 * breath, 0, 0]),
     ...turn('neck', breath => [0.016 * breath, 0, 0]),
-    ...turn('leftUpperArm', breath => [0.08, 0, -1.2 + 0.02 * breath]),
-    ...turn('rightUpperArm', breath => [0.08, 0, 1.2 - 0.02 * breath]),
+    ...turn('leftUpperArm', breath => [0.08, 0, raised ? 1.04 : -1.2 + 0.02 * breath]),
+    ...turn('rightUpperArm', breath => [0.08, 0, raised ? -1.04 : 1.2 - 0.02 * breath]),
     ...turn('leftLowerArm', () => [0, -0.22, 0]),
     ...turn('rightLowerArm', () => [0, 0.22, 0]),
   ]);

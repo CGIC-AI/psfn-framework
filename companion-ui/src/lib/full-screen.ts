@@ -113,7 +113,7 @@ export function createFullScreen(installation: Pick<typeof appInstallation, 'get
       delete target.dataset.keys;
       if (!closeCamera || !touched.closest('.room-shutter')) wake();
       // A tap to reveal the controls or dismiss a menu must not send her walking.
-      if (waking && closeCamera) {
+      if (waking && closeCamera && (dismiss || !touched.hasAttribute('data-photo-frame'))) {
         event.preventDefault();
         event.stopPropagation();
       }

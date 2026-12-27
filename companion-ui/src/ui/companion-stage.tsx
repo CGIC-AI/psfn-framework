@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import { showAvatar } from '../lib/embodiment/avatar-source.js';
 import type { BodyRegion, EmbodimentStage, TurnState } from '../lib/embodiment/index.js';
 import type { LiveRoomState } from '../lib/embodiment/live-room.js';
+import type { PhotoPoseControls } from '../lib/embodiment/photo-poses.js';
+import { roomLabel } from '../lib/embodiment/room-modes.js';
 import type { QuickLookState } from '../lib/embodiment/quick-look.js';
 import type { PassthroughState } from '../lib/embodiment/passthrough.js';
 import { AvatarModelError } from '../lib/embodiment/model-file.js';
@@ -55,6 +57,7 @@ export function CompanionStage({
   const [stage, setStage] = useState<EmbodimentStage | null>(null);
   const [status, setStatus] = useState<Status>({ phase: 'loading', percent: 0 });
   const [live, setLive] = useState<LiveRoomState | null>(null);
+  const [poses, setPoses] = useState<PhotoPoseControls | null>(null);
   const [ar, setAR] = useState<QuickLookState | null>(null);
   const [xr, setXr] = useState<PassthroughState | null>(null);
   const [attempt, setAttempt] = useState(0);
@@ -85,6 +88,7 @@ export function CompanionStage({
       report({ phase: 'failed', message: error instanceof AvatarModelError ? error.message : `${label} could not be shown in 3D.` });
     };
     setLive(null);
+    setPoses(null);
     setAR(null);
     setXr(null);
     report({ phase: 'loading', percent: 0 });
@@ -105,6 +109,7 @@ export function CompanionStage({
           if (!life.signal.aborted) setLive(next);
         },
         onQuickLook: setAR,
+        onPhotoPoses: setPoses,
         onPassthrough: setXr,
       });
       setStage(created);
@@ -129,8 +134,8 @@ export function CompanionStage({
 
   useEffect(() => {
     frameRef.current?.querySelector('canvas')?.setAttribute('aria-label',
-      hud ? `${label} in 3D` : live?.phase === 'active' ? `${label} in Live AR. Tap the floor to walk or touch the avatar.` : `${label} in 3D. Drag to look around, pinch or scroll to come closer. Arrow keys, plus and minus do the same.`);
-  }, [label, stage, live?.phase, hud]);
+      hud ? `${label} in 3D` : live?.phase === 'active' ? roomLabel(label, live.mode) : `${label} in 3D. Drag to look around, pinch or scroll to come closer. Arrow keys, plus and minus do the same.`);
+  }, [label, stage, live?.phase, live?.mode, hud]);
   useEffect(() => { stage?.setLight(light); }, [stage, light]);
   useEffect(() => { stage?.setLook(look); }, [stage, look]);
   useEffect(() => {
@@ -198,7 +203,7 @@ export function CompanionStage({
         </div>
       )}
       {ready && !hud && (
-        <StageControls live={live} onLive={() => { stage?.toggleLiveRoom(); }} onCenter={() => { stage?.centerLiveRoom(); }}
+        <StageControls live={live} poses={poses} onLive={mode => { stage?.toggleLiveRoom(mode); }} onCenter={() => { stage?.centerLiveRoom(); }}
           onTurn={direction => { stage?.turnInRoom(direction); }} onTracking={() => { stage?.toggleRoomTracking(); }}
           scene={scene} ar={ar} onAR={() => { stage?.prepareQuickLook(); }}
           xr={xr} onXR={() => { stage?.togglePassthrough(); }} hasPicture={Boolean(picture)} problem={problem} onScene={onScene}

@@ -23,7 +23,7 @@ function phone() {
   const changed = vi.fn<(next: LiveRoomState) => void>();
   const room = new LiveRoom(canvas, changed);
   const state = () => changed.mock.lastCall?.[0];
-  return { room, state, frame, stream, track, getUserMedia, requestPermission, play };
+  return { room, state, canvas, frame, stream, track, getUserMedia, requestPermission, play };
 }
 
 function tilt(beta: number | null) {
@@ -38,6 +38,87 @@ afterEach(() => {
 });
 
 describe('Live AR on a phone', () => {
+  it('reuses the rear lens, releases it before a selfie and removes tracking and drag listeners on switches', async () => {
+    const { room, canvas, state, getUserMedia, frame, track } = phone();
+    await room.open(figure);
+    const follow = vi.spyOn(room.view!, 'follow');
+    await room.toggleTracking();
+    await room.switchTo('photo');
+    tilt(75);
+    expect(follow).not.toHaveBeenCalled();
+    expect(getUserMedia).toHaveBeenCalledOnce();
+    expect(state()?.tracking).toBeUndefined();
+    expect(canvas.hasAttribute('data-photo-frame')).toBe(true);
+    const rear = room.view!.photo!;
+    const move = vi.spyOn(rear, 'move');
+    const front = camera();
+    getUserMedia.mockImplementationOnce(async () => {
+      expect(track.stop).toHaveBeenCalledOnce();
+      expect(frame.querySelector('video')).toBeNull();
+      return front.stream;
+    });
+    await room.switchTo('selfie');
+    expect(getUserMedia).toHaveBeenLastCalledWith(expect.objectContaining({
+      audio: false, video: expect.objectContaining({ facingMode: { ideal: 'user' } }),
+    }));
+    expect(frame.querySelector<HTMLVideoElement>('video[data-selfie]')?.srcObject).toBe(front.stream);
+    expect(state()?.swapSides).toBeTypeOf('function');
+    canvas.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft' }));
+    expect(move).not.toHaveBeenCalled();
+    await room.switchTo('scene');
+    expect(front.track.stop).toHaveBeenCalledOnce();
+    expect(state()?.swapSides).toBeUndefined();
+    expect(getUserMedia).toHaveBeenCalledTimes(2);
+    expect(frame.querySelector('video')).toBeNull();
+    room.close();
+    expect(canvas.hasAttribute('data-photo-frame')).toBe(false);
+  });
+
+  it('allows a photo of the stage without any camera device or permission', async () => {
+    const { canvas } = phone();
+    vi.stubGlobal('navigator', {});
+    const changed = vi.fn<(next: LiveRoomState) => void>();
+    const room = new LiveRoom(canvas, changed);
+    expect(changed).toHaveBeenCalledWith({ phase: 'ready', cameraAvailable: false });
+    await room.open(figure, 'scene');
+    expect(changed.mock.lastCall?.[0]).toMatchObject({
+      phase: 'active', mode: 'scene', cameraAvailable: false, photos: { take: expect.any(Function) },
+    });
+  });
+
+  it('keeps the gallery on a failed flip and refuses a rear lens presented as the front camera', async () => {
+    const { room, frame, state, getUserMedia } = phone();
+    await room.open(figure, 'photo');
+    const shots = state()!.photos!.shots;
+    const wrong = camera();
+    Object.assign(wrong.track, { getSettings: () => ({ facingMode: 'environment' }) });
+    getUserMedia.mockResolvedValueOnce(wrong.stream);
+    await room.switchTo('selfie');
+    expect(wrong.track.stop).toHaveBeenCalledOnce();
+    expect(frame.querySelector('video')).toBeNull();
+    expect(state()).toMatchObject({ phase: 'active', mode: 'scene', problem: expect.stringMatching(/front camera/u) });
+    expect(state()?.photos?.shots).toBe(shots);
+  });
+
+  it('ignores double taps and stops a late selfie grant after closing mid-switch', async () => {
+    const { room, frame, state, getUserMedia } = phone();
+    await room.open(figure, 'scene');
+    const late = camera();
+    let answer!: (value: typeof late.stream) => void;
+    getUserMedia.mockReturnValueOnce(new Promise(resolve => { answer = resolve; }));
+    const pending = room.switchTo('selfie');
+    expect(state()).toMatchObject({ switching: true, mode: 'selfie' });
+    expect(state()?.photos).toBeUndefined();
+    await room.switchTo('live');
+    expect(getUserMedia).toHaveBeenCalledOnce();
+    room.close();
+    answer(late.stream);
+    await pending;
+    expect(late.track.stop).toHaveBeenCalledOnce();
+    expect(state()?.phase).toBe('ready');
+    expect(frame.querySelector('video')).toBeNull();
+  });
+
   it('requests only rear video at a press and keeps it in a local inline preview under the canvas', async () => {
     const { room, state, frame, stream, getUserMedia, requestPermission } = phone();
     const send = vi.fn();

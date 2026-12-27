@@ -112,11 +112,11 @@ void main() {
   }
 
   /** `distance` is how far away she stands: that is where the lens is sharp. */
-  draw(camera: PerspectiveCamera, distance: number, glowing: boolean): void {
+  draw(camera: PerspectiveCamera, distance: number, glowing: boolean, background = camera): void {
     const { renderer, scene, film, size, wall: { material: { uniforms } } } = this;
     const { width, height } = renderer.getDrawingBufferSize(size);
     this.shown = true;
-    if (this.stale || this.moved(camera, height)) this.drawBehind(camera, distance, height);
+    if (this.stale || this.moved(background, height)) this.drawBehind(background, distance, height);
     uniforms.now!.value = this.behind.shown.texture;
     uniforms.before!.value = this.leaving?.shown.texture ?? null;
     uniforms.share!.value = this.leaving ? smoothstep(this.arrived / CHANGE_SECONDS) : 1;

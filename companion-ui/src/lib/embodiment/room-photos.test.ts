@@ -9,7 +9,8 @@ function setup() {
   avatar.width = 720;
   avatar.height = 1440;
   const drawImage = vi.fn();
-  const getContext = () => ({ drawImage });
+  const context = { drawImage, save: vi.fn(), translate: vi.fn(), scale: vi.fn(), restore: vi.fn() };
+  const getContext = () => context;
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(getContext as unknown as HTMLCanvasElement['getContext']);
   const encode = vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation(() => {});
   let number = 0;
@@ -31,12 +32,31 @@ function setup() {
     await finish();
     return photos.controls.selected!;
   };
-  return { video, avatar, drawImage, encode, urls, share, canShare, session, changed, photos, finish, shoot };
+  return { video, avatar, context, drawImage, encode, urls, share, canShare, session, changed, photos, finish, shoot };
 }
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe('local Live AR photos', () => {
+  it('mirrors only the camera in selfies and saves just the rendered canvas for a scene', async () => {
+    const { video, avatar, context, drawImage, photos, shoot } = setup();
+    video.toggleAttribute('data-selfie', true);
+    const selfie = await shoot();
+    expect(context.save).toHaveBeenCalledBefore(context.translate);
+    expect(context.translate).toHaveBeenCalledWith(720, 0);
+    expect(context.scale).toHaveBeenCalledWith(-1, 1);
+    expect(context.scale).toHaveBeenCalledBefore(drawImage);
+    expect(drawImage.mock.calls).toEqual([[video, 690, 0, 540, 1080, 0, 0, 720, 1440], [avatar, 0, 0, 720, 1440]]);
+    expect(context.restore.mock.invocationCallOrder[0]).toBeGreaterThan(drawImage.mock.invocationCallOrder[0]!);
+    expect(context.restore.mock.invocationCallOrder[0]).toBeLessThan(drawImage.mock.invocationCallOrder[1]!);
+    photos.setSource(null);
+    drawImage.mockClear();
+    const scene = await shoot();
+    expect(drawImage).toHaveBeenCalledExactlyOnceWith(avatar, 0, 0, 720, 1440);
+    expect(context.scale).toHaveBeenCalledOnce();
+    expect(photos.controls.shots).toEqual([scene, selfie]);
+  });
+
   it('copies one freshly rendered frame with the visible camera crop and no other layers', async () => {
     const { video, avatar, drawImage, encode, share, photos, finish } = setup();
     photos.afterDraw();

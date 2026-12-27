@@ -105,13 +105,13 @@ describe.each(['unix', 'wss'] as const)('%s outbound flow control', kind => {
     try {
       for (let batch = 0; batch < 4; batch++) {
         for (let index = 0; index < 64; index++) expect(app.connection.send({ batch, index })).toBe(true);
-        await new Promise(resolve => setTimeout(resolve, 10));
+        // Observe actual delivery on the peer before sending the next batch.
+        await expect.poll(() => received).toBe((batch + 1) * 64);
       }
       expect(received).toBe(256);
       expect(app.connection.destroyed).toBe(false);
       expect(app.connection.sendHeartbeat()).toBe(true);
-      await new Promise(resolve => setTimeout(resolve, 10));
-      expect(app.connection.sendHeartbeat()).toBe(true);
+      await expect.poll(() => app.connection.sendHeartbeat()).toBe(true);
     } finally { await app.close(); }
   });
 

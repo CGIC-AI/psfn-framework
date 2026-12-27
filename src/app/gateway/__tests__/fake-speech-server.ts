@@ -28,10 +28,13 @@ export async function startFakeSpeechServer() {
       for await (const part of request) parts.push(part as Buffer);
       const body = Buffer.concat(parts);
       if (request.url === '/v1/audio/transcriptions') {
+        // A subsequent utterance can change the fixture as soon as its caller
+        // sees this recording. Keep this response tied to the original audio.
+        const { hears, transcriptStatus, transcriptDelayMs } = state;
         recordings.push(body.byteLength);
-        await new Promise(resolve => setTimeout(resolve, state.transcriptDelayMs));
-        response.writeHead(state.transcriptStatus, { 'content-type': 'application/json' });
-        response.end(JSON.stringify({ text: state.hears }));
+        await new Promise(resolve => setTimeout(resolve, transcriptDelayMs));
+        response.writeHead(transcriptStatus, { 'content-type': 'application/json' });
+        response.end(JSON.stringify({ text: hears }));
         return;
       }
       const { input, voice } = JSON.parse(body.toString()) as { input: string; voice: string };

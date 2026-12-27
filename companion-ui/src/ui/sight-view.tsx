@@ -29,8 +29,8 @@ export function SightChoices({ sight, onChosen }: { sight: SightController; onCh
 export function SightNote() {
   return (
     <p>
-      With each message you write or say, a vision model describes one still picture to her. The provider of that model
-      sees the picture. Your install does not keep it.
+      When you send a message or speak, a vision provider gets still pictures and describes them to her.
+      Your install does not keep them.
     </p>
   );
 }
@@ -61,22 +61,25 @@ function SightTile({ kind, sight, label }: { kind: SightKind; sight: SightContro
   const videoRef = useRef<HTMLVideoElement>(null);
   const feed = sight.feeds[kind];
   const stream = feed?.stream ?? null;
-  const { attach } = sight;
+  const { attach, stop } = sight;
+  const [ready, setReady] = useState(false);
   useEffect(() => {
     const video = videoRef.current;
     if (!video) return;
     video.srcObject = stream;
-    // A browser that wants a touch first shows the picture after the next one.
-    if (stream) void video.play()?.catch(() => undefined);
+    if (stream) void video.play()?.catch(() => {
+      if (video.srcObject === stream) setReady(false);
+    });
     attach(kind, video);
     return () => { attach(kind, null); video.srcObject = null; };
   }, [attach, kind, stream]);
-  const { stop, shown } = CHOICES[kind];
+  const { stop: stopLabel, shown } = CHOICES[kind];
   return (
     <figure className="sight-tile" data-source={feed?.source}>
-      <video ref={videoRef} muted playsInline aria-label={`What ${label} can see: ${shown}`} />
-      <figcaption>{label} can see this</figcaption>
-      <button type="button" className="sight-stop" aria-label={stop} title={stop} onClick={() => { sight.stop(kind); }}><X aria-hidden /></button>
+      <video ref={videoRef} autoPlay muted playsInline onPlaying={() => setReady(true)}
+        onPause={() => setReady(false)} onWaiting={() => setReady(false)} aria-label={`What ${label} can see: ${shown}`} />
+      <figcaption role="status">{sight.delivery ?? (ready ? 'A still goes with your message' : 'Waiting for picture…')}</figcaption>
+      <button type="button" className="sight-stop" aria-label={stopLabel} title={stopLabel} onClick={() => { stop(kind); }}><X aria-hidden /></button>
       {kind === 'camera' && sight.canFlip && (
         <button type="button" className="sight-flip" aria-label="Use the other camera" title="Use the other camera" onClick={sight.flip}>
           <SwitchCamera aria-hidden />
@@ -87,11 +90,12 @@ function SightTile({ kind, sight, label }: { kind: SightKind; sight: SightContro
 }
 
 /** In sight on every view for as long as she can see something. */
-export function SightTiles({ sight, label }: { sight: SightController; label: string }) {
+export function SightTiles({ sight, label, onLook }: { sight: SightController; label: string; onLook?: (() => void) | undefined }) {
   const on = (['desktop', 'camera'] as const).filter(kind => sight.feeds[kind]);
   return on.length > 0 && (
     <aside className="sight-tiles" aria-label={`What ${label} can see`}>
       {on.map(kind => <SightTile key={kind} kind={kind} sight={sight} label={label} />)}
+      {onLook && <button type="button" className="sight-ask" onClick={onLook}>What do you see?</button>}
     </aside>
   );
 }

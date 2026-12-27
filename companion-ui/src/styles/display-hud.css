@@ -135,6 +135,7 @@
 }
 
 .hud-bottom > button.hud-choice { flex: auto; }
+.hud-sight { font-size: 4.5cqw; color: var(--mint); }
 .hud-bottom .hud-stop { color: #ffbf81; min-height: 9cqw; justify-self: center; }
 .hud-bottom input {
   flex: 1;

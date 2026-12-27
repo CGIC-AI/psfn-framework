@@ -786,6 +786,8 @@ test.describe('on a phone', () => {
 
       test('Live AR keeps the same conversation, draws her over video and walks to a tap', async ({ page }) => {
         await page.addInitScript(() => {
+          // Keep WebKit from discarding the patched MediaDevices wrapper while the avatar loads.
+          Object.defineProperty(navigator, 'mediaDevices', { value: navigator.mediaDevices });
           Object.defineProperty(navigator.mediaDevices, 'getUserMedia', { value: async () => {
             const scene = document.createElement('canvas');
             const context = scene.getContext('2d')!;
@@ -942,6 +944,8 @@ test.describe('on a phone', () => {
 
       test('photo poses, mirrored selfies and scenes share one local gallery', async ({ page }) => {
         await page.addInitScript(() => {
+          // Keep WebKit from discarding the patched MediaDevices wrapper while the avatar loads.
+          Object.defineProperty(navigator, 'mediaDevices', { value: navigator.mediaDevices });
           Object.defineProperty(navigator.mediaDevices, 'getUserMedia', { value: async (request: MediaStreamConstraints) => {
             const device = (request.video as MediaTrackConstraints).facingMode as ConstrainDOMStringParameters;
             document.body.dataset.lens = String(device.ideal);

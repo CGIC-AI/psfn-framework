@@ -161,6 +161,7 @@ export class Director {
     }
     this.pass(seconds);
     for (const layer of this.live) this.play(layer, seconds);
+    this.crossFade(seconds);
   }
 
   private pass(seconds: number): void {

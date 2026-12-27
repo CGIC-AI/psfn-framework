@@ -42,7 +42,7 @@ const finiteArray = (value: unknown, size: number): value is number[] =>
   Array.isArray(value) && value.length === size && value.every(Number.isFinite);
 
 /** An untracked or incomplete frame must never leave a floating figure on the camera. */
-export function measuredFrame(value: Partial<FloorFrame & FloorTracking> | null): value is FloorFrame & FloorTracking {
+function measuredFrame(value: Partial<FloorFrame & FloorTracking> | null): value is FloorFrame & FloorTracking {
   return value?.tracking === 'placed' && Number.isSafeInteger(value.id) && Number.isSafeInteger(value.placement)
     && finiteArray(value.floor, 3) && finiteArray(value.camera, 16) && finiteArray(value.projection, 16)
     && Math.abs(value.camera[15]! - 1) < 0.001 && value.projection[0]! > 0 && value.projection[5]! > 0;

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { CompanionSightSource, CompanionView } from '../../../src/shared/contracts/companion-sight.js';
-import { stillOf } from '../lib/sight.js';
+import { isLoud, stillOf } from '../lib/sight.js';
 import { HOLD_MS } from './use-browser-microphone.js';
 
 export type SightKind = 'desktop' | 'camera';
@@ -17,10 +17,14 @@ const end = (feed: Feed | undefined): void => { feed?.stream.getTracks().forEach
 /**
  * What the person lets her see: their desktop, a camera, or both. It goes on
  * only at a press, and is in sight on the page as long as it is on. Pictures
- * leave it one by one, when `views` is asked for them. Without a connection it
+ * leave it one by one, when `share` is called. Without a connection it
  * goes off after a minute, like the microphone.
  */
-export function useSight(connected: boolean, onStopped: () => void, glasses = false) {
+export function useSight(connected: boolean, send: (views: readonly CompanionView[]) => boolean, glasses = false) {
+  const [delivery, setDelivery] = useState<string | null>(null);
+  const lastVoice = useRef(0);
+  const nextPicture = useRef(0);
+  const lastAttempt = useRef(0);
   const [requesting, setRequesting] = useState(false);
   const [feeds, setFeeds] = useState<Feeds>({});
   const [problem, setProblem] = useState<string | null>(null);
@@ -28,8 +32,13 @@ export function useSight(connected: boolean, onStopped: () => void, glasses = fa
   const videosRef = useRef(new Map<SightKind, HTMLVideoElement>());
   /** A choice that is overtaken, by another or by switching everything off, must not come on later. */
   const attemptRef = useRef(0);
-  const onStoppedRef = useRef(onStopped);
-  onStoppedRef.current = onStopped;
+  const sendRef = useRef(send);
+  sendRef.current = send;
+  useEffect(() => {
+    if (!delivery) return;
+    const timer = window.setTimeout(() => setDelivery(null), 2_500);
+    return () => window.clearTimeout(timer);
+  }, [delivery]);
   const devices: Partial<MediaDevices> | undefined = navigator.mediaDevices;
   const touch = window.matchMedia?.('(pointer: coarse)').matches ?? false;
 
@@ -38,7 +47,10 @@ export function useSight(connected: boolean, onStopped: () => void, glasses = fa
     end(before);
     feedsRef.current = feed ? { ...others, [kind]: feed } : others;
     setFeeds(feedsRef.current);
-    if (before && !feed) onStoppedRef.current();
+    setDelivery(null);
+    nextPicture.current = 0;
+    lastAttempt.current = 0;
+    if (before) sendRef.current([]);
   }, []);
 
   const stop = useCallback((kind?: SightKind) => {
@@ -119,13 +131,46 @@ export function useSight(connected: boolean, onStopped: () => void, glasses = fa
     else videosRef.current.delete(kind);
   }, []);
 
-  /** One still picture of everything that is on. */
-  const views = useCallback((): CompanionView[] => (['desktop', 'camera'] as const).flatMap((kind) => {
-    const feed = feedsRef.current[kind];
-    const video = videosRef.current.get(kind);
-    const jpegBase64 = feed && video ? stillOf(video, feed.source) : null;
-    return feed && jpegBase64 ? [{ source: feed.source, jpegBase64 }] : [];
-  }), []);
+  /** Do not let a previous frame stand in for a picture that could not be sent. */
+  const share = useCallback((): boolean => {
+    const views: CompanionView[] = [];
+    for (const kind of ['desktop', 'camera'] as const) {
+      const feed = feedsRef.current[kind];
+      if (!feed) continue;
+      const video = videosRef.current.get(kind);
+      const track = feed.stream.getVideoTracks()[0];
+      if (video?.paused && !document.hidden) void video.play()?.catch(() => {});
+      const jpegBase64 = video && !video.paused && track && track.readyState !== 'ended' && !track.muted
+        ? stillOf(video, feed.source) : null;
+      if (!jpegBase64) {
+        sendRef.current([]);
+        setDelivery('No picture. Check the preview and retry.');
+        return false;
+      }
+      views.push({ source: feed.source, jpegBase64 });
+    }
+    if (!views.length) return true;
+    if (!sendRef.current(views)) {
+      sendRef.current([]);
+      setDelivery('Picture not sent. Try again.');
+      return false;
+    }
+    setDelivery('Picture queued');
+    return true;
+  }, []);
+
+  // Take a fresh frame at the start of speech, even for a quick follow-up.
+  // A partial transcript also covers quiet speech below the local volume gate.
+  const lookWhileSpeaking = useCallback((pcm?: Uint8Array) => {
+    if (!feedsRef.current.camera && !feedsRef.current.desktop) return;
+    if (pcm && !isLoud(pcm)) return;
+    const now = Date.now();
+    if (now - lastVoice.current > 750) nextPicture.current = 0;
+    lastVoice.current = now;
+    if (now < nextPicture.current || now - lastAttempt.current < 250) return;
+    lastAttempt.current = now;
+    if (share()) nextPicture.current = now + 5_000;
+  }, [share]);
 
   return {
     feeds,
@@ -141,7 +186,9 @@ export function useSight(connected: boolean, onStopped: () => void, glasses = fa
     flip,
     stop,
     attach,
-    views,
+    share,
+    delivery,
+    lookWhileSpeaking,
   };
 }
 

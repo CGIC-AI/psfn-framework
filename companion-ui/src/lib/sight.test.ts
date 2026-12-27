@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { COMPANION_SIGHT_MAX_BASE64_CHARACTERS } from '../../../src/shared/contracts/companion-sight.js';
 import { isLoud, stillOf } from './sight.js';
 
-const video = (videoWidth: number, videoHeight: number) => ({ videoWidth, videoHeight }) as HTMLVideoElement;
+const video = (videoWidth: number, videoHeight: number) => ({ videoWidth, videoHeight, readyState: 2 }) as HTMLVideoElement;
 
 /** A canvas whose pictures have the size that `characters` says. */
 function canvas(characters: (width: number, quality: number) => number) {
@@ -37,6 +37,18 @@ describe('a still picture', () => {
 
   it('is nothing before the video shows something', () => {
     expect(stillOf(video(0, 0), 'desktop')).toBeNull();
+    canvas(() => 8);
+    const preview = video(480, 640);
+    Object.defineProperty(preview, 'readyState', { value: 1 });
+    expect(stillOf(preview, 'back_camera')).toBeNull();
+  });
+
+  it('reports no picture when the browser cannot draw or encode a frame', () => {
+    canvas(() => 8);
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValueOnce(null);
+    expect(stillOf(video(480, 640), 'back_camera')).toBeNull();
+    vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockImplementationOnce(() => { throw new DOMException('Not readable'); });
+    expect(stillOf(video(480, 640), 'back_camera')).toBeNull();
   });
 });
 

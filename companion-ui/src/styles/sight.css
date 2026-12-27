@@ -9,6 +9,18 @@
   width: 200px;
 }
 
+.sight-ask {
+  min-height: 44px;
+  padding: 0.35rem;
+  border: 1px solid var(--color-gold);
+  border-radius: 14px;
+  color: #fffdf8;
+  background: #17140f;
+  font-size: 0.8rem;
+  font-weight: 600;
+  line-height: 1.2;
+}
+
 .sight-tile {
   position: relative;
   margin: 0;

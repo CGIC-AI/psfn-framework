@@ -33,7 +33,7 @@ export function Composer({
   generationStopActive: boolean;
   controller: ComposerController;
   micActive: boolean;
-  onSendText: (text: string) => void;
+  onSendText: (text: string) => boolean | void;
   onStopGeneration: () => void;
   onStopVoicePlayback: () => void;
   onToggleMic: () => void;
@@ -48,8 +48,7 @@ export function Composer({
     event?.preventDefault();
     const text = controller.input.trim();
     if (!canSend || !text) return;
-    onSendText(text);
-    controller.clearInput();
+    if (onSendText(text) !== false) controller.clearInput();
   }
 
   function handleKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {

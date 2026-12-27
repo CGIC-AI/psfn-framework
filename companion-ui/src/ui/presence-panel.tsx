@@ -92,7 +92,7 @@ export function PresencePanel({
   onToggleVoice: () => void;
   /** Undefined where she has no voice. */
   onToggleReadAloud?: (() => void) | undefined;
-  onSend: (text: string) => void;
+  onSend: (text: string) => boolean | void;
   onSignIn: () => void;
   /** Undefined while there is nothing to stop. */
   onStop?: (() => void) | undefined;
@@ -115,7 +115,7 @@ export function PresencePanel({
     event?.preventDefault();
     const text = composer.input.trim();
     if (!connected || !text) return;
-    onSend(text);
+    if (onSend(text) === false) return;
     composer.clearInput();
     // On a phone the keyboard would go on hiding her.
     if (window.matchMedia?.('(pointer: coarse)').matches) setWriting(false);

@@ -11,13 +11,26 @@ const LOUD = 400;
 /** One still picture of what a video shows now, as the base64 of a JPEG. Null while it shows nothing yet. */
 export function stillOf(video: HTMLVideoElement, source: CompanionSightSource): string | null {
   const { videoWidth, videoHeight } = video;
-  if (videoWidth === 0 || videoHeight === 0) return null;
+  if (videoWidth === 0 || videoHeight === 0 || video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) return null;
+  try {
+    return encodePicture(video, source);
+  } catch {
+    // A track can become unreadable between the readiness check and drawing.
+    // The caller reports this as a missed frame, without interrupting audio.
+    return null;
+  }
+}
+
+function encodePicture(video: HTMLVideoElement, source: CompanionSightSource): string | null {
+  const { videoWidth, videoHeight } = video;
   const fit = Math.min(1, MAX_EDGE[source] / Math.max(videoWidth, videoHeight));
   const canvas = document.createElement('canvas');
+  const context = canvas.getContext('2d');
+  if (!context) return null;
   for (const [size, quality] of STEPS) {
     canvas.width = Math.max(1, Math.round(videoWidth * fit * size));
     canvas.height = Math.max(1, Math.round(videoHeight * fit * size));
-    canvas.getContext('2d')?.drawImage(video, 0, 0, canvas.width, canvas.height);
+    context.drawImage(video, 0, 0, canvas.width, canvas.height);
     const url = canvas.toDataURL('image/jpeg', quality);
     if (!url.startsWith(JPEG_PREFIX)) return null;
     if (url.length - JPEG_PREFIX.length <= COMPANION_SIGHT_MAX_BASE64_CHARACTERS) return url.slice(JPEG_PREFIX.length);

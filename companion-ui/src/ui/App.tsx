@@ -37,7 +37,6 @@ import {
   type HubStreamState,
 } from '../lib/stream/hub-stream.js';
 import { deriveOperationalTraces } from '../lib/traces.js';
-import { isLoud } from '../lib/sight.js';
 import { useSpriteManifest } from '../lib/sprites/use-sprite-manifest.js';
 import type { DeviceLocationSample } from '../lib/geolocation.js';
 import { SightTiles } from './sight-view.js';
@@ -82,8 +81,6 @@ import { useCompanionAvatar } from './use-companion-avatar.js';
 import { PresencePanel, presenceOf, turnOf } from './presence-panel.js';
 import { getConnectionTone, presentAccess, websocketPath, type AccessState } from './companion-access.js';
 
-const GLANCE_MS = 5_000;
-
 export function App({ onAccessSettled }: {
   /** Called once the page knows whether it has a session, and has renewed the one it has. */
   onAccessSettled?: () => void;
@@ -121,17 +118,13 @@ export function App({ onAccessSettled }: {
   const microphoneForRef = useRef<{ person: string | null; companionId: string | null } | null>(null);
   /** The same for what she is shown. */
   const sightForRef = useRef<{ person: string | null; companionId: string | null } | null>(null);
-  const glancedAtRef = useRef(0);
   const [roomActive, setRoomActive] = useState(false);
-  const sight = useSight(streamState.connection === 'ready', () => { storeRef.current?.showViews([]); }, hud);
-  /** While somebody speaks she looks every few seconds, so that the last look is close to their last word. */
-  const lookWhileSpeaking = useCallback((pcm: Uint8Array) => {
-    if (Date.now() - glancedAtRef.current < GLANCE_MS || !isLoud(pcm)) return;
-    const views = sight.views();
-    if (views.length === 0) return;
-    glancedAtRef.current = Date.now();
-    storeRef.current?.showViews(views);
-  }, [sight.views]);
+  const sight = useSight(streamState.connection === 'ready', views => storeRef.current?.showViews(views) ?? false, hud);
+  const { lookWhileSpeaking } = sight;
+  const liveWords = streamState.liveUser?.content;
+  useEffect(() => {
+    if (liveWords) lookWhileSpeaking();
+  }, [liveWords, lookWhileSpeaking]);
   const browserAudioRelay = useMemo(() => ({
     async start(former?: string): Promise<PcmAudioStream> {
       const store = storeRef.current;
@@ -644,11 +637,10 @@ export function App({ onAccessSettled }: {
     }
   }
 
-  function sendUserText(text: string) {
-    if (!canSend) return;
-    const views = sight.views();
-    if (views.length > 0) storeRef.current?.showViews(views);
-    storeRef.current?.sendUserText(text, { interrupt: true });
+  function sendUserText(text: string): boolean {
+    if (!canSend || !storeRef.current || !sight.share()) return false;
+    storeRef.current.sendUserText(text, { interrupt: true });
+    return true;
   }
 
   /** Where she cannot look there is nothing to show her, except to switch off what is still on. */
@@ -738,7 +730,7 @@ export function App({ onAccessSettled }: {
         onReadAloud={speaks ? toggleReadAloud : undefined}
         sight={shown}
         onStop={voiceStopActive || generationStopActive ? stopReply : undefined}
-        onSend={text => { prepareVoice(); sendUserText(text); }}
+        onSend={text => { prepareVoice(); return sendUserText(text); }}
         problem={configError ?? streamState.failure?.message ?? composer.voiceNotice ?? touch.error}
       />
     );
@@ -875,7 +867,7 @@ export function App({ onAccessSettled }: {
         )}
       />
       {activeView === 'avatar' && <FullScreenButton view={shellRef} />}
-      <SightTiles sight={sight} label={identityLabel} />
+      <SightTiles sight={sight} label={identityLabel} onLook={canSend ? () => sendUserText('What do you see?') : undefined} />
       <ToastLayer
         approvals={approvalsHere}
         artifacts={artifacts}

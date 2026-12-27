@@ -489,9 +489,46 @@ test('glasses HUD only captures after consent and stops both inputs when hidden'
   });
   await expect(page.getByText('Here', { exact: true })).toBeVisible();
   await start('Camera');
-  await expect(video).toHaveCount(1);
+  await expect.poll(() => video.evaluate((v: HTMLVideoElement) => v.videoWidth)).toBeGreaterThan(0);
+  await press('Enter');
+  await expect(page.getByRole('button', { name: 'What do you see?' })).toBeVisible();
+  await press('Enter');
+  await expect.poll(() => connection.said.slice(-2).map(frame => frame.type ?? frame.resource))
+    .toEqual(['session.sight', 'conversation.interact']);
+  expect((await look(page, connection.said.at(-2)!.views![0]!.jpegBase64)).light).toBeGreaterThan(70);
+  await press('Enter');
+  await press('ArrowLeft');
   await press('Enter');
   await expect(video).toHaveCount(0);
+});
+
+test('keeps the draft when the camera has no picture and sends a fresh one on retry', async ({ page }) => {
+  const { connections } = await openPage(page, undefined, true);
+  const { said } = connections[0]!;
+  await page.getByRole('button', { name: 'Avatar', exact: true }).click();
+  await page.getByRole('button', { name: 'Show her something' }).click();
+  await page.getByRole('button', { name: 'Use the camera' }).click();
+  await expect(page.getByText('A still goes with your message')).toBeVisible();
+  const video = page.locator('.sight-tile video');
+  await video.evaluate(v => { Object.defineProperty(v, 'readyState', { configurable: true, value: 1 }); });
+  await page.getByRole('button', { name: 'Thread', exact: true }).click();
+  const draft = page.getByLabel('Message your companion', { exact: true });
+  const send = page.getByRole('button', { name: 'Send message', exact: true });
+  await draft.fill('What is here?');
+  await send.click();
+  await expect(page.getByText(/No picture/)).toBeVisible();
+  await expect(draft).toHaveValue('What is here?');
+  await expect.poll(() => said.map(frame => frame.views)).toEqual([[]]);
+  await video.evaluate(v => { Reflect.deleteProperty(v, 'readyState'); });
+  await send.click();
+  await expect.poll(() => said.slice(1).map(frame => frame.type ?? frame.resource))
+    .toEqual(['session.sight', 'conversation.interact']);
+  expect((await look(page, said[1]!.views![0]!.jpegBase64)).light).toBeGreaterThan(70);
+  await expect(draft).toHaveValue('');
+  await page.getByRole('button', { name: 'What do you see?' }).click();
+  await expect.poll(() => said.slice(3).map(frame => frame.type ?? frame.resource))
+    .toEqual(['session.sight', 'conversation.interact']);
+  expect(said[4]).toMatchObject({ body: { content: 'What do you see?' } });
 });
 
 test('shows her the camera and the screen with each message, and nothing once they are off', async ({ page }) => {
@@ -508,10 +545,10 @@ test('shows her the camera and the screen with each message, and nothing once th
   await page.getByRole('button', { name: 'Show her something', exact: true }).click();
   await page.getByRole('button', { name: 'Use the camera', exact: true }).click();
   const tiles = page.getByRole('complementary', { name: 'What Canopy can see', exact: true });
-  await expect(tiles.getByText('Canopy can see this')).toHaveCount(1);
+  await expect(tiles.getByText('A still goes with your message')).toHaveCount(1);
   await page.getByRole('button', { name: 'Show her something', exact: true }).click();
   await page.getByRole('button', { name: 'Share your screen', exact: true }).click();
-  await expect(tiles.getByText('Canopy can see this')).toHaveCount(2);
+  await expect(tiles.getByText('A still goes with your message')).toHaveCount(2);
   await expect.poll(() => page.evaluate(() => [...document.querySelectorAll<HTMLVideoElement>('.sight-tile video')].map(video => video.videoWidth > 0))).toEqual([true, true]);
   // On is not the same as looked at.
   expect(said).toHaveLength(1);

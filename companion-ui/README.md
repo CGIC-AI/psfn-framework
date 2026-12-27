@@ -202,8 +202,10 @@ and conversation protocol. There is no room tracking or cross-app overlay.
   **Mini avatar** to release it. The lightweight portrait works without WebGL.
 - **Talk** streams mic audio for transcription. **Camera** shows a preview
   and sends stills to the vision provider with messages and during speech.
-  Both need confirmation. Pinch while the controls are closed to stop all
-  capture, or swipe to select a single input. Hiding the HUD or losing its
+  Both need confirmation. With the camera alone, pinch twice to ask **What
+  do you see?** with a fresh picture, or pinch, swipe left and select **Stop
+  camera**. While listening, pinch with controls closed to stop both inputs.
+  You can also swipe to choose a single input. Hiding the HUD or losing its
   connection stops capture. It stays off until you start it again.
 
 For testing capture on your own glasses, use software v131 or newer and enable
@@ -532,7 +534,13 @@ fail-closed:
 
 - She can be **shown** the computer's screen or a camera
   ([how](../docs/channels/companion-ui.md#showing-her-something)). The eye button in the
-  view with her body and the attachment menu in the chat offer it.
+  view with her body and the attachment menu in the chat offer it. Wait for
+  the preview and tap **What do you see?** to ask about a fresh picture.
+  A still is queued just before sending text, at the start of
+  speech and about every five seconds during continuous speech. The most
+  recent still goes with the turn. **Picture queued** means the browser
+  accepted the picture for sending. If capture or queuing fails, the
+  preview says so and a typed draft stays put for retry.
 - Spoken-reply **playback** is wired. When the negotiated session ceiling
   advertises the `streamed_audio` output capability, the speaker button asks for
   every reply to be read aloud; a microphone conversation is answered aloud

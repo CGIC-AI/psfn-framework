@@ -751,7 +751,7 @@ describe('showing her something', () => {
     const store = new HubStreamStore(await connectClient(socket, ['typed-1'], SEEING_READY));
     socket.sent.length = 0;
     const view = { ...DESKTOP, title: 'my bank' };
-    store.showViews([view]);
+    expect(store.showViews([view])).toBe(true);
     store.sendUserText('What do you think?');
     expect(framesOf(socket)).toMatchObject([
       { schemaVersion: 1, type: 'session.sight', views: [DESKTOP] }, { resource: 'conversation.interact' },
@@ -766,7 +766,7 @@ describe('showing her something', () => {
     const socket = new FakeSocket();
     const client = await connectClient(socket, [], { ...READY, capabilities });
     expect(client.snapshot().session.takesViews).toBe(false);
-    client.showViews([DESKTOP]);
+    expect(client.showViews([DESKTOP])).toBe(false);
     client.showViews([]);
     expect(looks(socket)).toEqual([]);
   });
@@ -777,12 +777,12 @@ describe('showing her something', () => {
     await microphoneOn(client, socket, 'mic-1');
     // The microphone shows her something just before it sends the last of them.
     for (let sequence = 1; sequence < MAX_UNANSWERED_PCM_CHUNKS; sequence += 1) void client.pcmAudio.write(new Uint8Array(640));
-    client.showViews([DESKTOP]);
+    expect(client.showViews([DESKTOP])).toBe(false);
     client.showViews([]);
     expect(looks(socket)).toMatchObject([{ views: [] }]);
     socket.message({ ...audioFrame('audio.ack', 'mic-1'), sequence: 0 });
     await flushAsyncMessage();
-    client.showViews([DESKTOP]);
+    expect(client.showViews([DESKTOP])).toBe(true);
     expect(looks(socket)).toMatchObject([{ views: [] }, { views: [DESKTOP] }]);
   });
 
@@ -790,7 +790,7 @@ describe('showing her something', () => {
     const socket = new FakeSocket();
     const client = await connectClient(socket, [], SEEING_READY);
     socket.bufferedAmount = 262_145;
-    client.showViews([DESKTOP]);
+    expect(client.showViews([DESKTOP])).toBe(false);
     client.showViews([]);
     expect(looks(socket)).toMatchObject([{ views: [] }]);
   });

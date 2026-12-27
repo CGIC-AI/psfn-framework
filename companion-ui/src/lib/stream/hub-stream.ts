@@ -222,7 +222,7 @@ export interface HubStreamClientLike {
   /** Gateway transport only: how this page shows her body. */
   setScreen?(screen: CompanionScreen | null): void;
   /** Gateway transport only: a look at what the person shows her, for what they write or say next. */
-  showViews?(views: readonly CompanionView[]): void;
+  showViews?(views: readonly CompanionView[]): boolean;
   /** Gateway transport only: which of her replies to this page should be read aloud. */
   setSpeechWanted?(wanted: SpeechWanted): void;
   refreshShards?(): void;
@@ -490,8 +490,8 @@ export class HubStreamStore {
     this.client.setScreen?.(screen);
   }
 
-  showViews(views: readonly CompanionView[]): void {
-    this.client.showViews?.(views);
+  showViews(views: readonly CompanionView[]): boolean {
+    return this.client.showViews?.(views) ?? false;
   }
 
   setSpeechWanted(wanted: SpeechWanted): void {

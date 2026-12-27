@@ -37,7 +37,7 @@ interface HudProps {
   onReadAloud: (() => void) | undefined;
   sight: SightController | undefined;
   onStop: (() => void) | undefined;
-  onSend: (message: string) => void;
+  onSend: (message: string) => boolean;
   problem: string | null;
 }
 
@@ -48,7 +48,7 @@ function Portrait({ reference, stream, mouthOpen, happy }: {
   const [failed, setFailed] = useState(false);
   const src = reference && companionAvatarUrl(reference);
   const { base } = useSpriteInputs(stream.emotion, stream.toolActivity.at(-1) ?? null);
-  if (src && !failed) return <img src={src} alt="" referrerPolicy="no-referrer" onError={() => setFailed(true)} />;
+  if (src && !failed) return <img src={src} alt="" data-expression={base ?? undefined} referrerPolicy="no-referrer" onError={() => setFailed(true)} />;
   const smile = happy || base === 'happy' || base === 'love' || base === 'laughing' || base === 'excited';
   const sad = base === 'sad' || base === 'anxious';
   return (
@@ -154,6 +154,7 @@ export function DisplayHud(props: HudProps) {
       if (sight?.choices.includes('camera')) {
         add('camera', looking ? 'Stop camera' : 'Camera', Camera, looking ? () => sight.stop() : () => open('camera', 'start'));
       }
+      if (sight?.feeds.camera) add('look', 'What do you see?', Camera, () => { props.onSend('What do you see?'); });
       add('pat', 'Headpat', Heart, touch.headpat);
       if (latest?.role === 'assistant' && latest.content.trim()) {
         add('read', 'Last reply', BookOpen, () => {
@@ -180,6 +181,7 @@ export function DisplayHud(props: HudProps) {
   }
   function pinch() {
     if (action) { close(); action.run(); }
+    else if (looking && !listening && sight?.feeds.camera) open('menu', 'look');
     else if (recording) stopRecording();
     else if (!canSend && (signedOut || presence === 'apart')) actions[0]!.run();
     else move(1);
@@ -221,7 +223,7 @@ export function DisplayHud(props: HudProps) {
   return (
     <main className="display-hud" aria-label="Glasses HUD" data-presence={presence}>
       <div className="hud-square">
-        <button type="button" className="hud-wake" onClick={() => panel === 'quiet' ? move(1) : close()}
+        <button type="button" className="hud-wake" onClick={() => panel === 'quiet' ? pinch() : close()}
           aria-label={panel === 'quiet' ? 'Show controls' : 'Hide controls'} />
         <header>
           {showModel ? (
@@ -247,6 +249,11 @@ export function DisplayHud(props: HudProps) {
         </header>
         {sight?.feeds.camera && <SightTiles sight={sight} label={label} />}
         <div className="hud-bottom">
+          {sight?.feeds.camera && (
+            <div className="hud-sight" role="status">
+              {sight.delivery ?? (panel === 'quiet' && !listening ? 'Pinch for photo options' : 'Camera on')}
+            </div>
+          )}
           {recording && <button type="button" className="hud-stop" onClick={stopRecording}>
             <CircleStop aria-hidden />{stopLabel}
           </button>}
@@ -256,7 +263,7 @@ export function DisplayHud(props: HudProps) {
           {panel === 'write' && <form onSubmit={event => {
             event.preventDefault();
             if (!draft.trim() || !canSend) return;
-            props.onSend(draft.trim());
+            if (!props.onSend(draft.trim())) return;
             setDraft('');
             close();
           }}>

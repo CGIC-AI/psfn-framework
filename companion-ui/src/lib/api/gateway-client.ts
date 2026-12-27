@@ -325,18 +325,19 @@ export class CompanionGatewayClient {
    * Gives her a look at what the person shows her. It belongs to the next thing they write or say, and a newer
    * one takes its place. An empty list takes back a look that waits. Does nothing where nobody would look.
    */
-  showViews(views: readonly CompanionView[]): void {
+  showViews(views: readonly CompanionView[]): boolean {
     const { socket } = this;
-    if (!this.session.takesViews || socket?.readyState !== SOCKET_OPEN) return;
+    if (!this.session.takesViews || socket?.readyState !== SOCKET_OPEN) return false;
     // On a slow line her ears come first. The microphone holds sound back itself, so the browser's buffer does not show all of it.
     const soundWaits = (this.activeAudio?.pendingAcks.size ?? 0) >= MAX_UNANSWERED_PCM_CHUNKS - 1;
     if (views.length > 0
-      && (this.session.activeShardId || soundWaits || (socket.bufferedAmount ?? 0) > VIEWS_MAX_BUFFERED_BYTES)) return;
+      && (this.session.activeShardId || soundWaits || (socket.bufferedAmount ?? 0) > VIEWS_MAX_BUFFERED_BYTES)) return false;
     socket.send(JSON.stringify({
       schemaVersion: 1,
       type: 'session.sight',
       views: views.map(({ source, jpegBase64 }) => ({ source, jpegBase64 })),
     }));
+    return true;
   }
 
   private asksForSpeech(): boolean {

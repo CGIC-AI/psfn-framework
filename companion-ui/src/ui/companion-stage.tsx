@@ -134,8 +134,8 @@ export function CompanionStage({
 
   useEffect(() => {
     frameRef.current?.querySelector('canvas')?.setAttribute('aria-label',
-      hud ? `${label} in 3D` : live?.phase === 'active' ? roomLabel(label, live.mode) : `${label} in 3D. Drag to look around, pinch or scroll to come closer. Arrow keys, plus and minus do the same.`);
-  }, [label, stage, live?.phase, live?.mode, hud]);
+      hud ? `${label} in 3D` : live?.phase === 'active' ? roomLabel(label, live.mode, live.native) : `${label} in 3D. Drag to look around, pinch or scroll to come closer. Arrow keys, plus and minus do the same.`);
+  }, [label, stage, live?.phase, live?.mode, live?.native, hud]);
   useEffect(() => { stage?.setLight(light); }, [stage, light]);
   useEffect(() => { stage?.setLook(look); }, [stage, look]);
   useEffect(() => {
@@ -183,7 +183,7 @@ export function CompanionStage({
   }, [stage, shot]);
 
   return (
-    <section className="companion-stage" data-phase={status.phase} aria-label={`${label} 3D avatar`}>
+    <section className="companion-stage" data-phase={status.phase} data-floor={live?.floor?.tracking} aria-label={`${label} 3D avatar`}>
       <div className="companion-stage-frame" ref={frameRef} />
       {status.phase === 'loading' && (
         <div className="companion-stage-notice" role="status">

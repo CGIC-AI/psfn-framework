@@ -210,3 +210,39 @@
 .room-thumbnails button[aria-pressed="true"] { border-color: white; }
 .room-thumbnails button:focus-visible { outline-offset: -4px; }
 .room-thumbnails img { width: 36px; height: 36px; object-fit: contain; border-radius: 7px; }
+
+/* The iPhone camera lives under the web content. Let it through only while
+   the tracked view is active, with the same viewport as the AR projection. */
+html:has(.companion-stage[data-floor]),
+html:has(.companion-stage[data-floor]) :is(body, #root, .app-shell, .companion-stage) {
+  background: transparent !important;
+}
+.app-shell:has(.companion-stage[data-floor]) {
+  box-shadow: none;
+}
+.app-shell:has(.companion-stage[data-floor])::before,
+.app-shell:has(.companion-stage[data-floor])::after,
+.app-shell:has(.companion-stage[data-floor]) .ornament { display: none; }
+.companion-stage[data-floor]:not([data-floor="placed"]) canvas {
+  opacity: 0;
+  transition: none;
+}
+.room-dock button.room-record {
+  grid-column: 1;
+  width: 46px;
+  height: 46px;
+  border: 3px solid white;
+  background: var(--room-glass);
+  box-shadow: 0 1px 5px #0005;
+}
+.room-record span {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  background: #ff3b30;
+}
+.room-record[aria-pressed="true"] span {
+  width: 19px;
+  height: 19px;
+  border-radius: 4px;
+}

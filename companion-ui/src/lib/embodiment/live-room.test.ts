@@ -247,3 +247,81 @@ describe('Live AR on a phone', () => {
     expect(track.stop).not.toHaveBeenCalled();
   });
 });
+
+describe('native camera session', () => {
+  function installed() {
+    const postMessage = vi.fn(async (_body: unknown) => ({ ok: true }));
+    vi.stubGlobal('webkit', { messageHandlers: { companion: { postMessage } } });
+    const camera = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 1.3, 0, 1];
+    const projection = [3.2, 0, 0, 0, 0, 1.5, 0, 0, 0, 0, -1.002, -1, 0, 0, -0.08, 0];
+    const frame = (changes: object = {}) => window.dispatchEvent(new CustomEvent('psfn-ar', { detail: {
+      id: 1, tracking: 'placed', lidar: true, floor: [0, 0, -2.1], placement: 1, camera, projection, ...changes,
+    } }));
+    return { ...phone(), deliver: frame, postMessage };
+  }
+
+  it('keeps one real anchor and native camera when switching between rear modes', async () => {
+    const { room, state, deliver, postMessage, getUserMedia, requestPermission } = installed();
+    await room.open(figure, 'photo');
+    expect(state()).toMatchObject({ native: true, floor: { tracking: 'scanning' } });
+    const view = room.view!;
+    expect(view.measured).toBe(true);
+    expect(view.frameId).toBeUndefined();
+    deliver();
+    expect(state()?.floor).toMatchObject({ tracking: 'placed', lidar: true });
+    expect(view.frameId).toBe(1);
+    await room.switchTo('live');
+    expect(room.view).toBe(view);
+    expect(postMessage).toHaveBeenCalledExactlyOnceWith({ type: 'ar.start' });
+    await room.toggleTracking();
+    expect(requestPermission).not.toHaveBeenCalled();
+    expect(getUserMedia).not.toHaveBeenCalled();
+    room.place(0.3, 0.8);
+    expect(postMessage).toHaveBeenLastCalledWith({ type: 'ar.place', x: 0.3, y: 0.8 });
+    room.center();
+    expect(postMessage).toHaveBeenLastCalledWith({ type: 'ar.center' });
+    expect(view.frameId).toBeUndefined();
+    await room.switchTo('selfie');
+    expect(postMessage).toHaveBeenLastCalledWith({ type: 'ar.stop' });
+    expect(getUserMedia).toHaveBeenCalledOnce();
+    expect(state()?.floor).toBeUndefined();
+    deliver();
+    expect(view.frameId).toBeUndefined();
+    room.close();
+    expect(postMessage).toHaveBeenCalledTimes(4);
+  });
+
+  it('hides the model for invalid, paused or stale tracking and resumes on a fresh hit', async () => {
+    vi.useFakeTimers();
+    const { room, state, deliver } = installed();
+    await room.open(figure);
+    deliver({ floor: [0, NaN, -2] });
+    expect(room.view?.frameId).toBeUndefined();
+    deliver({ projection: [] });
+    expect(room.view?.frameId).toBeUndefined();
+    deliver();
+    expect(room.view?.frameId).toBe(1);
+    deliver({ tracking: 'limited' });
+    expect(room.view?.frameId).toBeUndefined();
+    deliver({ id: 3 });
+    expect(room.view?.frameId).toBe(3);
+    vi.advanceTimersByTime(1_100);
+    expect(state()?.floor?.tracking).toBe('limited');
+    expect(room.view?.frameId).toBeUndefined();
+    deliver({ id: 4 });
+    expect(state()?.floor?.tracking).toBe('placed');
+    room.close();
+    vi.advanceTimersByTime(1_100);
+    expect(state()?.phase).toBe('ready');
+  });
+
+  it('never falls back to an assumed floor when native tracking cannot start', async () => {
+    const { room, state, postMessage, getUserMedia } = installed();
+    postMessage.mockRejectedValueOnce(new Error('No AR session'));
+    await room.open(figure);
+    expect(state()).toMatchObject({ phase: 'ready', problem: expect.stringMatching(/floor tracking/u) });
+    expect(postMessage).toHaveBeenLastCalledWith({ type: 'ar.stop' });
+    expect(getUserMedia).not.toHaveBeenCalled();
+    expect(room.view).toBeNull();
+  });
+});

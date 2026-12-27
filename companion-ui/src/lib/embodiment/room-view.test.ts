@@ -1,4 +1,4 @@
-import { Raycaster, Vector2, Vector3 } from 'three';
+import { Matrix4, PerspectiveCamera, Raycaster, Vector2, Vector3 } from 'three';
 import { describe, expect, it } from 'vitest';
 import { phoneRotation, RoomView } from './room-view.js';
 
@@ -209,5 +209,62 @@ describe('live camera placement', () => {
     expect(upright.angleTo(orientation(90, 0, -90, 90)!)).toBeCloseTo(0);
     expect(orientation(0, null)).toBeNull();
     expect(orientation(NaN)).toBeNull();
+  });
+});
+
+describe('tracked floor', () => {
+  const anchor = [0, -0.8, -2.2];
+  const projected = new PerspectiveCamera(63, 0.5, 0.04, 50);
+  // An off-centre principal point exposes accidentally rebuilding a generic projection.
+  projected.projectionMatrix.elements[8] = -0.13;
+  projected.projectionMatrix.elements[9] = 0.07;
+  const sample = (x: number, floor = anchor, placement = 1) => ({
+    id: 42, placement, floor, camera: new Matrix4().makeTranslation(x, 0.3, 0.2).toArray(),
+    projection: projected.projectionMatrix.toArray(),
+  });
+  const projectWorld = (xyz: number[], x = 0) =>
+    new Vector3().fromArray(xyz).sub(new Vector3(x, 0.3, 0.2)).applyMatrix4(projected.projectionMatrix);
+
+  it.each(['live', 'photo'] as const)('keeps a life-size %s model on the measured plane as the camera moves', mode => {
+    const view = new RoomView(figure, 0.5, mode, true);
+    expect(view.frameId).toBeUndefined();
+    expect(view.photo).toBeUndefined();
+    view.track(sample(0));
+    expect(view.frameId).toBe(42);
+    const head = new Vector3(figure.x, figure.crown, figure.z);
+    expect(head.project(view.camera).distanceTo(projectWorld([0, -0.8 + figure.crown - figure.floor, -2.2]))).toBeLessThan(1e-6);
+    for (const x of [0, 0.3, -0.6]) {
+      view.track(sample(x));
+      view.advance(0.1, false);
+      expect(feet.clone().project(view.camera).distanceTo(projectWorld(anchor, x))).toBeLessThan(1e-6);
+    }
+    view.turn(1);
+    view.advance(0, true);
+    expect(feet.clone().project(view.camera).distanceTo(projectWorld(anchor, -0.6))).toBeLessThan(1e-6);
+    view.resize(1.4);
+    expect(view.camera.projectionMatrix.toArray()).toEqual(sample(0).projection);
+    expect(tap(view, 0.4, -0.7)).toBe(false);
+    view.track(undefined);
+    expect(view.frameId).toBeUndefined();
+  });
+
+  it('applies a new measured anchor once and keeps refinements from restarting a walk', () => {
+    const view = new RoomView(figure, 0.5, 'live', true);
+    view.track(sample(0));
+    const hit = [0.8, -0.8, -2.2];
+    view.track(sample(0, hit, 2));
+    expect(feet.clone().project(view.camera).distanceTo(projectWorld(anchor))).toBeLessThan(1e-6);
+    const refined = [0.83, -0.81, -2.25];
+    let steps = 0;
+    for (let i = 0; i < 120; i++) {
+      view.track(sample(0, refined, 2));
+      if (view.advance(1 / 60, false)) steps++;
+    }
+    expect(steps).toBeGreaterThan(20);
+    expect(feet.clone().project(view.camera).distanceTo(projectWorld(refined))).toBeLessThan(1e-6);
+    view.center();
+    expect(view.frameId).toBeUndefined();
+    view.track(sample(0, anchor, 3));
+    expect(feet.clone().project(view.camera).distanceTo(projectWorld(anchor))).toBeLessThan(1e-6);
   });
 });

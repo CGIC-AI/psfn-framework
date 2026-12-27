@@ -91,16 +91,16 @@ describe('her body on the page', () => {
     const view = render(<CompanionStage {...props} onRoomActive={onRoomActive} />);
     fireEvent.click(await view.findByRole('button', { name: 'Room and light' }));
     const click = (name: string) => fireEvent.click(view.getByRole('button', { name }));
-    expect(view.queryByRole('button', { name: 'Live AR' })).toBeNull();
+    expect(view.queryByRole('button', { name: 'Overlay' })).toBeNull();
     act(() => { tell().onLiveRoom?.({ phase: 'ready' }); });
-    click('Live AR');
+    click('Overlay');
     expect(stage.toggleLiveRoom).toHaveBeenCalledOnce();
     act(() => { tell().onLiveRoom?.({ phase: 'opening' }); });
     expect(onRoomActive).toHaveBeenLastCalledWith(true);
     act(() => { tell().onLiveRoom?.({ phase: 'ready', problem: 'Camera denied' }); });
     expect(view.getByRole('alert').textContent).toBe('Camera denied');
     expect(onRoomActive).toHaveBeenLastCalledWith(false);
-    click('Live AR');
+    click('Overlay');
     act(() => { tell().onLiveRoom?.({ phase: 'opening' }); tell().onLiveRoom?.({ phase: 'active', tracking: 'off' }); });
     expect(view.queryByRole('dialog')).toBeNull();
     fireEvent.click(view.getByLabelText('AR settings'));
@@ -117,7 +117,7 @@ describe('her body on the page', () => {
     expect(stage.react).toHaveBeenCalledOnce();
     expect(stage.setTurn).toHaveBeenLastCalledWith('talking');
     expect(stage.act).toHaveBeenLastCalledWith(movement);
-    click('Exit AR');
+    click('Exit overlay');
     act(() => { tell().onLiveRoom?.({ phase: 'ready' }); });
     expect(onRoomActive).toHaveBeenLastCalledWith(false);
     expect(stage.toggleLiveRoom).toHaveBeenCalledTimes(3);

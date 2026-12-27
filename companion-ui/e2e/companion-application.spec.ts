@@ -778,13 +778,109 @@ test.describe('on a phone', () => {
       return width > 0 && (getComputedStyle(part).opacity !== '0' || part.contains(document.elementFromPoint(x + width / 2, y + height / 2)));
     }).map(control => control.getAttribute('aria-label') ?? control.className)));
 
+  // Camera controls can fade while a slow device renders or encodes a photo.
+  // Wake them just as a person would, without tapping the model or a control.
+  const revealCamera = async (page: Page) => {
+    const room = page.locator('[data-live-room]');
+    if (await room.getAttribute('data-full-screen') === 'quiet') {
+      await page.touchscreen.tap(36, 310);
+      await expect(room).toHaveAttribute('data-full-screen', 'on');
+    }
+  };
+
+  test('native AR waits for measured floor, saves and records without a second tap, and stays live', async ({ page }) => {
+    await page.route('**/v1/companions/*/avatar/**', route => keptAvatar().answer(route));
+    await page.addInitScript(() => {
+      let id = 0, placement = 0, x = 0;
+      let timer: number | undefined;
+      const deliver = () => window.dispatchEvent(new CustomEvent('psfn-ar', { detail: {
+        id: ++id, tracking: document.body.dataset.tracking ?? 'scanning', lidar: true, placement,
+        floor: [x, 0, -2.3], camera: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 1, 0, 1],
+        projection: [3.35, 0, 0, 0, 0, 1.55, 0, 0, 0, 0, -1.002, -1, 0, 0, -0.08, 0],
+      } }));
+      const postMessage = async ({ type, data, frame }: { type: string; data?: string; frame?: number }) => {
+        const state = document.body.dataset;
+        switch (type) {
+          case 'ar.start': timer = window.setInterval(deliver, 33); break;
+          case 'ar.place': x = 0.4; state.moves = String(++placement); break;
+          case 'ar.stop': window.clearInterval(timer); state.stopped = 'yes'; break;
+          case 'photo.pin': state.pin = String(frame); break;
+          case 'photo': {
+            if (frame === undefined || frame.toString() !== state.pin || !data?.startsWith('iVBOR')) throw new Error('Invalid frame');
+            const image = new Image();
+            image.src = 'data:image/png;base64,' + data;
+            await image.decode();
+            const output = document.createElement('canvas');
+            const context = output.getContext('2d')!;
+            context.drawImage(image, 0, 0, 300, 150);
+            const pixels = context.getImageData(0, 0, 300, 150).data;
+            if (pixels[3] || !pixels.some((alpha, i) => i % 4 === 3 && alpha > 200)) throw new Error('Missing transparent figure');
+            state.saved = 'yes';
+            break;
+          }
+          case 'video.frame':
+            if (!data?.startsWith('iVBOR') || frame === undefined) throw new Error('Invalid frame');
+            state.video = 'recording';
+            break;
+          case 'video.stop': state.video = 'saved'; break;
+        }
+        return { ok: true };
+      };
+      Object.defineProperty(window, 'webkit', { value: { messageHandlers: { companion: { postMessage } } } });
+    });
+    const { opened } = await attachCluster(page, {}, PAGES.app);
+    const button = (name: string) => page.getByRole('button', { name, exact: true });
+    const body = page.locator('body');
+    await button('Room and light').tap();
+    await button('Live AR').tap();
+    const shutter = button('Take photo');
+    const canvas = page.getByRole('img', { name: /Canopy in Live AR/u });
+    await expect(shutter).toBeDisabled();
+    await expect(canvas).toHaveCSS('opacity', '0');
+    expect(await wholePixels(canvas)).toEqual([0, 0, 390, 844]);
+    const opaque = await canvas.evaluate(node => {
+      const painted: string[] = [];
+      for (let el: Element | null = node; el; el = el.parentElement) {
+        const style = getComputedStyle(el);
+        if (style.backgroundImage !== 'none' || style.backgroundColor !== 'rgba(0, 0, 0, 0)') painted.push(el.nodeName);
+      }
+      return painted;
+    });
+    expect(opaque).toEqual([]);
+    await expect(page.locator('video.room-camera')).toHaveCount(0);
+    await body.evaluate(node => { node.dataset.tracking = 'placed'; });
+    await expect(shutter).toBeEnabled();
+    await expect(canvas).toHaveCSS('opacity', '1');
+    await revealCamera(page);
+    await canvas.tap({ position: { x: 335, y: 640 } });
+    await expect(body).toHaveAttribute('data-moves', '1');
+    await revealCamera(page);
+    await page.getByLabel('Photo mode', { exact: true }).selectOption('photo');
+    await expect(page.getByLabel('Photo pose', { exact: true })).toHaveValue('portrait');
+    await shutter.tap();
+    await expect(body).toHaveAttribute('data-saved', 'yes');
+    await expect(page.getByLabel('View photos')).toHaveCount(0);
+    await button('Record video').tap();
+    await expect(body).toHaveAttribute('data-video', 'recording');
+    await body.evaluate(node => { node.dataset.tracking = 'limited'; });
+    await expect(shutter).toBeDisabled();
+    await expect(canvas).toHaveCount(0);
+    await expect(page.locator('.companion-stage canvas')).toHaveCSS('opacity', '0');
+    await button('Stop recording').tap();
+    await expect(body).toHaveAttribute('data-video', 'saved');
+    await revealCamera(page);
+    await button('Exit photo mode').tap();
+    await expect(body).toHaveAttribute('data-stopped', 'yes');
+    expect(opened).toHaveLength(1);
+  });
+
   for (const [name, open] of Object.entries(PAGES)) {
     test.describe(`in the ${name}`, () => {
       test.beforeEach(async ({ page }) => {
         await page.route('**/v1/companions/*/avatar/**', route => keptAvatar().answer(route));
       });
 
-      test('Live AR keeps the same conversation, draws her over video and walks to a tap', async ({ page }) => {
+      test('Camera overlay keeps the same conversation, draws her over video and walks to a tap', async ({ page }) => {
         await page.addInitScript(() => {
           // Keep WebKit from discarding the patched MediaDevices wrapper while the avatar loads.
           Object.defineProperty(navigator, 'mediaDevices', { value: navigator.mediaDevices });
@@ -807,8 +903,8 @@ test.describe('on a phone', () => {
         const { opened, frames, bodyShown } = await attachCluster(page, {}, open);
         const button = (label: string) => page.getByRole('button', { name: label, exact: true });
         if (name === 'app') await button('Room and light').tap();
-        await button('Live AR').tap();
-        const canvas = page.getByRole('img', { name: /Canopy in Live AR/u });
+        await button('Overlay').tap();
+        const canvas = page.getByRole('img', { name: /Canopy in camera overlay/u });
         await expect(canvas).toBeVisible();
         const room = page.locator('[data-live-room]');
         await expect(room).toHaveAttribute('data-full-screen', 'on');
@@ -838,11 +934,11 @@ test.describe('on a phone', () => {
         const settings = page.getByLabel('AR settings', { exact: true });
         await expect(button('Center')).toBeHidden();
         await expect(page.getByRole('button', { name: 'Leave full screen' })).toBeHidden();
-        await expect.poll(() => opacityOf(button('Exit AR')), { timeout: 9_000 }).toBe(0);
+        await expect.poll(() => opacityOf(button('Exit overlay')), { timeout: 9_000 }).toBe(0);
         expect(await notFaded(page)).toEqual([]);
         expect(await opacityOf(shutter)).toBe(1);
         await canvas.tap({ position: { x: size.width * 0.8, y: size.height * 0.72 } });
-        await expect.poll(() => opacityOf(button('Exit AR'))).toBe(1);
+        await expect.poll(() => opacityOf(button('Exit overlay'))).toBe(1);
         await expect(settings).toBeInViewport({ ratio: 1 });
         const centered = await silhouette();
         expect(centered.center).toBeCloseTo(0.5, 1);
@@ -869,9 +965,11 @@ test.describe('on a phone', () => {
           });
         });
         await expect(shutter).toBeInViewport({ ratio: 1 });
+        const downloaded = page.waitForEvent('download');
         await shutter.tap();
+        expect((await downloaded).suggestedFilename()).toMatch(/^Camera-.*\.jpg$/u);
         await expect(gallery).toHaveText('1');
-        await expect(button('Save or share')).toBeHidden();
+        await expect(button('Share')).toBeHidden();
         await gallery.tap();
         const first = button('Photo 1');
         await expect(first).toHaveAttribute('aria-pressed', 'true');
@@ -898,13 +996,17 @@ test.describe('on a phone', () => {
         expect(photo.corner[0]).toBeLessThan(8);
         expect(photo.corner[1]).toBeGreaterThan(120);
         expect(photo.corner[2]).toBeGreaterThan(120);
-        // The shutter offered the file on its own. Cancelling left it available.
-        await expect(page.locator('body')).toHaveAttribute('data-shared', /^Live-AR-.*\.jpg$/u);
+        // Download without a share sheet. Share is still available when explicitly requested.
+        await expect(page.locator('body')).not.toHaveAttribute('data-shared');
+        await button('Share').tap();
+        await expect(page.locator('body')).toHaveAttribute('data-shared', /^Camera-.*\.jpg$/u);
         await expect(first).toHaveAttribute('aria-pressed', 'true');
+        await revealCamera(page);
         for (const turn of ['Turn left', 'Turn right', 'Face me']) {
           await expect(button(turn)).toBeInViewport({ ratio: 1 });
           await button(turn).tap();
         }
+        await revealCamera(page);
         await settings.tap();
         await button('Center').tap();
         await expect.poll(across).toBeCloseTo(0.5, 1);
@@ -913,22 +1015,22 @@ test.describe('on a phone', () => {
         await gallery.tap();
         await expect(button('Photo 2')).toHaveAttribute('aria-pressed', 'true');
         await first.tap();
-        await button('Save or share').tap();
+        await button('Share').tap();
         const download = page.getByRole('link', { name: 'Download', exact: true });
         await expect(download).toHaveAttribute('href', photo.href);
         const saving = page.waitForEvent('download');
         await download.tap();
-        expect((await saving).suggestedFilename()).toMatch(/^Live-AR-.*\.jpg$/u);
+        expect((await saving).suggestedFilename()).toMatch(/^Camera-.*\.jpg$/u);
         await button('Remove photo').tap();
         await expect(page.locator('.room-thumbnails img')).toHaveCount(1);
         for (let i = 2; i <= 5; i++) {
           await shutter.tap();
           await expect(gallery).toHaveText(String(i));
-          await expect(button('Save or share')).toBeHidden();
+          await expect(button('Share')).toBeHidden();
         }
         await gallery.tap();
         await expect(button('Photo 5')).toBeInViewport({ ratio: 1 });
-        await expect(button('Save or share')).toBeInViewport({ ratio: 1 });
+        await expect(button('Share')).toBeInViewport({ ratio: 1 });
         await expect(button('Remove photo')).toBeInViewport({ ratio: 1 });
         expect(await track.evaluate(value => value.readyState)).toBe('live');
         if (name === 'app') await button('Write a message').tap();
@@ -937,7 +1039,8 @@ test.describe('on a phone', () => {
         await expect.poll(() => frames.filter(frame => frame.resource === 'conversation.interact')).toMatchObject([{ body: { content: 'Over here' } }]);
         expect(bodyShown.at(-1)).toBe(true);
         expect(opened).toHaveLength(1);
-        await button('Exit AR').tap();
+        await revealCamera(page);
+        await button('Exit overlay').tap();
         await expect(room).toHaveCount(0);
         await expect(page.locator('[data-full-screen]')).toHaveCount(0);
         await expect(video).toHaveCount(0);
@@ -986,6 +1089,7 @@ test.describe('on a phone', () => {
         await expect(pose).toHaveValue('portrait');
         await expect(page.locator('body')).toHaveAttribute('data-lens', 'environment');
         await pose.selectOption({ label: 'Wave' });
+        await revealCamera(page);
         await settings.tap();
         await page.getByLabel('Moment').fill('72');
         await settings.tap();
@@ -1009,21 +1113,25 @@ test.describe('on a phone', () => {
         });
         expect(sides[0]![2]).toBeGreaterThan(245);
         expect(sides[1]![0]).toBeGreaterThan(245);
+        await revealCamera(page);
         await settings.tap();
         await expect(page.getByLabel('Moment')).toHaveValue('72');
         await button('Swap sides').tap();
         await settings.tap();
         await mode.selectOption('scene');
         await expect(camera).toHaveCount(0);
+        await revealCamera(page);
         await settings.tap();
         await select('Scene background').selectOption('studio');
         await settings.tap();
         await shutter.tap();
         await expect(gallery).toHaveText('2');
+        await revealCamera(page);
         await mode.selectOption('live');
         await expect(pose).toHaveValue('');
         await expect(gallery).toHaveText('2');
-        await button('Exit AR').tap();
+        await revealCamera(page);
+        await button('Exit overlay').tap();
         await expect(camera).toHaveCount(0);
         expect(opened).toHaveLength(1);
         expect(frames.filter(frame => frame.resource === 'conversation.interact')).toEqual([]);
@@ -1093,7 +1201,7 @@ test.describe('on a phone', () => {
           const light = page.getByLabel('Light', { exact: true });
           await light.focus();
           await page.keyboard.press('Shift');
-          await expect.poll(() => notFaded(page), { timeout: 10_000 }).toEqual(['Room and light', 'Room', 'Light', 'Look', 'Live AR', 'Open photo mode']);
+          await expect.poll(() => notFaded(page), { timeout: 10_000 }).toEqual(['Room and light', 'Room', 'Light', 'Look', 'Overlay', 'Open photo mode']);
           await light.tap();
           await light.selectOption('night');
           await light.tap();

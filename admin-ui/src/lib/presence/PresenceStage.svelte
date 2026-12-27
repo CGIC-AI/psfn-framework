@@ -213,7 +213,7 @@
   {:else if live && live.phase !== 'ready'}
     {@const photos = live.photos}
     {@const mode = live.mode ?? 'live'}
-    {@const action = !inRoom ? 'Cancel' : mode === 'live' ? 'Exit AR' : 'Exit photo mode'}
+    {@const action = !inRoom ? 'Cancel' : mode === 'live' ? 'Exit overlay' : 'Exit photo mode'}
     <div class="room-ui" role="group" aria-label={ROOM_MODES[mode]}>
       <div class="room-bar">
         <button type="button" class="room-exit fades" aria-label={action}
@@ -271,7 +271,7 @@
               <summary aria-label="View photos" title="View photos">
                 <img src={photos.selected.href} alt="" /><span>{photos.shots.length}</span>
               </summary>
-              <div class="room-photos" role="group" aria-label="Live AR photos">
+              <div class="room-photos" role="group" aria-label="Camera photos">
                 {#key photos.shots.length}
                   <div class="room-thumbnails" aria-live="polite">
                     {#each photos.shots as shot, i (shot.href)}
@@ -283,7 +283,7 @@
                   </div>
                 {/key}
                 {#if photos.share}
-                  <button type="button" onclick={photos.share} disabled={photos.busy}>Save or share</button>
+                  <button type="button" onclick={photos.share} disabled={photos.busy}>Share</button>
                 {:else}
                   <a href={photos.selected.href} download={photos.selected.file.name}>Download</a>
                 {/if}
@@ -341,7 +341,7 @@
       </select>
       {#if live && (!xr || xr.phase === 'ready')}
         {#if live.cameraAvailable !== false}
-          <button type="button" class="presence-xr" aria-label="Live AR" onclick={() => { stage?.toggleLiveRoom('live'); }}>Live AR</button>
+          <button type="button" class="presence-xr" aria-label="Overlay" onclick={() => { stage?.toggleLiveRoom('live'); }}>Overlay</button>
         {/if}
         <select aria-label="Open photo mode" value="" onchange={e => stage?.toggleLiveRoom(e.currentTarget.value as RoomMode)}>
           <option disabled value="">Photos</option>
@@ -371,7 +371,7 @@
           {#if ar.problem}
             <p class="presence-xr" role="alert">{ar.problem}</p>
           {:else if ar.href}
-            <p class="presence-xr">Still pose. In AR, aim at a clear patch of floor and move your phone slowly.</p>
+            <p class="presence-xr">Use iPhone Quick Look to place a still pose on the floor.</p>
           {/if}
         </details>
       {/if}

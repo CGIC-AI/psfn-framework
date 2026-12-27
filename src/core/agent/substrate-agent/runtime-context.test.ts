@@ -1687,6 +1687,7 @@ describe('runtime subject identity', () => {
     expect(rendered).not.toContain('<appearance_context>');
     expect(rendered).toContain('<self_image_tool_guidance>');
     expect(rendered).toContain('character appearance section');
+    expect(rendered).toContain('generate_image directly with action="edit" and use_default_reference=true');
   });
 
   it.each([

@@ -29,7 +29,10 @@ import { gateToolWithCapabilities } from '../../system/capabilities/gate.js';
 import { resolveTierCapabilityTokens } from '../../system/capabilities/tiers.js';
 import type { ChargePolicyConfig } from '../../system/config/charge-policy-config.js';
 import { makeTestFatiguePolicyConfig } from '../../test-support/charge-policy.js';
-import { CANONICAL_TOOL_SURFACE_DESCRIPTIONS } from '../../core/agent/tool-surface/descriptions.js';
+import {
+  CANONICAL_TOOL_SURFACE_CONTRACTS,
+  CANONICAL_TOOL_SURFACE_DESCRIPTIONS,
+} from '../../core/agent/tool-surface/descriptions.js';
 import type { ImageOperations } from './ops.js';
 
 const tempDirs: string[] = [];
@@ -145,6 +148,7 @@ describe('image tools', () => {
 
     expect(tool.name).toBe('selfie_create');
     expect(tool.description).toBe(CANONICAL_TOOL_SURFACE_DESCRIPTIONS.selfie_create);
+    expect(tool.description).toContain('generate_image directly with action="edit" and use_default_reference=true');
     expect((fromAny(tool.parameters)).properties.edit_model.description.length).toBeLessThan(220);
     expect((fromAny(tool.parameters)).properties.edit_model.description).not.toContain('gpt-image-2');
   });
@@ -280,6 +284,39 @@ describe('image tools', () => {
     expect(JSON.stringify(result)).not.toContain(source);
     expect((await tool.execute('later', args)).details?.isError).toBe(true);
     expect(edit).toHaveBeenCalledTimes(1);
+  });
+
+  it('appends the saved portrait after the attachment only when the edit example requests it', async () => {
+    const photo = 'data:image/png;base64,cGhvdG8=';
+    const reference = 'data:image/png;base64,c2F2ZWQ=';
+    const resolveForTool = vi.fn(async () => ({
+      id: 'saved', dataUrl: reference, description: 'portrait', tags: [],
+    }));
+    const edit = vi.fn(async () => ({
+      provider: 'fal' as const, mode: 'edit' as const, fallbackUsed: false,
+      images: [{ url: 'https://images.example.test/pair.png', fileName: 'pair.png' }],
+    }));
+    const tool = createGenerateImageTool({ create: vi.fn(), edit }, undefined, {
+      referenceResolver: { resolveForTool },
+    });
+    const example = CANONICAL_TOOL_SURFACE_CONTRACTS.generate_image.example;
+    const context = { imageAttachmentUrls: ['inline:image:1'], editSources: [photo] };
+    const result = await runWithVisionToolRequestContext({
+      ...context, userMessageText: 'Add yourself beside me in this photo.',
+    }, async () => tool.execute('together', example));
+
+    expect(resolveForTool).toHaveBeenCalledWith({ useDefaultReference: true });
+    expect(edit).toHaveBeenCalledWith(expect.objectContaining({
+      imageUrls: [photo, reference], referenceImageIds: ['saved'], sourceToolName: 'generate_image',
+    }));
+    expect(resultText(result)).toContain('"attachmentPending": true');
+    expect(JSON.stringify(result)).not.toContain('data:image/');
+
+    const prompt = 'Brighten this photo.';
+    await runWithVisionToolRequestContext({ ...context, userMessageText: prompt }, async () =>
+      tool.execute('ordinary', { action: 'edit', prompt }));
+    expect(resolveForTool).toHaveBeenCalledTimes(1);
+    expect(edit).toHaveBeenLastCalledWith(expect.objectContaining({ imageUrls: [photo], prompt }));
   });
 
   it('requires unambiguous, current photo handles and keeps source order and provider errors private', async () => {

@@ -316,7 +316,7 @@ describe('the view the app opens with', () => {
     const request = fetch;
     vi.stubGlobal('fetch', async (url: string) => {
       const response = await request(url);
-      if (url.endsWith('/session/status')) response.headers.set('X-PSFN-Display-Origin', 'https://display.example.test');
+      if (url.endsWith('/session/status')) response.headers.set('X-Companion-Display-Origin', 'https://display.example.test');
       return response;
     });
     await openAgain('/companion-ui/#glasses');

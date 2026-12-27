@@ -169,7 +169,7 @@ export class FleetSessionClient {
       }
       const status = parseFleetSessionStatus(await response.json());
       this.keyMode = status.state === 'signed_in' && status.human.provider === 'admin_token';
-      const displayOrigin = response.headers.get('X-PSFN-Display-Origin');
+      const displayOrigin = response.headers.get('X-Companion-Display-Origin');
       if (status.state === 'signed_in' && displayOrigin?.startsWith('https://')
         && URL.canParse(displayOrigin) && new URL(displayOrigin).origin === displayOrigin) {
         return Object.freeze({ ...status, displayOrigin });

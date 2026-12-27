@@ -471,7 +471,7 @@ export class FleetAuthHttpRoutes {
         }
         response.setHeader('Vary', 'Cookie');
         if (this.matchesAdminToken(request)) {
-          if (this.companionUi.displayOrigin) response.setHeader('X-PSFN-Display-Origin', this.companionUi.displayOrigin);
+          if (this.companionUi.displayOrigin) response.setHeader('X-Companion-Display-Origin', this.companionUi.displayOrigin);
           // The audited ADMIN_TOKEN key is the deployment operator; no SSO
           // session or Discord identity is involved (key-or-SSO ruling).
           sendJson(response, 200, {
@@ -507,7 +507,7 @@ export class FleetAuthHttpRoutes {
             || context.authorization.action !== 'companion.read') {
             throw new Error('Companion UI session authority changed');
           }
-          if (this.companionUi.displayOrigin) response.setHeader('X-PSFN-Display-Origin', this.companionUi.displayOrigin);
+          if (this.companionUi.displayOrigin) response.setHeader('X-Companion-Display-Origin', this.companionUi.displayOrigin);
           sendJson(response, 200, {
             schemaVersion: 1,
             state: 'signed_in',

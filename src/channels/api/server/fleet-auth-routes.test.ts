@@ -168,7 +168,7 @@ describe('gateway-only fleet auth HTTP routes', () => {
     for (const cookie of ['', 'psfn_token=' + adminToken, '__Host-psfn_session=' + 'a'.repeat(43)]) {
       const res = response();
       await handler.handle(request('GET', { cookie }), res, new URL('https://fleet.example.test/v1/fleet-auth/session/status'));
-      expect(res.headers.get('x-psfn-display-origin')).toBe(cookie ? displayOrigin : undefined);
+      expect(res.headers.get('x-companion-display-origin')).toBe(cookie ? displayOrigin : undefined);
       expect(res.body).not.toContain(displayOrigin);
     }
   });

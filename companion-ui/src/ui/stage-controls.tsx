@@ -3,7 +3,7 @@ import { useId, useRef, useState, type ReactNode, type Ref } from 'react';
 import { AR_ICON, type QuickLookState } from '../lib/embodiment/quick-look.js';
 import '../lib/embodiment/room-photos.css';
 import type { PhotoPoseControls } from '../lib/embodiment/photo-poses.js';
-import { roomNames, roomHint, type RoomMode } from '../lib/embodiment/room-modes.js';
+import { ROOM_MODES, roomNames, roomHint, type RoomMode } from '../lib/embodiment/room-modes.js';
 import type { LiveRoomState } from '../lib/embodiment/live-room.js';
 import type { PassthroughState } from '../lib/embodiment/passthrough.js';
 import { STAGE_SHOTS, type StageShot } from '../lib/embodiment/framing.js';
@@ -191,6 +191,7 @@ export function StageControls({ scene, onShot, onCenter, onTracking, onTurn, ...
   if (live && live.phase !== 'ready') {
     const active = live.phase === 'active';
     const { photos, mode = 'live' } = live;
+    const names = live.native ? roomNames(true) : ROOM_MODES;
     const action = !active ? 'Cancel' : mode === 'live' ? live.native ? 'Exit AR' : 'Exit overlay' : 'Exit photo mode';
     const waiting = Boolean(live.floor && live.floor.tracking !== 'placed');
     const floorHint = live.floor?.message ?? (live.floor?.tracking === 'failed' ? 'Floor tracking stopped. Reopen the camera.'
@@ -198,7 +199,7 @@ export function StageControls({ scene, onShot, onCenter, onTracking, onTurn, ...
         : waiting ? 'Move your phone slowly over a clear patch of floor.' : undefined);
     const status = photos?.problem ?? live.problem ?? floorHint;
     return (
-      <div className="room-ui" role="group" aria-label={roomNames(live.native)[mode]}>
+      <div className="room-ui" role="group" aria-label={names[mode]}>
         <div className="room-bar">
           <button type="button" className="room-exit fades" aria-label={action}
             title={action} onClick={() => { setOpen(null); place.onLive(); }}><X aria-hidden /></button>
@@ -207,7 +208,7 @@ export function StageControls({ scene, onShot, onCenter, onTracking, onTurn, ...
               <label><span>Mode</span>
                 <select aria-label="Photo mode" value={mode} disabled={live.switching || photos?.busy || photos?.recording}
                   onChange={event => { place.onLive(event.currentTarget.value as RoomMode); }}>
-                  {Object.entries(roomNames(live.native)).map(([key, name]) => (live.cameraAvailable !== false || key === 'scene')
+                  {Object.entries(names).map(([key, name]) => (live.cameraAvailable !== false || key === 'scene')
                     && <option key={key} value={key}>{name}</option>)}
                 </select>
               </label>

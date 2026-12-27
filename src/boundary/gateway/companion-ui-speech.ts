@@ -8,6 +8,7 @@ import { createSpokenTextStream, spokenText, unsaidText } from '../../primitives
 import { createComponentLogger } from '../../shared/logger.js';
 import type { CompanionId } from '../../shared/routing/companion-id.js';
 import { toErrorMessage } from '../../shared/utils/errors.js';
+import { hudSpeech } from '../../shared/utils/hud-speech.js';
 import { isObjectRecord as isRecord } from '../../shared/utils/types.js';
 
 const log = createComponentLogger('CompanionUiSpeech');
@@ -207,6 +208,7 @@ export class GatewayCompanionUiSpeech {
  */
 export class CompanionUiSpeechSession {
   private wanted = false;
+  private dialogueOnly = false;
   /** Changes with every stop, and with every turn that replaces what she had to say. What is older is not spoken. */
   private turn = 0;
   private voice: Voice | null = null;
@@ -238,9 +240,10 @@ export class CompanionUiSpeechSession {
   }
 
   /** Whether the page asked to hear her. It may change its mind while she thinks, or speaks. */
-  setWanted(wanted: boolean): void {
+  setWanted(wanted: boolean, dialogueOnly = false): void {
+    if (!wanted || dialogueOnly !== this.dialogueOnly) this.silence();
     this.wanted = wanted;
-    if (!wanted) this.silence();
+    this.dialogueOnly = dialogueOnly;
   }
 
   /**
@@ -289,7 +292,8 @@ export class CompanionUiSpeechSession {
     };
     const spoken: CompanionUiSpokenTurn = {
       get heard() { return begun?.heard ?? false; },
-      write: text => { hand(current => { current.write(text); }); },
+      // An early sentence can turn out to be narration once a quote follows it.
+      write: text => { if (!this.dialogueOnly) hand(current => { current.write(text); }); },
       answer: result => { hand(current => { current.answer(result); }); },
       end: () => { if (waiting.length > 0) hand(current => { current.end(); }); },
       drop: () => {
@@ -313,7 +317,7 @@ export class CompanionUiSpeechSession {
       get heard() { return (voice?.playedAt ?? 0) > 0; },
       write: text => {
         if (!current() || !follows) return;
-        if (!this.wanted || (voice && voice !== this.voice)) {
+        if (!this.wanted || this.dialogueOnly || (voice && voice !== this.voice)) {
           follows = false;
           return;
         }
@@ -397,7 +401,7 @@ export class CompanionUiSpeechSession {
   /** Says what is left of the reply. `begun` is what she says of it already. */
   private answer(result: unknown, begun: Voice | null): Voice | null {
     const text = isRecord(result) && !result.noReply && typeof result.content === 'string'
-      ? spokenText(result.content) : '';
+      ? spokenText(this.dialogueOnly ? hudSpeech(result.content) : result.content) : '';
     const rest = begun ? unsaidText(text, begun.sentences) : text;
     // Nothing is to be said after all, or something else than what was written first.
     if (begun && (!text || rest === null)) this.silence();

@@ -98,7 +98,8 @@
 }
 
 .display-hud .sight-tile { border-color: #ffbf81; box-shadow: none; }
-.display-hud .sight-tile video { object-fit: cover; height: 17cqw; }
+.display-hud .sight-tile video { object-fit: contain; height: 26cqw; background: #000; }
+.display-hud .sight-tile[data-ready="false"] figcaption { display: block; font-size: 3cqw; }
 .display-hud .sight-tile figcaption, .display-hud .sight-tile button { display: none; }
 .hud-bottom {
   position: relative;

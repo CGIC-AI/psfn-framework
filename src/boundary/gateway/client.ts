@@ -897,8 +897,10 @@ export class GatewayClient implements
     await this.transportRuntime.request('llm.invalidate_model_discovery', {}) as LLMInvalidateModelDiscoveryResult;
   }
   // ── Channel methods ──
-  async discordSend(channelId: string, content: string): Promise<void> {
-    await this.requestDiscordSend('discord.send', { channelId, content });
+  async discordSend(channelId: string, content: string, expectedDmRecipient?: string): Promise<void> {
+    await this.requestDiscordSend('discord.send', {
+      channelId, content, ...(expectedDmRecipient !== undefined ? { expectedDmRecipient } : {}),
+    });
   }
 
   async channelSendRoomReply(

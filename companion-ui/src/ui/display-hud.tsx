@@ -3,6 +3,7 @@ import {
   Mic, RefreshCw, Send, Smartphone, UserRound, Volume2, VolumeX, X, type LucideIcon,
 } from 'lucide-react';
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
+import { hudSpeech } from '../../../src/shared/utils/hud-speech.js';
 import { companionAvatarUrl, type FleetRosterCompanion } from '../lib/fleet-roster.js';
 import type { HubStreamState } from '../lib/stream/hub-stream.js';
 import type { BodyInputs } from './avatar-view.js';
@@ -47,8 +48,8 @@ function Portrait({ reference, stream, mouthOpen, happy }: {
 }) {
   const [failed, setFailed] = useState(false);
   const src = reference && companionAvatarUrl(reference);
-  const { base } = useSpriteInputs(stream.emotion, stream.toolActivity.at(-1) ?? null);
-  if (src && !failed) return <img src={src} alt="" data-expression={base ?? undefined} referrerPolicy="no-referrer" onError={() => setFailed(true)} />;
+  const { base, toolPhase } = useSpriteInputs(stream.emotion, stream.toolActivity.at(-1) ?? null);
+  if (src && !failed) return <img src={src} alt="" data-expression={base ?? undefined} data-tool-active={toolPhase === 'started'} referrerPolicy="no-referrer" onError={() => setFailed(true)} />;
   const smile = happy || base === 'happy' || base === 'love' || base === 'laughing' || base === 'excited';
   const sad = base === 'sad' || base === 'anxious';
   return (
@@ -93,8 +94,9 @@ export function DisplayHud(props: HudProps) {
   const recording = listening || looking;
   const signedOut = presence === 'signed_out';
   const portrait = props.roster.find(item => item.companionId === props.selected)?.avatarRef;
-  const caption = stream.liveUser?.content || reply;
+  const caption = stream.liveUser?.content || hudSpeech(reply ?? '', Boolean(stream.liveAssistant));
   const latest = stream.messages.at(-1);
+  const lastSpeech = latest?.role === 'assistant' ? hudSpeech(latest.content) : '';
   const issue = props.problem ?? sight?.problem ?? (microphone.phase === 'error' ? 'Mic unavailable. Try Message or check permissions.' : null);
   const showModel = model && canSend && body.avatar;
 
@@ -155,10 +157,11 @@ export function DisplayHud(props: HudProps) {
         add('camera', looking ? 'Stop camera' : 'Camera', Camera, looking ? () => sight.stop() : () => open('camera', 'start'));
       }
       if (sight?.feeds.camera) add('look', 'What do you see?', Camera, () => { props.onSend('What do you see?'); });
+      if (listening && looking) add('stop-capture', 'Stop both', CircleStop, stopRecording);
       add('pat', 'Headpat', Heart, touch.headpat);
-      if (latest?.role === 'assistant' && latest.content.trim()) {
+      if (lastSpeech) {
         add('read', 'Last reply', BookOpen, () => {
-          setPages(captionPages(latest.content));
+          setPages(captionPages(lastSpeech));
           open('read', '0');
         });
       }
@@ -181,7 +184,7 @@ export function DisplayHud(props: HudProps) {
   }
   function pinch() {
     if (action) { close(); action.run(); }
-    else if (looking && !listening && sight?.feeds.camera) open('menu', 'look');
+    else if (sight?.feeds.camera) open('menu', 'look');
     else if (recording) stopRecording();
     else if (!canSend && (signedOut || presence === 'apart')) actions[0]!.run();
     else move(1);
@@ -251,13 +254,14 @@ export function DisplayHud(props: HudProps) {
         <div className="hud-bottom">
           {sight?.feeds.camera && (
             <div className="hud-sight" role="status">
-              {sight.delivery ?? (panel === 'quiet' && !listening ? 'Pinch for photo options' : 'Camera on')}
+              {sight.delivery ?? (panel === 'quiet' ? 'Pinch for photo options' : 'Camera on')}
             </div>
           )}
           {recording && <button type="button" className="hud-stop" onClick={stopRecording}>
             <CircleStop aria-hidden />{stopLabel}
           </button>}
-          <div role="status" aria-live="polite" className="hud-caption">
+          <div role="status" aria-live="polite" className="hud-caption"
+            data-dialogue={panel === 'read' || Boolean(!question && !notice && !stream.liveUser && caption)}>
             {panel === 'read' && canSend ? pages[index] : question ?? notice ?? (canSend && caption ? compactCaption(caption) : null)}
           </div>
           {panel === 'write' && <form onSubmit={event => {

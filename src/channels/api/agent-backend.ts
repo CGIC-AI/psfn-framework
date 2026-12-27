@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { resolveAgentResponseDisposition } from '../../shared/agent-response-disposition.js';
 import type {
   Attachment,
   ChannelType,
@@ -121,6 +122,7 @@ import type { ShardDirectoryPort } from '../../shared/contracts/shard-directory.
 import { compileSignedBrowserFrame } from './companion-ui-browser-authority.js';
 import { classifyCompanionUiShardActionFailure } from './companion-ui-shard-action-error.js';
 import { dispatchCompanionUiShardFrame } from './companion-ui-shard-dispatch.js';
+import type { BrowserConversationCopy } from './companion-ui-discord-mirror.js';
 import { readCompanionUiThreadHistory, type UnsettledThreadMessage } from './companion-ui-thread-history.js';
 import { SignedInContacts } from './signed-in-contact.js';
 import {
@@ -220,7 +222,7 @@ export interface AgentApiBackendConfig {
     | 'resolveConversationScope'
     | 'resolveSessionForIngress'
     | 'getSourceTurnRecordsInHistoryWindow'
-  >;
+  > & Partial<Pick<SessionManager, 'createCapturedSessionReads'>>;
   /** Required for direct (raw) model completions that bypass the companion turn pipeline. */
   llmProvider?: LLMProviderPort;
   contactStore?: ContactStorePort;
@@ -242,6 +244,7 @@ export interface AgentApiBackendConfig {
   shardDirectory?: ShardDirectoryPort;
   /** Her eyes on what a page shows her; absent where she has none. */
   sight?: Pick<CompanionSight, 'look' | 'forget'>;
+  mirrorConversation?: (turn: BrowserConversationCopy) => void;
   /** Tells the operator about a sign-in that has no contact here. */
   notifyOperator?: (notice: NotifyNtfyParams) => Promise<unknown>;
 }
@@ -249,15 +252,7 @@ export interface AgentApiBackendConfig {
 export class AgentApiBackend {
   private readonly agentLoop: Pick<SubstrateAgent, 'handleMessage' | 'abort'>;
   private readonly eventBus: EventBus;
-  private readonly sessionManager: Pick<
-    SessionManager,
-    | 'getMessageCount'
-    | 'recordUserMessage'
-    | 'recordAssistantMessage'
-    | 'resolveConversationScope'
-    | 'resolveSessionForIngress'
-    | 'getSourceTurnRecordsInHistoryWindow'
-  >;
+  private readonly sessionManager: AgentApiBackendConfig['sessionManager'];
   private readonly llmProvider: LLMProviderPort | null;
   private readonly contactStore: ContactStorePort | null;
   private readonly healthChecks: ApiServerHealthChecks;
@@ -273,6 +268,7 @@ export class AgentApiBackend {
   private readonly requestCapabilityVerifier?: RequestCapabilityVerifier;
   private readonly shardDirectory: ShardDirectoryPort | null;
   private readonly sight: Pick<CompanionSight, 'look' | 'forget'> | null;
+  private readonly mirrorConversation: AgentApiBackendConfig['mirrorConversation'];
   private readonly signedInContacts: SignedInContacts;
   private readonly channelTurnLock = new FifoChannelLock();
   /** Messages whose turn has not ended yet, oldest first. */
@@ -303,6 +299,7 @@ export class AgentApiBackend {
     this.requestCapabilityVerifier = config.requestCapabilityVerifier;
     this.shardDirectory = config.shardDirectory ?? null;
     this.sight = config.sight ?? null;
+    this.mirrorConversation = config.mirrorConversation;
     this.signedInContacts = new SignedInContacts(this.contactStore, config.notifyOperator ?? null);
     this.unregisterSchedulerHealthcheck = this.eventBus.on('schedule.healthcheck', ({ timestamp }) => {
       if (Number.isFinite(timestamp) && timestamp > 0) {
@@ -454,7 +451,7 @@ export class AgentApiBackend {
     let compiled: CompiledCompanionUiAction | undefined;
     try {
       compiled = compileSignedBrowserFrame(params, this.agentCapabilityContext());
-      // Their own thread only: everybody shares the one conversation a shard has.
+      // Only the signed person's own conversation. A shard's shared history stays separate.
       if (compiled.frame.resource !== 'conversation.history') throw new Error('browser shard action denied');
       return {
         ok: true,
@@ -462,6 +459,7 @@ export class AgentApiBackend {
           this.sessionManager,
           params.browserAttachment.channel.id,
           this.unsettledMessages,
+          { attachment: params.browserAttachment, contacts: this.contactStore },
         ),
       };
     } catch (error) {
@@ -577,8 +575,8 @@ export class AgentApiBackend {
         'Hub device principal and attachment contexts must be supplied together',
       );
     }
-    const companionUiCapabilityFailure = this.verifyCompanionUiCapability(params);
-    if (companionUiCapabilityFailure) return companionUiCapabilityFailure;
+    const browserAction = this.verifyCompanionUiCapability(params);
+    if (typeof browserAction === 'object') return browserAction;
     if ((params.hubDevicePrincipal || params.browserAttachment) && (
       params.request.provider !== undefined
       || params.request.system_prompt !== undefined
@@ -748,6 +746,22 @@ export class AgentApiBackend {
         channelId: pendingTurn.value.channelId,
         error: toErrorMessage(error),
       }));
+      // Only copy the final, screened conversation. A touch or a view is never a message to send.
+      if (this.mirrorConversation && params.browserAttachment?.actor.operator.role === 'owner'
+        && (browserAction === 'conversation.interact' || browserAction === 'conversation.audio')
+        && !isAbortSignalAborted(activeRequest.signal) && response.content.trim()
+        && resolveAgentResponseDisposition(response).kind === 'send'
+        && response.channelId === params.browserAttachment.channel.id) {
+        try {
+          this.mirrorConversation({
+            attachment: params.browserAttachment,
+            question: pendingTurn.value.substrateMsg.content,
+            reply: response.content,
+          });
+        } catch {
+          log.warn('Could not queue the private conversation copy');
+        }
+      }
       return {
         ok: true,
         response: {
@@ -1619,7 +1633,7 @@ export class AgentApiBackend {
   /** A browser turn exists only as a signed frame, and only a browser turn may carry one. */
   private verifyCompanionUiCapability(
     params: Omit<ApiChatCompletionRpcParams, 'requestId'>,
-  ): ApiRpcFailure | undefined {
+  ): ApiRpcFailure | 'conversation.audio' | 'conversation.interact' | 'conversation.touch' | undefined {
     const capability = params.companionUiCapability;
     if (!capability && !params.browserAttachment) return undefined;
     try {
@@ -1639,10 +1653,10 @@ export class AgentApiBackend {
         || params.request.user !== undefined) {
         throw new Error('agent prompt does not match signed UI body');
       }
+      return compiled.frame.resource;
     } catch {
       return this.fail(403, 'companion_ui_capability_denied', 'Companion UI child capability was denied');
     }
-    return undefined;
   }
 
   private buildSubstrateMessage(params: {

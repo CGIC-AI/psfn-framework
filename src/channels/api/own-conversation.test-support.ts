@@ -22,7 +22,7 @@ import { deriveApiKeyPrincipalId } from '../backplane/http/auth.js';
 import { DiscordAdapter } from '../discord/adapter.js';
 import { createSignedInPages, type SignedInPerson } from './__tests__/signed-in-person.js';
 import { createApiTurnHarness } from './agent-backend.test-support.js';
-import type { ApiRuntimeChatRequest } from './types.js';
+import type { ApiCompanionUiShardAction, ApiRuntimeChatRequest } from './types.js';
 
 export const COMPANION = createCompanionId('11111111-1111-4111-8111-111111111111');
 export const ROBIN_ON_DISCORD = '100000000000000001';
@@ -131,6 +131,9 @@ export async function createTwoChannelWorld(options: {
 
   const dispatcher = new CompanionUiFrameDispatcher({
     runtime: fromPartial({
+      handleCompanionUiShardAction: (_companionId: string, input: ApiCompanionUiShardAction) => (
+        harness.backend.handleCompanionUiShardAction({ ...input, requestId: input.companionUiCapability.requestId })
+      ),
       handleChatCompletion: (request: ApiRuntimeChatRequest) => harness.backend.runChatCompletion(request),
     }),
     gateway: fromPartial({}),

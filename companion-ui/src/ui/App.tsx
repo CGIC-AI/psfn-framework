@@ -160,8 +160,9 @@ export function App({ onAccessSettled }: {
     verifyAccount,
   });
   const composer = useComposerController(`${fleet.activeCompanionId ?? 'none'}:${streamState.session?.activeShardId ?? 'companion'}`);
+  const spriteHud = hud && document.querySelector('meta[name="hud-avatar"]')?.getAttribute('content') === 'sprite';
   const ownAvatar = useCompanionAvatar(
-    access.state === 'signed_in' ? fleet.activeCompanionId : null,
+    access.state === 'signed_in' && !spriteHud ? fleet.activeCompanionId : null,
     streamState.connection === 'ready',
   );
   const display = useCompanionDisplay(
@@ -230,7 +231,7 @@ export function App({ onAccessSettled }: {
     storeRef.current?.setSpeechWanted(!voicePlayback.audible ? 'never' : readAloud ? 'always' : 'conversation');
   }, [readAloud, voicePlayback.audible, streamState.connection]);
   const body = {
-    avatar: display.file ?? ownAvatar.avatar,
+    avatar: spriteHud ? null : display.file ?? ownAvatar.avatar,
     scene: display.scene,
     picture: display.picture,
     turn: turnOf(presence),
@@ -501,6 +502,7 @@ export function App({ onAccessSettled }: {
     oldStore?.destroy();
     oldStore?.disconnect();
     const client = new CompanionGatewayClient({
+      hud,
       url: resolveCompanionUiWebSocketUrl(path),
       onAuthorityLost: () => {
         if (storeRef.current !== store) return;

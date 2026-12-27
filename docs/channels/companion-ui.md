@@ -139,8 +139,19 @@ contact](../faculties/contacts.md#the-app-and-private-messages-of-one-person). O
 the owner has marked a second identity of the contact as "Cross-channel capable",
 for example the Discord account, the thread and the person's private messages there
 are [one conversation](../runtime/session.md#6-channel-bonding) for the companion.
-The page itself shows its own thread only, and replies go where the question was
-asked.
+A signed-in page can read the original turns from that thread and its verified,
+bonded Discord direct messages in chronological order. A room, another account
+or an unverified link cannot supply messages. The page refreshes history when
+it connects. There is no second model turn for a copied message.
+
+In Garden's `channels.json` editor, set `companionUi.mirrorToOwnerDiscordFor`
+to one companion's UUID and restart that agent to send the owner's completed
+app and HUD exchanges to their existing one-to-one Discord DM. Remove the setting
+and restart to turn it off.
+It defaults to off. The recipient has to match the signed-in Discord subject and
+the same bonded contact. Copies are best effort and do not include camera frames,
+voice recordings or touch events. They do include the text of questions and answers.
+Replies continue on the original page even when delivery to Discord fails.
 
 A sign-in that is linked to no contact here, or whose app identity belongs to another
 contact, gets no reply. The page says that the account is not linked to a contact and
@@ -658,7 +669,7 @@ It goes on only at a press and with the browser's permission, stays in sight on 
 page with a button that ends it, and goes off at sign-out, with another companion and
 after a minute without a connection.
 
-Nothing is streamed. The page sends one still picture of each view before a message,
+The page sends one still picture of each view before a message, at speech onset,
 and about every 5 seconds while somebody speaks to her:
 
 ```json
@@ -670,7 +681,8 @@ most 420,000 characters. The frame gets no answer. The gateway holds the newest 
 for 30 seconds and gives it to every turn of this socket in that time that is not a
 shard's; an empty list takes it back. A page sends it only after `session.ready` has
 listed both `vision` and `avatar`: an older gateway closes the socket. On a slow line
-sound goes first: no picture is sent while the gateway is behind with it.
+the page protects the audio queue. A relayed HUD can send a single small outward
+still while audio acknowledgements are in flight if the local socket is clear.
 
 **What she gets** (`src/core/embodiment/sight.ts`). She answers with her own model,
 which need not see. The vision reviewer, the model in the `vision` slot, describes each

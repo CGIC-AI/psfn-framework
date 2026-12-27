@@ -8,6 +8,7 @@ import type { GatewayClient } from '../../../boundary/gateway/client.js';
 import { createRequestCapabilityVerifier } from '../../../boundary/fleet-auth/request-capability.js';
 import { resolveActiveHealthProbeConfig } from '../../../channels/api/active-health-probe.js';
 import { AgentApiBackend } from '../../../channels/api/agent-backend.js';
+import { createBrowserDiscordMirror } from '../../../channels/api/companion-ui-discord-mirror.js';
 import { attachCompanionEventForwarder } from '../../../channels/backplane/companion-relay/agent-forwarder.js';
 import {
   buildExternalChannelProfiles,
@@ -238,6 +239,13 @@ export async function wireAgentApiBackend(
       : {}),
     onStreamDelta: (requestId, text) => gateway.notifyApiStreamDelta(requestId, text),
     notifyOperator: notice => gateway.notifyOperator(notice),
+    mirrorConversation: createBrowserDiscordMirror({
+      companionId: localCompanionId,
+      config: channelsConfig.companionUi,
+      sessions: sessionManager,
+      contacts: contactStore,
+      send: (channelId, content, recipient) => gateway.discordSend(channelId, content, recipient),
+    }),
     documentIngest: {
       personalFilesDir: workspaceRoot,
       intakeScreening,

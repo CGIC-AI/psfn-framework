@@ -179,15 +179,14 @@ export interface PsfnAmicaChannelConfig {
 /**
  * Companion UI PWA channel (bead 8ora). Unlike psfn-amica this surface is not
  * gated by a channels.json `enabled` flag — availability is decided by the
- * fleet-auth/hub-device wiring at the gateway. channels.json only owns the
- * operator-tunable envelope defaults the runtime stamps onto companion-ui
- * turns: the channel privacy level (default `private`, a 1:1 human↔companion
- * surface) and an optional canonical-contact fallback. The per-turn canonical
- * contact for a Discord-SSO'd human is always sourced from the authenticated
- * hub-device attachment, not from this config.
+ * fleet-auth/hub-device wiring at the gateway. channels.json owns the privacy
+ * label and the owner's opt-in to copying completed browser exchanges to their
+ * private Discord DM. Identity always comes from the authenticated attachment.
  */
 export interface CompanionUiChannelConfig {
   channelPrivacy: ChannelPrivacy;
+  /** Only this companion may copy the authenticated owner's turns to their bonded DM. */
+  mirrorToOwnerDiscordFor?: CompanionId;
 }
 
 /**
@@ -259,7 +258,7 @@ const DEFAULT_COMPANION_UI_CHANNEL_CONFIG: CompanionUiChannelConfig = {
 };
 
 
-const COMPANION_UI_ALLOWED_KEYS = ['channelPrivacy'] as const;
+const COMPANION_UI_ALLOWED_KEYS = ['channelPrivacy', 'mirrorToOwnerDiscordFor'] as const;
 
 /**
  * Fail-closed parser for the channels.json `companionUi` section (bead 8ora).
@@ -287,8 +286,12 @@ export function parseCompanionUiSection(
       'channels.json.companionUi.channelPrivacy must be one of: private, invite_only, public',
     );
   }
+  const mirrorToOwnerDiscordFor = section.mirrorToOwnerDiscordFor === undefined
+    ? undefined
+    : createCompanionId(section.mirrorToOwnerDiscordFor, 'channels.json.companionUi.mirrorToOwnerDiscordFor');
   return {
     channelPrivacy: channelPrivacy ?? DEFAULT_COMPANION_UI_CHANNEL_CONFIG.channelPrivacy,
+    ...(mirrorToOwnerDiscordFor !== undefined ? { mirrorToOwnerDiscordFor } : {}),
   };
 }
 

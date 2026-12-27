@@ -10,7 +10,10 @@ import {
   resetRuntimeChannelEnvelopeLabels,
   setRuntimeChannelEnvelopeLabels,
 } from '../../system/trust/runtime-channel-labels.js';
+import { createSignedInPages } from './__tests__/signed-in-person.js';
+import { readCompanionUiThreadHistory } from './companion-ui-thread-history.js';
 import {
+  COMPANION,
   conversationOf,
   createTwoChannelWorld,
   type DiscordMessageOptions,
@@ -154,6 +157,76 @@ describe('the app and the private messages of one person', () => {
   async function bondDiscord(): Promise<void> {
     await world.contacts.setChannelBonding(world.robin.contactId, 'discord', ROBIN_ON_DISCORD, true);
   }
+
+  function transcript(...questions: string[]): Array<Record<string, unknown>> {
+    return questions.flatMap(content => [
+      { role: 'user', content, createdAt: expect.any(Number) },
+      { role: 'assistant', content: 'I hear you.', createdAt: expect.any(Number) },
+    ]);
+  }
+
+  it('reads the signed page and its bonded DMs together without rooms, keys or mirror notes', async () => {
+    world = await createTwoChannelWorld({ config: MIRROR_NOTES });
+    await world.onDiscord('morning');
+    await world.inTheApp('conversation.interact', { content: 'in the app' });
+    await world.onDiscord('in a room', ROOM);
+    const privateRoom = { ...ROOM, channelId: '210000000000000007' };
+    setRuntimeChannelEnvelopeLabels({ [privateRoom.channelId]: { privacy: 'private' } });
+    await world.onDiscord('alone in a private room', privateRoom);
+    await world.byOperatorKey('by key');
+    await world.onDiscord('evening');
+    await world.harness.agent.waitForIdle();
+
+    const history = () => world.inTheApp('conversation.history', {});
+    await expect(history()).resolves.toEqual(transcript('in the app'));
+    await bondDiscord();
+    await expect(history()).resolves.toEqual(transcript('morning', 'in the app', 'evening'));
+    await world.contacts.setChannelBonding(world.robin.contactId, 'discord', ROBIN_ON_DISCORD, false);
+    await expect(history()).resolves.toEqual(transcript('in the app'));
+  });
+
+  it('requires both exact identities and keeps guest and unavailable proofs in the app thread', async () => {
+    world = await createTwoChannelWorld();
+    await bondDiscord();
+    await world.onDiscord('in the DM');
+    await world.inTheApp('conversation.interact', { content: 'in the app' });
+    await world.harness.agent.waitForIdle();
+    const { sessionManager } = world.harness;
+    const { attachment } = createSignedInPages(COMPANION);
+    const signed = attachment(world.robin);
+    const guest = {
+      ...signed,
+      actor: { ...signed.actor, operator: { ...signed.actor.operator, role: 'guest' as const } },
+    };
+    const reads = vi.spyOn(sessionManager, 'getSourceTurnRecordsInHistoryWindow');
+    await expect(readCompanionUiThreadHistory(sessionManager, ROBINS_THREAD, [], {
+      contacts: world.contacts, attachment: guest,
+    })).resolves.toEqual(transcript('in the app'));
+    await expect(readCompanionUiThreadHistory(sessionManager, ROBINS_THREAD, [], {
+      contacts: { getById: () => { throw new Error('offline'); } }, attachment: signed,
+    })).resolves.toEqual(transcript('in the app'));
+    await expect(world.inTheApp('conversation.history', {}, {
+      person: { ...world.robin, discordUserId: SAM.authorId },
+    })).resolves.toEqual(transcript('in the app'));
+    await world.contacts.setChannelBonding(world.robin.contactId, 'companion-ui', ROBIN_SIGNED_IN, false);
+    await expect(world.inTheApp('conversation.history', {})).resolves.toEqual(transcript('in the app'));
+    expect(reads).not.toHaveBeenCalledWith(ROBINS_MESSAGES);
+  });
+
+  it('withholds retired DM sessions and the whole DM if somebody else spoke there', async () => {
+    world = await createTwoChannelWorld();
+    await bondDiscord();
+    await world.onDiscord('before reset');
+    await world.inTheApp('conversation.interact', { content: 'on the phone' });
+    world.harness.sessionManager.resetSourceChannelSession({ sourceChannelId: ROBINS_MESSAGES, reason: 'start again' });
+    await world.onDiscord('current DM');
+    await world.harness.agent.waitForIdle();
+    await expect(world.inTheApp('conversation.history', {})).resolves.toEqual(transcript('on the phone', 'current DM'));
+
+    await world.onDiscord('a different author', SAM);
+    await world.harness.agent.waitForIdle();
+    await expect(world.inTheApp('conversation.history', {})).resolves.toEqual(transcript('on the phone'));
+  });
 
   it.each([
     { trust: undefined, name: 'the owner' },

@@ -31,6 +31,7 @@ import {
   COMPANION_APPROVALS_V2_CAPABILITY,
   COMPANION_EMBODIMENT_CAPABILITY,
   COMPANION_UI_CONTACT_UNLINKED_CAPABILITY,
+  COMPANION_UI_DIALOGUE_CAPABILITY,
   COMPANION_UI_REPLY_DELTAS_CAPABILITY,
   COMPANION_UI_SPEECH_CAPABILITY,
   COMPANION_UI_THREAD_HISTORY_CAPABILITY,
@@ -259,6 +260,7 @@ function readyEventCapabilities(input: Readonly<{
   threadHistory: boolean;
   embodiment: boolean;
   speech: boolean;
+  dialogueOnly: boolean;
   contactUnlinked: boolean;
 }>): readonly string[] {
   return [
@@ -268,6 +270,7 @@ function readyEventCapabilities(input: Readonly<{
     ...(input.embodiment ? [COMPANION_EMBODIMENT_CAPABILITY] : []),
     ...(input.speech ? [COMPANION_UI_SPEECH_CAPABILITY] : []),
     ...(input.contactUnlinked ? [COMPANION_UI_CONTACT_UNLINKED_CAPABILITY] : []),
+    ...(input.speech && input.dialogueOnly ? [COMPANION_UI_DIALOGUE_CAPABILITY] : []),
   ];
 }
 
@@ -802,9 +805,10 @@ export class CompanionUiWebSocketAdapter {
         embodiment: allowedKinds.includes('embodiment.action'),
         speech: wanted.speech && physicalCeiling.capabilities.includes('audio_output'),
         contactUnlinked: wanted.contactUnlinked,
+        dialogueOnly: wanted.dialogueOnly === true,
       });
       sendReady();
-      speech?.setWanted(readyCapabilities.includes(COMPANION_UI_SPEECH_CAPABILITY));
+      speech?.setWanted(readyCapabilities.includes(COMPANION_UI_SPEECH_CAPABILITY), wanted.dialogueOnly);
     };
     socket.on('message', (raw, isBinary) => {
       signOfLife();

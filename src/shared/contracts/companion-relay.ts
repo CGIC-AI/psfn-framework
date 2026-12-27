@@ -87,6 +87,9 @@ export const COMPANION_UI_SPEECH_CAPABILITY = 'speech.v1' as const;
  */
 export const COMPANION_UI_CONTACT_UNLINKED_CAPABILITY = 'contact.unlinked.v1' as const;
 
+/** With speech.v1 the HUD only reads finished dialogue, without stage directions. */
+export const COMPANION_UI_DIALOGUE_CAPABILITY = 'speech.dialogue.v1' as const;
+
 /** Optional Companion UI capabilities, in their canonical negotiation order. */
 export const COMPANION_UI_OPTIONAL_EVENT_CAPABILITIES = Object.freeze([
   COMPANION_UI_REPLY_DELTAS_CAPABILITY,
@@ -94,6 +97,7 @@ export const COMPANION_UI_OPTIONAL_EVENT_CAPABILITIES = Object.freeze([
   COMPANION_EMBODIMENT_CAPABILITY,
   COMPANION_UI_SPEECH_CAPABILITY,
   COMPANION_UI_CONTACT_UNLINKED_CAPABILITY,
+  COMPANION_UI_DIALOGUE_CAPABILITY,
 ] as const);
 
 export const COMPANION_APPROVAL_RESOLUTION_STATUSES = [

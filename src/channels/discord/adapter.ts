@@ -1,5 +1,7 @@
 import {
+  ChannelType,
   ComponentType,
+  MessageFlags,
   Events,
   DiscordAPIError,
   type ButtonBuilder,
@@ -8,6 +10,7 @@ import {
   type Client,
   type Guild,
   type Message,
+  type MessageCreateOptions,
   type MessageReaction,
   type PartialMessageReaction,
   type PartialUser,
@@ -339,7 +342,7 @@ export class DiscordAdapter implements ChannelAdapterPort {
     this.outbound = {
       textChunkLimit: MAX_DISCORD_LENGTH,
       sendText: async (ctx: OutboundContext, text: string): Promise<void> => {
-        await this.send(ctx.channelId, text);
+        await this.send(ctx.channelId, text, ctx.expectedDmRecipient);
       },
       sendMedia: async (ctx: OutboundContext, media: MediaAttachment): Promise<void> => {
         await this.sendMediaInternal(ctx, media);
@@ -526,29 +529,38 @@ export class DiscordAdapter implements ChannelAdapterPort {
     return this.client.isReady();
   }
 
-  async send(channelId: string, content: string): Promise<void> {
+  async send(channelId: string, content: string, expectedDmRecipient?: string): Promise<void> {
     const normalized = content.trim();
     if (!normalized) {
       log.debug('Skipping empty Discord send', { channelId });
       return;
     }
 
-    const channel = await this.fetchSendTarget(channelId);
+    const channel = await this.fetchSendTarget(channelId, expectedDmRecipient);
+    const payload = (chunk: string): string | MessageCreateOptions => expectedDmRecipient === undefined
+      ? chunk
+      : {
+          content: chunk,
+          allowedMentions: { parse: [] },
+          flags: [MessageFlags.SuppressEmbeds, MessageFlags.SuppressNotifications],
+        };
 
     const [first, ...rest] = splitMessage(normalized);
     if (first === undefined) return;
-    await sendOrRefuse(() => channel.send(first));
+    await sendOrRefuse(() => channel.send(payload(first)));
     // The first part is out: a later failure is no longer a refusal.
     for (const chunk of rest) {
-      await channel.send(chunk);
+      await channel.send(payload(chunk));
     }
   }
 
   /** A channel that cannot be resolved, e.g. before login, or takes no messages was sent nothing. */
-  private async fetchSendTarget(channelId: string): Promise<TextChannel> {
+  private async fetchSendTarget(channelId: string, expectedDmRecipient?: string): Promise<TextChannel> {
     let channel: Channel | null;
     try {
-      channel = await this.client.channels.fetch(channelId);
+      channel = expectedDmRecipient === undefined
+        ? await this.client.channels.fetch(channelId)
+        : await this.client.channels.fetch(channelId, { force: true });
     } catch (error) {
       throw new ChannelSendRefusedError(error, { permanent: isPermanentRefusal(error) });
     }
@@ -558,6 +570,14 @@ export class DiscordAdapter implements ChannelAdapterPort {
         'The Discord channel does not exist or is not visible to the bot',
         { permanent: this.isConnected() },
       );
+    }
+    if (expectedDmRecipient !== undefined && (
+      channel.id !== channelId || channel.type !== ChannelType.DM
+      || !Array.isArray(channel.recipientIds) || !channel.recipientIds.includes(expectedDmRecipient)
+      || channel.recipientIds.some(id => id !== expectedDmRecipient && id !== this.client.user?.id)
+      || !this.client.user || expectedDmRecipient === this.client.user.id
+    )) {
+      throw new ChannelSendRefusedError('The target is not the verified private Discord DM', { permanent: true });
     }
     if (!channel.isTextBased() || !('send' in channel)) {
       throw new ChannelSendRefusedError('The Discord channel does not take messages', { permanent: true });

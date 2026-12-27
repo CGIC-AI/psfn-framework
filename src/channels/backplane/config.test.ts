@@ -1029,6 +1029,27 @@ describe('loadRuntimeChannelsConfig', () => {
     }
   });
 
+  it('accepts one companion UUID for private Discord copies, with no fleet-wide opt-in', () => {
+    const dataDir = mkdtempSync(join(tmpdir(), 'psfn-channel-config-'));
+    try {
+      expect(loadRuntimeChannelsConfig(dataDir, {}).companionUi.mirrorToOwnerDiscordFor).toBeUndefined();
+      const mirrorToOwnerDiscordFor = '11111111-1111-4111-8111-111111111111';
+      saveChannelsOwnerFile(dataDir, { companionUi: { mirrorToOwnerDiscordFor } });
+      const config = loadRuntimeChannelsConfig(dataDir, {});
+      expect(config.companionUi).toEqual({ channelPrivacy: 'private', mirrorToOwnerDiscordFor });
+      expect(buildExternalChannelProfiles(config)['companion-ui']).toEqual({ channelPrivacy: 'private' });
+      for (const value of [true, false, '*', '', null, [mirrorToOwnerDiscordFor]]) {
+        const invalid = { companionUi: { mirrorToOwnerDiscordFor: value } };
+        const error = 'channels.json.companionUi.mirrorToOwnerDiscordFor must be a lowercase RFC-4122 UUID';
+        expect(() => saveChannelsOwnerFile(dataDir, invalid)).toThrow(error);
+        writeFileSync(join(dataDir, 'channels.json'), JSON.stringify(invalid));
+        expect(() => loadRuntimeChannelsConfig(dataDir, {})).toThrow(error);
+      }
+    } finally {
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
   it('rejects inert companionUi canonicalContactId config (8ora)', () => {
     const dataDir = mkdtempSync(join(tmpdir(), 'psfn-channel-config-'));
     try {

@@ -6,6 +6,7 @@ import {
   COMPANION_APPROVALS_V2_CAPABILITY,
   COMPANION_EMBODIMENT_CAPABILITY,
   COMPANION_UI_CONTACT_UNLINKED_CAPABILITY,
+  COMPANION_UI_DIALOGUE_CAPABILITY,
   COMPANION_UI_REPLY_DELTAS_CAPABILITY,
   COMPANION_UI_SPEECH_CAPABILITY,
   COMPANION_UI_THREAD_HISTORY_CAPABILITY,
@@ -111,6 +112,7 @@ export interface CompanionGatewayClientOptions {
   readonly requestIdFactory?: () => string;
   readonly handshakeTimeoutMs?: number;
   readonly maxBufferedAudioBytes?: number;
+  readonly hud?: boolean;
   readonly maxPendingAudioFrames?: number;
   /** Lost transport invalidates the browser's proof of account continuity. */
   readonly onAuthorityLost?: () => void;
@@ -279,6 +281,7 @@ export class CompanionGatewayClient {
         ...(this.bodyShown ? [COMPANION_EMBODIMENT_CAPABILITY] : []),
         ...(this.asksForSpeech() ? [COMPANION_UI_SPEECH_CAPABILITY] : []),
         COMPANION_UI_CONTACT_UNLINKED_CAPABILITY,
+        ...(this.options.hud && this.asksForSpeech() ? [COMPANION_UI_DIALOGUE_CAPABILITY] : []),
       ],
       ...(screen ? { screen } : {}),
     }));
@@ -330,8 +333,13 @@ export class CompanionGatewayClient {
     if (!this.session.takesViews || socket?.readyState !== SOCKET_OPEN) return false;
     // On a slow line her ears come first. The microphone holds sound back itself, so the browser's buffer does not show all of it.
     const soundWaits = (this.activeAudio?.pendingAcks.size ?? 0) >= MAX_UNANSWERED_PCM_CHUNKS - 1;
+    // On a relayed HUD, audio acknowledgements can take a whole round trip
+    // through the phone even when the local socket is clear. Allow one small
+    // outward still in that case. The socket backlog limit always applies.
+    const smallStill = this.options.hud && views.length === 1 && views[0]?.source === 'back_camera'
+      && views[0].jpegBase64.length <= 131_072;
     if (views.length > 0
-      && (this.session.activeShardId || soundWaits || (socket.bufferedAmount ?? 0) > VIEWS_MAX_BUFFERED_BYTES)) return false;
+      && (this.session.activeShardId || (soundWaits && !smallStill) || (socket.bufferedAmount ?? 0) > VIEWS_MAX_BUFFERED_BYTES)) return false;
     socket.send(JSON.stringify({
       schemaVersion: 1,
       type: 'session.sight',

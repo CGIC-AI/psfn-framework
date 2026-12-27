@@ -476,6 +476,15 @@ test('glasses HUD only captures after consent and stops both inputs when hidden'
   await start('Talk');
   await expect.poll(() => connection.chunks).toBeGreaterThan(0);
   await expect(page.getByRole('button', { name: 'Stop mic and camera' })).toBeVisible();
+  const before = connection.said.length;
+  await press('Enter');
+  await expect(page.getByRole('button', { name: 'What do you see?' })).toBeVisible();
+  expect(connection.controls.at(-1)?.type).toBe('audio.start');
+  expect(connection.said.slice(before).some(frame => frame.views?.length === 0)).toBe(false);
+  await press('Enter');
+  await expect.poll(() => connection.said.filter(frame => frame.resource === 'conversation.interact').length).toBe(2);
+  expect(await track.evaluate(value => value.readyState)).toBe('live');
+  await expect(page.getByRole('button', { name: 'Stop mic and camera' })).toBeVisible();
   await page.evaluate(() => {
     Object.defineProperty(document, 'hidden', { configurable: true, value: true });
     document.dispatchEvent(new Event('visibilitychange'));
@@ -500,6 +509,22 @@ test('glasses HUD only captures after consent and stops both inputs when hidden'
   await press('ArrowLeft');
   await press('Enter');
   await expect(video).toHaveCount(0);
+});
+
+test('the sprite HUD only shows dialogue in the subtitle and Last reply', async ({ page }) => {
+  const { connections } = await openPage(page, undefined, true, true);
+  const caption = page.locator('.hud-caption');
+  connections[0]!.emit({ type: 'message', data: { role: 'assistant', content: '*She looks up.', live: true } });
+  await expect(caption).toBeEmpty();
+  connections[0]!.emit({ type: 'message', data: { role: 'assistant', content: '*She looks up.* “Good night.” _She smiles._', final: true } });
+  await expect(caption).toHaveText('Good night.');
+  await page.keyboard.press('Enter');
+  for (let i = 0; i < 8 && !await page.getByRole('button', { name: 'Last reply' }).isVisible(); i++) {
+    await page.keyboard.press('ArrowRight');
+  }
+  await expect(page.getByRole('button', { name: 'Last reply' })).toBeVisible();
+  await page.keyboard.press('Enter');
+  await expect(caption).toHaveText('Good night.');
 });
 
 test('keeps the draft when the camera has no picture and sends a fresh one on retry', async ({ page }) => {

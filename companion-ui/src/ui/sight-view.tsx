@@ -75,7 +75,7 @@ function SightTile({ kind, sight, label }: { kind: SightKind; sight: SightContro
   }, [attach, kind, stream]);
   const { stop: stopLabel, shown } = CHOICES[kind];
   return (
-    <figure className="sight-tile" data-source={feed?.source}>
+    <figure className="sight-tile" data-source={feed?.source} data-ready={ready}>
       <video ref={videoRef} autoPlay muted playsInline onPlaying={() => setReady(true)}
         onPause={() => setReady(false)} onWaiting={() => setReady(false)} aria-label={`What ${label} can see: ${shown}`} />
       <figcaption role="status">{sight.delivery ?? (ready ? 'A still goes with your message' : 'Waiting for picture…')}</figcaption>

@@ -414,6 +414,7 @@ describe('Companion UI WebSocket operator key path', () => {
       [['approvals.v2', 'thread.history.v1', 'reply.deltas.v1']],
       [['approvals.v2', 'reply.deltas.v1', 'reply.deltas.v1']],
       [['approvals.v2', 'embodiment.v1', 'thread.history.v1']],
+      [['approvals.v2', 'speech.dialogue.v1']],
       [['approvals.v2', 'speech.v1', 'embodiment.v1']],
       [['approvals.v2', 'contact.unlinked.v1', 'speech.v1']],
       [['approvals.v2', 'transcript.everyone.v1']],

@@ -1,4 +1,5 @@
 import type { ApiServerRuntime } from '../../channels/api/types.js';
+import { companionMessageContent } from '../../channels/api/companion-ui-message.js';
 import type { ApiAuthPrincipal } from '../../channels/backplane/http/auth.js';
 import {
   companionUiPromptContent,
@@ -77,7 +78,9 @@ export class CompanionUiFrameDispatcher implements CompanionUiAgentDispatchPort 
     return await runCompanionUiConversationTurn({
       runtime,
       companionId: target.companionId,
-      content,
+      // Signed sessions already carry the exact bytes in the assertion. Expand
+      // them once at the agent, after verification, rather than send two copies.
+      content: authority.browserAttachment ? content : companionMessageContent(content, frame),
       authority,
       socket,
     });

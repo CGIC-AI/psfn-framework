@@ -46,6 +46,32 @@ function raw(resource: string, action: string, body: unknown): Buffer {
 }
 
 describe('Companion UI action target', () => {
+  it('budgets only validated file data beyond the ordinary frame and signs the exact bytes', () => {
+    const upload = { name: 'notes.txt', mimeType: 'text/plain', data: Buffer.alloc(1_100_000, 65).toString('base64') };
+    const frame = (file: typeof upload) => raw('conversation.interact', 'companion.interact', { content: 'Read this', attachments: [file] });
+    const uploads = { ...ceiling, capabilities: ['text', 'image_upload'] as const };
+    const compiled = compileCompanionUiAction(frame(upload), companionId, uploads);
+    expect(compiled.target.bodyLength).toBeGreaterThan(1_048_576);
+    expect(compiled.target.bodyDigest).not.toEqual(compileCompanionUiAction(frame({ ...upload, data: 'YQ==' }), companionId, uploads).target.bodyDigest);
+    expect(() => compileCompanionUiAction(frame(upload), companionId, ceiling)).toThrow(CompanionUiProtocolError);
+    expect(() => parseCompanionUiActionFrame(Buffer.concat([frame(upload), Buffer.alloc(1_048_576, 32)]))).toThrow(CompanionUiProtocolError);
+  });
+
+  it('accepts only passive, canonical inline formats on a main-thread text turn', () => {
+    const good = { name: 'brief.txt', mimeType: 'text/plain', data: 'YQ==' };
+    for (const attachments of [
+      [], [good, good, good, good, good], [{ ...good, name: 'x.exe' }], [{ ...good, name: 'a.xlsm' }],
+      [{ ...good, name: '../a.txt' }], [{ ...good, name: 'a.jpg', mimeType: 'image/jpeg' }],
+      [{ ...good, data: 'YQ' }], [{ ...good, url: 'https://example.com' }],
+      [{ ...good, data: Buffer.from('#!/bin/sh').toString('base64') }], [{ ...good, data: Buffer.from('MZ\\0').toString('base64') }],
+    ]) {
+      expect(() => parseCompanionUiActionFrame(raw('conversation.interact', 'companion.interact', { content: 'Read', attachments }))).toThrow(CompanionUiProtocolError);
+    }
+    expect(() => parseCompanionUiActionFrame(raw('shards.interact', 'companion.interact', {
+      shardId: 'a', content: 'Read', attachments: [good],
+    }))).toThrow(CompanionUiProtocolError);
+  });
+
   it.each([
     ['conversation.status', 'companion.read', {}],
     ['conversation.interact', 'companion.interact', { content: 'untrusted browser text' }],

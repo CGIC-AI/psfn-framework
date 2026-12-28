@@ -2,6 +2,7 @@ import type {
   ApiChatCompletionRpcSuccess,
   ApiRuntimeChatRequest,
   ApiServerRuntime,
+  OpenAIMessageContent,
 } from '../../channels/api/types.js';
 import {
   CompanionUiContactUnlinkedError,
@@ -31,7 +32,7 @@ export async function runCompanionUiConversationTurn(input: Readonly<{
   runtime: Pick<ApiServerRuntime, 'handleChatCompletion'>;
   /** The companion the frame was compiled for; the turn is routed to its agent only. */
   companionId: string;
-  content: string;
+  content: OpenAIMessageContent;
   authority: CompanionUiTurnAuthority;
   socket: CompanionUiSocketHooks;
 }>): Promise<Omit<ApiChatCompletionRpcSuccess['response'], 'companionId'>> {

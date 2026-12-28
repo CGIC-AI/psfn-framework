@@ -55,10 +55,7 @@ function renderComposer(props: {
 describe('Composer stop-generation control', () => {
   it('does not collect files that the connection cannot send', () => {
     renderComposer({ controller: makeController({ attachmentMenuOpen: true }) });
-    expect(screen.getByText(/File and photo sharing is not available yet/)).toBeTruthy();
-    for (const name of ['Upload file', 'Upload image', 'Take photo']) {
-      expect((screen.getByRole('menuitem', { name }) as HTMLButtonElement).disabled).toBe(true);
-    }
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Open attachment menu' }).disabled).toBe(true);
     expect(document.querySelector('input[type=file]')).toBeNull();
     expect(screen.queryByText('Dictation')).toBeNull();
   });

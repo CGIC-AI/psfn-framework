@@ -1,4 +1,5 @@
 import type { TouchInteraction } from '../touch-interactions.js';
+import type { CompanionUpload } from '../../../../src/shared/contracts/companion-attachments.js';
 import type { DeviceLocationSample } from '../geolocation.js';
 import { MAX_UNANSWERED_PCM_CHUNKS, PcmAudioNotUnderstoodError, type PcmAudioStream, type PcmAudioStreamPort } from './pcm-audio.js';
 import type { HubToClientMessage } from '../protocol/events.js';
@@ -403,10 +404,14 @@ export class CompanionGatewayClient {
     this.setState('closed');
   }
 
-  sendUserText(text: string, options?: { interrupt?: boolean }): void {
+  sendUserText(text: string, options?: { interrupt?: boolean; attachments?: readonly CompanionUpload[] }): void {
     const content = text.trim();
     if (!content) throw this.emitLocalError('Typed message is empty', false);
     const shardId = this.session.activeShardId;
+    const attachments = options?.attachments;
+    if (attachments && (shardId || !this.session.takesFiles || !attachments.length)) {
+      throw this.emitLocalError('Files are unavailable in this thread', false);
+    }
     if (shardId && shardId !== this.authorizedShardId) {
       throw this.emitLocalError('Selected shard has not been reauthorized', true);
     }
@@ -414,7 +419,7 @@ export class CompanionGatewayClient {
     if (options?.interrupt) this.emitInbound({ type: 'action', data: 'pause-audio' });
     this.endSpokenConversation();
     if (shardId) this.sendAction('shards.interact', 'companion.interact', { shardId, content }, { shardId });
-    else this.sendAction('conversation.interact', 'companion.interact', { content });
+    else this.sendAction('conversation.interact', 'companion.interact', { content, ...(attachments ? { attachments } : {}) });
     this.lastAnswered = null;
     this.emitInbound({ type: 'message', data: { role: 'user', content, final: true } });
   }
@@ -826,6 +831,7 @@ export class CompanionGatewayClient {
       canListShards: ready.telemetryScopes.includes('status'),
       // Only a gateway that knows of her body knows the frame. An older one closes the connection over it.
       takesViews: ready.capabilities.includes('vision') && ready.capabilities.includes('avatar'),
+      takesFiles: ready.capabilities.includes('image_upload'),
     };
     this.takesScreen = ready.capabilities.includes('avatar');
     this.ready = true;

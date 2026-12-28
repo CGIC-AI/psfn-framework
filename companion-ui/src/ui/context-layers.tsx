@@ -1,6 +1,5 @@
 import {
   AlertTriangle,
-  Camera,
   FileText,
   Image,
   LockKeyhole,
@@ -250,25 +249,26 @@ function approvalStatusLabel(status: ApprovalRequestView['status']): string {
   }
 }
 
-export function AttachmentMenu({ sight, onChosen }: {
+export function AttachmentMenu({ sight, pick, onChosen }: {
   /** Undefined where she cannot look. */
   sight?: SightController | undefined;
+  pick?: { photos: () => void; browse: () => void; disabled: boolean } | undefined;
   onChosen: () => void;
 }) {
-  if (sight) {
-    return (
-      <div className="attachment-menu" role="group" aria-label="What she can see">
+  return (
+    <div className="attachment-menu" role="group" aria-label="Attachments">
+      {pick && <>
+        <button className="pick-file" type="button" disabled={pick.disabled} onClick={() => { pick.photos(); onChosen(); }}>
+          <Image aria-hidden />Photos and videos
+        </button>
+        <button className="pick-file" type="button" disabled={pick.disabled} onClick={() => { pick.browse(); onChosen(); }}>
+          <Paperclip aria-hidden />Browse files
+        </button>
+      </>}
+      {sight && <>
         <SightNote />
         <SightChoices sight={sight} onChosen={onChosen} />
-      </div>
-    );
-  }
-  return (
-    <div className="attachment-menu" role="menu" aria-label="Attachments unavailable">
-      <p>File and photo sharing is not available yet. You can paste text into your message.</p>
-      <button type="button" role="menuitem" disabled><Paperclip aria-hidden />Upload file</button>
-      <button type="button" role="menuitem" disabled><Image aria-hidden />Upload image</button>
-      <button type="button" role="menuitem" disabled><Camera aria-hidden />Take photo</button>
+      </>}
     </div>
   );
 }

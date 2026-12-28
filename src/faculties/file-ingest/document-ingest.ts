@@ -46,7 +46,7 @@ import {
 import {
   inferSupportedOfficeContentTypeFromName,
   isSupportedOfficeDocumentContentType,
-  parseDocxDocument,
+  parseOfficeDocument,
 } from './office-document.js';
 
 const log = createComponentLogger('DocumentIngest');
@@ -613,7 +613,7 @@ async function quarantineDocumentAttachment(input: {
   };
 }
 
-/** A PDF is read until there is more text than `enoughChars`; the other formats are read whole. */
+/** Expanding documents stop at the sidecar budget. */
 export async function parseDocumentBytes(
   bytes: Uint8Array,
   contentType: string,
@@ -627,7 +627,7 @@ export async function parseDocumentBytes(
     return reading;
   }
   if (isSupportedOfficeDocumentContentType(normalized)) {
-    return { text: parseDocxDocument(bytes), cutOff: false };
+    return parseOfficeDocument(bytes, normalized, enoughChars);
   }
   if (isTextDocument(normalized)) {
     return {

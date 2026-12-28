@@ -316,7 +316,7 @@ function sniffAttachmentContent(bytes: Uint8Array): SniffedAttachmentContent {
     || startsWithBytes(bytes, [0x50, 0x4b, 0x05, 0x06])
     || startsWithBytes(bytes, [0x50, 0x4b, 0x07, 0x08])) {
     const office = inspectOfficeOpenXmlDocument(bytes);
-    if (office.kind === 'docx') {
+    if (office.kind !== 'unknown') {
       return {
         kind: 'office',
         contentType: office.contentType,

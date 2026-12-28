@@ -12,7 +12,7 @@ import {
   type DocumentResourceFetch,
 } from './document-ingest.js';
 import { classifyAttachmentQuarantineRisk } from './quarantine.js';
-import { DOCM_CONTENT_TYPE, DOCX_CONTENT_TYPE } from './office-document.js';
+import { DOCM_CONTENT_TYPE, DOCX_CONTENT_TYPE, PPTX_CONTENT_TYPE, XLSX_CONTENT_TYPE } from './office-document.js';
 import { fetchRemoteResource } from '../../channels/backplane/safe-remote-fetch.js';
 
 // The SSRF-guarded attachment fetch path (safe-fetch.ts) resolves hostnames
@@ -210,6 +210,47 @@ describe('document file ingest faculty (extracted from Discord, htm9.9)', () => 
     const parsed = await parseDocumentBytes(buildPdf([pdfLines(['Hello PDF'])]), 'application/pdf');
 
     expect(parsed).toEqual({ text: 'Hello PDF', cutOff: false });
+  });
+
+  it('reads cached Excel cells and shared and inline text, never formulas or embedded programs', async () => {
+    const entries = {
+      '[Content_Types].xml': `<Types><Override ContentType="${XLSX_CONTENT_TYPE}.main+xml"/></Types>`,
+      'xl/workbook.xml': '<workbook><sheets><sheet name="Autumn" r:id="rId8"/></sheets></workbook>',
+      'xl/_rels/workbook.xml.rels': '<Relationships><Relationship Id="rId8" Target="/xl/worksheets/sheet2.xml"/></Relationships>',
+      'xl/sharedStrings.xml': '<sst><si><r><t>Apple</t></r><r><t>s &amp; pears</t></r></si></sst>',
+      'xl/worksheets/sheet2.xml': '<worksheet><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c>'
+        + '<c r="C1" t="inlineStr"><is><t>Local</t></is></c><c r="D1"><f>DO_NOT_EVALUATE()</f><v>17</v></c></row></sheetData></worksheet>',
+    };
+    const bytes = buildZip(entries);
+    const name = 'Harvest.XLSX';
+    expect(toDocumentAttachmentCandidate({ name, url: 'inline:file:1', bytes })?.contentType).toBe(XLSX_CONTENT_TYPE);
+    expect(classifyAttachmentQuarantineRisk({ name, contentType: XLSX_CONTENT_TYPE, bytes }).quarantined).toBe(false);
+    const parsed = await parseDocumentBytes(bytes, XLSX_CONTENT_TYPE);
+    expect(parsed.text.trim()).toBe('Sheet Autumn\nA1=Apples & pears\tC1=Local\tD1=17');
+    expect((await parseDocumentBytes(bytes, XLSX_CONTENT_TYPE, 12)).cutOff).toBe(true);
+    await expect(parseDocumentBytes(bytes, PPTX_CONTENT_TYPE)).rejects.toThrow('unsafe');
+    for (const part of ['xl/vbaProject.bin', 'xl/macrosheets/sheet.xml', 'xl/embeddings/embedded.bin']) {
+      const bad = buildZip({ ...entries, [part]: 'ignored' });
+      expect(classifyAttachmentQuarantineRisk({ name, contentType: XLSX_CONTENT_TYPE, bytes: bad }).quarantined).toBe(true);
+      await expect(parseDocumentBytes(bad, XLSX_CONTENT_TYPE)).rejects.toThrow('unsafe');
+    }
+  });
+
+  it('reads slide text in presentation order and leaves out notes and external links', async () => {
+    const entries = {
+      '[Content_Types].xml': `<Types><Override ContentType="${PPTX_CONTENT_TYPE}.main+xml"/></Types>`,
+      'ppt/presentation.xml': '<p:presentation><p:sldIdLst><p:sldId r:id="b"/><p:sldId r:id="a"/></p:sldIdLst></p:presentation>',
+      'ppt/_rels/presentation.xml.rels': '<Relationships><Relationship Id="a" Target="slides/slide1.xml"/>'
+        + '<Relationship Id="b" Target="slides/slide10.xml"/><Relationship Id="url" TargetMode="External" Target="https://example.com"/></Relationships>',
+      'ppt/slides/slide1.xml': '<a:p><a:r><a:t>Second</a:t></a:r></a:p>',
+      'ppt/slides/slide10.xml': '<a:p><a:r><a:t>First</a:t></a:r></a:p>',
+      'ppt/notesSlides/notesSlide1.xml': '<a:t>Not a slide</a:t>',
+    };
+    const bytes = buildZip(entries);
+    expect(classifyAttachmentQuarantineRisk({ name: 'talk.pptx', contentType: PPTX_CONTENT_TYPE, bytes }).quarantined).toBe(false);
+    expect((await parseDocumentBytes(bytes, PPTX_CONTENT_TYPE)).text.trim()).toBe('Slide 1\nFirst\n\nSlide 2\nSecond');
+    const dtd = buildZip({ ...entries, 'ppt/slides/slide10.xml': '<!DOCTYPE slide><slide/>' });
+    await expect(parseDocumentBytes(dtd, PPTX_CONTENT_TYPE)).rejects.toThrow('DTD');
   });
 
   it('parses DOCX attachment text', async () => {

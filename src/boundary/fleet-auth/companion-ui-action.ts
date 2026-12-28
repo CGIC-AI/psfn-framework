@@ -8,6 +8,8 @@ import type { GardenRouteAuthorization } from './garden-route-authorization.js';
 import { FLEET_AUTH_ACTION_BASE_ROLE } from './role-action-policy.js';
 import { parseCompanionScreen, type CompanionScreen } from '../../shared/contracts/companion-screen.js';
 import { parseCompanionViews, type CompanionView } from '../../shared/contracts/companion-sight.js';
+import { COMPANION_UPLOAD_BYTES, COMPANION_UPLOAD_COUNT, type CompanionUpload } from '../../shared/contracts/companion-attachments.js';
+import { parseCompanionUploads } from './companion-ui-attachments.js';
 import {
   COMPANION_APPROVALS_V2_CAPABILITY,
   COMPANION_EMBODIMENT_CAPABILITY,
@@ -43,6 +45,10 @@ export const COMPANION_UI_PROTOCOL_LIMITS = Object.freeze({
   maxTextCharacters: 65_536,
   maxArtifactIdCharacters: 200,
 });
+
+// Only inline media can use this space. Keep the ordinary envelope budget unchanged.
+export const COMPANION_UI_MEDIA_FRAME_BYTES = COMPANION_UI_PROTOCOL_LIMITS.maxFrameBytes
+  + 4 * (Math.ceil(COMPANION_UPLOAD_BYTES / 3) + COMPANION_UPLOAD_COUNT);
 
 const RESOURCE_ACTION: Readonly<Record<CompanionUiActionResource, FleetAuthAction>> = Object.freeze({
   'conversation.status': 'companion.read',
@@ -105,7 +111,7 @@ const ARTIFACT_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/u;
 
 export type CompanionUiActionBody =
   | Readonly<Record<string, never>>
-  | Readonly<{ content: string }>
+  | Readonly<{ content: string; attachments?: readonly CompanionUpload[] }>
   | Readonly<{ interactionId: string }>
   | Readonly<{
     kind: 'headpat' | 'petting' | 'hug' | 'kiss';
@@ -198,7 +204,7 @@ function rejectAuthorityFields(value: unknown): void {
   while (pending.length > 0) {
     const current = pending.pop();
     if (Array.isArray(current)) {
-      pending.push(...current);
+      for (const item of current) pending.push(item);
       continue;
     }
     if (!isRecord(current)) continue;
@@ -223,10 +229,14 @@ function parseBody(resource: CompanionUiActionResource, value: unknown): Compani
     case 'shards.list':
     case 'confirmations.list':
       return parseEmptyBody(value);
-    case 'conversation.interact':
-      if (!hasExactKeys(value, ['content']) || typeof value.content !== 'string'
+    case 'conversation.interact': {
+      if (!hasExactKeys(value, 'attachments' in value ? ['content', 'attachments'] : ['content']) || typeof value.content !== 'string'
         || value.content.length === 0 || value.content.length > COMPANION_UI_PROTOCOL_LIMITS.maxTextCharacters) deny();
-      return Object.freeze({ content: value.content });
+      if (!('attachments' in value)) return Object.freeze({ content: value.content });
+      const attachments = parseCompanionUploads(value.attachments);
+      if (!attachments) deny();
+      return Object.freeze({ content: value.content, attachments });
+    }
     case 'shards.history':
       if (!hasExactKeys(value, ['shardId']) || typeof value.shardId !== 'string'
         || !REQUEST_ID_PATTERN.test(value.shardId)) deny();
@@ -279,7 +289,7 @@ function parseBody(resource: CompanionUiActionResource, value: unknown): Compani
 }
 
 export function parseCompanionUiActionFrame(rawBody: Uint8Array): CompanionUiActionFrame {
-  if (rawBody.byteLength === 0 || rawBody.byteLength > COMPANION_UI_PROTOCOL_LIMITS.maxFrameBytes) deny();
+  if (rawBody.byteLength === 0 || rawBody.byteLength > COMPANION_UI_MEDIA_FRAME_BYTES) deny();
   let value: unknown;
   try {
     value = JSON.parse(Buffer.from(rawBody).toString('utf8')) as unknown;
@@ -294,12 +304,15 @@ export function parseCompanionUiActionFrame(rawBody: Uint8Array): CompanionUiAct
   const resource = value.resource as CompanionUiActionResource;
   const expectedAction = RESOURCE_ACTION[resource];
   if (value.action !== expectedAction) deny();
+  const body = parseBody(resource, value.body);
+  const mediaBytes = 'attachments' in body ? body.attachments?.reduce((sum, file) => sum + file.data.length, 0) ?? 0 : 0;
+  if (rawBody.byteLength - mediaBytes > COMPANION_UI_PROTOCOL_LIMITS.maxFrameBytes) deny();
   return Object.freeze({
     schemaVersion: 1,
     requestId: value.requestId,
     action: expectedAction,
     resource,
-    body: parseBody(resource, value.body),
+    body,
   });
 }
 
@@ -452,6 +465,7 @@ export function compileCompanionUiAction(
 ): CompiledCompanionUiAction {
   const frame = parseCompanionUiActionFrame(rawBody);
   const required = RESOURCE_PHYSICAL_CEILING[frame.resource];
+  if ('attachments' in frame.body && !ceiling.capabilities.includes('image_upload')) deny('physical_capability_denied');
   if (required.capabilities.some(capability => !ceiling.capabilities.includes(capability))
     || required.telemetryScopes.some(scope => !ceiling.telemetryScopes.includes(scope))) {
     deny('physical_capability_denied');

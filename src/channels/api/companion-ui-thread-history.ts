@@ -5,6 +5,7 @@ import type { OwnConversation } from '../../shared/contracts/own-conversation.js
 import type { SubstrateMessage, TurnRecord } from '../../shared/contracts/runtime.js';
 import { createComponentLogger } from '../../shared/logger.js';
 import { COMPANION_UI_PROTOCOL_LIMITS } from '../../boundary/fleet-auth/companion-ui-action.js';
+import { visibleQuestion } from './companion-ui-message.js';
 
 const log = createComponentLogger('CompanionUiThreadHistory');
 
@@ -145,6 +146,7 @@ export async function readCompanionUiThreadHistory(
   for (const messages of turnsNewestFirst) {
     const turn = messages
       .filter((message): message is NonNullable<typeof message> => message !== undefined)
+      .map(message => message.role === 'user' ? { ...message, content: visibleQuestion(message.content) } : message)
       .filter(message => (message.role === 'user' || message.role === 'assistant')
         && message.content.length > 0
         && message.content.length <= COMPANION_UI_PROTOCOL_LIMITS.maxTextCharacters)

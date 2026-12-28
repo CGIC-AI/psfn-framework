@@ -124,7 +124,7 @@ async function attachCluster(page: Page, initial: Partial<Cluster> = {}, open = 
         bodyShown.push(shown);
         if (frame.screen) screens.push(frame.screen);
         socket.send(JSON.stringify({ schemaVersion: 1, type: 'session.ready', device: { id: 'shared-display', label: 'Shared display' },
-          capabilities: ['text', 'audio_output', 'touch', 'avatar'], telemetryScopes: ['status', 'approvals', 'artifacts'],
+          capabilities: ['text', 'audio_output', 'touch', 'avatar', 'image_upload'], telemetryScopes: ['status', 'approvals', 'artifacts'],
           eventCapabilities: ['approvals.v2', ...(cluster.history ? ['thread.history.v1'] : []), ...(shown ? ['embodiment.v1'] : [])] }));
         return;
       }
@@ -301,6 +301,50 @@ test('loads a local VRM for one companion and clears it for another companion an
   await expect(page.getByLabel('Partner authority')).toContainText('Signed out');
   await expect(page.locator('.companion-stage canvas')).toHaveCount(0);
   await expect(page.getByLabel('Message your companion', { exact: true })).toHaveValue('');
+});
+
+test('phone attachments come from Photos or Files, send once, and stay out of the next conversation', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 375, height: 667 });
+  const { frames } = await attachCluster(page);
+  const messages = () => frames.filter(frame => frame.resource === 'conversation.interact');
+  const menu = page.getByRole('button', { name: 'Open attachment menu' });
+  const send = page.getByRole('button', { name: 'Send message' });
+  const photo = { name: 'sky.png', mimeType: 'image/png', buffer: Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64') };
+  const document = { name: 'harvest.csv', mimeType: 'text/csv', buffer: Buffer.from('name,amount\npears,25') };
+  async function choose(name: string, files: typeof photo[]) {
+    await menu.click();
+    const chooser = page.waitForEvent('filechooser');
+    await page.getByRole('button', { name, exact: true }).click();
+    const file = await chooser;
+    expect(await file.element().getAttribute('capture')).toBeNull();
+    await file.setFiles(files);
+  }
+  await choose('Photos and videos', [photo]);
+  await expect(page.getByRole('button', { name: 'Remove sky.png' })).toBeVisible();
+  await choose('Browse files', [document, { ...document, name: 'extra.csv' }]);
+  await page.getByRole('button', { name: 'Remove extra.csv' }).click();
+  await page.getByLabel('Message your companion', { exact: true }).fill('Compare these');
+  await page.screenshot({ path: testInfo.outputPath('upload-phone.png') });
+  await send.click();
+  await expect.poll(messages).toHaveLength(1);
+  expect(messages()[0]!.body).toEqual({ content: 'Compare these',
+    attachments: [photo, document].map(({ name, mimeType, buffer }) => ({ name, mimeType, data: buffer.toString('base64') })) });
+  await expect(page.locator('.composer-files')).toHaveCount(0);
+  expect(await storedOnDevice(page)).not.toContain(document.buffer.toString('base64'));
+  await choose('Browse files', [{ ...document, name: 'no.exe' }]);
+  await expect(page.locator('.composer-files [role=alert]')).toBeVisible();
+  await expect(send).toBeDisabled();
+  await choose('Browse files', [document]);
+  await expect(send).toBeEnabled();
+  await send.click();
+  await expect.poll(messages).toHaveLength(2);
+  expect(messages()[1]?.body).toMatchObject({ content: 'Please take a look at this.', attachments: [{ name: document.name }] });
+  await choose('Browse files', [document]);
+  await expect(page.getByRole('button', { name: 'Remove harvest.csv' })).toBeVisible();
+  await selectCompanion(page, 'Meadow');
+  await expect(page.locator('.composer-files')).toHaveCount(0);
+  await expect(send).toBeDisabled();
 });
 
 test('device avatar cache rechecks the manifest, repairs a damaged file and clears on sign-out', async ({ page }) => {

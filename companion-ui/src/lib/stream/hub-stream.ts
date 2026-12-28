@@ -10,6 +10,7 @@ import type {
   SpeechWanted,
 } from '../api/client.js';
 import type { PcmAudioStream, PcmAudioStreamPort } from '../api/pcm-audio.js';
+import type { CompanionUpload } from '../../../../src/shared/contracts/companion-attachments.js';
 import type {
   ApprovalAttribution,
   ApprovalGrantMode,
@@ -209,7 +210,7 @@ export interface HubStreamClientLike {
   ): () => void;
   connect(): Promise<void>;
   disconnect(): void;
-  sendUserText(text: string, options?: { interrupt?: boolean }): void;
+  sendUserText(text: string, options?: { interrupt?: boolean; attachments?: readonly CompanionUpload[] }): void;
   interrupt(): void;
   readonly pcmAudio?: PcmAudioStreamPort;
   sendApprovalDecision(id: string, decision: 'approve' | 'deny'): void;
@@ -430,7 +431,7 @@ export class HubStreamStore {
     this.client.disconnect();
   }
 
-  sendUserText(text: string, options?: { interrupt?: boolean }): void {
+  sendUserText(text: string, options?: { interrupt?: boolean; attachments?: readonly CompanionUpload[] }): void {
     this.client.sendUserText(text, options);
   }
 

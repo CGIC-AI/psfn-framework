@@ -1,4 +1,7 @@
 import { randomUUID } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fromAny } from '@total-typescript/shoehorn';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
@@ -46,6 +49,7 @@ const screened: Array<Parameters<IntakeScreeningService['screen']>[1]> = [];
 const historyReads: string[] = [];
 
 function backend(options: {
+  personalFilesDir?: string;
   mirrorConversation?: () => void;
   holdForApproval?: boolean;
   externalChannelProfiles?: Record<string, unknown>;
@@ -122,7 +126,7 @@ function backend(options: {
       }),
     }),
     documentIngest: {
-      personalFilesDir: process.cwd(),
+      personalFilesDir: options.personalFilesDir ?? process.cwd(),
       intakeScreening: fromAny({
         mode: 'strict',
         screen: async (content: string, input: Parameters<IntakeScreeningService['screen']>[1]) => {
@@ -192,6 +196,30 @@ beforeEach(() => {
 });
 
 describe('a signed-in browser at the agent', () => {
+  it('delivers the signed photo and screened CSV to the same private turn, without copying file contents to the mirror', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'companion-uploads-'));
+    try {
+      const mirrorConversation = vi.fn();
+      const agent = backend({ personalFilesDir: dir, mirrorConversation });
+      const attachment = browser();
+      const owner = { ...attachment, actor: { ...attachment.actor, operator: { ...attachment.actor.operator, role: 'owner' } } };
+      const content = 'Read these together';
+      const image = { name: 'sun.jpg', mimeType: 'image/jpeg', data: '/9j/2Q==' };
+      const csv = { name: 'totals.csv', mimeType: 'text/csv', data: Buffer.from('Fruit,Total\nPear,34').toString('base64') };
+      const { signed } = capability('conversation.interact', { content, attachments: [image, csv] }, { role: 'owner' });
+      await expect(agent.handleChatCompletion(browserTurn(content, {
+        browserAttachment: owner, companionUiCapability: signed,
+      }))).resolves.toMatchObject({ ok: true });
+      expect(handled[0]?.attachments).toMatchObject([
+        { name: image.name, dataBase64: image.data }, { name: csv.name, contentType: csv.mimeType },
+      ]);
+      expect(handled[0]?.content).toContain('Pear,34');
+      expect(screened).toHaveLength(2);
+      expect(mirrorConversation).toHaveBeenCalledWith(expect.objectContaining({ question: content }));
+      expect(JSON.stringify(mirrorConversation.mock.calls)).not.toContain('Pear,34');
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
   it('speaks as the person, privately, and is screened as somebody she knows', async () => {
     await expect(backend().handleChatCompletion(browserTurn())).resolves.toMatchObject({
       ok: true, response: { content: 'reply', channelId: companionUiThreadChannelId(COMPANION, PERSON) },

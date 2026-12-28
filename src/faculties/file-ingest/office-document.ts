@@ -1,7 +1,10 @@
 import { extname } from 'node:path';
+import { readOfficePages } from './office-pages.js';
 import { findZipEntry, readZipEntries, readZipEntryData, type ZipEntry } from './zip-container.js';
 
 export const DOCX_CONTENT_TYPE = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+export const XLSX_CONTENT_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+export const PPTX_CONTENT_TYPE = 'application/vnd.openxmlformats-officedocument.presentationml.presentation';
 export const DOCM_CONTENT_TYPE = 'application/vnd.ms-word.document.macroenabled.12';
 
 const DOCX_MAIN_DOCUMENT_CONTENT_TYPE =
@@ -16,6 +19,8 @@ const MAX_UNICODE_CODE_POINT = 0x10ffff;
 
 const SUPPORTED_OFFICE_EXTENSION_CONTENT_TYPES = new Map<string, string>([
   ['.docx', DOCX_CONTENT_TYPE],
+  ['.xlsx', XLSX_CONTENT_TYPE],
+  ['.pptx', PPTX_CONTENT_TYPE],
 ]);
 
 export const OFFICE_MACRO_OR_LEGACY_EXTENSION_CONTENT_TYPES = new Map<string, string>([
@@ -39,7 +44,7 @@ export const OFFICE_MACRO_OR_LEGACY_CONTENT_TYPES = new Set<string>(
 );
 
 export interface OfficeOpenXmlInspection {
-  kind: 'docx' | 'unknown';
+  kind: 'docx' | 'xlsx' | 'pptx' | 'unknown';
   contentType: string;
   entries: string[];
   quarantineReasons: string[];
@@ -50,7 +55,7 @@ export function inferSupportedOfficeContentTypeFromName(name: string): string | 
 }
 
 export function isSupportedOfficeDocumentContentType(contentType: string): boolean {
-  return contentType === DOCX_CONTENT_TYPE;
+  return contentType === DOCX_CONTENT_TYPE || contentType === XLSX_CONTENT_TYPE || contentType === PPTX_CONTENT_TYPE;
 }
 
 export function inferOfficeExpectedContentTypeFromName(name: string): string | null {
@@ -79,7 +84,7 @@ function inspectOfficeEntryRisk(entries: readonly string[]): string[] {
   const reasons = new Set<string>();
   for (const entryName of entries) {
     const normalized = normalizeZipEntryName(entryName);
-    if (normalized.endsWith('/vbaproject.bin')) {
+    if (normalized.endsWith('/vbaproject.bin') || normalized.includes('/macrosheets/')) {
       reasons.add(`office_macro_entry:${entryName}`);
     }
     if (normalized === 'word/vbadata.xml' || normalized.endsWith('/vbadata.xml')) {
@@ -116,9 +121,15 @@ export function inspectOfficeOpenXmlDocument(bytes: Uint8Array): OfficeOpenXmlIn
   }
 
   const entryNames = entries.map(entry => entry.name);
-  const mainDocumentEntry = findZipEntry(entries, DOCX_MAIN_DOCUMENT_ENTRY_NAME);
+  const documents = [
+    { kind: 'docx', name: DOCX_MAIN_DOCUMENT_ENTRY_NAME, contentType: DOCX_CONTENT_TYPE },
+    { kind: 'xlsx', name: 'xl/workbook.xml', contentType: XLSX_CONTENT_TYPE },
+    { kind: 'pptx', name: 'ppt/presentation.xml', contentType: PPTX_CONTENT_TYPE },
+  ] as const;
+  const mains = documents.filter(doc => findZipEntry(entries, doc.name));
+  const main = mains[0];
   const contentTypesEntry = findZipEntry(entries, CONTENT_TYPES_ENTRY_NAME);
-  if (!mainDocumentEntry || !contentTypesEntry) {
+  if (!main || mains.length !== 1 || !contentTypesEntry) {
     return {
       kind: 'unknown',
       contentType: 'application/zip',
@@ -146,9 +157,10 @@ export function inspectOfficeOpenXmlDocument(bytes: Uint8Array): OfficeOpenXmlIn
 
   const normalizedContentTypes = contentTypesXml.toLowerCase();
   const macroEnabled = contentTypesIndicateMacroDocument(normalizedContentTypes);
-  const hasDocxMainDocumentType = normalizedContentTypes.includes(DOCX_MAIN_DOCUMENT_CONTENT_TYPE);
-  const hasDocmMainDocumentType = normalizedContentTypes.includes(DOCM_MAIN_DOCUMENT_CONTENT_TYPE);
-  if (!hasDocxMainDocumentType && !hasDocmMainDocumentType) {
+  const hasMainType = main.kind === 'docx'
+    ? normalizedContentTypes.includes(DOCX_MAIN_DOCUMENT_CONTENT_TYPE) || normalizedContentTypes.includes(DOCM_MAIN_DOCUMENT_CONTENT_TYPE)
+    : normalizedContentTypes.includes(main.contentType + '.main+xml');
+  if (!hasMainType) {
     return {
       kind: 'unknown',
       contentType: 'application/zip',
@@ -158,13 +170,16 @@ export function inspectOfficeOpenXmlDocument(bytes: Uint8Array): OfficeOpenXmlIn
   }
 
   const quarantineReasons = inspectOfficeEntryRisk(entryNames);
+  if (new Set(entryNames.map(normalizeZipEntryName)).size !== entries.length) {
+    quarantineReasons.push('office_duplicate_entry');
+  }
   if (macroEnabled) {
     quarantineReasons.push('office_macro_enabled');
   }
 
   return {
-    kind: 'docx',
-    contentType: macroEnabled ? DOCM_CONTENT_TYPE : DOCX_CONTENT_TYPE,
+    kind: main.kind,
+    contentType: macroEnabled && main.kind === 'docx' ? DOCM_CONTENT_TYPE : main.contentType,
     entries: entryNames,
     quarantineReasons: Array.from(new Set(quarantineReasons)).sort(),
   };
@@ -216,16 +231,23 @@ function extractWordprocessingText(documentXml: string): string {
 }
 
 export function parseDocxDocument(bytes: Uint8Array): string {
+  return parseOfficeDocument(bytes, DOCX_CONTENT_TYPE, Infinity).text;
+}
+
+export function parseOfficeDocument(bytes: Uint8Array, expectedType: string, enoughChars: number): { text: string; cutOff: boolean } {
   const inspection = inspectOfficeOpenXmlDocument(bytes);
   if (
-    inspection.kind !== 'docx'
-    || inspection.contentType !== DOCX_CONTENT_TYPE
+    inspection.kind === 'unknown'
+    || inspection.contentType !== expectedType
     || inspection.quarantineReasons.length > 0
   ) {
     throw new Error('unsupported or unsafe Office document container');
   }
 
   const entries = readZipEntries(bytes);
+  if (inspection.kind !== 'docx') {
+    return readOfficePages(bytes, entries, inspection.kind, MAX_OFFICE_XML_ENTRY_BYTES, enoughChars);
+  }
   const documentXml = readZipTextEntry(
     bytes,
     entries,
@@ -235,5 +257,5 @@ export function parseDocxDocument(bytes: Uint8Array): string {
   if (documentXml === null) {
     throw new Error('DOCX document.xml is missing');
   }
-  return extractWordprocessingText(documentXml);
+  return { text: extractWordprocessingText(documentXml), cutOff: false };
 }

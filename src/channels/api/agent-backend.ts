@@ -110,6 +110,7 @@ import type { RequestCapabilityVerifier } from '../../boundary/fleet-auth/reques
 import {
   companionUiDeviceFreeCeiling,
   companionUiPromptContent,
+  type CompanionUiActionFrame,
   compileCompanionUiAction,
   type CompiledCompanionUiAction,
 } from '../../boundary/fleet-auth/companion-ui-action.js';
@@ -120,6 +121,7 @@ import {
 } from '../backplane/testing-harness-devices.js';
 import type { ShardDirectoryPort } from '../../shared/contracts/shard-directory.js';
 import { compileSignedBrowserFrame } from './companion-ui-browser-authority.js';
+import { companionMessageContent, visibleQuestion } from './companion-ui-message.js';
 import { classifyCompanionUiShardActionFailure } from './companion-ui-shard-action-error.js';
 import { dispatchCompanionUiShardFrame } from './companion-ui-shard-dispatch.js';
 import type { BrowserConversationCopy } from './companion-ui-discord-mirror.js';
@@ -575,8 +577,9 @@ export class AgentApiBackend {
         'Hub device principal and attachment contexts must be supplied together',
       );
     }
-    const browserAction = this.verifyCompanionUiCapability(params);
-    if (typeof browserAction === 'object') return browserAction;
+    const signed = this.verifyCompanionUiCapability(params);
+    if (signed && 'ok' in signed) return signed;
+    const browserAction = signed?.resource;
     if ((params.hubDevicePrincipal || params.browserAttachment) && (
       params.request.provider !== undefined
       || params.request.system_prompt !== undefined
@@ -644,7 +647,10 @@ export class AgentApiBackend {
 
     try {
       const pendingTurn = await this.prepareTurn(
-        params,
+        signed && 'attachments' in signed.body ? {
+          ...params,
+          request: { ...params.request, messages: [{ role: 'user', content: companionMessageContent(message.content, signed) }] },
+        } : params,
         message.timestamp,
         activeRequest.signal,
         channelId => {
@@ -755,7 +761,7 @@ export class AgentApiBackend {
         try {
           this.mirrorConversation({
             attachment: params.browserAttachment,
-            question: pendingTurn.value.substrateMsg.content,
+            question: visibleQuestion(pendingTurn.value.substrateMsg.content),
             reply: response.content,
           });
         } catch {
@@ -1633,7 +1639,7 @@ export class AgentApiBackend {
   /** A browser turn exists only as a signed frame, and only a browser turn may carry one. */
   private verifyCompanionUiCapability(
     params: Omit<ApiChatCompletionRpcParams, 'requestId'>,
-  ): ApiRpcFailure | 'conversation.audio' | 'conversation.interact' | 'conversation.touch' | undefined {
+  ): ApiRpcFailure | CompanionUiActionFrame | undefined {
     const capability = params.companionUiCapability;
     if (!capability && !params.browserAttachment) return undefined;
     try {
@@ -1653,7 +1659,7 @@ export class AgentApiBackend {
         || params.request.user !== undefined) {
         throw new Error('agent prompt does not match signed UI body');
       }
-      return compiled.frame.resource;
+      return compiled.frame;
     } catch {
       return this.fail(403, 'companion_ui_capability_denied', 'Companion UI child capability was denied');
     }

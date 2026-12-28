@@ -1,0 +1,47 @@
+.composer-shell:has(.composer-files) { border-radius: 1.65rem; }
+.composer-files {
+  grid-column: 1 / -1;
+  display: grid;
+  gap: .35rem;
+  min-width: 0;
+  padding: .15rem .35rem 0;
+  font-size: .85rem;
+}
+.composer-files-list { display: flex; gap: .4rem; overflow-x: auto; scrollbar-width: thin; }
+.composer-file {
+  display: flex;
+  flex: none;
+  align-items: center;
+  max-width: min(80%, 16rem);
+  gap: .4rem;
+  border: 1px solid rgba(201, 163, 90, .38);
+  padding-left: .45rem;
+  border-radius: .95rem;
+  background: rgba(255, 255, 255, .72);
+}
+.composer-file > svg { flex: none; width: 1.25rem; color: var(--color-gold-deep); }
+.composer-file img { width: 2.2rem; height: 2.2rem; border-radius: .65rem; object-fit: cover; }
+.composer-file span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.composer-files button {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 2.65rem;
+  height: 2.65rem;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.composer-files button svg { width: 1.1rem; }
+.composer-files [role="alert"] { display: flex; align-items: center; justify-content: space-between; color: #893c29; }
+.composer-shell .attachment-menu {
+  width: min(16.5rem, calc(100vw - 3rem));
+  max-height: min(62dvh, 30rem);
+  overflow-y: auto;
+  border-radius: 1rem;
+  z-index: 2;
+}
+.attachment-menu .pick-file { display: flex; gap: .65rem; align-items: center; min-height: 44px; padding: .65rem; }
+.pick-file svg { width: 1.2rem; height: 1.2rem; color: var(--color-gold-deep); }
+.attachment-menu .pick-file:is(:focus-visible, :hover) { background: rgba(201, 163, 90, .12); }

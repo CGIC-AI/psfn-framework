@@ -52,7 +52,12 @@ export function matchesUploadType(bytes: Uint8Array, type: string): boolean {
     case 'image/gif': return head.startsWith('GIF87a') || head.startsWith('GIF89a');
     case 'application/pdf': return head.startsWith('%PDF-');
     case 'video/quicktime':
-    case 'video/mp4': return head.startsWith('ftyp', 4) && bytes.length > 16;
+    case 'video/mp4': {
+      if (!head.startsWith('ftyp', 4)) return false;
+      const box = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(0);
+      // The file-type box has a header, major brand and minor version, followed by video data.
+      return box >= 16 && box < bytes.byteLength && !/^(?:heic|mif1|avif)$/u.test(head.slice(8, 12));
+    }
     case 'video/webm': return head.startsWith('\x1a\x45\xdf\xa3');
     default:
       if (type.startsWith('application/vnd.openxmlformats-')) return head.startsWith('PK\x03\x04');

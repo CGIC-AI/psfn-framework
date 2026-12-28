@@ -94,6 +94,24 @@ describe('A signed-in browser and its conversation', () => {
     }
   });
 
+  it('accepts a large mixed attachment turn on a real socket and keeps the original question on reload', async () => {
+    const browser = await open(PERSON_ONE);
+    const data = Buffer.from('Quarterly total 431\n' + 'p'.repeat(1_200_000)).toString('base64');
+    const image = { name: 'view.png', mimeType: 'image/png',
+      data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=' };
+    const agent = surface.agent(COMPANION_ONE);
+    agent.respond = async () => 'The total is 431.';
+    const result = await browser.request('companion.interact', interact, {
+      content: 'Check this total', attachments: [image, { name: 'report.txt', mimeType: 'text/plain', data }],
+    });
+    expect(result.ok).toBe(true);
+    expect(agent.turns[0]?.content).toContain('Quarterly total 431');
+    expect(agent.turns[0]?.attachments).toMatchObject([{ dataBase64: image.data }, { name: 'report.txt' }]);
+    expect(await history(await open(PERSON_ONE))).toEqual(['Check this total', 'The total is 431.']);
+    await browser.say('Again');
+    expect(agent.turns[1]?.attachments).toBeUndefined();
+  });
+
   it('is still there after a reload, on another device and after a new sign-in', async () => {
     const before = await open(PERSON_ONE);
     await before.say('remember the lighthouse');

@@ -28,6 +28,19 @@ function makeRegistry(apiKind: unknown = 'openai-responses'): Record<string, unk
 }
 
 describe('normalizeCanonicalModelRegistry endpoint metadata', () => {
+  it('requires an explicitly opted-in video-capable OpenRouter vision card', () => {
+    const settings = makeRegistry('openai-completions');
+    const model = (settings.models as Array<Record<string, unknown>>)[0]!;
+    const caps = model.capabilities as Record<string, unknown>;
+    caps.supportsVideo = true;
+    expect(() => normalizeCanonicalModelRegistry(settings)).toThrow('supportsVideo');
+    (model.identity as Record<string, unknown>).provider = 'openrouter';
+    caps.supportsVision = true;
+    expect(normalizeCanonicalModelRegistry(settings).models[0]?.capabilities?.supportsVideo).toBe(true);
+    caps.supportsVideo = 'yes';
+    expect(() => normalizeCanonicalModelRegistry(settings)).toThrow('expected boolean');
+  });
+
   it('preserves reviewed API, routing, capability, tuning, and cost data', () => {
     const registry = normalizeCanonicalModelRegistry(makeRegistry());
 

@@ -92,7 +92,8 @@ function clips(events: readonly CompanionUiSpeechEvent[]): Buffer[] {
       open = [];
     } else if (event.type === 'audio') {
       open!.push(event.data);
-    } else if (event.type === 'text' && event.data === AUDIO_END_SIGNAL) {
+    } else if (event.type === 'text') {
+      expect(event.data).toBe(AUDIO_END_SIGNAL);
       whole.push(Buffer.concat(open!.map(chunk => Buffer.from(chunk, 'base64'))));
       open = null;
     } else {

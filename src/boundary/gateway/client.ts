@@ -786,6 +786,7 @@ export class GatewayClient implements
       ...(selectionSlotKey !== undefined ? { slotKey: selectionSlotKey } : {}),
       messages: referencedMessages.messages,
       systemPrompt: context.systemPrompt,
+      ...(context.videoInput ? { videoInput: context.videoInput } : {}),
       ...(context.promptCacheBoundaries ? { promptCacheBoundaries: context.promptCacheBoundaries } : {}),
       purpose,
       ...(context.accounting ? { accounting: context.accounting } : {}),

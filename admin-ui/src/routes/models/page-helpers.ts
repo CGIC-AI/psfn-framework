@@ -18,6 +18,7 @@ export const TUNING_NUMBER_FIELDS = [
 export const CAPABILITY_BOOLEAN_FIELDS = [
   { key: 'supportsReasoning', label: 'Supports Thinking / Reasoning' },
   { key: 'supportsVision', label: 'Supports Vision' },
+  { key: 'supportsVideo', label: 'Process video attachments (OpenRouter vision)' },
   // psfn-framework-mlhn3: some providers FIX sampling temperature per model and
   // answer 4xx when the parameter is sent at all. Ticking this tells callers
   // that pin a temperature (the intake screeners) to omit it for this model.

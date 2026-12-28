@@ -1,4 +1,5 @@
 import { Type } from '@sinclair/typebox';
+import { COMPANION_UPLOAD_BYTES } from '../../../../shared/contracts/companion-attachments.js';
 import { RUNTIME_LANE_CLASSES } from '../../../../shared/contracts/runtime-lanes.js';
 import { DECISION_SITE_IDS } from '../../../../system/config/decision-backend-config.js';
 
@@ -186,6 +187,10 @@ export const llmMethodParamDecoders = {
   })),
   'llm.complete': gatewayDecoder('llm.complete', strictObject({
     ...llmCommon,
+    videoInput: Type.Optional(strictObject({
+      mimeType: enumSchema(['video/mp4', 'video/quicktime', 'video/webm']),
+      data: Type.String({ maxLength: Math.ceil(COMPANION_UPLOAD_BYTES / 3) * 4 }),
+    })),
     purpose: enumSchema([
       'chat', 'background', 'memory', 'context', 'extraction', 'summary', 'reasoning',
       'import_processing', 'vision', 'decision',

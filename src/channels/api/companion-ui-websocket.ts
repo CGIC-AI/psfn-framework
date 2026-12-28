@@ -204,7 +204,7 @@ function rejectUpgrade(socket: Duplex, status: 400 | 401 | 403 | 404 | 503): voi
 }
 
 function rawDataBytes(raw: RawData): Uint8Array {
-  if (raw instanceof Buffer) return new Uint8Array(raw);
+  if (raw instanceof Buffer) return raw;
   if (Array.isArray(raw)) return new Uint8Array(Buffer.concat(raw));
   if (raw instanceof ArrayBuffer) return new Uint8Array(raw);
   return new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength);
@@ -869,7 +869,9 @@ export class CompanionUiWebSocketAdapter {
           return;
         }
         try {
-          audioSocket.handleBinary(rawDataBytes(raw));
+          const audio = rawDataBytes(raw);
+          if (audio.byteLength > COMPANION_UI_PROTOCOL_LIMITS.maxFrameBytes) throw new Error('Oversized audio');
+          audioSocket.handleBinary(audio);
         } catch {
           close(CLOSE.denied, 'invalid audio frame');
         }

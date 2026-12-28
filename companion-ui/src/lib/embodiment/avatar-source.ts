@@ -1,6 +1,7 @@
 import { avatarFilePath, avatarManifestPath } from '../../../../src/shared/contracts/avatar-manifest.js';
 import { EMBODIMENT_EXPRESSIONS, EMBODIMENT_GESTURES } from '../../../../src/shared/contracts/embodiment-action.js';
 import type { StageMotion } from './companion.js';
+import { AvatarCache, retainAvatarOwner } from './avatar-cache.js';
 import { asObject } from './json.js';
 import { AvatarModelError, MAX_MODEL_BYTES } from './model-file.js';
 import type { DeviceClass } from './quality.js';
@@ -78,10 +79,13 @@ export function parseAvatarManifest(value: unknown): AvatarManifest {
 }
 
 export class AvatarSource {
-  constructor(private readonly companionId: string, private readonly open: OpenAvatarFile) {}
+  private cache?: AvatarCache;
+
+  constructor(private readonly companionId: string, private readonly open: OpenAvatarFile, private readonly owner?: string) {}
 
   /** Null when this companion has no avatar. */
   async manifest(signal: AbortSignal): Promise<AvatarManifest | null> {
+    this.cache = undefined;
     const response = await this.open(avatarManifestPath(this.companionId), signal);
     // A server that does not know the address may answer with the app's own page.
     const json = response.headers.get('content-type')?.toLowerCase().startsWith('application/json') === true;
@@ -90,7 +94,14 @@ export class AvatarSource {
       return null;
     }
     if (!response.ok) throw new AvatarModelError('The avatar is not available right now.');
-    return parseAvatarManifest(await response.json());
+    const manifest = parseAvatarManifest(await response.json());
+    if (this.owner) {
+      // A denied or full device store must not prevent the avatar from loading.
+      const ready = await retainAvatarOwner(this.owner, this.companionId, manifest).then(() => true, () => false);
+      if (ready) this.cache = new AvatarCache(this.owner, this.companionId);
+      signal.throwIfAborted();
+    }
+    return manifest;
   }
 
   /** Downloads one file and proves that it is the one the manifest promised. */
@@ -101,8 +112,28 @@ export class AvatarSource {
     }
   }
 
-  private async download({ sha256, bytes }: AvatarFile, signal: AbortSignal, onBytes?: (count: number) => void): Promise<ArrayBuffer> {
-    const response = await this.open(avatarFilePath(this.companionId, sha256), signal);
+  private async download(file: AvatarFile, signal: AbortSignal, onBytes?: (count: number) => void): Promise<ArrayBuffer> {
+    const path = avatarFilePath(this.companionId, file.sha256);
+    const cache = this.cache;
+    const kept = await cache?.read(file.sha256).catch(() => undefined);
+    signal.throwIfAborted();
+    if (kept && kept.byteLength === file.bytes && await fingerprint(new Uint8Array(kept)) === file.sha256) {
+      signal.throwIfAborted();
+      onBytes?.(kept.byteLength);
+      return kept;
+    }
+    const response = await this.open(path, signal);
+    const data = await this.verified(response, file, signal, onBytes);
+    const policy = response.headers.get('cache-control')?.toLowerCase();
+    if (cache && policy?.includes('immutable') && !policy.includes('no-store')) {
+      await cache.write(file.sha256, data, signal).catch(() => undefined);
+      signal.throwIfAborted();
+    }
+    return data;
+  }
+
+  private async verified(response: Response, { sha256, bytes }: AvatarFile, signal: AbortSignal,
+    onBytes?: (count: number) => void): Promise<ArrayBuffer> {
     if (!response.ok || !response.body) throw new AvatarModelError('A part of the avatar could not be downloaded.');
     const data = new Uint8Array(bytes);
     const reader = response.body.getReader();
@@ -120,6 +151,7 @@ export class AvatarSource {
     }
     signal.throwIfAborted();
     if (received !== bytes || await fingerprint(data) !== sha256) throw damaged();
+    signal.throwIfAborted();
     return data.buffer;
   }
 }

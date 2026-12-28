@@ -161,14 +161,16 @@ export function App({ onAccessSettled }: {
   });
   const composer = useComposerController(`${fleet.activeCompanionId ?? 'none'}:${streamState.session?.activeShardId ?? 'companion'}`);
   const spriteHud = hud && document.querySelector('meta[name="hud-avatar"]')?.getAttribute('content') === 'sprite';
+  const deviceOwner = access.state === 'signed_in' ? access.displayStateBinding : access.state === 'signed_out' ? null : undefined;
   const ownAvatar = useCompanionAvatar(
     access.state === 'signed_in' && !spriteHud ? fleet.activeCompanionId : null,
     streamState.connection === 'ready',
+    deviceOwner,
   );
   const display = useCompanionDisplay(
     fleet.activeCompanionId,
     ownAvatar.state === 'ready',
-    access.state === 'signed_in' ? access.displayStateBinding : access.state === 'signed_out' ? null : undefined,
+    deviceOwner,
   );
   const spriteEnabled = display.mode === 'sprite';
   const spriteManifest = useSpriteManifest(!hud && spriteEnabled && !display.spritePack);
@@ -738,6 +740,7 @@ export function App({ onAccessSettled }: {
         body={body}
         mouthOpen={mouthOpen}
         speaking={voicePlayback.active}
+        spokenCaption={voicePlayback.caption}
         touch={touch}
         pending={approvals.requests.some(request => request.status === 'pending')}
         microphone={browserMic.state}

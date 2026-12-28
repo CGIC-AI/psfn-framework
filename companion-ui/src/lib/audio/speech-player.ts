@@ -25,6 +25,7 @@ export class SpeechPlayer {
   constructor(
     private readonly onSpeaking: (speaking: boolean) => void,
     private readonly onMouthOpen: (open: boolean) => void = () => undefined,
+    private readonly onCaption?: (text: string | null) => void,
   ) {}
 
   /**
@@ -46,6 +47,7 @@ export class SpeechPlayer {
         source: createWebAudioClipSource(this.device, this.analyser ?? undefined),
         onMouthOpen: (open) => { this.onMouthOpen(open); },
         onPlaybackActive: this.onSpeaking,
+        onCaption: this.onCaption,
       });
     }
     void this.device?.resume?.();

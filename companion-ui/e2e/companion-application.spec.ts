@@ -44,7 +44,7 @@ function keptAvatar() {
       asked.push(pathname);
       const name = pathname.split('/').at(-1)!;
       const file = files.get(name);
-      const headers = { 'Cache-Control': 'private, no-store' };
+      const headers = { 'Cache-Control': file ? 'private, max-age=31536000, immutable' : 'private, no-cache' };
       if (name === 'manifest.json' && pathname.includes(CANOPY)) await route.fulfill({ json: manifest, headers });
       else if (file) await route.fulfill({ body: damaged ? Buffer.alloc(file.length, 1) : file, contentType: 'application/octet-stream', headers });
       else await route.fulfill({ status: 404, headers });
@@ -301,6 +301,54 @@ test('loads a local VRM for one companion and clears it for another companion an
   await expect(page.getByLabel('Partner authority')).toContainText('Signed out');
   await expect(page.locator('.companion-stage canvas')).toHaveCount(0);
   await expect(page.getByLabel('Message your companion', { exact: true })).toHaveValue('');
+});
+
+test('device avatar cache rechecks the manifest, repairs a damaged file and clears on sign-out', async ({ page }) => {
+  const fileKeys = (corrupt = false) => page.evaluate(async corrupt => {
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const open = indexedDB.open('companion-avatar');
+      open.onsuccess = () => resolve(open.result);
+      open.onerror = () => reject(open.error);
+    });
+    const tx = db.transaction('files', 'readwrite');
+    const store = tx.objectStore('files');
+    const request = store.getAllKeys();
+    const keys = await new Promise<string[][]>((resolve, reject) => {
+      request.onsuccess = () => {
+        if (corrupt) store.put(new Uint8Array(8).buffer, request.result[0]);
+      };
+      tx.oncomplete = () => resolve(request.result as string[][]);
+      tx.onabort = () => reject(tx.error);
+    });
+    db.close();
+    return keys;
+  }, corrupt);
+  const avatar = keptAvatar();
+  await page.route('**/v1/companions/*/avatar/**', route => avatar.answer(route));
+  const { switchAccount, signOut } = await attachCluster(page);
+  const openBody = async () => {
+    await page.getByRole('button', { name: 'Avatar', exact: true }).click();
+    await expect(page.locator('.companion-stage')).toHaveAttribute('data-phase', 'ready');
+    await expect.poll(() => fileKeys()).toHaveLength(4);
+  };
+  const files = () => avatar.asked.filter(url => url.includes('/files/'));
+  await openBody();
+  expect(files()).toHaveLength(4);
+  await openApp(page);
+  await openBody();
+  expect(avatar.asked.filter(url => url.endsWith('manifest.json'))).toHaveLength(2);
+  expect(files()).toHaveLength(4);
+  const broken = (await fileKeys(true))[0]![2]!;
+  await openApp(page);
+  await openBody();
+  await expect.poll(() => files().slice(4)).toEqual([`/v1/companions/${CANOPY}/avatar/files/${broken}`]);
+  switchAccount();
+  await openApp(page);
+  await openBody();
+  expect(files()).toHaveLength(9);
+  signOut();
+  await page.reload();
+  await expect.poll(() => fileKeys()).toHaveLength(0);
 });
 
 test('shows a companion’s own body without any setup, and a local file only in its place', async ({ page }) => {

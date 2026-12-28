@@ -155,10 +155,10 @@ function clip(...parts: ReadonlyArray<readonly [seconds: number, level: number]>
   return Buffer.concat([header, pcm]).toString('base64');
 }
 
-function say(connection: Connection, wav: string) {
+function say(connection: Connection, wav: string, caption?: string) {
   connection.emit({ type: 'text', data: 'audio-init' });
   connection.emit({ type: 'audio', data: wav });
-  connection.emit({ type: 'text', data: 'audio-end' });
+  connection.emit({ type: 'text', data: 'audio-end', caption });
 }
 
 /** Every 20 ms, how loud she is and whether her mouth is open, until the page says that she has stopped. */
@@ -509,6 +509,29 @@ test('glasses HUD only captures after consent and stops both inputs when hidden'
   await press('ArrowLeft');
   await press('Enter');
   await expect(video).toHaveCount(0);
+});
+
+test('the sprite HUD follows the playing clip even when all the text has arrived', async ({ page }) => {
+  const { connections } = await openPage(page, undefined, true, true);
+  const connection = connections[0]!;
+  const caption = page.locator('.hud-caption');
+  await page.keyboard.press('Enter');
+  for (let i = 0; i < 10 && !await page.getByRole('button', { name: /Hear replies|Mute replies/ }).isVisible(); i++) {
+    await page.keyboard.press('ArrowRight');
+  }
+  if (await page.getByRole('button', { name: 'Hear replies' }).isVisible()) await page.keyboard.press('Enter');
+  else await page.keyboard.press('Escape');
+  await expect.poll(() => connection.hears).toBe(true);
+  const first = 'Here I am.';
+  const second = 'I see you.';
+  const last = 'Good night.';
+  connection.emit({ type: 'message', data: { role: 'assistant', content: `*She waves.* “${first} ${second} ${last}”`, final: true } });
+  say(connection, clip([0.7, 0.3], [0.5, 0], [0.7, 0.3]), first + ' ' + second);
+  say(connection, clip([0.9, 0.3]), last);
+  await expect(caption).toHaveText(first);
+  await expect(caption).toHaveText(second);
+  await expect(caption).toHaveText(last);
+  await expect(caption).toBeEmpty({ timeout: 7000 });
 });
 
 test('the sprite HUD only shows dialogue in the subtitle and Last reply', async ({ page }) => {

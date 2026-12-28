@@ -32,7 +32,8 @@ const BROWSER_LAG_MS = 1_000;
  * knows that she speaks, or is about to, also while a sentence is being made.
  */
 export type CompanionUiSpeechEvent =
-  | Readonly<{ type: 'text'; data: 'audio-init' | 'audio-end' }>
+  | Readonly<{ type: 'text'; data: 'audio-init' }>
+  | Readonly<{ type: 'text'; data: 'audio-end'; caption?: string }>
   | Readonly<{ type: 'audio'; data: string }>
   | Readonly<{ type: 'action'; data: 'pause-audio' }>
   | Readonly<{ type: 'error-event'; data: Readonly<{ message: string; scope: 'speech' }> }>;
@@ -467,7 +468,9 @@ export class CompanionUiSpeechSession {
         // The browser plays it with the next frame, and somebody may have begun to talk in the meantime.
         await this.untilTheyAreDone(voice);
         signal.throwIfAborted();
-        const sent = this.send({ type: 'text', data: 'audio-end' }, voice);
+        // Keep the exact TTS input with the clip. The transcript can be several sentences ahead.
+        const sent = this.send({ type: 'text', data: 'audio-end',
+          ...(this.dialogueOnly ? { caption: sentence } : {}) }, voice);
         // She can be heard from now on, as far as anybody knows. How long shows when the browser has all of it.
         const { playedAt } = voice;
         const played = (): number => Math.max(playedAt, Date.now()) + clip.durationMs;

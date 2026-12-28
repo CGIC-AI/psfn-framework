@@ -241,8 +241,9 @@ const STRICT_HUB_VALIDATORS: Record<HubToClientMessage['type'], (payload: unknow
     return record !== null && boundedString(record.data, 256);
   },
   text: payload => {
-    const record = exactRecord(payload, ['type', 'data']);
-    return record !== null && boundedString(record.data);
+    const record = exactRecord(payload, ['type', 'data'], ['caption']);
+    return record !== null && boundedString(record.data)
+      && (record.caption === undefined || (record.data === 'audio-end' && boundedString(record.caption)));
   },
   audio: payload => {
     const record = exactRecord(payload, ['type', 'data']);

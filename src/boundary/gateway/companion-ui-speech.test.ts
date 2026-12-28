@@ -134,6 +134,7 @@ describe('Her voice on one Companion UI socket', () => {
       await settle();
       expect(voice.asked).toEqual(['Welcome back!']);
       expect(clips(events)).toHaveLength(1);
+      expect(events.at(-1)).toEqual({ type: 'text', data: 'audio-end', caption: 'Welcome back!' });
       expect(result.content).toBe(content);
     });
 

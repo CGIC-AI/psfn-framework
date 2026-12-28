@@ -292,7 +292,7 @@ export function parseCompanionUiActionFrame(rawBody: Uint8Array): CompanionUiAct
   if (rawBody.byteLength === 0 || rawBody.byteLength > COMPANION_UI_MEDIA_FRAME_BYTES) deny();
   let value: unknown;
   try {
-    value = JSON.parse(Buffer.from(rawBody).toString('utf8')) as unknown;
+    value = JSON.parse(Buffer.from(rawBody.buffer, rawBody.byteOffset, rawBody.byteLength).toString('utf8')) as unknown;
   } catch {
     return deny();
   }

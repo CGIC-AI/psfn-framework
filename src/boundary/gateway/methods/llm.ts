@@ -510,6 +510,7 @@ const cancellableLlmDescriptors = [
           {
             systemPrompt: params.systemPrompt,
             messages,
+            ...(params.videoInput ? { videoInput: params.videoInput } : {}),
             ...(params.promptCacheBoundaries ? { promptCacheBoundaries: params.promptCacheBoundaries } : {}),
             ...(modelHint ? { modelHint } : {}),
             ...(accounting ? { accounting } : {}),

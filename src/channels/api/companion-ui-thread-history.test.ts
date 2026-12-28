@@ -8,6 +8,7 @@ import { SessionManager } from '../../core/session/manager.js';
 import { createTurnId } from '../../core/turns/id.js';
 import { EventBus } from '../../shared/event-bus.js';
 import { createCompanionId } from '../../shared/routing/companion-id.js';
+import { DERIVED_ATTACHMENT_CONTEXT_BOUNDARY } from '../../shared/tools/explicit-tool-request.js';
 import type { SubstrateMessage, TurnRecord } from '../../shared/contracts/runtime.js';
 import type { SubstrateConfig } from '../../system/config/runtime-config-contracts.js';
 import { COMPANION_UI_PROTOCOL_LIMITS } from '../../boundary/fleet-auth/companion-ui-action.js';
@@ -128,6 +129,19 @@ describe('Companion UI main-thread history (jtr6e)', () => {
     ]);
     expect(JSON.stringify(await readCompanionUiThreadHistory(manager, 'api:operator-key-a', [])))
       .not.toContain('B private');
+  });
+
+  it('returns just the question even when extracted document text is larger than a history message', async () => {
+    const channel = 'api:operator-key-a';
+    const content = 'Read this.\n\n' + DERIVED_ATTACHMENT_CONTEXT_BOUNDARY + 'private'.repeat(12_000);
+    await record(manager, turn(channel, 1_800_000_000_000, content, 'Okay.'));
+    expect(await readCompanionUiThreadHistory(manager, channel, [{
+      channelId: channel, content, id: 'another', timestamp: new Date(1_800_000_001_000),
+    }])).toEqual([
+      { role: 'user', content: 'Read this.', createdAt: 1_800_000_000_000 },
+      { role: 'assistant', content: 'Okay.', createdAt: 1_800_000_000_005 },
+      { role: 'user', content: 'Read this.', createdAt: 1_800_000_001_000, pending: true },
+    ]);
   });
 
   it('omits failed turns, absent replies and oversized messages', async () => {

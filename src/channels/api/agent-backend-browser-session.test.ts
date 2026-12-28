@@ -50,6 +50,7 @@ const historyReads: string[] = [];
 
 function backend(options: {
   personalFilesDir?: string;
+  video?: (context: unknown, purpose: string, options: unknown) => Promise<unknown>;
   mirrorConversation?: () => void;
   holdForApproval?: boolean;
   externalChannelProfiles?: Record<string, unknown>;
@@ -58,6 +59,7 @@ function backend(options: {
   sight?: { look: (input: unknown) => void; forget: (messageId: string) => void };
 } = {}): AgentApiBackend {
   return new AgentApiBackend({
+    ...(options.video ? { videoSlot: () => 'dedicated', llmProvider: fromAny({ complete: options.video }) } : {}),
     agentLoop: fromAny({
       handleMessage: async (message: SubstrateMessage) => {
         handled.push(message);
@@ -196,6 +198,39 @@ beforeEach(() => {
 });
 
 describe('a signed-in browser at the agent', () => {
+  const clip = { name: 'private.mp4', mimeType: 'video/mp4', data: Buffer.from('\0\0\0\x10ftypisom1234567890').toString('base64') };
+  const withVideo = () => browserTurn('What moved?', {
+    companionUiCapability: capability('conversation.interact', { content: 'What moved?', attachments: [clip] }).signed,
+  });
+
+  it('asks only the video model about a clip, then screens its notes before the regular conversation', async () => {
+    const video = vi.fn(async () => ({ content: 'At 00:02 the flag moved.', toolCalls: [] }));
+    await expect(backend({ video }).handleChatCompletion(withVideo())).resolves.toMatchObject({ ok: true });
+    expect(video).toHaveBeenCalledOnce();
+    expect(video).toHaveBeenCalledWith(expect.objectContaining({
+      videoInput: { mimeType: clip.mimeType, data: clip.data },
+      messages: [{ role: 'user', content: 'What moved?' }],
+      modelHint: { slotKey: 'dedicated', slotRequired: true, pin: true },
+    }), 'vision', { signal: expect.any(AbortSignal) });
+    expect(screened[1]).toMatchObject({ sourceClass: 'document', subject: { kind: 'attachment', index: 0 } });
+    expect(handled[0]?.content).toContain('At 00:02 the flag moved.');
+    expect(JSON.stringify(handled)).not.toContain(clip.data);
+    expect(JSON.stringify(handled)).not.toContain(clip.name);
+    expect(handled[0]?.attachments).toBeUndefined();
+    await backend({ video }).handleChatCompletion(browserTurn());
+    expect(video).toHaveBeenCalledOnce();
+  });
+
+  it('reports unavailable video without falling back to chat with the raw clip or provider error', async () => {
+    await backend().handleChatCompletion(withVideo());
+    await backend({ video: async () => { throw new Error(clip.data); } }).handleChatCompletion(withVideo());
+    expect(handled).toHaveLength(2);
+    for (const message of handled) {
+      expect(message.content).toContain('video could not be processed');
+      expect(JSON.stringify(message)).not.toContain(clip.data);
+    }
+  });
+
   it('delivers the signed photo and screened CSV to the same private turn, without copying file contents to the mirror', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'companion-uploads-'));
     try {

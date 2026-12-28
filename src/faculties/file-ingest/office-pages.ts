@@ -87,18 +87,11 @@ export function readOfficePages(
     } });
   }
   const list: Array<{ name: string; title?: string }> = [];
-  let references = false;
   walk(read(root + main), { open(tag, attrs) {
     if (tag !== (workbook ? 'sheet' : 'sldId')) return;
-    references = true;
     const name = pages.get(attrs['r:id'] ?? '');
     if (name && (!attrs.state || attrs.state === 'visible')) list.push({ name, title: attrs.name });
   } });
-  if (!references) {
-    const numbered = [...parts.keys()].filter(name => allowed.test(name));
-    const number = (name: string): number => Number(name.match(/\d+/u)?.[0]);
-    for (const name of numbered.sort((a, b) => number(a) - number(b))) list.push({ name });
-  }
   if (!list.length) throw new Error('No readable Office pages');
   const strings = workbook && parts.has('xl/sharedstrings.xml') ? sharedStrings(read('xl/sharedstrings.xml')) : [];
   // Referencing a single shared string many times can expand well beyond the XML itself.

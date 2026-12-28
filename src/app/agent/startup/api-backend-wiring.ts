@@ -9,6 +9,7 @@ import { createRequestCapabilityVerifier } from '../../../boundary/fleet-auth/re
 import { resolveActiveHealthProbeConfig } from '../../../channels/api/active-health-probe.js';
 import { AgentApiBackend } from '../../../channels/api/agent-backend.js';
 import { createBrowserDiscordMirror } from '../../../channels/api/companion-ui-discord-mirror.js';
+import { companionVideoModel } from '../../../shared/contracts/companion-video.js';
 import { attachCompanionEventForwarder } from '../../../channels/backplane/companion-relay/agent-forwarder.js';
 import {
   buildExternalChannelProfiles,
@@ -219,6 +220,7 @@ export async function wireAgentApiBackend(
     eventBus,
     sessionManager,
     llmProvider,
+    videoSlot: () => companionVideoModel(config.modelRegistry)?.id,
     contactStore,
     healthChecks: apiHealthChecks,
     externalChannelProfiles: buildExternalChannelProfiles(channelsConfig),

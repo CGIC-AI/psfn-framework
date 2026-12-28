@@ -998,6 +998,17 @@ describe('registerLLMMethods', () => {
     })).resolves.toMatchObject({ model: 'mock-model' });
   });
 
+  it('forwards video only on the one-shot request without adding it to messages', async () => {
+    const harness = createHarness();
+    const videoInput = { mimeType: 'video/mp4', data: 'Zml4dHVyZQ==' };
+    const messages = [{ role: 'user', content: 'Describe this.' }];
+    await harness.invoke('llm.complete', { messages, videoInput, slotKey: 'movies', slotRequired: true, pin: true, systemPrompt: 'Observe', purpose: 'vision' });
+    expect(harness.complete.mock.calls[0][0]).toMatchObject({
+      videoInput, messages, modelHint: { slotKey: 'movies', slotRequired: true, pin: true },
+    });
+    await expect(harness.invoke('llm.chat', { messages, videoInput, systemPrompt: 'Observe' })).rejects.toThrow();
+  });
+
   it('preserves model knob fields from llm.complete params into provider context hints', async () => {
     const harness = createHarness();
 

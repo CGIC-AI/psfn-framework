@@ -340,6 +340,20 @@ test('phone attachments come from Photos or Files, send once, and stay out of th
   await send.click();
   await expect.poll(messages).toHaveLength(2);
   expect(messages()[1]?.body).toMatchObject({ content: 'Please take a look at this.', attachments: [{ name: document.name }] });
+  const movie = { name: 'orchard.MOV', mimeType: 'video/quicktime',
+    buffer: Buffer.concat([Buffer.from('0000001466747970717420200000000071742020', 'hex'), Buffer.alloc(1_100_000, 55)]) };
+  await choose('Photos and videos', [movie]);
+  await expect(page.getByRole('button', { name: 'Remove orchard.MOV' })).toBeVisible();
+  await choose('Photos and videos', [movie]);
+  await expect(page.locator('.composer-files [role=alert]')).toContainText('Send one video');
+  await choose('Browse files', [document]);
+  await expect(page.getByRole('button', { name: 'Remove harvest.csv' })).toBeVisible();
+  await send.click();
+  await expect.poll(messages).toHaveLength(3);
+  const mixed = messages()[2]?.body as { attachments: { name: string; mimeType: string; data: string }[] };
+  expect(mixed.attachments.map(file => file.name)).toEqual([movie.name, document.name]);
+  expect(mixed.attachments[0]?.mimeType).toBe(movie.mimeType);
+  expect(Buffer.from(mixed.attachments[0]!.data, 'base64').equals(movie.buffer)).toBe(true);
   await choose('Browse files', [document]);
   await expect(page.getByRole('button', { name: 'Remove harvest.csv' })).toBeVisible();
   await selectCompanion(page, 'Meadow');

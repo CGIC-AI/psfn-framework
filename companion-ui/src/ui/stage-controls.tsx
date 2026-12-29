@@ -126,9 +126,7 @@ function PlacePanel({ scene, hasPicture, problem, live, poses, onLive, ar, onAR,
               </button>;
             })}
           </div>
-          {live.problem ? <p role="alert">{live.problem}</p>
-            : <p>{live.native ? 'Live AR and Photo use the floor. Captures save to Photos.'
-              : 'Camera overlays use manual placement. Photos download to this device.'}</p>}
+          {live.problem && <p role="alert">{live.problem}</p>}
         </div>
       )}
       {ar && !live?.native && (
@@ -144,7 +142,7 @@ function PlacePanel({ scene, hasPicture, problem, live, poses, onLive, ar, onAR,
           <button type="button" onClick={onAR} disabled={ar.preparing}>
             {ar.preparing ? 'Preparing…' : ar.href ? 'Refresh pose' : 'Prepare AR pose'}
           </button>
-          {ar.problem ? <p role="alert">{ar.problem}</p> : <p>Use iPhone Quick Look to place a still pose on the floor.</p>}
+          {ar.problem && <p role="alert">{ar.problem}</p>}
         </details>
       )}
       {xr && (
@@ -154,7 +152,7 @@ function PlacePanel({ scene, hasPicture, problem, live, poses, onLive, ar, onAR,
             <Glasses aria-hidden />
             {xr.phase === 'active' ? 'Exit XR' : xr.phase === 'starting' ? 'Starting XR…' : xr.phase === 'ending' ? 'Leaving XR…' : 'XR passthrough'}
           </button>
-          {xr.problem ? <p role="alert">{xr.problem}</p> : <p>Look ahead and select to recenter. Exit with your headset controls.</p>}
+          {xr.problem && <p role="alert">{xr.problem}</p>}
         </div>
       )}
       <Choice title="Light" words={STAGE_LIGHTS} names={LIGHT_NAMES} icons={LIGHT_ICONS} chosen={light} onChoose={(next) => { onScene({ light: next }); }} />

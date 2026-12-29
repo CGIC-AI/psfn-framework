@@ -53,9 +53,6 @@ export function CompanionSelectorPage({
     <aside className="overlay-drawer companion-selector" aria-label="Choose a companion">
       <DrawerHeader icon={<Users aria-hidden />} onClose={onClose} title="Companions" />
       <div className="drawer-content">
-        <p className="companion-selector-hint">
-          Pick who you are talking to. Requests from any companion reach you here.
-        </p>
         <ul className="companion-grid">
           {companions.map((companion) => {
             const active = companion.companionId === activeCompanionId;

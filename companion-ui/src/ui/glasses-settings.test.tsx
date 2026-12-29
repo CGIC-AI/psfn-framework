@@ -73,7 +73,7 @@ it('pairs through this site and leaves the gateway connected after Settings clos
   expect(socket.sent).toEqual([{ type: 'start' }, sprite, { type: 'confirm', match: '0012' }]);
   const linked = { type: 'linked', expiresAt: Date.now() + 1_800_000 };
   socket.receive(linked);
-  expect(screen.getByText(/lock your phone/u)).toBeTruthy();
+  expect(screen.getByText(/connected$/u)).toBeTruthy();
   cleanup();
   expect(socket.readyState).toBe(3);
   expect(socket.sent.at(-1)).toEqual({ type: 'confirm', match: '0012' });

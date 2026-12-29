@@ -45,7 +45,7 @@ export function SpritePackPicker({ onSelect, currentLabel, onClear, disabled = f
   return (
     <section className="sprite-pack-picker" aria-label="Companion sprite artwork">
       <h3>Sprite artwork</h3>
-      <p>{currentLabel ? `Using ${currentLabel}` : 'Use your own companion artwork with the sprite animation layout.'}</p>
+      {currentLabel && <span>{currentLabel}</span>}
       <div className="sprite-pack-actions">
         <button type="button" disabled={disabled || reading} onClick={() => inputRef.current?.click()}>
           {reading ? <Loader2 aria-hidden className="spin" /> : <ImagePlus aria-hidden />}
@@ -63,7 +63,6 @@ export function SpritePackPicker({ onSelect, currentLabel, onClear, disabled = f
         disabled={disabled || reading}
         onChange={event => { void choosePack(event); }}
       />
-      <p className="sprite-pack-help">Select all five files together: manifest.json, expr-mini.png, expr-avatar.png, tool.png and touch.png. Files stay on this device until you reload or sign out.</p>
       {error && <p className="sprite-pack-error" role="alert">{error}</p>}
     </section>
   );

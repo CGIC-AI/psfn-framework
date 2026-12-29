@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createAppInstallationStore } from '../lib/app-installation.js';
+import { createFullScreen } from '../lib/full-screen.js';
 import { InstallAppSection } from './install-app-section.js';
 
 let store: ReturnType<typeof createAppInstallationStore> | undefined;
@@ -29,7 +30,7 @@ describe('app installation', () => {
     await store.install();
     expect(prompt).toHaveBeenCalledTimes(1);
     act(() => { window.dispatchEvent(new Event('appinstalled')); });
-    expect(getByRole('region', { name: 'Install companion app' }).textContent).toContain('This app is installed.');
+    expect(queryByRole('region', { name: 'Install companion app' })).toBeNull();
   });
 
   it('does not claim success after dismissal and accepts a later browser invitation', async () => {
@@ -52,23 +53,36 @@ describe('app installation', () => {
     expect(store.getSnapshot().state).toBe('manual');
   });
 
-  it('provides iPhone steps and does not invent an unsupported install button', () => {
+  it('shows a compact install path only in an actual iPhone browser', () => {
     vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0 (iPhone)', platform: 'iPhone', maxTouchPoints: 5 });
+    vi.stubGlobal('webkit', { messageHandlers: { unrelated: { postMessage: vi.fn() } } });
     store = createAppInstallationStore(window);
     const { getByRole, queryByRole } = render(<InstallAppSection store={store} />);
-    expect(getByRole('list').textContent).toContain('Open this page in Safari');
-    expect(getByRole('list').textContent).toContain('Add to Home Screen');
-    expect(getByRole('list').textContent).toContain('Open as Web App');
+    expect(getByRole('region').textContent).toBe('Safari → Share → Add to Home Screen');
     expect(queryByRole('button')).toBeNull();
+  });
+
+  it.each(['companion', 'companionGallery'])('hides Settings and full-screen install hints with the %s bridge', (bridge) => {
+    vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0 (iPhone)', platform: 'iPhone', maxTouchPoints: 5 });
+    const postMessage = vi.fn();
+    vi.stubGlobal('webkit', { messageHandlers: { [bridge]: { postMessage } } });
+    store = createAppInstallationStore(window);
+    browserPrompt();
+    const { container } = render(<InstallAppSection store={store} />);
+    expect(container.childElementCount).toBe(0);
+    const view = createFullScreen(store);
+    view.toggle(container);
+    expect(view.getSnapshot().hint).toBe(false);
+    view.leave();
+    expect(postMessage).not.toHaveBeenCalled();
   });
 
   it('recognizes iPad desktop mode and existing standalone installation', () => {
     vi.stubGlobal('navigator', { userAgent: 'Mozilla/5.0 (Macintosh)', platform: 'MacIntel', maxTouchPoints: 5, standalone: true });
     store = createAppInstallationStore(window);
-    const { getByText, queryByRole } = render(<InstallAppSection store={store} />);
+    const { container } = render(<InstallAppSection store={store} />);
     expect(store.getSnapshot().platform).toBe('ios');
-    expect(getByText('This app is installed.')).not.toBeNull();
-    expect(queryByRole('button')).toBeNull();
+    expect(container.childElementCount).toBe(0);
   });
 
   it('retains installed state when appinstalled arrives before the prompt promise resolves', async () => {

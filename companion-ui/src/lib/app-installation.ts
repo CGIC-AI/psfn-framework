@@ -15,8 +15,13 @@ export function createAppInstallationStore(browser: Window | undefined) {
   const ios = Boolean(navigator && (/iPad|iPhone|iPod/.test(navigator.userAgent)
     || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)));
   const standalone = browser?.matchMedia?.('(display-mode: standalone)');
+  // WKWebView can report browser display mode even inside the installed Companion app.
+  const handlers = (browser as { webkit?: { messageHandlers?: Record<string, { postMessage?: unknown }> } } | undefined)
+    ?.webkit?.messageHandlers;
+  const native = typeof handlers?.companion?.postMessage === 'function'
+    || typeof handlers?.companionGallery?.postMessage === 'function';
   let snapshot: AppInstallationSnapshot = {
-    state: standalone?.matches || (navigator && 'standalone' in navigator && navigator.standalone === true)
+    state: native || standalone?.matches || (navigator && 'standalone' in navigator && navigator.standalone === true)
       ? 'installed' : 'manual',
     platform: ios ? 'ios' : 'other',
     detail: null,
@@ -68,11 +73,11 @@ export function createAppInstallationStore(browser: Window | undefined) {
         const choice = await event.userChoice;
         if (isInstalled()) return;
         update('manual', choice.outcome === 'accepted'
-          ? 'Installation requested. Your browser will finish adding the app.'
-          : 'Installation dismissed. You can still add the app from your browser menu.');
+          ? 'Installation requested.'
+          : 'Installation dismissed.');
       } catch {
         if (!isInstalled()) {
-          update('manual', 'The install prompt could not open. Use your browser menu to add the app.');
+          update('manual', 'The install prompt could not open.');
         }
       }
     },

@@ -183,7 +183,7 @@ class FakeFleetProcess {
 
 async function openSettings(page: Page): Promise<void> {
   await page.getByLabel('Open settings').click();
-  await expect(page.getByRole('heading', { name: 'Account' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Settings', exact: true })).toBeVisible();
 }
 
 test('fake OAuth, enrolled Hub, and shared-display lifecycle remain separated and secret-free', async ({
@@ -271,14 +271,14 @@ test('fake OAuth, enrolled Hub, and shared-display lifecycle remain separated an
 
   try {
     await page.goto(`${origin}/companion-ui/`);
-    await expect(page.getByLabel('Partner authority')).toContainText('Signed out');
+    await expect(page.locator('main.app-shell')).toHaveAttribute('data-access', 'signed_out');
     await openSettings(page);
-    await expect(page.getByLabel('Account and device authority').getByText('Not attached')).toBeVisible();
+    await expect(page.getByLabel('Account and device authority')).toHaveCount(0);
     await page.getByRole('button', { name: 'Sign in', exact: true }).click();
 
-    await expect(page.getByLabel('Partner authority')).toContainText('Discord user 1');
-    await expect(page.getByLabel('Device authority', { exact: true })).toContainText('Office display');
-    await expect(page.getByLabel('Place authority', { exact: true })).toContainText('Office');
+    await expect(page.locator('main.app-shell')).toHaveAttribute('data-access', 'signed_in');
+    await expect(page.getByLabel('Message your companion')).toBeEnabled();
+    await expect(page.getByLabel('Current Partner and device authority')).toHaveCount(0);
     await expect.poll(() => sockets.length).toBe(1);
     expect(configureFrames).toHaveLength(1);
 
@@ -301,21 +301,25 @@ test('fake OAuth, enrolled Hub, and shared-display lifecycle remain separated an
     await page.getByLabel('Message your companion').fill('Private draft belonging to the first Partner');
 
     await openSettings(page);
-    await page.getByRole('button', { name: 'Reconnect with fresh authority' }).click();
+    await page.getByRole('button', { name: 'Reconnect' }).click();
     await expect.poll(() => sockets.length).toBe(2);
     await page.getByLabel('Close Settings').click();
 
     await openSettings(page);
-    await page.getByRole('button', { name: 'Switch Partner' }).click();
-    await expect(page.getByLabel('Partner authority')).toContainText('Discord user 2');
+    await expect(page.getByRole('button', { name: 'Switch Partner' })).toHaveCount(0);
+    await page.getByRole('button', { name: 'Log out' }).click();
+    await expect(page.locator('main.app-shell')).toHaveAttribute('data-access', 'signed_out');
+    await openSettings(page);
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+    await expect(page.locator('main.app-shell')).toHaveAttribute('data-access', 'signed_in');
     await expect.poll(() => sockets.length).toBe(3);
     await expect(page.getByText('<script>window.__pwned=true</script>')).toHaveCount(0);
     await expect(page.getByLabel('Message your companion')).toHaveValue('');
 
     await openSettings(page);
     await page.getByRole('button', { name: 'Log out' }).click();
-    await expect(page.getByLabel('Partner authority')).toContainText('Signed out');
-    await expect(page.getByLabel('Device authority', { exact: true })).toContainText('not attached');
+    await expect(page.locator('main.app-shell')).toHaveAttribute('data-access', 'signed_out');
+    await expect(page.getByLabel('Message your companion')).toBeDisabled();
     await expect(page.getByText(adversarial)).toHaveCount(0);
 
     const crossCompanionDenied = await page.evaluate(async (path) => await new Promise<boolean>((resolveDenied) => {
@@ -329,7 +333,7 @@ test('fake OAuth, enrolled Hub, and shared-display lifecycle remain separated an
 
     await openSettings(page);
     await page.getByRole('button', { name: 'Sign in', exact: true }).click();
-    await expect(page.getByLabel('Partner authority')).toContainText('Discord user 3');
+    await expect(page.locator('main.app-shell')).toHaveAttribute('data-access', 'signed_in');
     await expect.poll(() => sockets.length).toBe(4);
 
     await page.getByLabel('Message your companion').fill('one request');
@@ -354,24 +358,23 @@ test('fake OAuth, enrolled Hub, and shared-display lifecycle remain separated an
     await page.getByLabel('Message your companion').fill('Draft before session expiry');
     process.expire();
     sockets.at(-1)!.close({ code: 4401, reason: 'session expired' });
-    await expect(page.getByLabel('Partner authority')).toContainText('Signed out', { timeout: 10_000 });
-    await expect(page.getByLabel('Device authority', { exact: true })).toContainText('not attached');
-    await expect(page.getByLabel('Message your companion')).toHaveValue('');
+    await expect(page.locator('main.app-shell')).toHaveAttribute('data-access', 'signed_out', { timeout: 10_000 });
     await expect(page.getByLabel('Message your companion')).toBeDisabled();
+    await expect(page.getByLabel('Message your companion')).toHaveValue('');
 
     await openSettings(page);
     await page.getByRole('button', { name: 'Sign in', exact: true }).click();
-    await expect(page.getByLabel('Partner authority')).toContainText('Discord user 4');
+    await expect(page.locator('main.app-shell')).toHaveAttribute('data-access', 'signed_in');
     await expect.poll(() => sockets.length).toBe(6);
 
     process.revoke();
     sockets.at(-1)!.close({ code: 4401, reason: 'authority changed' });
-    await expect(page.getByLabel('Partner authority')).toContainText('Signed out', { timeout: 10_000 });
-    await expect(page.getByLabel('Device authority', { exact: true })).toContainText('not attached');
+    await expect(page.locator('main.app-shell')).toHaveAttribute('data-access', 'signed_out', { timeout: 10_000 });
+    await expect(page.getByLabel('Message your companion')).toBeDisabled();
 
     await context.setOffline(true);
-    await expect(page.getByLabel('Partner authority')).toContainText('Unavailable offline');
-    await expect(page.getByLabel('Device authority', { exact: true })).toContainText('not attached');
+    await expect(page.locator('main.app-shell')).toHaveAttribute('data-access', 'offline');
+    await expect(page.getByLabel('Message your companion')).toBeDisabled();
 
     const storage = await page.evaluate(async () => {
       const cacheEntries: Array<{ body: string; url: string }> = [];

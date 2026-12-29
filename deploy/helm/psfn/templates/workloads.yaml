@@ -1369,4 +1369,46 @@ spec:
             periodSeconds: 20
           resources:
             {{- toYaml .Values.companionUiTest.resources | nindent 12 }}
+          {{- with .Values.companionUiTest.mediaImage }}
+        - name: companion-media
+          {{- if not (regexMatch "^.+@sha256:[a-f0-9]{64}$" .) }}
+          {{- fail "companionUiTest.mediaImage requires an immutable image digest" }}
+          {{- end }}
+          image: {{ . | quote }}
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 999
+            runAsGroup: 999
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
+          readinessProbe:
+            exec:
+              command:
+                - node
+                - -e
+                - 'fetch("http://127.0.0.1:8099/healthz").then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))'
+            periodSeconds: 15
+            timeoutSeconds: 5
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+              ephemeral-storage: 128Mi
+            limits:
+              cpu: "2"
+              memory: 1Gi
+              ephemeral-storage: 3Gi
+          volumeMounts:
+            - name: media-temporary
+              mountPath: /tmp
+      volumes:
+        - name: media-temporary
+          emptyDir:
+            sizeLimit: 3Gi
+          {{- end }}
 {{- end }}

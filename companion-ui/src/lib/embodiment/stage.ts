@@ -272,7 +272,10 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
     if (!passthrough.presenting && performer && visible()) {
       sharpen(performer.governor);
       renderer.setSize(canvas.clientWidth, canvas.clientHeight, false);
-      view.resize(canvas.clientWidth / canvas.clientHeight);
+      const keyboard = Boolean(canvas.closest('.app-shell[data-covered]:not([data-live-room])'));
+      view.resize(canvas.clientWidth / canvas.clientHeight, keyboard
+        ? window.matchMedia('(orientation: landscape)').matches ? 'beside' : 'above'
+        : undefined);
       live.view?.resize(canvas.clientWidth / canvas.clientHeight);
       // Resizing has emptied the canvas after this frame's drawing was done.
       stale = true;

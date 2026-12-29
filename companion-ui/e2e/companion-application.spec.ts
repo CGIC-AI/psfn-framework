@@ -124,7 +124,7 @@ async function attachCluster(page: Page, initial: Partial<Cluster> = {}, open = 
         bodyShown.push(shown);
         if (frame.screen) screens.push(frame.screen);
         socket.send(JSON.stringify({ schemaVersion: 1, type: 'session.ready', device: { id: 'shared-display', label: 'Shared display' },
-          capabilities: ['text', 'audio_output', 'touch', 'avatar', 'image_upload'], telemetryScopes: ['status', 'approvals', 'artifacts'],
+          capabilities: ['text', 'audio_output', 'touch', 'avatar', 'image_upload', 'vision'], telemetryScopes: ['status', 'approvals', 'artifacts'],
           eventCapabilities: ['approvals.v2', ...(cluster.history ? ['thread.history.v1'] : []), ...(shown ? ['embodiment.v1'] : [])] }));
         return;
       }
@@ -167,6 +167,7 @@ async function storedOnDevice(page: Page): Promise<string> {
 }
 
 async function selectCompanion(page: Page, label: string) {
+  await page.getByRole('button', { name: 'Open settings', exact: true }).click();
   await page.getByRole('button', { name: 'Choose a companion', exact: true }).click();
   await page.getByRole('button', { name: new RegExp(`^Talk to ${label}`) }).click();
   await expect(page.getByLabel('Message your companion', { exact: true })).toBeEnabled();
@@ -359,6 +360,83 @@ test('phone attachments come from Photos or Files, send once, and stay out of th
   await selectCompanion(page, 'Meadow');
   await expect(page.locator('.composer-files')).toHaveCount(0);
   await expect(send).toBeDisabled();
+});
+
+test('Avatar shares the Thread draft and accepts a video with an iOS temporary name', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 375, height: 667 });
+  const { frames } = await attachCluster(page);
+  const field = page.getByLabel('Message your companion', { exact: true });
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  const menu = button('Open attachment menu');
+  await expect(field).toHaveAttribute('placeholder', 'Message…');
+  expect(await field.evaluate(input => input.scrollHeight)).toBeLessThanOrEqual(46);
+  await expect(page.locator('.floating-button')).toHaveCount(1);
+  await expect(page.locator('.companion-view-switcher')).toHaveText('');
+  expect((await button('Thread').boundingBox())!.y).toBeLessThan(20);
+  await page.screenshot({ path: testInfo.outputPath('thread-compact.png') });
+  await field.fill('Which way is she moving?');
+  await button('Avatar').click();
+  await expect(menu).toBeVisible();
+  const eye = button('Show her something');
+  await eye.click();
+  await expect(button('Use the camera')).toBeVisible();
+  await menu.click();
+  await expect(button('Use the camera')).toBeHidden();
+  await page.screenshot({ path: testInfo.outputPath('avatar-attachments.png') });
+  const choose = page.waitForEvent('filechooser');
+  await button('Photos and videos').click();
+  const buffer = Buffer.concat([Buffer.from('0000001466747970717420200000000071742020', 'hex'), Buffer.alloc(4000)]);
+  await (await choose).setFiles({ name: 'Video 21:35:18.tmp', mimeType: 'application/octet-stream', buffer });
+  await expect(button('Remove Video.mov')).toBeVisible();
+  await expect(page.getByLabel('Write to Canopy')).toHaveValue('Which way is she moving?');
+  await button('Thread').click();
+  await expect(button('Remove Video.mov')).toBeVisible();
+  await button('Avatar').click();
+  await menu.click();
+  const browse = page.waitForEvent('filechooser');
+  await button('Browse files').click();
+  await (await browse).setFiles({ name: 'notes.md', mimeType: 'text/markdown', buffer: Buffer.from('start here') });
+  await expect(button('Remove notes.md')).toBeVisible();
+  await button('Send to Canopy').click();
+  const turns = () => frames.filter(frame => frame.resource === 'conversation.interact');
+  await expect.poll(turns).toHaveLength(1);
+  expect(turns()[0]?.body).toEqual({ content: 'Which way is she moving?', attachments: [
+    { name: 'Video.mov', mimeType: 'video/quicktime', data: buffer.toString('base64') },
+    { name: 'notes.md', mimeType: 'text/markdown', data: Buffer.from('start here').toString('base64') },
+  ] });
+  await button('Thread').click();
+  await expect(field).toHaveValue('');
+  await expect(page.locator('.composer-files')).toHaveCount(0);
+});
+
+test('native Photos respects the remaining budget and drops a late export for another companion', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(window, 'webkit', { value: { messageHandlers: { companionGallery: {
+      postMessage: (options: unknown) => new Promise(resolve => {
+        document.body.dataset.budget = JSON.stringify(options);
+        document.addEventListener('exported', () => resolve({ files: [
+          { name: 'photo.jpg', type: 'image/jpeg', data: '/9j/AA==' },
+        ] }), { once: true });
+      }),
+    } } } });
+  });
+  const { frames } = await attachCluster(page);
+  const photos = async () => {
+    await page.getByRole('button', { name: 'Open attachment menu' }).click();
+    await page.getByRole('button', { name: 'Photos and videos' }).click();
+    await expect(page.getByText('Preparing attachments…')).toBeVisible();
+  };
+  const done = () => page.evaluate(() => document.dispatchEvent(new Event('exported')));
+  await photos();
+  await done();
+  await expect(page.getByRole('button', { name: 'Remove photo.jpg' })).toBeVisible();
+  await photos();
+  expect(await page.evaluate(() => JSON.parse(document.body.dataset.budget!))).toEqual({ count: 3, bytes: 16777212, video: true });
+  await selectCompanion(page, 'Meadow');
+  await done();
+  await expect(page.locator('.composer-files')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Send message' })).toBeDisabled();
+  expect(frames.filter(frame => frame.resource === 'conversation.interact')).toHaveLength(0);
 });
 
 test('device avatar cache rechecks the manifest, repairs a damaged file and clears on sign-out', async ({ page }) => {
@@ -779,9 +857,12 @@ test('keeps the requests of other companions out of the chat and in the companio
     sourceSystem: 'tool-access', attribution: { parentId: MEADOW, parentLabel: 'Meadow' }, action: 'read', scope: 'workspace',
     reason: 'Review requested', grantMode: { kind: 'once' }, requestedAt: new Date().toISOString(), status: 'pending',
   }] });
-  const chooser = page.getByRole('button', { name: 'Choose a companion', exact: true });
-  await expect(chooser.locator('.companion-approval-badge')).toHaveText('1');
+  const menu = page.getByRole('button', { name: 'Open settings', exact: true });
+  await expect(menu.locator('.companion-approval-badge')).toHaveText('1');
   await expect(page.locator('.approval-toast')).toHaveCount(0);
+  await menu.click();
+  const chooser = page.getByRole('button', { name: 'Choose a companion', exact: true });
+  await expect(chooser).toContainText('1 pending');
   await chooser.click();
   await page.locator('.companion-selector .approval-toast').getByRole('button', { name: 'Deny', exact: true }).click();
   await expect.poll(() => frames.find(frame => frame.resource === 'confirmations.resolve')).toEqual({
@@ -870,6 +951,33 @@ test.describe('on a phone', () => {
       window.visualViewport!.dispatchEvent(new Event('resize'));
     }, visible);
   };
+  test('typing in normal Avatar follows the iPhone viewport without remounting the body', async ({ page }, testInfo) => {
+    await page.addInitScript(() => {
+      Object.defineProperty(window, 'visualViewport', { value: Object.assign(new EventTarget(), { height: 844, offsetTop: 0, scale: 1 }) });
+    });
+    const avatar = keptAvatar();
+    await page.route('**/v1/companions/*/avatar/**', route => avatar.answer(route));
+    const { opened } = await attachCluster(page, {}, PAGES.app);
+    await expect(page.locator('.companion-stage')).toHaveAttribute('data-phase', 'ready');
+    const canvas = page.locator('.companion-stage canvas');
+    const original = await canvas.elementHandle();
+    const controls = page.locator('.presence-controls');
+    await expect(controls.locator('button').last()).toHaveAttribute('aria-label', 'Write a message');
+    await page.screenshot({ path: testInfo.outputPath('avatar-controls.png') });
+    await page.getByRole('button', { name: 'Write a message' }).tap();
+    const input = page.getByLabel('Write to Canopy', { exact: true });
+    await input.fill('Typing');
+    await keyboard(page, { height: 355, offsetTop: 102 });
+    await expect.poll(() => wholePixels(canvas)).toEqual([0, 102, 390, 355]);
+    const box = (await input.boundingBox())!;
+    expect(box.y + box.height).toBeLessThan(457);
+    expect(box.y).toBeGreaterThan(102 + 355 / 2);
+    await page.screenshot({ path: testInfo.outputPath('avatar-writing.png') });
+    await keyboard(page, { height: 844, offsetTop: 0 });
+    await expect.poll(() => wholePixels(canvas)).toEqual([0, 0, 390, 844]);
+    expect(await canvas.evaluate((current, previous) => current === previous, original)).toBe(true);
+    expect(opened).toHaveLength(1);
+  });
   const wholePixels = async (part: Locator) => Object.values((await part.boundingBox())!).map(Math.round);
   /** How much of a control can be seen, with everything it lies in. */
   const opacityOf = async (control: Locator) => await control.evaluate((node) => {

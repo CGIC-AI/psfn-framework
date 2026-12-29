@@ -109,6 +109,8 @@
 }
 
 .presence-composer textarea {
+  min-width: 0;
+  font-size: 1rem;
   min-height: 46px;
   max-height: calc(var(--shown-height, 100dvh) * 0.3);
   padding: 0.68rem 0;
@@ -134,9 +136,10 @@
 /* The voice stays in the middle, whether or not there is something to stop. */
 .presence-controls {
   display: grid;
-  grid-template-columns: 1fr auto 1fr;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
   align-items: center;
-  gap: 1.2rem;
+  gap: clamp(.3rem, 3vw, 1.2rem);
+  width: min(100%, 25rem);
 }
 
 .presence-panel button {
@@ -176,6 +179,7 @@
 
 .presence-hearing {
   display: flex;
+  align-items: center;
   gap: 0.4rem;
 }
 
@@ -227,7 +231,7 @@
 }
 
 /* Without words and controls there is nothing to keep readable. */
-[data-full-screen="quiet"] .presence-panel:not(:has(> :not(.presence-controls, .fades)))::before {
+[data-full-screen="quiet"] .presence-panel:not(:has(> :not(.presence-controls, .fades, input[hidden])))::before {
   opacity: 0;
 }
 
@@ -252,7 +256,7 @@
 @media (orientation: landscape) and (max-height: 520px) {
   .presence-panel {
     inset: 0 0 0 auto;
-    width: 38%;
+    width: max(38%, 19rem);
     max-height: none;
     padding-top: 4.2rem;
     padding-left: 0;
@@ -292,7 +296,42 @@
 }
 
 @media (max-width: 400px) {
-  .presence-controls {
-    gap: 0.6rem;
-  }
+  .presence-controls { gap: .5rem; }
+}
+
+.presence-panel > .composer-files {
+  width: min(100%, 38rem);
+  padding: .3rem;
+  border-radius: 1.15rem;
+  background: var(--color-surface);
+  color: var(--color-ink);
+}
+.presence-panel .composer-files button { background: transparent; }
+.presence-controls .attachment-menu {
+  left: 50%;
+  transform: translateX(-40%);
+  width: min(14rem, 65vw);
+  color: var(--color-ink);
+  border-radius: 1.1rem;
+  z-index: 10;
+}
+.presence-controls .attachment-menu button {
+  width: 100%;
+  height: auto;
+  border-radius: .9rem;
+  background: transparent;
+  border-color: transparent;
+}
+.presence-controls .attachment-menu, .presence-controls .sight-menu {
+  max-height: min(60dvh, 24rem);
+  overflow-y: auto;
+}
+.presence-controls:has(.presence-stop) { grid-template-columns: auto auto auto; justify-content: center; }
+@media (max-width: 420px), (max-height: 520px) {
+  .presence-controls button { width: 44px; height: 44px; }
+  .presence-controls .presence-voice { width: 62px; height: 62px; }
+  .presence-controls:has(.presence-stop), .presence-hearing, .presence-showing { gap: .25rem; }
+}
+@media (max-width: 360px), (max-height: 520px) {
+  .presence-controls:has(.presence-stop) .presence-voice { width: 48px; height: 48px; }
 }

@@ -1,8 +1,3 @@
-.companions-button {
-  left: calc(max(1rem, env(safe-area-inset-left)) + 116px);
-  color: var(--color-gold-deep);
-}
-
 .companion-selector-hint {
   margin: 0 0 0.85rem;
   color: var(--color-muted);

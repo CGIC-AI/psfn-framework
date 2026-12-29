@@ -98,6 +98,37 @@ describe('View', () => {
     expect(view.visible).toBe('knees');
   });
 
+  it('frames her head and shoulders during typing and restores the hand-adjusted orbit', () => {
+    const view = viewOf('full');
+    const portrait = 390 / 844;
+    view.resize(portrait);
+    view.setShot('full', { top: 0.09, bottom: 0.18 });
+    for (const key of ['ArrowLeft', 'ArrowUp', '+', '+']) canvas.dispatchEvent(new KeyboardEvent('keydown', { key }));
+    watch(view, new Vector3());
+    const before = view.camera.position.clone();
+    const angle = view.camera.quaternion.clone();
+    for (const height of [500, 330, 382]) {
+      view.resize(390 / height, 'above');
+      view.setShot('full', { top: 0.2, bottom: 0.4 });
+      watch(view, new Vector3());
+      for (const y of [figure.crown, figure.shoulders]) {
+        const point = new Vector3(0, y, 0).project(view.camera);
+        expect(point.y).toBeGreaterThan(0);
+        expect(point.y).toBeLessThan(1);
+      }
+    }
+    view.resize(667 / 156, 'beside');
+    watch(view, new Vector3());
+    const head = new Vector3(0, figure.eyes, 0).project(view.camera);
+    expect(head.x).toBeLessThan(-0.2);
+    expect(head.x).toBeGreaterThan(-1);
+    view.resize(portrait);
+    watch(view, new Vector3());
+    expect(before.distanceTo(view.camera.position)).toBeLessThan(0.001);
+    expect(angle.angleTo(view.camera.quaternion)).toBeLessThan(0.001);
+    expect(view.camera.view?.enabled).toBeFalsy();
+  });
+
   it('stays with her while the person looks at her from another side', () => {
     const view = viewOf('bust');
     watch(view, new Vector3(0, -0.5, 0));

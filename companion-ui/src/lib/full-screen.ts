@@ -13,6 +13,23 @@ const QUIET_AFTER_MS = 4_000;
 /** The bars of a phone's browser cover less of a page than this, its keyboard more. */
 const KEYBOARD_PX = 120;
 
+// The iOS keyboard pans the visual viewport without resizing the layout viewport.
+export function fitKeyboard(target: HTMLElement, signal: AbortSignal): void {
+  const visible = window.visualViewport;
+  if (!visible) return;
+  target.dataset.fitKeyboard = '';
+  const fit = (): void => {
+    const keyboard = !signal.aborted && visible.scale < 1.01 && document.documentElement.clientHeight - visible.height > KEYBOARD_PX;
+    target.toggleAttribute('data-covered', keyboard);
+    target.style.setProperty('--shown-top', keyboard ? `${visible.offsetTop}px` : '');
+    target.style.setProperty('--shown-height', keyboard ? `${visible.height}px` : '');
+  };
+  for (const type of ['resize', 'scroll']) visible.addEventListener(type, fit, { signal });
+  window.addEventListener('resize', fit, { signal });
+  signal.addEventListener('abort', () => { delete target.dataset.fitKeyboard; fit(); });
+  fit();
+}
+
 interface FullScreenState {
   readonly on: boolean;
   /** Tell how to lose the browser's bars, because the page itself cannot take them away. */
@@ -154,17 +171,7 @@ export function createFullScreen(installation: Pick<typeof appInstallation, 'get
       signal.addEventListener('abort', () => { meta.content = content; });
     }
 
-    // The keyboard of a phone lies over the page without changing its size.
-    const { visualViewport: visible } = window;
-    const fit = (): void => {
-      const keyboard = !signal.aborted && visible && visible.scale < 1.01 && root.clientHeight - visible.height > KEYBOARD_PX;
-      target.toggleAttribute('data-covered', Boolean(keyboard));
-      target.style.setProperty('--shown-top', keyboard ? `${visible.offsetTop}px` : '');
-      target.style.setProperty('--shown-height', keyboard ? `${visible.height}px` : '');
-    };
-    for (const type of ['resize', 'scroll']) visible?.addEventListener(type, fit, { signal });
-    signal.addEventListener('abort', fit);
-    fit();
+    if (!target.hasAttribute('data-fit-keyboard')) fitKeyboard(target, signal);
 
     for (const type of ['fullscreenchange', 'webkitfullscreenchange']) {
       document.addEventListener(type, () => { if (!isFilled()) leave(); }, { signal });

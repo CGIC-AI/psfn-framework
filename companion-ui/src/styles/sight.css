@@ -133,7 +133,7 @@
 
 @media (max-width: 720px) {
   .sight-tiles {
-    top: calc(max(1rem, env(safe-area-inset-top)) + 7rem);
+    top: calc(var(--corner-top) + 3.4rem);
     width: 116px;
   }
 

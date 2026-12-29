@@ -108,7 +108,8 @@ import {
   type GardenDenialDetails,
   type GardenDenialLogger,
 } from '../../shared/observability/garden-denial-observability.js';
-import { hasBearerToken, hasCookieValue } from '../../channels/backplane/http/auth.js';
+import { deriveApiKeyPrincipalId, hasBearerToken, hasCookieValue } from '../../channels/backplane/http/auth.js';
+import { COMPANION_MEDIA_PATH, proxyCompanionMedia } from './companion-media-proxy.js';
 
 const SESSION_COOKIE_NAME = '__Host-psfn_session';
 const MAX_PROXY_BODY_BYTES = 1_048_576;
@@ -876,6 +877,43 @@ export class GatewayFleetSsoRouter {
         return;
       }
       const adminTokenMatched = this.matchesAdminToken(request);
+      if (rawPath === COMPANION_MEDIA_PATH) {
+        const companionUi = this.options.companionUi;
+        if (!companionUi || request.method !== 'POST' || request.url !== COMPANION_MEDIA_PATH) {
+          throw new FleetSsoRequestError(404, 'Resource not found');
+        }
+        if (browserOrigin !== this.options.canonicalOrigin) {
+          throw new FleetSsoRequestError(400, 'Browser origin is invalid');
+        }
+        let scope: string;
+        if (adminTokenMatched && this.options.adminToken) {
+          scope = JSON.stringify(['operator', companionUi.companionId, deriveApiKeyPrincipalId(this.options.adminToken)]);
+        } else {
+          const sessionToken = readOpaqueSessionCookie(request);
+          if (!sessionToken) throw new FleetSsoRequestError(401, 'Authentication required');
+          const action = 'companion.interact';
+          try {
+            const context = await this.options.broker.resolveAuthorizationContext({
+              sessionToken, audience: 'fleet', companionId: companionUi.companionId, action, correlationId: randomUUID(),
+            });
+            assertAllowedContext(context, companionUi.companionId, action);
+            // A long upload can span a cookie refresh. Bind to the same
+            // principal and authority generation that own the app's state.
+            scope = JSON.stringify([context.companionId, context.principalId, context.authority.authorityGeneration,
+              context.authority.globalAuthEpoch]);
+          } catch (error) {
+            if (!(error instanceof FleetAuthorizationDeniedError)) throw error;
+            throw new FleetSsoRequestError(403, 'Interaction denied', {
+              reasonCode: 'fleet_authorization_denied', reason: error.code, action,
+            });
+          }
+        }
+        const status = await proxyCompanionMedia(request, response, companionUi.origin, scope);
+        if (status !== 200 && status !== 204 && !response.destroyed) {
+          sendJson(response, status, { error: { type: 'media_preparation_failed' } });
+        }
+        return;
+      }
       const adminTokenRoute = adminTokenMatched
         ? parseGardenRoute(request.url ?? '/')
         : null;

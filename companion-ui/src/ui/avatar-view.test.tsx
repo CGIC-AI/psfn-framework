@@ -43,6 +43,7 @@ describe('avatar view interactions', () => {
         onChooseAppearance={onChooseAppearance} onInteraction={vi.fn()} state="attentive" />,
     );
     expect(container.querySelector('.avatar-character')).toBeNull();
+    expect(container.querySelector('.avatar-no-model p')).toBeNull();
     expect(queryByLabelText(/head: tap/)).toBeNull();
     expect(getByText('Her words')).toBeTruthy();
     fireEvent.click(getByRole('button', { name: 'Choose an appearance' }));
@@ -62,6 +63,7 @@ describe('avatar view interactions', () => {
 
   it('turns a head tap into one immediate headpat reaction', () => {
     const view = renderAvatar(timeSource(1_000, 1_080));
+    expect(view.queryByText(/Tap or stroke/)).toBeNull();
     const head = view.getByRole('button', { name: /head: tap or drag/i });
 
     fireEvent.pointerDown(head, { pointerId: 1, clientX: 40, clientY: 40 });

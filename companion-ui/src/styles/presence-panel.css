@@ -235,10 +235,6 @@
   opacity: 0;
 }
 
-.avatar-view:has(.presence-subtitles) .avatar-gesture-hint {
-  visibility: hidden;
-}
-
 /* Like subtitles of a film: words on the veiled picture, no box. Older lines fade out at the top. */
 .on-stage .presence-subtitles {
   padding-block: 1.2rem 0;

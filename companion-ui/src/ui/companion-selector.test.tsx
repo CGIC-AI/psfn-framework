@@ -71,6 +71,7 @@ describe('CompanionSelectorPage', () => {
     });
 
     expect(screen.getByRole('button', { name: 'Talk to Nova · 11111111 (active)' })).toBeTruthy();
+    expect(screen.queryByLabelText('Deployed shards')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Talk to Nova · 22222222' }));
     expect(onSelect).toHaveBeenCalledWith(COMPANION_B);
     const avatar = document.querySelector('img.companion-avatar');

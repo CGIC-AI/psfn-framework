@@ -301,8 +301,7 @@ export function AvatarView({
             <span className="avatar-initial" aria-hidden>{label.trim().charAt(0).toUpperCase()}</span>
             <h1>{label}</h1>
             {looking ? <p>One moment…</p> : <>
-              <p>{onRetry ? `The avatar of ${label} is not available right now.`
-                : displayMode === 'model' ? 'Choose a model to bring this view to life.' : 'A voice can be all you need. An avatar is optional.'}</p>
+              {onRetry && <p role="status">Avatar unavailable.</p>}
               {onRetry && <button type="button" onClick={onRetry}>Try again</button>}
               <button type="button" onClick={onChooseAppearance}>Choose an appearance</button>
             </>}
@@ -318,7 +317,6 @@ export function AvatarView({
             {REACTION_COPY[reaction.kind]}
           </div>
         )}
-        {displayMode === 'sprite' && <p className="avatar-gesture-hint">Tap or stroke the head · double-tap the cheek · hold the body for a hug</p>}
         {avatar && (
           <div className="avatar-model-affection" role="group" aria-label="Companion gestures">
             <button type="button" onClick={() => { showReaction('headpat'); onInteraction({ kind: 'headpat', region: 'head', durationMs: 0 }); }}>Headpat</button>

@@ -166,7 +166,7 @@ export function GlassesSettings({ companion, displayOrigin }: {
         </>
       ) : state.type === 'linked' && seconds > 0 ? (
         <>
-          <p role="status"><strong>{companion.displayName} is on your glasses.</strong> You can close the app or lock your phone.</p>
+          <p role="status">{companion.displayName} connected</p>
           <div className="glasses-actions">
             <span role="timer">{remaining} left</span>
             <button type="button" onClick={() => send('stop')}>Disconnect glasses</button>
@@ -175,8 +175,8 @@ export function GlassesSettings({ companion, displayOrigin }: {
       ) : pending && seconds > 0 ? (
         <>
           <p>{state.type === 'code'
-            ? <>Enter this code at <strong>{new URL(displayOrigin).host}</strong> on your glasses.</>
-            : <>Connect to <strong>{companion.displayName}</strong> only if you see this number on your glasses.</>}</p>
+            ? <strong>{new URL(displayOrigin).host}</strong>
+            : <>Does this match your glasses?</>}</p>
           <output aria-label={state.type === 'code' ? 'Pairing code' : 'Match number'}>
             {state.type === 'code' ? state.code : state.match}
           </output>
@@ -192,7 +192,7 @@ export function GlassesSettings({ companion, displayOrigin }: {
         </>
       ) : (
         <>
-          <p>{expiresAt ? 'Pairing expired. ' : ''}Pair your Meta Ray-Ban Display with <strong>{companion.displayName}</strong>.</p>
+          {!!expiresAt && <p role="status">Pairing expired.</p>}
           <button className="primary-action" type="button" disabled={state.type === 'checking' || state.type === 'opening'}
             onClick={() => send('start')}>
             {(state.type === 'checking' || state.type === 'opening') && <Loader2 aria-hidden className="spin" />}

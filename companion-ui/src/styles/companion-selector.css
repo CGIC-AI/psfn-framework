@@ -1,10 +1,3 @@
-.companion-selector-hint {
-  margin: 0 0 0.85rem;
-  color: var(--color-muted);
-  font-size: 0.86rem;
-  line-height: 1.4;
-}
-
 .companion-grid {
   display: grid;
   gap: 0.8rem;

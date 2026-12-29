@@ -121,12 +121,12 @@ import {
 } from '../backplane/testing-harness-devices.js';
 import type { ShardDirectoryPort } from '../../shared/contracts/shard-directory.js';
 import { compileSignedBrowserFrame } from './companion-ui-browser-authority.js';
-import { companionMessageContent, visibleQuestion } from './companion-ui-message.js';
+import { companionMessageContent } from './companion-ui-message.js';
 import { describeCompanionVideo, separateVideo } from './companion-ui-video.js';
 import { classifyCompanionUiShardActionFailure } from './companion-ui-shard-action-error.js';
 import { dispatchCompanionUiShardFrame } from './companion-ui-shard-dispatch.js';
 import type { BrowserConversationCopy } from './companion-ui-discord-mirror.js';
-import { readCompanionUiThreadHistory, type UnsettledThreadMessage } from './companion-ui-thread-history.js';
+import { readCompanionUiThreadHistory, visibleQuestion, type UnsettledThreadMessage } from './companion-ui-thread-history.js';
 import { SignedInContacts } from './signed-in-contact.js';
 import {
   type ActiveApiTurnRequest,

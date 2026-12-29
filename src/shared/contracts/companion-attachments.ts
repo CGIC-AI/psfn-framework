@@ -8,6 +8,12 @@ const formats = new Map([
   ['mp4', 'video/mp4'], ['m4v', 'video/mp4'], ['mov', 'video/quicktime'], ['webm', 'video/webm'],
 ]);
 
+/** Ephemeral media for one tool-free completion. Never a history message or a remote URL. */
+export interface CompanionVideo {
+  mimeType: 'video/mp4' | 'video/quicktime' | 'video/webm';
+  data: string;
+}
+
 export interface CompanionUpload {
   readonly name: string;
   readonly mimeType: string;

@@ -59,7 +59,7 @@ describe('useBrowserMicrophone', () => {
     act(() => fail?.(new Error('Microphone permission was lost')));
 
     expect(result.current.state.phase).toBe('error');
-    expect(result.current.state.detail).toBe('Allow microphone access in Settings.');
+    expect(result.current.state.detail).toBe('Enable microphone permission in Settings.');
   });
 
   async function listening(capture = captureFixture()) {

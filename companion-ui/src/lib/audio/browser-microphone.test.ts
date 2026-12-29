@@ -104,7 +104,7 @@ describe('BrowserMicrophoneCapture', () => {
     await vi.waitFor(() => expect(fixture.relay.stop).toHaveBeenCalledTimes(1));
 
     expect(fixture.failures).toHaveLength(1);
-    expect(describeMicrophoneFailure(fixture.failures[0])).toBe('Allow microphone access in Settings.');
+    expect(describeMicrophoneFailure(fixture.failures[0])).toBe('Enable microphone permission in Settings.');
     expect(fixture.opened.close).toHaveBeenCalledTimes(1);
   });
 

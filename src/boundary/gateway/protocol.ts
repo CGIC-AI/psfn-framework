@@ -1,5 +1,5 @@
 import type { IcpActivityEndReasonCode } from '../../shared/contracts/icp-autonomy.js';
-import type { CompanionVideo } from '../../shared/contracts/companion-video.js';
+import type { CompanionVideo } from '../../shared/contracts/companion-attachments.js';
 import type {
   WorldAvatarActOutcome,
   WorldAvatarMap,

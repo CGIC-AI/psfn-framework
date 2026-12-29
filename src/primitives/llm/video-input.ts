@@ -1,5 +1,5 @@
-import { COMPANION_UPLOAD_BYTES, matchesUploadType } from '../../shared/contracts/companion-attachments.js';
-import { companionVideoModel, type CompanionVideo } from '../../shared/contracts/companion-video.js';
+import { COMPANION_UPLOAD_BYTES, matchesUploadType, type CompanionVideo } from '../../shared/contracts/companion-attachments.js';
+import { companionVideoModel } from '../../shared/contracts/companion-video.js';
 import type { CanonicalModelRegistry, LLMContext, LLMModelHint } from '../../shared/contracts/runtime.js';
 import { isRecord } from '../../shared/utils/types.js';
 import type { LLMRequestOptions } from './client-request-capability.js';

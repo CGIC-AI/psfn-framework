@@ -1,6 +1,6 @@
 import type { LLMProviderPort } from '../../core/agent/contracts.js';
 import type { IntakeScreeningService } from '../../core/cogsec/intake/screening.js';
-import type { CompanionVideo } from '../../shared/contracts/companion-video.js';
+import type { CompanionVideo } from '../../shared/contracts/companion-attachments.js';
 import type { IntakeEnvelopeSnapshot } from '../../shared/contracts/intake-envelope.js';
 import { createComponentLogger } from '../../shared/logger.js';
 import { DERIVED_ATTACHMENT_CONTEXT_BOUNDARY } from '../../shared/tools/explicit-tool-request.js';

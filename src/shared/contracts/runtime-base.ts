@@ -3,7 +3,7 @@ import type { ContextManifest } from './context-manifest-contracts.js';
 import type { CompanionPresenceMetadata, EmbodimentPresenceMetadata } from './presence-contracts.js';
 import type { CompanionScreen } from './companion-screen.js';
 import type { CompanionView } from './companion-sight.js';
-import type { CompanionVideo } from './companion-video.js';
+import type { CompanionVideo } from './companion-attachments.js';
 import type { CredentialReference } from './credential-contracts.js';
 import type { TrustLevel, ChannelPrivacy } from './trust-contracts.js';
 import type { TurnID } from './turn-contracts.js';

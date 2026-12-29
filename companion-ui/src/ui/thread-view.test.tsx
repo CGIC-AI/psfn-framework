@@ -90,10 +90,11 @@ describe('what became of a message', () => {
     const { getByRole, queryByRole, rerender } = render(
       <ThreadView streamState={createInitialHubStreamState()} signInPath="/fleet/login" />,
     );
-    expect(getByRole('log').textContent).toContain('You are signed out.');
+    expect(getByRole('log').textContent).toContain('Signed out');
     expect(getByRole('link', { name: 'Sign in' }).getAttribute('href')).toBe('/fleet/login');
     rerender(<ThreadView streamState={createInitialHubStreamState()} />);
     expect(queryByRole('link')).toBeNull();
+    expect(getByRole('log').textContent).toBe('Companion');
   });
 });
 

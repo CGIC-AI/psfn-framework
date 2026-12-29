@@ -114,7 +114,6 @@
 }
 
 [data-live-room]:not([data-covered]) .presence-panel { bottom: 3.3rem; }
-[data-live-room] .avatar-gesture-hint,
 [data-live-room] .presence-panel:not(:has(.presence-subtitles))::before { display: none; }
 [data-live-room] .presence-controls button { width: 44px; height: 44px; }
 [data-live-room] .presence-controls button svg { width: 1.25rem; height: 1.25rem; }

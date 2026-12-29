@@ -85,9 +85,7 @@ export function ThreadView({
         {streamState.messages.length === 0 && !streamState.liveUser && !streamState.liveAssistant ? (
           <div className="thread-empty">
             <Sparkles aria-hidden />
-            <p>{signInPath ? 'You are signed out. Sign in to talk with your companion.'
-              : streamState.connection === 'ready' ? `Say hello to ${speaker}.`
-                : 'Your conversation will appear here when connected.'}</p>
+            <p>{signInPath ? 'Signed out' : speaker}</p>
             {signInPath && <a href={signInPath}>Sign in</a>}
           </div>
         ) : (

@@ -10,7 +10,7 @@ import {
 import { useState } from 'react';
 import type { ApprovalPanelState, ApprovalRequestView } from '../lib/approvals.js';
 import type { ArtifactShelfItem, ArtifactShelfState } from '../lib/artifacts.js';
-import { SightChoices, SightNote } from './sight-view.js';
+import { SightChoices } from './sight-view.js';
 import type { SightController } from './use-sight.js';
 
 export function ToastLayer({
@@ -265,10 +265,7 @@ export function AttachmentMenu({ sight, pick, onChosen }: {
           <Paperclip aria-hidden />Browse files
         </button>
       </>}
-      {sight && <>
-        <SightNote />
-        <SightChoices sight={sight} onChosen={onChosen} />
-      </>}
+      {sight && <SightChoices sight={sight} onChosen={onChosen} />}
     </div>
   );
 }

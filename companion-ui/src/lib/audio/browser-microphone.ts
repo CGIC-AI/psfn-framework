@@ -1,3 +1,5 @@
+import { openPhoneMicrophone, phoneVoice } from './phone-voice.js';
+import { keepAudioRunning, registerWebAudio } from './web-audio-session.js';
 import workletModuleUrl from './pcm16-capture-worklet.ts?worker&url';
 import { MAX_UNANSWERED_PCM_CHUNKS, PcmAudioNotUnderstoodError, type PcmAudioStream, type PcmAudioStreamPort } from '../api/pcm-audio.js';
 import {
@@ -38,6 +40,8 @@ interface CaptureWorkletNodeLike extends CaptureAudioNodeLike {
 interface CaptureAudioContextLike {
   readonly audioWorklet: { addModule(url: string): Promise<void> };
   readonly sampleRate: number;
+  readonly destination: CaptureAudioNodeLike;
+  readonly state?: string;
   createMediaStreamSource(stream: MicrophoneStreamLike): CaptureAudioNodeLike;
   resume(): Promise<void>;
   close(): Promise<void>;
@@ -57,6 +61,7 @@ export interface BrowserMicrophoneEnvironment {
 }
 
 interface OpenMicrophoneOptions {
+  readonly signal?: AbortSignal;
   readonly pcm: (chunk: Uint8Array) => void;
   readonly failed: (error: Error) => void;
 }
@@ -73,6 +78,7 @@ export type BrowserMicrophoneOpener = (
 export class BrowserMicrophoneCapture {
   private phase: 'idle' | 'starting' | 'active' | 'held' | 'stopping' = 'idle';
   private opened: OpenBrowserMicrophone | null = null;
+  private opening: AbortController | null = null;
   private relayStarted = false;
   private readonly queued: Uint8Array[] = [];
   /** The last of what this stream was sent. What was not understood of it is gone with the connection, unless it is sent again. */
@@ -107,7 +113,9 @@ export class BrowserMicrophoneCapture {
     this.failureReported = false;
     const openMicrophone = this.options.openMicrophone ?? openBrowserMicrophone;
     try {
+      this.opening = new AbortController();
       const opened = await openMicrophone({
+        signal: this.opening.signal,
         pcm: chunk => this.receivePcm(chunk),
         failed: error => this.fail(error),
       });
@@ -116,6 +124,7 @@ export class BrowserMicrophoneCapture {
         await opened.close();
         return;
       }
+      this.opening = null;
       this.opened = opened;
       this.goesOnWith(await this.relay.start());
       this.relayStarted = true;
@@ -246,6 +255,8 @@ export class BrowserMicrophoneCapture {
   }
 
   private async teardown(): Promise<void> {
+    this.opening?.abort();
+    this.opening = null;
     const { opened, relayStarted } = this;
     this.opened = null;
     this.relayStarted = false;
@@ -265,8 +276,31 @@ export async function openBrowserMicrophone(
   options: OpenMicrophoneOptions,
   environment = readBrowserMicrophoneEnvironment(),
 ): Promise<OpenBrowserMicrophone> {
-  if (!environment) throw new Error('This browser does not support microphone AudioWorklets');
+  const native = phoneVoice();
+  if (native) return openPhoneMicrophone(native, options);
+  if (!environment) throw new Error('Microphone unavailable.');
   const context = environment.createAudioContext();
+  registerWebAudio(context, 'play-and-record');
+  const unwatch = keepAudioRunning(context);
+  const release = async () => {
+    unwatch();
+    registerWebAudio(context, 'auto');
+    await context.close();
+  };
+  try {
+    return await openWebMicrophone(options, environment, context, release);
+  } catch (error) {
+    await release().catch(() => undefined);
+    throw error;
+  }
+}
+
+async function openWebMicrophone(
+  options: OpenMicrophoneOptions,
+  environment: BrowserMicrophoneEnvironment,
+  context: CaptureAudioContextLike,
+  release: () => Promise<void>,
+): Promise<OpenBrowserMicrophone> {
   const resumeTask = context.resume();
   const mediaTask = environment.getUserMedia({
     audio: {
@@ -282,7 +316,6 @@ export async function openBrowserMicrophone(
     if (mediaResult.status === 'fulfilled') {
       for (const track of mediaResult.value.getTracks()) track.stop();
     }
-    await context.close().catch(() => undefined);
     if (resumeResult.status === 'rejected') throw resumeResult.reason;
     if (mediaResult.status === 'rejected') throw mediaResult.reason;
     throw new Error('Microphone startup failed');
@@ -290,7 +323,6 @@ export async function openBrowserMicrophone(
   const stream = mediaResult.value;
   if (context.sampleRate < COMPANION_PCM_SAMPLE_RATE_HZ) {
     for (const track of stream.getTracks()) track.stop();
-    await context.close();
     throw new Error('Microphone sample rate is below the required 16 kHz PCM rate');
   }
   try {
@@ -319,7 +351,12 @@ export async function openBrowserMicrophone(
       activate() {
         if (closed || active) return;
         active = true;
+        // WebKit pulls nodes from the output. The processor writes only silence to this branch.
+        worklet.connect(context.destination);
         source.connect(worklet);
+        if (context.state === 'suspended' || context.state === 'interrupted') {
+          void context.resume().catch(() => { if (!closed) options.failed(new Error('Microphone interrupted.')); });
+        }
       },
       async close() {
         if (closed) return;
@@ -335,29 +372,28 @@ export async function openBrowserMicrophone(
           track.removeEventListener('ended', trackEnded);
           track.stop();
         }
-        await context.close();
+        await release();
       },
     };
   } catch (error) {
     for (const track of stream.getTracks()) track.stop();
-    await context.close().catch(() => undefined);
     throw error;
   }
 }
 
 export function browserMicrophoneSupported(): boolean {
-  return readBrowserMicrophoneEnvironment() !== null;
+  return Boolean(phoneVoice() || readBrowserMicrophoneEnvironment());
 }
 
 export function describeMicrophoneFailure(error: unknown): string {
   if (error instanceof PcmAudioNotUnderstoodError) {
-    return 'Speech could not be transcribed. If you said something just now, switch the microphone on and say it again, or write it.';
+    return 'Speech could not be transcribed. Try again.';
   }
   const resolved = microphoneError(error);
   if (resolved.name === 'NotAllowedError' || /permission|access was lost/iu.test(resolved.message)) {
-    return 'Microphone permission was denied or lost. Voice capture stopped; continue in the text composer.';
+    return 'Allow microphone access in Settings.';
   }
-  return `Microphone capture stopped: ${resolved.message}. Continue in the text composer.`;
+  return `Microphone stopped: ${resolved.message}`;
 }
 
 export interface ScreenWakeLockSentinelLike {
@@ -403,7 +439,7 @@ function readBrowserMicrophoneEnvironment(): BrowserMicrophoneEnvironment | null
     createWorkletNode: context => new AudioWorkletNode(
       context as AudioContext,
       COMPANION_PCM_WORKLET_NAME,
-      { numberOfInputs: 1, numberOfOutputs: 0, channelCount: 1 },
+      { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1], channelCount: 1 },
     ),
     getUserMedia: constraints => navigator.mediaDevices.getUserMedia(constraints),
     readPermission: async () => {

@@ -1,3 +1,4 @@
+import type { SpeechSource } from '../lib/embodiment/mouth.js';
 import {
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
@@ -68,7 +69,7 @@ export interface BodyInputs {
   readonly picture: Blob | null | undefined;
   readonly turn: TurnState;
   readonly movements: readonly ArrivedMovement[];
-  readonly voice: AnalyserNode | null;
+  readonly voice: SpeechSource | null;
   readonly onScene: (change: Partial<StageScene>) => void;
   /** A file to put behind her; fails when it is no picture. */
   readonly onPicture: (file: File) => Promise<void>;

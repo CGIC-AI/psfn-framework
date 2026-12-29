@@ -3,8 +3,10 @@ import { startDevServer } from './fixtures/dev-server.js';
 
 /** Speaking with her in a real browser: its own microphone beeps once a second, its own audio device plays her. */
 test.use({
-  permissions: ['microphone', 'camera'],
-  launchOptions: { args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream'] },
+  permissions: async ({ browserName }, use) => use(browserName === 'chromium' ? ['microphone', 'camera'] : []),
+  launchOptions: async ({ browserName }, use) => use(browserName === 'chromium'
+    ? { args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream'] }
+    : {}),
 });
 
 const COMPANION = '11111111-1111-4111-8111-111111111111';
@@ -222,7 +224,7 @@ test('says that nothing can be heard without an audio device, and asks for no vo
   });
   const { connections } = await openPage(page);
   const speaker = page.getByRole('button', { name: 'Read replies aloud', exact: true });
-  const notice = page.getByText('This browser cannot play her voice. Her replies appear as text.', { exact: true });
+  const notice = page.getByText('Voice playback unavailable.', { exact: true });
   await speaker.click();
   await expect(notice).toBeVisible();
   await expect(speaker).toHaveAttribute('aria-pressed', 'false');
@@ -424,7 +426,7 @@ test('says so when speech cannot be transcribed, and can be switched on again', 
   await expect(page.locator('.presence-heard')).toHaveText('Do you');
   connection.deaf = true;
   connection.send({ type: 'audio.failed', requestId: connection.controls[0]!.requestId });
-  await expect(page.getByText('Speech could not be transcribed. If you said something just now, switch the microphone on and say it again, or write it.', { exact: true })).toBeVisible();
+  await expect(page.getByText('Speech could not be transcribed. Try again.', { exact: true })).toBeVisible();
   await expect(page.locator('.presence-heard')).toHaveCount(0);
   await expect(microphone(page)).toHaveAttribute('aria-pressed', 'false');
 
@@ -635,4 +637,55 @@ test('shows her the camera while somebody speaks to her, and not in silence', as
   await expect.poll(() => said.filter(frame => frame.views?.[0]?.source === 'front_camera').length, { timeout: 15_000 }).toBeGreaterThan(1);
   await page.getByRole('button', { name: 'Turn the camera off', exact: true }).click();
   await expect.poll(() => said.at(-1)!.views).toEqual([]);
+});
+
+test('carries live iPhone mic and reply audio together and stops them independently', async ({ page }) => {
+  await page.addInitScript(() => {
+    let mic = '';
+    let end: (() => void) | undefined;
+    const actions: string[] = [];
+    const companionVoice = {
+      async postMessage({ action, id, samples }: { action: string; id: string; samples?: string }) {
+        actions.push(action);
+        document.body.dataset.actions = actions.join(',');
+        if (action === 'listen') mic = id;
+        if (action === 'unlisten' && mic === id) mic = '';
+        if (action === 'play') {
+          const bytes = Uint8Array.from(atob(samples!), char => char.charCodeAt(0));
+          const signal = new Float32Array(bytes.buffer);
+          document.body.dataset.reply = [signal.length, Math.round(100 * signal[30]!)].join(',');
+          await new Promise<void>(resolve => { end = resolve; });
+        }
+        if (action === 'stop') end?.();
+      },
+    };
+    Object.assign(window, { webkit: { messageHandlers: { companionVoice } } });
+    window.addEventListener('test-input', () => {
+      const detail = { id: mic, pcm: btoa('a'.repeat(640) + 'b'.repeat(640)) };
+      window.dispatchEvent(new CustomEvent('psfn-voice', { detail }));
+    });
+    // Any accidental live Web Audio use would compete with the phone's duplex session.
+    window.AudioContext = class { constructor() { throw new Error('Unexpected second device'); } } as unknown as typeof AudioContext;
+  });
+  const { connections } = await openPage(page);
+  const connection = connections[0]!;
+  const speak = () => page.evaluate(() => window.dispatchEvent(new Event('test-input')));
+  await handsFree(page);
+  expect(connection.hears).toBe(true);
+  await speak();
+  await expect.poll(() => connection.pcm).toEqual([Buffer.alloc(640, 97).toString('base64'), Buffer.alloc(640, 98).toString('base64')]);
+  say(connection, clip([4, 0.5]), 'Hello.');
+  const body = page.locator('body');
+  await expect(body).toHaveAttribute('data-reply', '96000,50');
+  await expect(page.locator('.avatar-stage.mouth-open')).toBeVisible();
+  await speak();
+  await expect.poll(() => connection.chunks).toBe(4);
+  connection.emit({ type: 'action', data: 'pause-audio' });
+  await expect(body).toHaveAttribute('data-actions', 'listen,play,stop');
+  await expect(page.locator('.avatar-stage.mouth-open')).toHaveCount(0);
+  await speak();
+  await expect.poll(() => connection.chunks).toBe(6);
+  await microphone(page).click();
+  await expect(body).toHaveAttribute('data-actions', 'listen,play,stop,unlisten');
+  await expect.poll(() => connection.controls.at(-1)?.type).toBe('audio.stop');
 });

@@ -104,7 +104,7 @@ describe('BrowserMicrophoneCapture', () => {
     await vi.waitFor(() => expect(fixture.relay.stop).toHaveBeenCalledTimes(1));
 
     expect(fixture.failures).toHaveLength(1);
-    expect(describeMicrophoneFailure(fixture.failures[0])).toMatch(/continue in the text composer/iu);
+    expect(describeMicrophoneFailure(fixture.failures[0])).toBe('Allow microphone access in Settings.');
     expect(fixture.opened.close).toHaveBeenCalledTimes(1);
   });
 
@@ -325,6 +325,7 @@ describe('openBrowserMicrophone', () => {
     const context = {
       audioWorklet: { addModule: vi.fn(async () => undefined) },
       sampleRate: 48_000,
+      destination: { connect: vi.fn(), disconnect: vi.fn() },
       createMediaStreamSource: vi.fn(() => source),
       resume: vi.fn(async () => undefined),
       close: vi.fn(async () => undefined),
@@ -354,6 +355,7 @@ describe('openBrowserMicrophone', () => {
     expect(source.connect).not.toHaveBeenCalled();
     microphone.activate();
     expect(source.connect).toHaveBeenCalledWith(worklet);
+    expect(worklet.connect).toHaveBeenCalledWith(context.destination);
 
     const bytes = new Uint8Array(COMPANION_PCM_CHUNK_BYTES).fill(7);
     port.onmessage?.call(

@@ -1,3 +1,4 @@
+import type { SpeechSource } from '../lib/embodiment/mouth.js';
 import { useEffect, useRef, useState } from 'react';
 import { showAvatar } from '../lib/embodiment/avatar-source.js';
 import type { BodyRegion, EmbodimentStage, TurnState } from '../lib/embodiment/index.js';
@@ -38,7 +39,7 @@ export function CompanionStage({
   movements: readonly ArrivedMovement[];
   /** The touch she has just felt here. */
   touch: { readonly kind: TouchStimulusKind } | null;
-  voice: AnalyserNode | null;
+  voice: SpeechSource | null;
   onScene: (change: Partial<StageScene>) => void;
   /** A file to put behind her; fails when it is no picture. */
   onPicture: (file: File) => Promise<void>;

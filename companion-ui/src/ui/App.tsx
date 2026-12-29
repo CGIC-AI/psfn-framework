@@ -185,7 +185,7 @@ export function App({ onAccessSettled }: {
   }, [fleet.roster]);
   useEffect(() => { composer.resetInteraction(); }, [fleet.activeCompanionId]);
   const touch = useCompanionTouch(storeRef.current, canSend);
-  const voicePlayback = useVoicePlayback(streamState.voicePlayback, storeRef.current, display.readAloud);
+  const voicePlayback = useVoicePlayback(streamState.voicePlayback, storeRef.current, display.readAloud, composer.setVoiceNotice);
   const mouthOpen = voicePlayback.mouthOpen;
   const speaks = access.state === 'signed_in' && streamState.voicePlayback.supported;
   const presence = presenceOf({
@@ -651,7 +651,7 @@ export function App({ onAccessSettled }: {
   /** Inside a touch. What nobody can hear is not asked for either, so the person is told. */
   function prepareVoice(): boolean {
     const audible = voicePlayback.prepare();
-    composer.setVoiceNotice(audible ? null : 'This browser cannot play her voice. Her replies appear as text.');
+    composer.setVoiceNotice(audible ? null : 'Voice playback unavailable.');
     return audible;
   }
 
@@ -662,7 +662,7 @@ export function App({ onAccessSettled }: {
     }
     if (!captureAuthorized) {
       composer.setVoiceNotice(browserMic.supported
-        ? 'Microphone audio is not authorized for this attached device. Continue in the text composer.'
+        ? 'Microphone access unavailable on this device.'
         : browserMic.state.detail);
       return;
     }

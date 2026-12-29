@@ -116,13 +116,6 @@
   text-align: left;
 }
 
-.sight-menu p {
-  margin: 0.1rem 0.8rem 0.3rem;
-  color: var(--presence-quiet);
-  font-size: 0.78rem;
-  line-height: 1.4;
-}
-
 /* The button is near the edge of an upright phone. */
 @media (max-width: 720px) and (orientation: portrait) {
   .sight-menu {

@@ -233,6 +233,18 @@ describe('an account that is linked to no contact here', () => {
 });
 
 describe('what the person lets her see', () => {
+  it('keeps the attachment and camera menus to their actions', async () => {
+    await openPage();
+    await press('Open attachment menu');
+    const attachments = screen.getByRole('group', { name: 'Attachments' });
+    expect(attachments.querySelector('p')).toBeNull();
+    expect(attachments.textContent).toContain('Use the camera');
+    await press('Open attachment menu');
+    await press('Avatar');
+    await press('Show her something');
+    expect(screen.getByRole('group', { name: 'What she can see' }).querySelector('p')).toBeNull();
+  });
+
   async function sharing(): Promise<void> {
     await openPage();
     await press('Avatar');

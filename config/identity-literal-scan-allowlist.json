@@ -1,6 +1,24 @@
 {
   "entries": [
     {
+      "path": "src/boundary/gateway/companion-media-proxy.ts",
+      "contains": "'x-psfn-upload'",
+      "reason": "The authenticated Companion upload protocol shares this transport header with the iPhone, web client and private converter.",
+      "pattern": "identity-legacy-slug"
+    },
+    {
+      "path": "src/boundary/gateway/companion-media-proxy.ts",
+      "contains": "'x-psfn-media'",
+      "reason": "The authenticated Companion upload protocol shares this transport header with the iPhone, web client and private converter.",
+      "pattern": "identity-legacy-slug"
+    },
+    {
+      "path": "src/boundary/gateway/companion-media-proxy.ts",
+      "contains": "'x-psfn-bytes'",
+      "reason": "The authenticated Companion upload protocol shares this transport header with the iPhone, web client and private converter.",
+      "pattern": "identity-legacy-slug"
+    },
+    {
       "path": "scripts/ci/local-delivery-scope.mjs",
       "contains": "ops\\/psfn-compose-smoke-",
       "reason": "Gate routing matches existing smoke harness filenames; this path pattern cannot supply a companion identity.",

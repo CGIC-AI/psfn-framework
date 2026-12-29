@@ -786,7 +786,9 @@ test('leaves a key owner alone, who has no session to renew', async ({ page }) =
   expect(requests.some(path => /\/session\/(?:csrf|refresh)$/u.test(path))).toBe(false);
   expect(opened).toHaveLength(1);
   await page.getByRole('button', { name: 'Open settings', exact: true }).click();
-  await expect(page.getByText('Administrator token · owner', { exact: true })).toBeVisible();
+  await expect(page.locator('main.app-shell')).toHaveAttribute('data-access', 'signed_in');
+  await expect(page.getByRole('button', { name: 'Log out', exact: true })).toBeVisible();
+  await expect(page.getByText('Administrator token · owner', { exact: true })).toHaveCount(0);
 });
 
 test('says when nobody is signed in and offers the sign-in page', async ({ page }) => {

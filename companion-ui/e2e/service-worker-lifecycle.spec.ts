@@ -254,6 +254,17 @@ async function installNavigationRecorder(
   });
 }
 
+/** The view and drawer are local state. Signed-in preferences are unavailable in these offline shells. */
+async function openOfflineSettings(page: import('@playwright/test').Page) {
+  const avatar = page.getByRole('button', { name: 'Avatar', exact: true });
+  await avatar.click();
+  await expect(avatar).toHaveAttribute('aria-pressed', 'true');
+  await page.getByLabel('Open settings').click();
+  await expect(page.getByRole('complementary', { name: 'Settings' })).toBeVisible();
+  await expect(page.getByRole('checkbox', { name: 'Animation enabled' })).toHaveCount(0);
+  return avatar;
+}
+
 async function navigationHistory(
   page: import('@playwright/test').Page,
 ): Promise<string[]> {
@@ -310,8 +321,7 @@ test('legacy root control is retired when the client migrates to the subpath', a
     await page.goto(origin);
     await page.waitForFunction(() => Boolean(navigator.serviceWorker.controller));
     await expect(page.locator('html')).toHaveAttribute('data-test-build', legacy.marker);
-    await page.getByLabel('Open settings').click();
-    await page.getByRole('checkbox', { name: 'Animation enabled' }).uncheck();
+    await openOfflineSettings(page);
 
     server.use(current);
     // This is deliberately the first browser action after deploy. The current
@@ -326,6 +336,7 @@ test('legacy root control is retired when the client migrates to the subpath', a
       expect(await navigationHistory(page)).toEqual([legacy.marker, current.marker, current.marker]);
     }).toPass({ timeout: 5_000 });
     await waitForWorker(page, current, 'psfn-satellite-mobile-chat-app-v1');
+    await expect(page.getByRole('complementary', { name: 'Settings' })).toHaveCount(0);
     await expect.poll(async () => page.evaluate(async () => (
       (await navigator.serviceWorker.getRegistrations()).map(({ scope }) => scope)
     ))).toEqual([`${origin}/companion-ui/`]);
@@ -369,8 +380,7 @@ test('generated A to B ignores a legacy cache, keeps active state, and remains a
     await page.waitForFunction(() => Boolean(navigator.serviceWorker.controller));
     await expect(page.locator('html')).toHaveAttribute('data-test-build', buildA.marker);
     await expect(page.getByText('Update ready')).toHaveCount(0);
-    await page.getByLabel('Open settings').click();
-    await page.getByRole('checkbox', { name: 'Animation enabled' }).uncheck();
+    const avatar = await openOfflineSettings(page);
     await page.evaluate(async () => {
       await caches.open('psfn-satellite-mobile-chat-app-v1');
     });
@@ -389,7 +399,7 @@ test('generated A to B ignores a legacy cache, keeps active state, and remains a
 
     await expect(page.locator('html')).toHaveAttribute('data-test-build', buildA.marker);
     await expect(page.getByRole('heading', { name: 'Settings', exact: true })).toBeVisible();
-    await expect(page.getByRole('checkbox', { name: 'Animation enabled' })).not.toBeChecked();
+    await expect(avatar).toHaveAttribute('aria-pressed', 'true');
     await expect(page.getByText('Update ready')).toBeVisible();
     await expect(page.getByText(/reload this page when your draft and live work are safe/i)).toBeVisible();
     expect(await navigationHistory(page)).toEqual([buildA.marker]);

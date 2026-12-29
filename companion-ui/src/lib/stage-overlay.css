@@ -125,7 +125,7 @@ p.full-screen-hint button {
 }
 
 /* In normal view the keyboard also needs a clear strip for the conversation and her face. */
-.app-shell[data-covered] :is(.floating-button, .companion-view-switcher, .stage-controls, .avatar-gesture-hint) { display: none; }
+.app-shell[data-covered] :is(.floating-button, .companion-view-switcher, .stage-controls) { display: none; }
 .app-shell[data-covered] .composer-shell { position: absolute; bottom: .4rem; }
 .app-shell[data-covered] .thread-viewport { padding-top: .4rem; }
 .app-shell[data-covered] .presence-panel { padding-bottom: .4rem; gap: .35rem; }

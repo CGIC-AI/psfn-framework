@@ -110,6 +110,7 @@ function ShardDirectory({
   onSelect: (shardId: string | null) => void;
   shards: readonly ShardDirectoryEntry[];
 }) {
+  if (!activeShardId && shards.length === 0) return null;
   return (
     <div className="shard-directory" aria-label="Deployed shards">
       <button
@@ -137,9 +138,6 @@ function ShardDirectory({
           <span className="shard-purpose">{shard.purpose}</span>
         </button>
       ))}
-      {shards.length === 0 && (
-        <p className="shard-empty">No deployed shards are currently available.</p>
-      )}
     </div>
   );
 }

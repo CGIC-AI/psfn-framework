@@ -549,18 +549,6 @@ button:focus-visible {
   animation: heart-float 620ms ease-out forwards;
 }
 
-.avatar-gesture-hint {
-  position: absolute;
-  left: 50%;
-  bottom: calc(8.2rem + env(safe-area-inset-bottom));
-  width: min(92vw, 520px);
-  margin: 0;
-  color: var(--color-muted);
-  font-size: 0.75rem;
-  text-align: center;
-  transform: translateX(-50%);
-}
-
 @keyframes avatar-breathe {
   0%, 100% { transform: translateY(0); }
   50% { transform: translateY(-5px); }

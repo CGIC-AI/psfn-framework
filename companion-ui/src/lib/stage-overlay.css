@@ -29,7 +29,7 @@
 }
 
 /* The view takes the window, or what the keyboard of a phone leaves of it. */
-:root [data-full-screen] {
+:root [data-full-screen], :root .app-shell[data-covered] {
   position: fixed;
   inset: var(--shown-top, 0) 0 auto;
   height: var(--shown-height, 100dvh);
@@ -122,4 +122,19 @@ p.full-screen-hint button {
   [data-covered] .fades:not(.full-screen-button, .room-exit, [data-in-use][aria-pressed="true"], :has(input:not([hidden]))) {
     display: none;
   }
+}
+
+/* In normal view the keyboard also needs a clear strip for the conversation and her face. */
+.app-shell[data-covered] :is(.floating-button, .companion-view-switcher, .stage-controls, .avatar-gesture-hint) { display: none; }
+.app-shell[data-covered] .composer-shell { position: absolute; bottom: .4rem; }
+.app-shell[data-covered] .thread-viewport { padding-top: .4rem; }
+.app-shell[data-covered] .presence-panel { padding-bottom: .4rem; gap: .35rem; }
+.app-shell[data-covered] .presence-composer textarea { max-height: max(46px, 20cqh); }
+.app-shell[data-covered] .avatar-stage { padding-block: .5rem 45cqh; }
+.app-shell[data-covered] .avatar-character { height: 50cqh; }
+.app-shell[data-covered] .avatar-character .sprite-image { max-height: 50cqh; }
+.app-shell[data-covered] .presence-heard { max-height: 2.8em; overflow: auto; }
+@container (max-height: 36rem) {
+  .app-shell[data-covered] .presence-controls:not(:has(.presence-voice.active)),
+  .app-shell[data-covered] .presence-state { display: none; }
 }

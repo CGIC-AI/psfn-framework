@@ -1,11 +1,4 @@
-import {
-  Menu,
-  Heart,
-  Settings,
-  Users,
-  Wifi,
-  WifiOff,
-} from 'lucide-react';
+import { Menu, WifiOff } from 'lucide-react';
 import {
   useCallback,
   useEffect,
@@ -25,7 +18,7 @@ import { deriveArtifactShelfState } from '../lib/artifacts.js';
 import type { PcmAudioStream } from '../lib/api/pcm-audio.js';
 import { FleetSessionClient } from '../lib/fleet-session.js';
 import { markConversation } from '../lib/fleet-session-renewal.js';
-import { fullScreen } from '../lib/full-screen.js';
+import { fitKeyboard, fullScreen } from '../lib/full-screen.js';
 import { readStartView, rememberView } from '../lib/start-view.js';
 import {
   getServiceWorkerUpdateReady,
@@ -51,6 +44,7 @@ import {
   type CompanionView,
 } from './companion-view-layout.js';
 import { DisplayHud } from './display-hud.js';
+import { useComposerFiles } from './composer-files.js';
 import { Composer } from './composer.js';
 import type { CompanionUpload } from '../../../src/shared/contracts/companion-attachments.js';
 import { useComposerController } from './composer-controller.js';
@@ -104,6 +98,12 @@ export function App({ onAccessSettled }: {
     () => false,
   );
   const shellRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (hud || !shellRef.current) return;
+    const life = new AbortController();
+    fitKeyboard(shellRef.current, life.signal);
+    return () => life.abort();
+  }, [hud]);
   const fleetSessionRef = useRef<FleetSessionClient | null>(null);
   const storeRef = useRef<HubStreamStore | null>(null);
   const threadMemoryRef = useRef(new CompanionThreadMemory());
@@ -163,6 +163,9 @@ export function App({ onAccessSettled }: {
   const composer = useComposerController(`${fleet.activeCompanionId ?? 'none'}:${streamState.session?.activeShardId ?? 'companion'}`);
   const spriteHud = hud && document.querySelector('meta[name="hud-avatar"]')?.getAttribute('content') === 'sprite';
   const deviceOwner = access.state === 'signed_in' ? access.displayStateBinding : access.state === 'signed_out' ? null : undefined;
+  const fileScope = JSON.stringify([deviceOwner, fleet.activeCompanionId, streamState.session?.activeShardId]);
+  const draftFiles = useComposerFiles(fileScope);
+  const uploads = !hud && streamState.session?.takesFiles && !streamState.session.activeShardId && !roomActive ? draftFiles : undefined;
   const ownAvatar = useCompanionAvatar(
     access.state === 'signed_in' && !spriteHud ? fleet.activeCompanionId : null,
     streamState.connection === 'ready',
@@ -329,6 +332,7 @@ export function App({ onAccessSettled }: {
   }, [hud, access.state]);
 
   function chooseView(view: CompanionView) {
+    composer.setAttachmentMenuOpen(false);
     setActiveView(view);
     rememberView(view);
   }
@@ -761,36 +765,16 @@ export function App({ onAccessSettled }: {
       data-tone={isBright(display.scene) ? 'bright' : 'dark'}>
       <div className="ornament ornament-left" aria-hidden />
       <div className="ornament ornament-right" aria-hidden />
-      <button className="floating-button activity-button" type="button" onClick={() => setOverlay('activity')} aria-label="Open activity and events">
+      <button className="floating-button settings-button" type="button" onClick={() => setOverlay('settings')}
+        aria-label="Open settings" title="Menu" aria-expanded={overlay === 'settings'}
+        aria-description={approvalsElsewhere > 0 ? `${approvalsElsewhere} waiting for your answer` : undefined}>
         <Menu aria-hidden />
-      </button>
-      <button
-        className="floating-button wishlist-button"
-        type="button"
-        onClick={() => setOverlay('wishlist')}
-        aria-label="Open wishlist"
-      >
-        <Heart aria-hidden />
-      </button>
-      <button
-        className="floating-button companions-button"
-        type="button"
-        onClick={() => setOverlay('companions')}
-        aria-label="Choose a companion"
-        aria-description={approvalsElsewhere > 0 ? `${approvalsElsewhere} waiting for your answer` : undefined}
-      >
-        <Users aria-hidden />
         {approvalsElsewhere > 0 && <span className="companion-approval-badge" aria-hidden>{approvalsElsewhere}</span>}
       </button>
-
-      <div className="floating-status" aria-label={`Connection ${streamState.connection}`}>
-        {connectionTone === 'bad' ? <WifiOff aria-hidden /> : <Wifi aria-hidden />}
-        <span>{connecting ? 'Connecting' : streamState.connection}</span>
+      <div className="floating-status" data-tone={connectionTone} aria-label={`Connection ${streamState.connection}`}>
+        {connectionTone === 'bad' && <WifiOff aria-hidden />}
+        {connecting ? 'Connecting' : streamState.connection}
       </div>
-      <button className="floating-button settings-button" type="button" onClick={() => setOverlay('settings')} aria-label="Open settings">
-        <Settings aria-hidden />
-      </button>
-
       <section className="authority-summary" aria-label="Current Partner and device authority">
         <span aria-label="Partner authority">Partner: {accessPresentation.humanLabel}</span>
         <span aria-label="Device authority">Device: {streamState.session?.deviceName ?? 'not attached'}</span>
@@ -828,8 +812,8 @@ export function App({ onAccessSettled }: {
               />
             )}
             <Composer
-              key={`${deviceOwner}:${fleet.activeCompanionId}:${streamState.session?.activeShardId ?? ''}`}
-              takesFiles={Boolean(streamState.session?.takesFiles && !streamState.session.activeShardId && !roomActive)}
+              key={fileScope}
+              uploads={activeView === 'thread' ? uploads : undefined}
               canSend={canSend}
               controller={composer}
               micActive={browserMic.state.phase === 'active'}
@@ -869,6 +853,7 @@ export function App({ onAccessSettled }: {
             onInteraction={touch.interact}
             panel={activeView === 'avatar' && (
               <PresencePanel
+                key={fileScope}
                 label={identityLabel}
                 presence={presence}
                 stream={streamState}
@@ -879,6 +864,7 @@ export function App({ onAccessSettled }: {
                 readAloud={readAloud}
                 onToggleReadAloud={speaks ? toggleReadAloud : undefined}
                 composer={composer}
+                uploads={uploads}
                 sight={shown}
                 onSend={sendUserText}
                 onSignIn={login}
@@ -900,10 +886,12 @@ export function App({ onAccessSettled }: {
         voiceNotice={composer.voiceNotice ?? sight.problem ?? (activeView === 'avatar' ? null : microphoneNotice)}
       />
       {overlay && (
-        <OverlayFrame onClose={() => setOverlay(null)} side={overlay === 'activity' ? 'left' : 'right'}>
+        <OverlayFrame onClose={() => setOverlay(null)} side="left">
           {overlay === 'settings' ? (
             <SettingsDrawer
               access={accessPresentation}
+              onOpen={setOverlay}
+              pendingElsewhere={approvalsElsewhere}
               displayOrigin={access.state === 'signed_in' ? access.displayOrigin : undefined}
               activeCompanionId={fleet.activeCompanionId}
               companions={fleet.roster}

@@ -35,12 +35,24 @@ export function SightNote() {
   );
 }
 
+export function useControlMenu() {
+  const [open, setOpen] = useState(false);
+  const anchor = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const close = (event: Event) => { if (!anchor.current?.contains(event.target as Node)) setOpen(false); };
+    document.addEventListener('pointerdown', close);
+    return () => document.removeEventListener('pointerdown', close);
+  }, [open]);
+  return { anchor, open, setOpen };
+}
+
 /** Her eyes, next to her ears and her voice. */
 export function SightButton({ sight, disabled }: { sight: SightController; disabled: boolean }) {
-  const [open, setOpen] = useState(false);
+  const { anchor, open, setOpen } = useControlMenu();
   const on = Object.keys(sight.feeds).length > 0;
   return (
-    <div className="sight-choice" onKeyDown={(event) => {
+    <div ref={anchor} className="sight-choice" onKeyDown={(event) => {
       if (event.key !== 'Escape' || !open) return;
       event.preventDefault();
       setOpen(false);

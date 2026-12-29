@@ -245,10 +245,10 @@ button:focus-visible {
 
 .floating-button {
   position: fixed;
-  top: max(1rem, env(safe-area-inset-top));
-  width: 46px;
-  height: 46px;
-  min-height: 46px;
+  top: var(--corner-top);
+  width: 44px;
+  height: 44px;
+  min-height: 44px;
   padding: 0;
   border-radius: 50%;
   background: rgba(255, 253, 248, 0.88);
@@ -257,90 +257,60 @@ button:focus-visible {
   backdrop-filter: blur(16px);
 }
 
-.activity-button {
-  left: max(1rem, env(safe-area-inset-left));
-}
-
-.wishlist-button {
-  left: calc(max(1rem, env(safe-area-inset-left)) + 58px);
-  color: var(--color-gold-deep);
-}
-
-.settings-button {
-  right: max(1rem, env(safe-area-inset-right));
-}
+.settings-button { left: max(.75rem, env(safe-area-inset-left)); }
+.settings-links { display: grid; gap: .4rem; }
+.settings-links button { justify-content: flex-start; min-height: 44px; }
+.settings-links span { margin-left: auto; color: var(--color-gold-deep); }
 
 .floating-status {
   position: fixed;
-  top: max(1.15rem, env(safe-area-inset-top));
-  right: calc(max(1rem, env(safe-area-inset-right)) + 58px);
+  top: calc(var(--corner-top) + 3.1rem);
+  left: max(.75rem, env(safe-area-inset-left));
   z-index: 8;
-  display: inline-flex;
-  align-items: center;
-  gap: 0.35rem;
-  min-height: 34px;
-  padding: 0.35rem 0.62rem;
-  border: 1px solid rgba(143, 187, 232, 0.42);
-  border-radius: 999px;
-  background: rgba(255, 253, 248, 0.74);
-  box-shadow: 0 5px 18px rgba(80, 60, 30, 0.08);
-  color: #335d8b;
-  font-size: 0.76rem;
-  font-weight: 700;
-  text-transform: capitalize;
-  backdrop-filter: blur(14px);
-}
-
-.floating-status svg {
-  width: 0.95rem;
-  height: 0.95rem;
-}
-
-.authority-summary {
-  position: fixed;
-  top: calc(max(1rem, env(safe-area-inset-top)) + 3.4rem);
-  left: 50%;
-  z-index: 7;
   display: flex;
-  gap: 0.7rem;
-  max-width: calc(100vw - 2rem);
-  padding: 0.38rem 0.7rem;
-  border: 1px solid rgba(201, 163, 90, 0.28);
+  align-items: center;
+  gap: .35rem;
+  padding: .35rem .62rem;
   border-radius: 999px;
-  background: rgba(255, 253, 248, 0.86);
-  color: var(--color-muted);
-  font-size: 0.7rem;
-  transform: translateX(-50%);
-  backdrop-filter: blur(14px);
+  background: var(--color-surface);
+  color: var(--color-error);
+  font-size: .8rem;
+  text-transform: capitalize;
+}
+
+/* Keep the account and connection accessible. The full details live in Settings. */
+.floating-status:not([data-tone="bad"]), .authority-summary {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  clip-path: inset(50%);
+  overflow: hidden;
+  white-space: nowrap;
 }
 
 .companion-view-switcher {
   position: fixed;
-  top: max(1.25rem, env(safe-area-inset-top));
+  top: var(--corner-top);
   left: 50%;
   z-index: 9;
   display: grid;
   grid-template-columns: 1fr 1fr;
-  width: 118px;
-  padding: 3px;
-  border: 1px solid rgba(201, 163, 90, 0.32);
-  border-radius: 999px;
-  background: rgba(255, 253, 248, 0.78);
-  box-shadow: 0 5px 18px rgba(80, 60, 30, 0.08);
+  gap: .25rem;
   transform: translateX(-50%);
-  backdrop-filter: blur(14px);
 }
 
 .companion-view-switcher button {
-  min-height: 30px;
-  padding: 0.25rem 0.45rem;
-  border: 0;
-  border-radius: 999px;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 50%;
   background: transparent;
   color: var(--color-muted);
-  font-size: 0.7rem;
-  font-weight: 700;
 }
+
+.companion-view-switcher svg, .settings-button svg { width: 1.3rem; height: 1.3rem; }
 
 .companion-view-switcher button.active {
   background: linear-gradient(135deg, var(--color-blue-soft), #fff4d8);
@@ -371,7 +341,7 @@ button:focus-visible {
   height: 100%;
   display: grid;
   place-items: center;
-  padding: calc(max(1rem, env(safe-area-inset-top)) + 6.7rem) 1rem calc(9.6rem + env(safe-area-inset-bottom));
+  padding: calc(var(--corner-top) + 3.25rem) 1rem calc(9.6rem + env(safe-area-inset-bottom));
 }
 
 .avatar-character {
@@ -630,7 +600,7 @@ button:focus-visible {
   max-width: 960px;
   margin: 0 auto;
   padding:
-    calc(max(1rem, env(safe-area-inset-top)) + 6.2rem)
+    calc(var(--corner-top) + 3.25rem)
     clamp(0.8rem, 3vw, 2rem)
     calc(164px + env(safe-area-inset-bottom));
 }
@@ -800,6 +770,8 @@ button:focus-visible {
 }
 
 .composer-shell textarea {
+  min-width: 0;
+  font-size: 1rem;
   min-height: 48px;
   max-height: 160px;
   overflow-y: auto;

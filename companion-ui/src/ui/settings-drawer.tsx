@@ -1,5 +1,8 @@
 import {
+  Activity,
   ChevronDown,
+  Heart,
+  Users,
   CircleStop,
   Loader2,
   LogIn,
@@ -28,6 +31,8 @@ export type CompanionUiAccessPresentation = Readonly<{
 
 export function SettingsDrawer({
   access,
+  onOpen,
+  pendingElsewhere = 0,
   displayOrigin,
   activeCompanionId,
   companions,
@@ -52,6 +57,8 @@ export function SettingsDrawer({
   onZ02Link,
 }: {
   access: CompanionUiAccessPresentation;
+  onOpen?: (page: 'companions' | 'wishlist' | 'activity') => void;
+  pendingElsewhere?: number;
   displayOrigin?: string;
   activeCompanionId: string | null;
   companions: readonly FleetRosterCompanion[];
@@ -83,6 +90,15 @@ export function SettingsDrawer({
       <div className="drawer-content">
         {access.state === 'signed_in' && displayOrigin && companion && (
           <GlassesSettings key={companion.companionId} companion={companion} displayOrigin={displayOrigin} />
+        )}
+        {onOpen && access.state === 'signed_in' && (
+          <nav className="settings-links" aria-label="Companion tools">
+            <button type="button" aria-label="Choose a companion" onClick={() => onOpen('companions')}>
+              <Users aria-hidden />Companions{pendingElsewhere > 0 && <span>{pendingElsewhere} pending</span>}
+            </button>
+            <button type="button" aria-label="Open wishlist" onClick={() => onOpen('wishlist')}><Heart aria-hidden />Wishlist</button>
+            <button type="button" onClick={() => onOpen('activity')}><Activity aria-hidden />Diagnostics</button>
+          </nav>
         )}
         <section className="settings-section" aria-label="Account and device authority">
           <h2>Account</h2>
@@ -121,6 +137,7 @@ export function SettingsDrawer({
 
         <section className="settings-section">
           <h2>Connection</h2>
+          <p>Current status is {streamState.connection}.</p>
           <p>The WebSocket path, device, place, session, and channel are supplied by the same-origin gateway. They are never editable here.</p>
           <div className="drawer-actions">
             <button

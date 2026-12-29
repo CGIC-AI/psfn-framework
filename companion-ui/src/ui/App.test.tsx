@@ -277,7 +277,7 @@ describe('what the person lets her see', () => {
 
   it.each([
     ['signs out', ['Open settings', 'Log out']],
-    ['chooses another companion', ['Choose a companion', 'Talk to Maple']],
+    ['chooses another companion', ['Open settings', 'Choose a companion', 'Talk to Maple']],
   ])('ends at once when somebody %s', async (_, steps) => {
     await sharing();
     for (const step of steps) await press(step);

@@ -1017,6 +1017,8 @@ satelliteHub:
   resources: {}
 
 companionUiTest:
+  # Optional loopback-only media converter. Use a fully qualified image pinned by digest.
+  mediaImage: ""
   # Optional in-cluster static web surface that serves the companion-ui PWA so
   # the operator can reach it from a browser and talk to the companion through
   # the gateway. It serves pre-built static files only (no server logic) and

@@ -228,10 +228,11 @@ depends on the browser and the gateway capabilities for the session. See
 
 ## Companion appearance and embodiment
 
-A companion who has an avatar of her own is shown without any setup. **Avatar**
-opens a view that belongs to her: she stands in front of you, her current reply
-is written under her, and there is one control for voice, one to hear her
-replies, one to stop her speaking and one to write. Thread is one tap away. She listens, thinks and talks
+A companion with an avatar appears automatically. Tap the person icon for
+**Avatar** or the speech bubble for **Thread**. The menu opens Settings,
+where you can switch companions, review requests and open Wishlist or
+Diagnostics. On a phone, opening the keyboard frames her head and shoulders.
+Closing it restores the camera angle and zoom. She listens, thinks and talks
 with the conversation, and shows how she feels. Tap or stroke her head,
 double-tap a cheek, or hold the body for a hug; drag to look around her, pinch or
 scroll to come closer. The arrow, plus and minus keys do the same, and the
@@ -528,16 +529,19 @@ Transcript content is not copied into raw diagnostics.
 
 ## Composer Controls
 
-In the main chat, tap **+** and choose **Photos and videos** or **Browse files**.
-You can also paste or drop files into the composer. Check the previews, remove
-any you don't want, add an optional question and press **Send**. Files go with
-one message. Switching accounts, companions or threads clears the selection.
-Live camera sharing has its own controls in the same menu.
+In **Thread** or **Avatar**, tap **+** and choose **Photos and videos** or
+**Browse files**. In Avatar the eye opens live sharing and the keyboard at the
+far right opens the text field. Both views share your draft. Add an optional
+question and tap **Send**. The selection clears after sending or switching
+accounts, companions or threads. The iPhone app can export a smaller copy
+directly from Photos. With the [private converter](../docs/channels/companion-ui.md#chat-attachments)
+enabled, both views can send original media up to 2 GiB in 8 MiB pieces for
+automatic conversion. Your original stays unchanged.
 
-Send up to four files totaling 16 MiB. Images can be JPEG, PNG, WebP or GIF
-(8 MiB each). The app converts HEIC when the device can open it. Documents
-can be PDF, DOCX, XLSX, PPTX, or UTF-8 text, Markdown and CSV (4 MiB per text
-file). You can include one short MP4, M4V, MOV or WebM clip. Video understanding
+Send up to four files, including one video. The prepared files must fit
+within 16 MiB together, with 8 MiB per image. There is no clip duration
+cutoff. Documents can be PDF, DOCX, XLSX, PPTX, or UTF-8 text, Markdown and
+CSV (4 MiB per text file). Video understanding
 requires a [video-capable model](../docs/channels/companion-ui.md#chat-attachments).
 Local models and sprite packs are chosen separately in Appearance settings.
 

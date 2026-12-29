@@ -9,15 +9,14 @@ import {
   Send,
 } from 'lucide-react';
 import type { ComposerController } from './composer-controller.js';
-import type { CompanionUpload } from '../../../src/shared/contracts/companion-attachments.js';
-import { useComposerFiles } from './composer-files.js';
+import { sendDraft, type ComposerFiles, type SendMessage } from './composer-files.js';
 import { AttachmentMenu } from './context-layers.js';
 import { ReadAloudButton } from './read-aloud-button.js';
 import type { SightController } from './use-sight.js';
 
 export function Composer({
   canSend,
-  takesFiles,
+  uploads,
   voiceStopActive,
   generationStopActive,
   controller,
@@ -32,12 +31,12 @@ export function Composer({
   targetLabel,
 }: {
   canSend: boolean;
-  takesFiles?: boolean;
+  uploads?: ComposerFiles | undefined;
   voiceStopActive: boolean;
   generationStopActive: boolean;
   controller: ComposerController;
   micActive: boolean;
-  onSendText: (text: string, attachments?: readonly CompanionUpload[]) => boolean | void;
+  onSendText: SendMessage;
   onStopGeneration: () => void;
   onStopVoicePlayback: () => void;
   onToggleMic: () => void;
@@ -48,22 +47,13 @@ export function Composer({
   sight?: SightController | undefined;
   targetLabel?: string;
 }) {
-  const uploads = useComposerFiles();
-  const attached = uploads.files.length > 0;
-  const available = takesFiles && !targetLabel;
+  const available = targetLabel ? undefined : uploads;
+  const attached = Boolean(available?.files.length);
   function submit(event?: FormEvent<HTMLFormElement>) {
     event?.preventDefault();
-    const text = controller.input.trim();
-    if (!canSend || uploads.reading || (!text && !attached) || (attached && !available)) return;
-    const files = uploads.files.map(({ name, mimeType, data }) => ({ name, mimeType, data }));
-    try {
-      const sent = attached
-        ? onSendText(text || (files.length === 1 ? 'Please take a look at this.' : 'Please take a look at these.'), files)
-        : onSendText(text);
-      if (sent !== false) { controller.clearInput(); uploads.clear(); controller.setAttachmentMenuOpen(false); }
-    } catch (error) {
-      if (!attached) throw error;
-      uploads.setProblem('Could not send. Your attachments are still here. Try again.');
+    if (canSend && sendDraft(controller.input.trim(), available, onSendText)) {
+      controller.clearInput();
+      controller.setAttachmentMenuOpen(false);
     }
   }
 
@@ -79,9 +69,9 @@ export function Composer({
       onDrop={event => {
         if (!event.dataTransfer.files.length) return;
         event.preventDefault();
-        if (available) void uploads.add(Array.from(event.dataTransfer.files));
+        if (available) void available.add(Array.from(event.dataTransfer.files));
       }}>
-      {available && uploads.controls}
+      {available?.controls}
       <div className="composer-menu-wrap">
         <button
           className="composer-button"
@@ -94,7 +84,7 @@ export function Composer({
           <Plus aria-hidden />
         </button>
         {controller.attachmentMenuOpen && (sight || available) && (
-          <AttachmentMenu sight={sight} pick={available ? uploads.pick : undefined} onChosen={() => { controller.setAttachmentMenuOpen(false); }} />
+          <AttachmentMenu sight={sight} pick={available?.pick} onChosen={() => { controller.setAttachmentMenuOpen(false); }} />
         )}
       </div>
       <textarea
@@ -105,9 +95,9 @@ export function Composer({
         onPaste={event => {
           if (!available || !event.clipboardData.files.length) return;
           event.preventDefault();
-          void uploads.add(Array.from(event.clipboardData.files));
+          void available.add(Array.from(event.clipboardData.files));
         }}
-        placeholder={targetLabel ? `Message shard ${targetLabel}...` : 'Message your companion...'}
+        placeholder={targetLabel ? `Message shard ${targetLabel}...` : 'Message…'}
         rows={1}
         disabled={!canSend}
         aria-label={targetLabel ? `Message shard ${targetLabel}` : 'Message your companion'}
@@ -131,7 +121,7 @@ export function Composer({
         </div>
       </div>
       <StopOrSendButton
-        canSend={canSend && !uploads.reading && (!attached || Boolean(available))}
+        canSend={canSend && !uploads?.reading}
         generationStopActive={generationStopActive}
         hasText={Boolean(controller.input.trim()) || attached}
         onStopGeneration={onStopGeneration}

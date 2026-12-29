@@ -1,14 +1,16 @@
-import { CircleStop, Keyboard, LogIn, Mic, Send } from 'lucide-react';
-import { type FormEvent, type KeyboardEvent, useEffect, useState } from 'react';
+import { CircleStop, Keyboard, LogIn, Mic, Plus, Send } from 'lucide-react';
+import { type FormEvent, type KeyboardEvent, useEffect, useRef, useState } from 'react';
 import type { TurnState } from '../lib/embodiment/director.js';
 import { fullScreen } from '../lib/full-screen.js';
 import type { HubStreamState } from '../lib/stream/hub-stream.js';
 import type { AccessState } from './companion-access.js';
 import type { ComposerController } from './composer-controller.js';
+import { sendDraft, type ComposerFiles, type SendMessage } from './composer-files.js';
+import { AttachmentMenu } from './context-layers.js';
 import { FullScreenHint } from './full-screen.js';
 import { MessageContent } from './message-content.js';
 import { ReadAloudButton } from './read-aloud-button.js';
-import { SightButton } from './sight-view.js';
+import { SightButton, useControlMenu } from './sight-view.js';
 import type { SightController } from './use-sight.js';
 import type { BrowserMicrophoneState } from './use-browser-microphone.js';
 import '../styles/presence-panel.css';
@@ -76,7 +78,7 @@ function useSubtitles(stream: HubStreamState, speaking: boolean): string | null 
 
 /** Everything needed to be with her without leaving her: her words, a voice, a way to stop, a way to write. */
 export function PresencePanel({
-  label, presence, stream, speaking, microphone, voiceAvailable, readAloud, composer, sight,
+  label, presence, stream, speaking, microphone, voiceAvailable, readAloud, composer, sight, uploads,
   onToggleVoice, onToggleReadAloud, onSend, onSignIn, onStop,
 }: {
   label: string;
@@ -92,12 +94,15 @@ export function PresencePanel({
   onToggleVoice: () => void;
   /** Undefined where she has no voice. */
   onToggleReadAloud?: (() => void) | undefined;
-  onSend: (text: string) => boolean | void;
+  uploads?: ComposerFiles | undefined;
+  onSend: SendMessage;
   onSignIn: () => void;
   /** Undefined while there is nothing to stop. */
   onStop?: (() => void) | undefined;
 }) {
   const [writing, setWriting] = useState(false);
+  const input = useRef<HTMLTextAreaElement>(null);
+  const attached = Boolean(uploads?.files.length);
   const subtitles = useSubtitles(stream, speaking);
   const last = stream.messages.at(-1);
   const heard = stream.liveUser?.content ?? (presence === 'thinking' && last?.role === 'user' ? last.content : null);
@@ -113,9 +118,7 @@ export function PresencePanel({
 
   function submit(event?: FormEvent<HTMLFormElement>) {
     event?.preventDefault();
-    const text = composer.input.trim();
-    if (!connected || !text) return;
-    if (onSend(text) === false) return;
+    if (!connected || !sendDraft(composer.input.trim(), uploads, onSend)) return;
     composer.clearInput();
     // On a phone the keyboard would go on hiding her.
     if (window.matchMedia?.('(pointer: coarse)').matches) setWriting(false);
@@ -140,10 +143,18 @@ export function PresencePanel({
           <MessageContent content={subtitles} />
         </div>
       )}
-      {writing && (
+      {uploads?.controls}
+      {(writing || attached) && (
         <form className="presence-composer" onSubmit={submit}>
           <textarea
-            autoFocus
+            ref={input}
+            autoFocus={writing}
+            onFocus={() => setWriting(true)}
+            onPaste={event => {
+              if (!uploads || !event.clipboardData.files.length) return;
+              event.preventDefault();
+              void uploads.add(Array.from(event.clipboardData.files));
+            }}
             rows={1}
             value={composer.input}
             onChange={event => { composer.setInput(event.target.value); }}
@@ -151,7 +162,7 @@ export function PresencePanel({
             placeholder={`Write to ${label}…`}
             aria-label={`Write to ${label}`}
           />
-          <button type="submit" aria-label={`Send to ${label}`} disabled={!connected || !composer.input.trim()}><Send aria-hidden /></button>
+          <button type="submit" aria-label={`Send to ${label}`} disabled={!connected || uploads?.reading || (!attached && !composer.input.trim())}><Send aria-hidden /></button>
         </form>
       )}
       {microphoneDetail && <p className="presence-detail" role="status">{microphoneDetail}</p>}
@@ -162,8 +173,7 @@ export function PresencePanel({
         <div className="presence-controls">
           <div className="presence-showing fades">
             {sight && <SightButton sight={sight} disabled={!connected} />}
-            <button type="button" className="presence-write" aria-expanded={writing} aria-label="Write a message" disabled={!connected && !writing}
-              onClick={() => { setWriting(!writing); }}><Keyboard aria-hidden /></button>
+            {uploads && <AttachButton uploads={uploads} disabled={!connected} />}
           </div>
           <button type="button" className={`presence-voice fades ${hearing ? 'active' : ''}`} aria-pressed={hearing} data-in-use={hearing || undefined}
             aria-label={hearing ? 'Stop hands-free voice' : 'Start hands-free voice'}
@@ -174,9 +184,28 @@ export function PresencePanel({
               <button type="button" className="presence-stop" onClick={onStop}
                 aria-label={speaking ? `Stop ${label} speaking` : 'Stop this reply'}><CircleStop aria-hidden /></button>
             )}
+            <button type="button" className="presence-write" aria-expanded={writing} aria-label="Write a message" disabled={!connected && !writing}
+              onClick={() => {
+                if (writing) input.current?.blur();
+                else input.current?.focus();
+                setWriting(!writing);
+              }}><Keyboard aria-hidden /></button>
           </div>
         </div>
       )}
+    </div>
+  );
+}
+
+function AttachButton({ uploads, disabled }: { uploads: ComposerFiles; disabled: boolean }) {
+  const { anchor, open, setOpen } = useControlMenu();
+  return (
+    <div ref={anchor} className="composer-menu-wrap" onKeyDown={event => {
+      if (open && event.key === 'Escape') { event.preventDefault(); setOpen(false); }
+    }}>
+      <button type="button" aria-label="Open attachment menu" aria-expanded={open} disabled={disabled || uploads.pick.disabled}
+        onClick={() => setOpen(!open)}><Plus aria-hidden /></button>
+      {open && <AttachmentMenu pick={uploads.pick} onChosen={() => setOpen(false)} />}
     </div>
   );
 }

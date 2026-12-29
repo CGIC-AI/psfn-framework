@@ -299,7 +299,7 @@ test('loads a local VRM for one companion and clears it for another companion an
   await expect(page.getByRole('button', { name: 'Framing', exact: true })).toHaveCount(0);
   await page.getByRole('button', { name: 'Open settings', exact: true }).click();
   await page.getByRole('button', { name: 'Log out', exact: true }).click();
-  await expect(page.getByLabel('Partner authority')).toContainText('Signed out');
+  await expect(page.locator('main.app-shell')).toHaveAttribute('data-access', 'signed_out');
   await expect(page.locator('.companion-stage canvas')).toHaveCount(0);
   await expect(page.getByLabel('Message your companion', { exact: true })).toHaveValue('');
 });
@@ -575,7 +575,7 @@ test('keeps a picture somebody puts behind her on their device, without its hidd
   await expect(own).toHaveAttribute('aria-pressed', 'true');
   await page.getByRole('button', { name: 'Open settings', exact: true }).click();
   await page.getByRole('button', { name: 'Log out', exact: true }).click();
-  await expect(page.getByLabel('Partner authority')).toContainText('Signed out');
+  await expect(page.locator('main.app-shell')).toHaveAttribute('data-access', 'signed_out');
   await expect.poll(async () => (await kept()).length).toBe(0);
 });
 
@@ -701,7 +701,7 @@ for (const boundary of ['companion selection', 'socket loss', 'approval polling'
     await expect(page.getByLabel('Message your companion', { exact: true })).toBeEnabled();
     await page.getByRole('button', { name: 'Open settings', exact: true }).click();
     await expect(page.getByRole('button', { name: 'No avatar', exact: true })).toHaveAttribute('aria-pressed', 'true');
-    await expect(page.getByLabel('Partner authority')).toContainText('Partner');
+    await expect(page.locator('main.app-shell')).toHaveAttribute('data-access', 'signed_in');
   });
 }
 
@@ -749,7 +749,7 @@ test('comes back by itself when the gateway does', async ({ page }) => {
   cluster.history = [{ role: 'user', content: 'Said before the restart', createdAt: 1_800_000_000_000 }];
   cluster.available = false;
   sockets.get(CANOPY)!.close({ code: 1012, reason: 'service restart' });
-  await expect(page.getByLabel('Partner authority')).toContainText('Unavailable offline');
+  await expect(page.locator('main.app-shell')).toHaveAttribute('data-access', 'offline');
   await expect(page.getByLabel('Message your companion', { exact: true })).toBeDisabled();
   // Trying again in the background leaves the page alone.
   await page.getByRole('button', { name: 'Open settings', exact: true }).click();

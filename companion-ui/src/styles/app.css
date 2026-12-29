@@ -278,8 +278,8 @@ button:focus-visible {
   text-transform: capitalize;
 }
 
-/* Keep the account and connection accessible. The full details live in Settings. */
-.floating-status:not([data-tone="bad"]), .authority-summary {
+/* Keep a healthy connection status accessible without covering the conversation. */
+.floating-status:not([data-tone="bad"]) {
   position: absolute;
   width: 1px;
   height: 1px;
@@ -1368,39 +1368,6 @@ button:focus-visible {
   font-size: 0.95rem;
 }
 
-.authority-row {
-  display: grid;
-  grid-template-columns: 4.5rem 1fr;
-  gap: 0.12rem 0.6rem;
-  padding: 0.55rem 0.65rem;
-  border: 1px solid rgba(143, 187, 232, 0.28);
-  border-radius: 8px;
-  background: rgba(234, 244, 255, 0.38);
-}
-
-.authority-row strong {
-  grid-row: 1 / 3;
-  align-self: center;
-  color: var(--color-gold-deep);
-  font-size: 0.72rem;
-  text-transform: uppercase;
-}
-
-.authority-row span {
-  font-weight: 700;
-}
-
-.authority-row small {
-  color: var(--color-muted);
-}
-
-.field-label {
-  display: grid;
-  gap: 0.3rem;
-}
-
-.field-label span,
-.segmented-field > span,
 .toggle-row span {
   color: var(--color-muted);
   font-size: 0.73rem;
@@ -1408,10 +1375,18 @@ button:focus-visible {
   text-transform: uppercase;
 }
 
-.drawer-actions {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 0.5rem;
+.settings-session {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .45rem;
+  padding-top: .8rem;
+}
+
+.settings-session button {
+  flex: 1 0 auto;
+  min-height: 44px;
+  font-size: .85rem;
+  padding: .4rem .65rem;
 }
 
 .primary-action {
@@ -1439,88 +1414,6 @@ button:focus-visible {
   color: var(--color-muted);
   font-size: 0.8rem;
   margin: 0;
-}
-
-.z02-link-summary {
-  display: flex;
-  align-items: center;
-  gap: 0.65rem;
-  padding: 0.62rem 0.7rem;
-  border: 1px solid rgba(143, 187, 232, 0.32);
-  border-radius: 8px;
-  background: rgba(234, 244, 255, 0.4);
-}
-
-.z02-link-summary.linked {
-  border-color: rgba(95, 157, 111, 0.42);
-  background: rgba(232, 247, 233, 0.6);
-}
-
-.z02-link-summary > svg {
-  flex: 0 0 auto;
-  color: var(--color-blue);
-}
-
-.z02-link-summary.linked > svg {
-  color: #4f8b5e;
-}
-
-.z02-link-summary > span {
-  display: grid;
-  gap: 0.12rem;
-}
-
-.z02-link-summary small,
-.z02-link-detail {
-  color: var(--color-muted);
-}
-
-.z02-link-detail {
-  margin: 0;
-  font-size: 0.8rem;
-}
-
-.segmented-field {
-  display: grid;
-  gap: 0.35rem;
-}
-
-.segmented-field > div {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 0.35rem;
-  padding: 0.28rem;
-  border: 1px solid rgba(201, 163, 90, 0.22);
-  border-radius: 8px;
-  background: rgba(255, 253, 248, 0.62);
-}
-
-.segmented-field button {
-  min-height: 34px;
-  border-color: transparent;
-  background: transparent;
-}
-
-.segmented-field button.active {
-  border-color: rgba(143, 187, 232, 0.5);
-  background: var(--color-blue-soft);
-}
-
-.advanced-section summary {
-  cursor: pointer;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  color: var(--color-gold-deep);
-  font-family: var(--font-serif);
-  font-weight: 700;
-}
-
-.advanced-section p {
-  margin: 0;
-  color: var(--color-muted);
-  font-size: 0.9rem;
-  line-height: 1.4;
 }
 
 .filter-bar {

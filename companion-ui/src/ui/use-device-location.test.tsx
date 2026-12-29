@@ -79,11 +79,11 @@ describe('useDeviceLocation', () => {
 
 describe('location recovery copy', () => {
   it('does not misreport recoverable resolution states as broken permission', () => {
-    expect(describeLocationNotice('poor-accuracy')).toContain('permission is on');
-    expect(describeLocationNotice('hub-rejected')).toContain('permission is still on');
-    expect(describeLocationStatus('unzoned')).toContain('sharing is working');
-    expect(describeLocationStatus('denied')).toContain('turn sharing off and on');
-    expect(describeLocationStatus('error')).toContain('recover automatically');
+    expect(describeLocationNotice('poor-accuracy')).toContain('clearer location');
+    expect(describeLocationNotice('hub-rejected')).toContain('Reconnect');
+    expect(describeLocationStatus('unzoned')).toContain('Outside');
+    expect(describeLocationStatus('denied')).toContain('Allow location');
+    expect(describeLocationStatus('error')).toContain('Retrying');
     expect(describeLocationNotice('located')).toBeNull();
   });
 });

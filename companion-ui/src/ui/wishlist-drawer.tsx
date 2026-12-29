@@ -22,18 +22,6 @@ export function WishlistDrawer({
       <DrawerHeader icon={<Heart aria-hidden />} title="Wishlist" onClose={onClose} />
       <div className="drawer-content">
         <section className="settings-section">
-          <h2>A quiet place for things you want</h2>
-          <p>
-            Wishes are saved in your personal wiki for asynchronous review. Saving one never sends
-            a push notification or interrupts anyone.
-          </p>
-          <p>
-            This PWA asks your companion to read the canonical list through the existing chat
-            connection, so no private admin API or second wishlist store is exposed here.
-          </p>
-        </section>
-
-        <section className="settings-section">
           <h2>Review in chat</h2>
           <div className="wishlist-review-actions">
             <button

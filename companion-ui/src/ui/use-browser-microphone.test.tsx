@@ -59,7 +59,7 @@ describe('useBrowserMicrophone', () => {
     act(() => fail?.(new Error('Microphone permission was lost')));
 
     expect(result.current.state.phase).toBe('error');
-    expect(result.current.state.detail).toMatch(/continue in the text composer/iu);
+    expect(result.current.state.detail).toBe('Allow microphone access in Settings.');
   });
 
   async function listening(capture = captureFixture()) {
@@ -153,6 +153,6 @@ describe('useBrowserMicrophone', () => {
     await act(() => result.current.startFromUserGesture({ handsFree: true }));
 
     expect(createCapture).not.toHaveBeenCalled();
-    expect(result.current.state.detail).toMatch(/text composer/iu);
+    expect(result.current.state.detail).toBe('Microphone unavailable.');
   });
 });

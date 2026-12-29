@@ -1,3 +1,4 @@
+import type { SpeechSource } from '../lib/embodiment/mouth.js';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { canPlaySpeech, SpeechPlayer } from '../lib/audio/speech-player.js';
 import type { HubStreamStore, VoicePlaybackState } from '../lib/stream/hub-stream.js';
@@ -16,7 +17,7 @@ export interface VoicePlaybackPresentation {
   /** A clip plays at this moment. */
   readonly playing: boolean;
   /** Hears everything she says, for a mouth that follows the sound itself. Null until she may speak. */
-  readonly analyser: AnalyserNode | null;
+  readonly analyser: SpeechSource | null;
   /** False once it is known that this browser has no audio device for her. */
   readonly audible: boolean;
   /** To be called inside a touch: a phone lets a page make a sound only after one. Returns `audible`. */
@@ -35,22 +36,24 @@ export function useVoicePlayback(
   store: HubStreamStore | null,
   /** Her voice is wanted whatever the person does next: any touch then makes the page ready to be heard. */
   readAloud = false,
+  onError?: (message: string) => void,
 ): VoicePlaybackPresentation {
   const [mouthOpen, setMouthOpen] = useState(false);
   const [playing, setPlaying] = useState(false);
   const [caption, setCaption] = useState<string | null>(null);
-  const [analyser, setAnalyser] = useState<AnalyserNode | null>(null);
+  const [analyser, setAnalyser] = useState<SpeechSource | null>(null);
   const [audible, setAudible] = useState(canPlaySpeech);
   const playerRef = useRef<SpeechPlayer | null>(null);
   const resetGenerationRef = useRef(voicePlayback.resetGeneration);
 
   const prepare = useCallback(() => {
-    playerRef.current ??= new SpeechPlayer(setPlaying, setMouthOpen, setCaption);
+    playerRef.current ??= new SpeechPlayer(setPlaying, setMouthOpen, setCaption, onError);
     const opened = playerRef.current.open();
     setAudible(opened);
-    setAnalyser(playerRef.current.analyser);
+    const source = playerRef.current.analyser;
+    setAnalyser(() => source);
     return opened;
-  }, []);
+  }, [onError]);
 
   useEffect(() => {
     if (!readAloud) return undefined;

@@ -55,7 +55,7 @@ export const STATE_COPY: Readonly<Record<Presence, string | null>> = {
 const readingMs = (text: string): number => Math.min(30_000, 3_000 + text.length * 60);
 const LINGER_MS = 3_000;
 
-export function useSubtitles(stream: HubStreamState, speaking: boolean): string | null {
+function useSubtitles(stream: HubStreamState, speaking: boolean): string | null {
   const last = stream.messages.at(-1);
   const reply = stream.liveAssistant ?? (last?.role === 'assistant' ? last : null);
   const busy = speaking || stream.liveAssistant !== null;

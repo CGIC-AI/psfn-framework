@@ -48,6 +48,8 @@ export interface VoicePlaybackControllerOptions {
   readonly source: AudioClipSource;
   /** Called on every mouth transition and at clip end (closed). */
   readonly onMouthOpen: (open: boolean, envelope: number) => void;
+  /** Current amplitude for a native speaker without a live Web Audio analyser. */
+  readonly onLevel?: (level: number) => void;
   /** Called when she begins and ends speaking. Quiet passages and the change from one clip to the next do not end it. */
   readonly onPlaybackActive?: (active: boolean) => void;
   readonly onCaption?: (text: string | null) => void;
@@ -66,6 +68,7 @@ const DEFAULT_FRAME_MS = 60;
 export class VoicePlaybackController {
   private readonly source: AudioClipSource;
   private readonly onMouthOpen: (open: boolean, envelope: number) => void;
+  private readonly onLevel?: (level: number) => void;
   private readonly onPlaybackActive?: (active: boolean) => void;
   private readonly onCaption?: (text: string | null) => void;
   private readonly onError?: (message: string) => void;
@@ -86,6 +89,7 @@ export class VoicePlaybackController {
   constructor(options: VoicePlaybackControllerOptions) {
     this.source = options.source;
     this.onMouthOpen = options.onMouthOpen;
+    this.onLevel = options.onLevel;
     this.onPlaybackActive = options.onPlaybackActive;
     this.onCaption = options.onCaption;
     this.onError = options.onError;
@@ -136,7 +140,7 @@ export class VoicePlaybackController {
     try {
       pcm = await this.source.decode(this.concatBytes(utterance));
     } catch (error) {
-      this.reportError(error, 'decode');
+      if (generation === this.generation) this.reportError(error, 'decode');
       return;
     }
     if (this.disposed || generation !== this.generation) return;
@@ -154,7 +158,7 @@ export class VoicePlaybackController {
     try {
       await clip.finished;
     } catch (error) {
-      this.reportError(error, 'play');
+      if (generation === this.generation) this.reportError(error, 'play');
     } finally {
       if (this.current === clip) {
         this.current = null;
@@ -219,6 +223,7 @@ export class VoicePlaybackController {
   }
 
   private setMouth(open: boolean, envelope: number): void {
+    this.onLevel?.(envelope);
     // Emit on every transition; emit the closing edge unconditionally so the
     // sprite never latches open after a clip ends.
     if (open === this.mouthOpen && !(open === false && envelope === 0)) return;

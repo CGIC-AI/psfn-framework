@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { phoneVoice } from '../lib/audio/phone-voice.js';
 import { PcmAudioNotUnderstoodError, type PcmAudioStreamPort } from '../lib/api/pcm-audio.js';
 import {
   BrowserMicrophoneCapture,
@@ -52,7 +53,7 @@ export function useBrowserMicrophone(
     ? IDLE_MICROPHONE_STATE
     : {
         phase: 'unsupported',
-        detail: 'This browser cannot capture 16 kHz microphone audio. Continue in the text composer.',
+        detail: 'Microphone unavailable.',
         handsFree: false,
         wakeLockHeld: false,
       });
@@ -141,9 +142,9 @@ export function useBrowserMicrophone(
         await capture.stop();
         return;
       }
-      let wakeLockHeld = false;
+      let wakeLockHeld = handsFree && Boolean(phoneVoice());
       let wakeLockWarning = '';
-      if (handsFree) {
+      if (handsFree && !wakeLockHeld) {
         const wakeLock = createWakeLockRef.current?.() ?? new ScreenWakeLockController();
         wakeLockRef.current = wakeLock;
         if (wakeLock.supported()) {

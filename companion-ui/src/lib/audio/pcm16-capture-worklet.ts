@@ -9,7 +9,7 @@ declare const sampleRate: number;
 
 declare abstract class AudioWorkletProcessor {
   readonly port: MessagePort;
-  abstract process(inputs: Float32Array[][]): boolean;
+  abstract process(inputs: Float32Array[][], outputs: Float32Array[][]): boolean;
 }
 
 declare function registerProcessor(
@@ -22,7 +22,9 @@ class CompanionPcm16CaptureProcessor extends AudioWorkletProcessor {
   private readonly chunk = new Uint8Array(COMPANION_PCM_CHUNK_BYTES);
   private chunkOffset = 0;
 
-  process(inputs: Float32Array[][]): boolean {
+  process(inputs: Float32Array[][], outputs: Float32Array[][]): boolean {
+    // Never monitor the local microphone on the speaker.
+    outputs[0]?.[0]?.fill(0);
     const mono = inputs[0]?.[0];
     if (!mono || mono.length === 0) return true;
     const pcm = encodePcm16LittleEndian(this.downsampler.push(mono));

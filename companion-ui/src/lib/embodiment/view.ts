@@ -23,6 +23,7 @@ export class View {
   private readonly controls: OrbitControls;
   private figure: Figure | null = null;
   private framing: Framing | null = null;
+  private beforeKeyboard: { place: Place; framing: Framing; insets: StageInsets } | null = null;
   private shot: StageShot = 'bust';
   private insets: StageInsets = { top: 0, bottom: 0 };
   private glide: { from: Place; to: Place; time: number } | null = null;
@@ -52,6 +53,7 @@ export class View {
   }
 
   setShot(shot: StageShot, insets: StageInsets): void {
+    if (this.beforeKeyboard) return;
     const changed = shot !== this.shot;
     if (!changed && insets.top === this.insets.top && insets.bottom === this.insets.bottom) return;
     this.shot = shot;
@@ -68,9 +70,26 @@ export class View {
     return this.framing?.shotAt(radius, height) ?? this.shot;
   }
 
-  resize(aspect: number): void {
+  resize(aspect: number, keyboard?: 'above' | 'beside'): void {
     this.camera.aspect = aspect;
     this.camera.updateProjectionMatrix();
+    if (keyboard && this.figure && this.framing) {
+      // Changes to the keyboard height and repeated viewport scrolls must never replace the original orbit.
+      this.beforeKeyboard ??= { place: this.glide?.to ?? this.here(), framing: this.framing, insets: this.insets };
+      this.insets = { top: 0.045, bottom: keyboard === 'above' ? 0.48 : 0.045 };
+      this.camera.setViewOffset(aspect, 1, keyboard === 'beside' ? aspect * 0.19 : 0, 0, aspect, 1);
+      this.reframe('jump home');
+      return;
+    }
+    if (this.beforeKeyboard) {
+      const { place, framing, insets } = this.beforeKeyboard;
+      this.beforeKeyboard = null;
+      this.camera.clearViewOffset();
+      this.framing = framing;
+      this.insets = insets;
+      this.glide = null;
+      this.put(place);
+    }
     this.reframe('jump along');
   }
 
@@ -120,7 +139,7 @@ export class View {
 
   private reframe(how: 'jump home' | 'jump along' | 'glide home' | 'glide along'): void {
     if (!this.figure) return;
-    const { shot } = this;
+    const shot = this.beforeKeyboard ? 'face' : this.shot;
     const framing = new Framing(this.figure, this.camera.aspect, this.insets);
     const zoom = this.framing ? (this.glide?.to ?? this.here()).radius / this.framing.distance(shot) : 1;
     this.framing = framing;

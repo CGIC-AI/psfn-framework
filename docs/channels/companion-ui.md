@@ -475,7 +475,15 @@ Images use the existing vision path. Documents pass through file ingest and
 intake screening. Excel and PowerPoint extraction reads local Office XML in
 page order. It uses stored values and never runs macros or evaluates formulas.
 
-To enable short video clips, set `capabilities.supportsVideo` and
+For media that needs conversion, build `docker/companion-media/Dockerfile`
+from the repository root and set `companionUiTest.mediaImage` to the image
+reference pinned by digest. The authenticated gateway streams chunks of up
+to 8 MiB to the converter through the UI service. The converter reassembles
+one original up to 2 GiB, probes the bytes with FFmpeg and returns one image
+or video sized for the remaining message budget. It removes working files
+before returning the result and expires idle partial uploads after three minutes.
+
+To enable video, set `capabilities.supportsVideo` and
 `capabilities.supportsVision` on an enabled OpenRouter model using
 `apiKind: "openai-completions"`. The lowest rank wins, with model ID breaking
 ties. Only the clip and screened question go to this model in a tool-free

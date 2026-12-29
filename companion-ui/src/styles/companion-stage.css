@@ -307,7 +307,7 @@
 /* The page around her takes on the light of her room. */
 .on-stage .floating-button,
 .on-stage .floating-status,
-.on-stage .companion-view-switcher {
+.on-stage .companion-view-switcher button {
   border-color: var(--stage-line);
   background: var(--stage-glass);
   box-shadow: none;
@@ -324,17 +324,12 @@
   color: var(--stage-ink);
 }
 
-.on-stage .authority-summary,
 body:has(.on-stage)::before,
 body:has(.on-stage)::after {
   display: none;
 }
 
 @media (max-width: 720px) {
-  .companion-stage-frame {
-    padding-top: calc(6.8rem + env(safe-area-inset-top));
-  }
-
   /* Next to her head there is only wall. */
   .stage-controls {
     top: calc(var(--corner-top) + 3.4rem);
@@ -405,18 +400,11 @@ body:has(.on-stage)::after {
     width: min(20rem, 40vw);
     padding: 0.7rem;
   }
-
-  .on-stage .companion-view-switcher {
-    right: 16rem;
-    left: auto;
-    transform: none;
-  }
 }
 
-/* Full screen: the button sits beside the gear, and on an upright phone below it. */
 .app-shell {
-  --corner-top: max(1rem, env(safe-area-inset-top));
-  --corner-right: calc(max(1rem, env(safe-area-inset-right)) + 58px);
+  --corner-top: max(.55rem, env(safe-area-inset-top));
+  --corner-right: max(.75rem, env(safe-area-inset-right));
 }
 
 .app-shell .full-screen-button {
@@ -426,26 +414,7 @@ body:has(.on-stage)::after {
   z-index: 8;
 }
 
-@media (min-width: 721px), (orientation: landscape) {
-  .app-shell:has(.full-screen-button) .floating-status {
-    right: calc(var(--corner-right) + 56px);
-  }
-}
-
-@media (max-width: 720px) and (orientation: portrait) {
-  .app-shell {
-    --corner-top: calc(max(1rem, env(safe-area-inset-top)) + 3.4rem);
-    --corner-right: max(1rem, env(safe-area-inset-right));
-  }
-}
-
-/* What belongs to the page and not to her is gone, and the button takes the corner. */
-.app-shell[data-full-screen] {
-  --corner-top: max(1rem, env(safe-area-inset-top));
-  --corner-right: max(1rem, env(safe-area-inset-right));
-}
-
-.app-shell[data-full-screen] :is(.floating-button, .floating-status, .companion-view-switcher, .authority-summary) {
+.app-shell[data-full-screen] :is(.floating-button, .floating-status, .companion-view-switcher) {
   display: none;
 }
 

@@ -20,18 +20,22 @@ export function CompanionViewLayout({
         <button
           type="button"
           className={activeView === 'thread' ? 'active' : ''}
+          aria-label="Thread"
+          title="Thread"
           aria-pressed={activeView === 'thread'}
           onClick={() => onViewChange('thread')}
         >
-          <MessageCircle aria-hidden />Thread
+          <MessageCircle aria-hidden />
         </button>
         <button
           type="button"
           className={activeView === 'avatar' ? 'active' : ''}
+          aria-label="Avatar"
+          title="Avatar"
           aria-pressed={activeView === 'avatar'}
           onClick={() => onViewChange('avatar')}
         >
-          <UserRound aria-hidden />Avatar
+          <UserRound aria-hidden />
         </button>
       </nav>
       <div

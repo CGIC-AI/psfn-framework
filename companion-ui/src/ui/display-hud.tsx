@@ -8,7 +8,9 @@ import { companionAvatarUrl, type FleetRosterCompanion } from '../lib/fleet-rost
 import type { HubStreamState } from '../lib/stream/hub-stream.js';
 import type { BodyInputs } from './avatar-view.js';
 import { CompanionStage } from './companion-stage.js';
-import { STATE_COPY, useSubtitles, type Presence } from './presence-panel.js';
+import { captionPages } from '../lib/audio/captions.js';
+import { useHudCaption } from './use-hud-caption.js';
+import { STATE_COPY, type Presence } from './presence-panel.js';
 import { SightTiles } from './sight-view.js';
 import type { BrowserMicrophoneState } from './use-browser-microphone.js';
 import type { useCompanionTouch } from './use-companion-touch.js';
@@ -30,6 +32,7 @@ interface HudProps {
   body: BodyInputs;
   mouthOpen: boolean;
   speaking: boolean;
+  spokenCaption: string | null;
   touch: ReturnType<typeof useCompanionTouch>;
   pending: boolean;
   microphone: BrowserMicrophoneState;
@@ -87,14 +90,13 @@ export function DisplayHud(props: HudProps) {
   const [draft, setDraft] = useState('');
   const [pages, setPages] = useState<string[]>([]);
   const input = useRef<HTMLInputElement>(null);
-  const reply = useSubtitles(stream, props.speaking);
+  const caption = useHudCaption(stream, props.spokenCaption, props.speaking);
   const petted = useMemo(() => touch.petted ? { kind: 'headpat' as const } : null, [touch.petted]);
   const listening = microphone.phase === 'active' || microphone.phase === 'requesting';
   const looking = Boolean(sight?.feeds.camera || sight?.requesting);
   const recording = listening || looking;
   const signedOut = presence === 'signed_out';
   const portrait = props.roster.find(item => item.companionId === props.selected)?.avatarRef;
-  const caption = stream.liveUser?.content || hudSpeech(reply ?? '', Boolean(stream.liveAssistant));
   const latest = stream.messages.at(-1);
   const lastSpeech = latest?.role === 'assistant' ? hudSpeech(latest.content) : '';
   const issue = props.problem ?? sight?.problem ?? (microphone.phase === 'error' ? 'Mic unavailable. Try Message or check permissions.' : null);
@@ -262,7 +264,7 @@ export function DisplayHud(props: HudProps) {
           </button>}
           <div role="status" aria-live="polite" className="hud-caption"
             data-dialogue={panel === 'read' || Boolean(!question && !notice && !stream.liveUser && caption)}>
-            {panel === 'read' && canSend ? pages[index] : question ?? notice ?? (canSend && caption ? compactCaption(caption) : null)}
+            {panel === 'read' && canSend ? pages[index] : question ?? notice ?? (canSend && caption ? caption : null)}
           </div>
           {panel === 'write' && <form onSubmit={event => {
             event.preventDefault();
@@ -291,28 +293,4 @@ export function DisplayHud(props: HudProps) {
       </div>
     </main>
   );
-}
-
-/** Keep the newest words on screen while an answer streams. */
-function compactCaption(content: string): string {
-  const words = content.trim().replace(/\s+/gu, ' ');
-  if (words.length <= 82) return words;
-  const tail = Array.from(words.slice(-83)).slice(-78).join('');
-  return '…' + tail.replace(/^\S{0,18}\s/u, '');
-}
-
-/** Reopen the last answer after it fades, including words that scrolled past. */
-function captionPages(content: string): string[] {
-  const characters = Array.from(content.trim().replace(/\s+/gu, ' '));
-  const pages: string[] = [];
-  for (let start = 0; start < characters.length;) {
-    let end = Math.min(start + 60, characters.length);
-    if (end < characters.length) {
-      const gap = characters.slice(start, end).lastIndexOf(' ');
-      if (gap > 40) end = start + gap + 1;
-    }
-    pages.push(characters.slice(start, end).join('').trim());
-    start = end;
-  }
-  return pages;
 }

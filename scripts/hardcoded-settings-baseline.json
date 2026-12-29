@@ -2656,13 +2656,6 @@
     },
     {
       "file": "src/channels/api/companion-ui-websocket.ts",
-      "name": "RUNTIME_LIMITS.maxPayloadBytes",
-      "value": "1_048_576",
-      "form": "object-member",
-      "note": "Code-owned safety/resource guard RUNTIME_LIMITS.maxPayloadBytes; this fixed bound protects untrusted input or resource use independently of operator tuning."
-    },
-    {
-      "file": "src/channels/api/companion-ui-websocket.ts",
       "name": "RUNTIME_LIMITS.maxPendingAudioFrames",
       "value": "32",
       "form": "object-member",

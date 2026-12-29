@@ -110,6 +110,7 @@ import type { RequestCapabilityVerifier } from '../../boundary/fleet-auth/reques
 import {
   companionUiDeviceFreeCeiling,
   companionUiPromptContent,
+  type CompanionUiActionFrame,
   compileCompanionUiAction,
   type CompiledCompanionUiAction,
 } from '../../boundary/fleet-auth/companion-ui-action.js';
@@ -120,10 +121,12 @@ import {
 } from '../backplane/testing-harness-devices.js';
 import type { ShardDirectoryPort } from '../../shared/contracts/shard-directory.js';
 import { compileSignedBrowserFrame } from './companion-ui-browser-authority.js';
+import { companionMessageContent } from './companion-ui-message.js';
+import { describeCompanionVideo, separateVideo } from './companion-ui-video.js';
 import { classifyCompanionUiShardActionFailure } from './companion-ui-shard-action-error.js';
 import { dispatchCompanionUiShardFrame } from './companion-ui-shard-dispatch.js';
 import type { BrowserConversationCopy } from './companion-ui-discord-mirror.js';
-import { readCompanionUiThreadHistory, type UnsettledThreadMessage } from './companion-ui-thread-history.js';
+import { readCompanionUiThreadHistory, visibleQuestion, type UnsettledThreadMessage } from './companion-ui-thread-history.js';
 import { SignedInContacts } from './signed-in-contact.js';
 import {
   type ActiveApiTurnRequest,
@@ -239,6 +242,7 @@ export interface AgentApiBackendConfig {
   onStreamDelta?: (requestId: string, text: string) => void | Promise<void>;
   /** Shared chat-body screening and document ingestion; null when not configured. */
   documentIngest?: ApiDocumentIngestConfig | null;
+  videoSlot?: () => string | undefined;
   /** Agent-side verifier for linked gateway child assertions. */
   requestCapabilityVerifier?: RequestCapabilityVerifier;
   shardDirectory?: ShardDirectoryPort;
@@ -264,6 +268,7 @@ export class AgentApiBackend {
   private readonly sensorIngest: SensorIngestPort;
   private readonly observationRefusal: (event: ExternalTelemetryEvent) => string | null;
   private readonly documentIngest: ApiDocumentIngestConfig | null;
+  private readonly videoSlot: AgentApiBackendConfig['videoSlot'];
   private readonly onStreamDelta?: (requestId: string, text: string) => void | Promise<void>;
   private readonly requestCapabilityVerifier?: RequestCapabilityVerifier;
   private readonly shardDirectory: ShardDirectoryPort | null;
@@ -295,6 +300,7 @@ export class AgentApiBackend {
     this.sensorIngest = createEventBusSensorIngestPort(config.eventBus);
     this.observationRefusal = config.observationRefusal ?? (() => null);
     this.documentIngest = config.documentIngest ?? null;
+    this.videoSlot = config.videoSlot;
     this.onStreamDelta = config.onStreamDelta;
     this.requestCapabilityVerifier = config.requestCapabilityVerifier;
     this.shardDirectory = config.shardDirectory ?? null;
@@ -575,8 +581,9 @@ export class AgentApiBackend {
         'Hub device principal and attachment contexts must be supplied together',
       );
     }
-    const browserAction = this.verifyCompanionUiCapability(params);
-    if (typeof browserAction === 'object') return browserAction;
+    const signed = this.verifyCompanionUiCapability(params);
+    if (signed && 'ok' in signed) return signed;
+    const browserAction = signed?.resource;
     if ((params.hubDevicePrincipal || params.browserAttachment) && (
       params.request.provider !== undefined
       || params.request.system_prompt !== undefined
@@ -644,7 +651,10 @@ export class AgentApiBackend {
 
     try {
       const pendingTurn = await this.prepareTurn(
-        params,
+        signed && 'attachments' in signed.body ? {
+          ...params,
+          request: { ...params.request, messages: [{ role: 'user', content: companionMessageContent(message.content, signed) }] },
+        } : params,
         message.timestamp,
         activeRequest.signal,
         channelId => {
@@ -755,7 +765,7 @@ export class AgentApiBackend {
         try {
           this.mirrorConversation({
             attachment: params.browserAttachment,
-            question: pendingTurn.value.substrateMsg.content,
+            question: visibleQuestion(pendingTurn.value.substrateMsg.content),
             reply: response.content,
           });
         } catch {
@@ -1633,7 +1643,7 @@ export class AgentApiBackend {
   /** A browser turn exists only as a signed frame, and only a browser turn may carry one. */
   private verifyCompanionUiCapability(
     params: Omit<ApiChatCompletionRpcParams, 'requestId'>,
-  ): ApiRpcFailure | 'conversation.audio' | 'conversation.interact' | 'conversation.touch' | undefined {
+  ): ApiRpcFailure | CompanionUiActionFrame | undefined {
     const capability = params.companionUiCapability;
     if (!capability && !params.browserAttachment) return undefined;
     try {
@@ -1653,7 +1663,7 @@ export class AgentApiBackend {
         || params.request.user !== undefined) {
         throw new Error('agent prompt does not match signed UI body');
       }
-      return compiled.frame.resource;
+      return compiled.frame;
     } catch {
       return this.fail(403, 'companion_ui_capability_denied', 'Companion UI child capability was denied');
     }
@@ -2054,8 +2064,10 @@ export class AgentApiBackend {
     });
     // htm9.9: `file` content parts run the shared file-ingest pipeline
     // (quarantine -> parse -> intake screening) before prompt assembly.
+    const { messages, video } = browserAttachment || companionUiPage
+      ? separateVideo(request.messages) : { messages: request.messages, video: undefined };
     const ingestedFiles = await ingestApiDocumentFileParts({
-      extraction: getLastUserMessageFileParts(request.messages),
+      extraction: getLastUserMessageFileParts(messages),
       content: screenedBody.content,
       channelId,
       messageId: `api-file-${randomUUID()}`,
@@ -2063,6 +2075,15 @@ export class AgentApiBackend {
       attachmentIndexBase: lastUserAttachments.length,
       documentIngest: this.documentIngest,
     });
+    if (video && !signal.aborted) {
+      const report = await describeCompanionVideo({
+        video, question: screenedBody.content, slot: this.videoSlot?.(), provider: this.llmProvider, signal,
+        channelId, requestId, screening: this.documentIngest?.intakeScreening,
+        index: lastUserAttachments.length + ingestedFiles.attachments.length,
+      });
+      ingestedFiles.content += report.note;
+      if (report.snapshot) ingestedFiles.intakeEnvelopes.push(report.snapshot);
+    }
     if (signal.aborted) {
       return {
         ok: false,

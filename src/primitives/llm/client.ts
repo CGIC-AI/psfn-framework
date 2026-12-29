@@ -18,6 +18,7 @@ import type {
 import type { LLMCompletionModelHint } from './model-hint-routing.js';
 import type { SubstrateConfig } from '../../system/config/runtime-config-contracts.js';
 import { withRetry, markErrorAsNonRetryable, isRetryableError } from './retry.js';
+import { attachVideoInput, verifyVideoTarget } from './video-input.js';
 import { llmRetryConfig } from './retry-config.js';
 import {
   extractReasoningContent,
@@ -867,6 +868,7 @@ export class LLMClient {
     }
     this.assertAutonomousCallAccountable(streamRoutingPurpose, correlation, Boolean(streamWorkSpec));
     const requestInputTokens = this.inputTokenCount(piContext);
+    if (context.videoInput) throw new Error('Video cannot be streamed in the chat context');
     const modelHint = mergeModelHints(context.modelHint, undefined);
     const externalAccounting = normalizeLLMCallAccountingContext(context.accounting);
     const logicalCallId = externalAccounting?.logicalCallId
@@ -1122,6 +1124,7 @@ export class LLMClient {
       routingPurpose,
       async (candidateTarget, _attempt, preemptSignal) => {
         const transportSignal = composeTransportSignal(options.signal, preemptSignal);
+        if (context.videoInput) verifyVideoTarget(this.config.modelRegistry, context, purpose, modelHint, candidateTarget);
         const transport = this.transport;
         if (transport) {
           physicalAttempt += 1;
@@ -1154,6 +1157,7 @@ export class LLMClient {
           signal: transportSignal,
           correlation,
         });
+        if (context.videoInput) attachVideoInput(requestOptions, context.videoInput);
         const explicitToolContract = this.requestCapability.applyExplicitToolChoice(
           requestOptions,
           context,

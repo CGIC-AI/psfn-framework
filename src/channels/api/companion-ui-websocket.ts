@@ -21,6 +21,8 @@ import { FleetAuthorizationDeniedError } from '../../boundary/gateway/fleet-auth
 import {
   companionUiDeviceFreeCeiling,
   companionUiPromptContent,
+  COMPANION_UI_MEDIA_FRAME_BYTES,
+  COMPANION_UI_PROTOCOL_LIMITS,
   parseCompanionUiActionFrame,
   parseCompanionUiSessionConfigureFrame,
   parseCompanionUiSightFrame,
@@ -72,7 +74,6 @@ const log = createComponentLogger('CompanionUiWebSocket');
 const PATH_PATTERN = /^\/companion-ui\/companions\/([0-9a-f-]+)\/(ws|display)$/u;
 const CLOSE = Object.freeze({ denied: 4403, authorityChanged: 4401, shutdown: 1012 });
 const RUNTIME_LIMITS = Object.freeze({
-  maxPayloadBytes: 1_048_576,
   maxRequestIdsPerSocket: 4_096,
   /** A look belongs to what the person says in the next moments. After this it no longer shows what they mean. */
   viewsMaxAgeMs: 30_000,
@@ -203,7 +204,7 @@ function rejectUpgrade(socket: Duplex, status: 400 | 401 | 403 | 404 | 503): voi
 }
 
 function rawDataBytes(raw: RawData): Uint8Array {
-  if (raw instanceof Buffer) return new Uint8Array(raw);
+  if (raw instanceof Buffer) return raw;
   if (Array.isArray(raw)) return new Uint8Array(Buffer.concat(raw));
   if (raw instanceof ArrayBuffer) return new Uint8Array(raw);
   return new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength);
@@ -394,7 +395,7 @@ export class CompanionUiWebSocketAdapter {
     this.webSocketServer = config.createWebSocketServer?.()
       ?? new WebSocketServer({
         noServer: true,
-        maxPayload: RUNTIME_LIMITS.maxPayloadBytes,
+        maxPayload: COMPANION_UI_MEDIA_FRAME_BYTES,
         perMessageDeflate: false,
         autoPong: false,
       });
@@ -868,7 +869,9 @@ export class CompanionUiWebSocketAdapter {
           return;
         }
         try {
-          audioSocket.handleBinary(rawDataBytes(raw));
+          const audio = rawDataBytes(raw);
+          if (audio.byteLength > COMPANION_UI_PROTOCOL_LIMITS.maxFrameBytes) throw new Error('Oversized audio');
+          audioSocket.handleBinary(audio);
         } catch {
           close(CLOSE.denied, 'invalid audio frame');
         }
@@ -877,7 +880,11 @@ export class CompanionUiWebSocketAdapter {
       const body = rawDataBytes(raw);
       const failure: ActionFailureContext = { requestId: '', dispatching: false };
       void (async () => {
-        const wanted = parseCompanionUiSessionConfigureFrame(body);
+        const large = body.byteLength > COMPANION_UI_PROTOCOL_LIMITS.maxFrameBytes;
+        if (large && (display || !configured || !physicalCeiling.capabilities.includes('image_upload'))) {
+          throw new CompanionUiSocketDeniedError('file upload unavailable');
+        }
+        const wanted = large ? undefined : parseCompanionUiSessionConfigureFrame(body);
         if (wanted) {
           // Counts towards the frames of a socket; no request can carry this name.
           reserveRequestId(`session.configure ${seenRequestIds.size}`);
@@ -885,15 +892,15 @@ export class CompanionUiWebSocketAdapter {
           return;
         }
         if (!configured) throw new CompanionUiSocketDeniedError('session not configured');
-        const views = parseCompanionUiSightFrame(body);
+        const views = large ? undefined : parseCompanionUiSightFrame(body);
         if (views) {
           reserveRequestId(`session.sight ${seenRequestIds.size}`);
           show(views);
           return;
         }
-        if (audioSocket && await audioSocket.tryHandleControl(body)) return;
+        if (!large && audioSocket && await audioSocket.tryHandleControl(body)) return;
         const frame = parseCompanionUiActionFrame(body);
-        if (display && !DISPLAY_RESOURCES.has(frame.resource)) {
+        if (display && (!DISPLAY_RESOURCES.has(frame.resource) || 'attachments' in frame.body)) {
           throw new CompanionUiSocketDeniedError('resource unavailable on a display');
         }
         reserveRequestId(frame.requestId);

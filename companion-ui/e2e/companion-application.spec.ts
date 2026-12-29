@@ -44,7 +44,7 @@ function keptAvatar() {
       asked.push(pathname);
       const name = pathname.split('/').at(-1)!;
       const file = files.get(name);
-      const headers = { 'Cache-Control': 'private, no-store' };
+      const headers = { 'Cache-Control': file ? 'private, max-age=31536000, immutable' : 'private, no-cache' };
       if (name === 'manifest.json' && pathname.includes(CANOPY)) await route.fulfill({ json: manifest, headers });
       else if (file) await route.fulfill({ body: damaged ? Buffer.alloc(file.length, 1) : file, contentType: 'application/octet-stream', headers });
       else await route.fulfill({ status: 404, headers });
@@ -124,7 +124,7 @@ async function attachCluster(page: Page, initial: Partial<Cluster> = {}, open = 
         bodyShown.push(shown);
         if (frame.screen) screens.push(frame.screen);
         socket.send(JSON.stringify({ schemaVersion: 1, type: 'session.ready', device: { id: 'shared-display', label: 'Shared display' },
-          capabilities: ['text', 'audio_output', 'touch', 'avatar'], telemetryScopes: ['status', 'approvals', 'artifacts'],
+          capabilities: ['text', 'audio_output', 'touch', 'avatar', 'image_upload'], telemetryScopes: ['status', 'approvals', 'artifacts'],
           eventCapabilities: ['approvals.v2', ...(cluster.history ? ['thread.history.v1'] : []), ...(shown ? ['embodiment.v1'] : [])] }));
         return;
       }
@@ -301,6 +301,112 @@ test('loads a local VRM for one companion and clears it for another companion an
   await expect(page.getByLabel('Partner authority')).toContainText('Signed out');
   await expect(page.locator('.companion-stage canvas')).toHaveCount(0);
   await expect(page.getByLabel('Message your companion', { exact: true })).toHaveValue('');
+});
+
+test('phone attachments come from Photos or Files, send once, and stay out of the next conversation', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 375, height: 667 });
+  const { frames } = await attachCluster(page);
+  const messages = () => frames.filter(frame => frame.resource === 'conversation.interact');
+  const menu = page.getByRole('button', { name: 'Open attachment menu' });
+  const send = page.getByRole('button', { name: 'Send message' });
+  const photo = { name: 'sky.png', mimeType: 'image/png', buffer: Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64') };
+  const document = { name: 'harvest.csv', mimeType: 'text/csv', buffer: Buffer.from('name,amount\npears,25') };
+  async function choose(name: string, files: typeof photo[]) {
+    await menu.click();
+    const chooser = page.waitForEvent('filechooser');
+    await page.getByRole('button', { name, exact: true }).click();
+    const file = await chooser;
+    expect(await file.element().getAttribute('capture')).toBeNull();
+    await file.setFiles(files);
+  }
+  await choose('Photos and videos', [photo]);
+  await expect(page.getByRole('button', { name: 'Remove sky.png' })).toBeVisible();
+  await choose('Browse files', [document, { ...document, name: 'extra.csv' }]);
+  await page.getByRole('button', { name: 'Remove extra.csv' }).click();
+  await page.getByLabel('Message your companion', { exact: true }).fill('Compare these');
+  await page.screenshot({ path: testInfo.outputPath('upload-phone.png') });
+  await send.click();
+  await expect.poll(messages).toHaveLength(1);
+  expect(messages()[0]!.body).toEqual({ content: 'Compare these',
+    attachments: [photo, document].map(({ name, mimeType, buffer }) => ({ name, mimeType, data: buffer.toString('base64') })) });
+  await expect(page.locator('.composer-files')).toHaveCount(0);
+  expect(await storedOnDevice(page)).not.toContain(document.buffer.toString('base64'));
+  await choose('Browse files', [{ ...document, name: 'no.exe' }]);
+  await expect(page.locator('.composer-files [role=alert]')).toBeVisible();
+  await expect(send).toBeDisabled();
+  await choose('Browse files', [document]);
+  await expect(send).toBeEnabled();
+  await send.click();
+  await expect.poll(messages).toHaveLength(2);
+  expect(messages()[1]?.body).toMatchObject({ content: 'Please take a look at this.', attachments: [{ name: document.name }] });
+  const movie = { name: 'orchard.MOV', mimeType: 'video/quicktime',
+    buffer: Buffer.concat([Buffer.from('0000001466747970717420200000000071742020', 'hex'), Buffer.alloc(1_100_000, 55)]) };
+  await choose('Photos and videos', [movie]);
+  await expect(page.getByRole('button', { name: 'Remove orchard.MOV' })).toBeVisible();
+  await choose('Photos and videos', [movie]);
+  await expect(page.locator('.composer-files [role=alert]')).toContainText('Send one video');
+  await choose('Browse files', [document]);
+  await expect(page.getByRole('button', { name: 'Remove harvest.csv' })).toBeVisible();
+  await send.click();
+  await expect.poll(messages).toHaveLength(3);
+  const mixed = messages()[2]?.body as { attachments: { name: string; mimeType: string; data: string }[] };
+  expect(mixed.attachments.map(file => file.name)).toEqual([movie.name, document.name]);
+  expect(mixed.attachments[0]?.mimeType).toBe(movie.mimeType);
+  expect(Buffer.from(mixed.attachments[0]!.data, 'base64').equals(movie.buffer)).toBe(true);
+  await choose('Browse files', [document]);
+  await expect(page.getByRole('button', { name: 'Remove harvest.csv' })).toBeVisible();
+  await selectCompanion(page, 'Meadow');
+  await expect(page.locator('.composer-files')).toHaveCount(0);
+  await expect(send).toBeDisabled();
+});
+
+test('device avatar cache rechecks the manifest, repairs a damaged file and clears on sign-out', async ({ page }) => {
+  const fileKeys = (corrupt = false) => page.evaluate(async corrupt => {
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const open = indexedDB.open('companion-avatar');
+      open.onsuccess = () => resolve(open.result);
+      open.onerror = () => reject(open.error);
+    });
+    const tx = db.transaction('files', 'readwrite');
+    const store = tx.objectStore('files');
+    const request = store.getAllKeys();
+    const keys = await new Promise<string[][]>((resolve, reject) => {
+      request.onsuccess = () => {
+        if (corrupt) store.put(new Uint8Array(8).buffer, request.result[0]);
+      };
+      tx.oncomplete = () => resolve(request.result as string[][]);
+      tx.onabort = () => reject(tx.error);
+    });
+    db.close();
+    return keys;
+  }, corrupt);
+  const avatar = keptAvatar();
+  await page.route('**/v1/companions/*/avatar/**', route => avatar.answer(route));
+  const { switchAccount, signOut } = await attachCluster(page);
+  const openBody = async () => {
+    await page.getByRole('button', { name: 'Avatar', exact: true }).click();
+    await expect(page.locator('.companion-stage')).toHaveAttribute('data-phase', 'ready');
+    await expect.poll(() => fileKeys()).toHaveLength(4);
+  };
+  const files = () => avatar.asked.filter(url => url.includes('/files/'));
+  await openBody();
+  expect(files()).toHaveLength(4);
+  await openApp(page);
+  await openBody();
+  expect(avatar.asked.filter(url => url.endsWith('manifest.json'))).toHaveLength(2);
+  expect(files()).toHaveLength(4);
+  const broken = (await fileKeys(true))[0]![2]!;
+  await openApp(page);
+  await openBody();
+  await expect.poll(() => files().slice(4)).toEqual([`/v1/companions/${CANOPY}/avatar/files/${broken}`]);
+  switchAccount();
+  await openApp(page);
+  await openBody();
+  expect(files()).toHaveLength(9);
+  signOut();
+  await page.reload();
+  await expect.poll(() => fileKeys()).toHaveLength(0);
 });
 
 test('shows a companion’s own body without any setup, and a local file only in its place', async ({ page }) => {

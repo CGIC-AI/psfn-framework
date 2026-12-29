@@ -216,6 +216,7 @@ export class LLMRequestCapability {
     return {
       systemPrompt: context.systemPrompt,
       messages: context.messages,
+      ...(context.videoInput ? { videoInput: context.videoInput } : {}),
       ...(context.tools?.length ? { tools: context.tools } : {}),
       ...(context.promptCacheBoundaries
         ? { promptCacheBoundaries: context.promptCacheBoundaries }

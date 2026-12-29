@@ -6,6 +6,7 @@ import type { HubStreamStore, VoicePlaybackState } from '../lib/stream/hub-strea
 const TOUCHES = ['pointerup', 'touchend', 'keydown'] as const;
 
 export interface VoicePlaybackPresentation {
+  readonly caption: string | null;
   readonly mouthOpen: boolean;
   /**
    * She is speaking: a clip plays, or the next one is on its way. Quiet passages
@@ -37,13 +38,14 @@ export function useVoicePlayback(
 ): VoicePlaybackPresentation {
   const [mouthOpen, setMouthOpen] = useState(false);
   const [playing, setPlaying] = useState(false);
+  const [caption, setCaption] = useState<string | null>(null);
   const [analyser, setAnalyser] = useState<AnalyserNode | null>(null);
   const [audible, setAudible] = useState(canPlaySpeech);
   const playerRef = useRef<SpeechPlayer | null>(null);
   const resetGenerationRef = useRef(voicePlayback.resetGeneration);
 
   const prepare = useCallback(() => {
-    playerRef.current ??= new SpeechPlayer(setPlaying, setMouthOpen);
+    playerRef.current ??= new SpeechPlayer(setPlaying, setMouthOpen, setCaption);
     const opened = playerRef.current.open();
     setAudible(opened);
     setAnalyser(playerRef.current.analyser);
@@ -78,5 +80,5 @@ export function useVoicePlayback(
 
   const moreToCome = audible
     && (voicePlayback.bracketOpen || voicePlayback.queue.length > 0);
-  return { mouthOpen, active: playing || moreToCome, playing, analyser, audible, prepare };
+  return { mouthOpen, caption, active: playing || moreToCome, playing, analyser, audible, prepare };
 }

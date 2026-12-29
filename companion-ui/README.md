@@ -202,7 +202,10 @@ and conversation protocol. There is no room tracking or cross-app overlay.
 - **Message** uses the system text field for dictation, handwriting or typing.
   HUD subtitles, **Last reply** and read-aloud replies use dialogue without
   stage directions. The regular thread keeps the original message.
-  Captions clear automatically. Choose **Last reply** and swipe through the
+  Each caption follows the sentence playing through the speaker. Longer
+  sentences advance in short pages during the voiced portions of the clip.
+  With sound off, the pages advance at reading speed. Captions clear
+  automatically. Choose **Last reply** and swipe through the
   pages to read it again. Open the regular app for approvals and history.
 - **Headpat** sends a touch. **3D avatar** loads her model on demand if she
   has one, preferring the phone model and leaving the room out. Choose
@@ -278,11 +281,13 @@ Settings → Appearance changes what this device shows for the selected companio
   per side as the screen has, and a device that does not goes down in steps, first
   with fewer points and a coarser shadow, then without the glow around bright spots.
 
-Models and sprite packs stay in memory for the open account and are released on
-removal, sign-out, or authority loss. Her own avatar is private: the app fetches it
-with the session and checks every file against its fingerprint. The browser may
-keep the files for the next visit; the service worker never does. Local files are
-never uploaded. Drawing pauses while the view is hidden, and reduced motion keeps
+Her own model and motions stay on this device in IndexedDB, keyed by account,
+companion and fingerprint. Each visit checks the authorized manifest first.
+Only missing, changed or corrupt files need downloading. Sign-out clears the
+store and switching accounts removes the previous account's files. If the
+device clears or blocks storage, the app fetches the files as needed. Models
+and sprite packs you choose locally stay in memory and are never uploaded.
+Drawing pauses while the view is hidden, and reduced motion keeps
 one pose and changes only her face. Without WebGL, or after an error, the sprite
 and the text still work.
 
@@ -523,14 +528,17 @@ Transcript content is not copied into raw diagnostics.
 
 ## Composer Controls
 
-The plus button opens one attachment menu:
+In the main chat, tap **+** and choose **Photos and videos** or **Browse files**.
+You can also paste or drop files into the composer. Check the previews, remove
+any you don't want, add an optional question and press **Send**. Files go with
+one message. Switching accounts, companions or threads clears the selection.
+Live camera sharing has its own controls in the same menu.
 
-- Upload file
-- Upload image
-- Take photo
-
-These actions are visibly disabled because file sharing has no authenticated
-upload transport yet. The app does not collect a file that Send cannot deliver.
+Send up to four files totaling 16 MiB. Images can be JPEG, PNG, WebP or GIF
+(8 MiB each). The app converts HEIC when the device can open it. Documents
+can be PDF, DOCX, XLSX, PPTX, or UTF-8 text, Markdown and CSV (4 MiB per text
+file). You can include one short MP4, M4V, MOV or WebM clip. Video understanding
+requires a [video-capable model](../docs/channels/companion-ui.md#chat-attachments).
 Local models and sprite packs are chosen separately in Appearance settings.
 
 The microphone button starts Voice chat and sends spoken turns to the selected

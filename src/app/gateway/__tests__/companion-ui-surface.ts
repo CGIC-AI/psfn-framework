@@ -277,6 +277,7 @@ export class SurfaceAgent {
         },
       }),
       requestCapabilityVerifier: options.verifier,
+      documentIngest: { personalFilesDir: options.dataDir, intakeScreening: null },
       satelliteRegistry: options.satelliteRegistry,
       onStreamDelta: options.onStreamDelta,
       sight: { look: ({ messageId, views }) => { this.shown.set(messageId, views); }, forget: () => undefined },

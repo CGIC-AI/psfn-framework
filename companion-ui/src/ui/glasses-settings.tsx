@@ -31,7 +31,7 @@ function readPairing(raw: unknown): Pairing {
 async function readArtwork(signal: AbortSignal): Promise<ArrayBuffer | null> {
   try {
     const response = await fetch('/companion-ui/hud-sprites.bin', {
-      cache: 'no-store', mode: 'same-origin', credentials: 'same-origin', redirect: 'error',
+      cache: 'no-cache', mode: 'same-origin', credentials: 'same-origin', redirect: 'error',
       headers: { Accept: 'application/octet-stream' },
       signal: AbortSignal.any([signal, AbortSignal.timeout(2500)]),
     });

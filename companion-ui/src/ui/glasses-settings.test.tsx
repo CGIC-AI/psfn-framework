@@ -68,7 +68,7 @@ it('pairs through this site and leaves the gateway connected after Settings clos
   expect(socket.sent).toEqual([{ type: 'start' }]);
   await act(async () => { press('Connect glasses'); });
   expect(fetch).toHaveBeenCalledWith('/companion-ui/hud-sprites.bin', expect.objectContaining({
-    mode: 'same-origin', credentials: 'same-origin', redirect: 'error', cache: 'no-store',
+    mode: 'same-origin', credentials: 'same-origin', redirect: 'error', cache: 'no-cache',
   }));
   expect(socket.sent).toEqual([{ type: 'start' }, sprite, { type: 'confirm', match: '0012' }]);
   const linked = { type: 'linked', expiresAt: Date.now() + 1_800_000 };

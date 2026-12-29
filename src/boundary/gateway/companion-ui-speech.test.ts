@@ -92,7 +92,8 @@ function clips(events: readonly CompanionUiSpeechEvent[]): Buffer[] {
       open = [];
     } else if (event.type === 'audio') {
       open!.push(event.data);
-    } else if (event.type === 'text' && event.data === AUDIO_END_SIGNAL) {
+    } else if (event.type === 'text') {
+      expect(event.data).toBe(AUDIO_END_SIGNAL);
       whole.push(Buffer.concat(open!.map(chunk => Buffer.from(chunk, 'base64'))));
       open = null;
     } else {
@@ -134,6 +135,7 @@ describe('Her voice on one Companion UI socket', () => {
       await settle();
       expect(voice.asked).toEqual(['Welcome back!']);
       expect(clips(events)).toHaveLength(1);
+      expect(events.at(-1)).toEqual({ type: 'text', data: 'audio-end', caption: 'Welcome back!' });
       expect(result.content).toBe(content);
     });
 

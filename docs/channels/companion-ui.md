@@ -427,7 +427,8 @@ shared by the gateway, the request-capability classifier, and the adapter:
   `action` must equal the mapping or the frame is denied.
 - **Physical ceiling** — `RESOURCE_PHYSICAL_CEILING` declares the satellite
   capabilities and telemetry scopes each resource requires (e.g.
-  `conversation.interact` needs `text`; `conversation.audio` needs
+  `conversation.interact` needs `text` and also `image_upload` when files
+  are present. `conversation.audio` needs
   `audio_input` + `speech_to_text`; `confirmations.*` needs the `approvals`
   telemetry scope). `compileCompanionUiAction` intersects the server-resolved
   ceiling and denies with `physical_capability_denied` when a resource
@@ -445,7 +446,8 @@ shared by the gateway, the request-capability classifier, and the adapter:
   `capability`, `channel`, `companion`, `contact`, `device`, `enrollment`,
   `human`, `identity`, `place`, `principal`, `provider`, `requestcapability`,
   `session`, `trusted`, `trustlevel`, `user`, and their variants.
-- **Bounds** — `COMPANION_UI_PROTOCOL_LIMITS`: 1 MiB frames, 65 536 text
+- **Bounds** — `COMPANION_UI_PROTOCOL_LIMITS`: 1 MiB per frame excluding
+  validated inline attachment data, 65 536 text
   characters, 200 artifact-id characters; request ids and artifact ids match
   bounded patterns; each resource's body is validated with exact keys
   (`parseBody`).
@@ -458,6 +460,28 @@ shared by the gateway, the request-capability classifier, and the adapter:
   is the exact prompt text source for the three prompt-bearing resources
   (`conversation.interact`, `shards.interact`, `conversation.audio`) and
   synthesizes the bounded touch pseudo-prompt.
+
+## Chat attachments
+
+The main chat accepts an optional `attachments` array alongside `content` in
+`conversation.interact`. Each item contains only `name`, `mimeType` and
+`data` (standard base64 without a data URL prefix). The gateway checks the
+name, declared format, bytes and [size limits](../../companion-ui/README.md#composer-controls).
+The agent reconstructs the file parts from the signed frame after verifying
+the browser's authority. A selection applies to one message. File data and
+derived attachment text stay out of the visible history and Discord mirror.
+
+Images use the existing vision path. Documents pass through file ingest and
+intake screening. Excel and PowerPoint extraction reads local Office XML in
+page order. It uses stored values and never runs macros or evaluates formulas.
+
+To enable short video clips, set `capabilities.supportsVideo` and
+`capabilities.supportsVision` on an enabled OpenRouter model using
+`apiKind: "openai-completions"`. The lowest rank wins, with model ID breaking
+ties. Only the clip and screened question go to this model in a tool-free
+request. The agent screens its observations as untrusted document data. When
+the configured model is unavailable the companion receives a failure notice.
+There is no video fallback to the normal chat model or a public file host.
 
 ## The action broker
 
@@ -731,6 +755,12 @@ first, and each device remembers it for the person who switched it on.
 {"schemaVersion":1,"type":"event","event":{"type":"audio","data":"<base64>"}}
 {"schemaVersion":1,"type":"event","event":{"type":"text","data":"audio-end"}}
 ```
+
+In dialogue-only mode, `audio-end` also carries the exact spoken sentence in
+`event.caption`. The HUD queues it with the clip and displays it on playback.
+For long sentences it estimates page times from the decoded audio envelope,
+leaving pauses out of the estimate. The text stream cannot jump ahead of the
+playing clip. Silent replies page forward on a reading timer.
 
 Each `audio-init` comes as soon as its sentence is written, before the sound of it
 is made: an open bracket means that she speaks or is about to. She can speak before

@@ -192,7 +192,7 @@ export function getMessageFileParts(
       extraction.rejected.push({
         name: filename,
         contentType: declaredMime || 'application/octet-stream',
-        reason: 'unsupported file attachment type (supported: PDF, DOCX, plain text, markdown, CSV)',
+        reason: 'unsupported file attachment type (supported: PDF, DOCX, XLSX, PPTX, plain text, markdown, CSV)',
       });
       continue;
     }

@@ -417,6 +417,21 @@ describe('GatewayClient streaming', () => {
     client = new GatewayClient(conn.conn, 1024);
   });
 
+  it('keeps a clip separate from the user text in the cancellable completion', async () => {
+    const videoInput = { mimeType: 'video/mp4' as const, data: 'Zml4dHVyZQ==' };
+    const messages = [{ role: 'user' as const, content: 'Describe this.' }];
+    const request = client.complete({
+      systemPrompt: 'Observe', messages, videoInput, modelHint: { slotKey: 'movies', pin: true, slotRequired: true },
+    }, 'vision');
+    expect(conn.sent[0]).toMatchObject({
+      method: 'llm.complete', params: { videoInput, messages, purpose: 'vision', slotKey: 'movies', slotRequired: true, pin: true },
+    });
+    conn._emit({ jsonrpc: '2.0', id: (conn.sent[0] as { id: number }).id, result: {
+      content: 'Done.', model: 'movies', inputTokens: 21, outputTokens: 3, stopReason: 'stop',
+    } });
+    await expect(request).resolves.toMatchObject({ content: 'Done.' });
+  });
+
   it('sends an exact completion cancellation notification and ignores a late provider result', async () => {
     const controller = new AbortController();
     const completion = client.complete({

@@ -37,6 +37,7 @@ export const VOICE_PLAYBACK_LIMITS = Object.freeze({
 /** A fully bracketed, ready-to-decode audio reply. */
 export interface CompletedUtterance {
   readonly id: string;
+  readonly caption?: string;
   /** Ordered base64 audio frames as received; the sink concatenates + decodes. */
   readonly chunksBase64: readonly string[];
   /** Total decoded-equivalent byte length across the chunks. */
@@ -69,7 +70,7 @@ export interface VoicePlaybackState {
 export type PlaybackSignal =
   | { readonly kind: 'init' }
   | { readonly kind: 'chunk'; readonly base64: string }
-  | { readonly kind: 'end' };
+  | { readonly kind: 'end'; readonly caption?: string };
 
 export function createVoicePlaybackState(
   supported = false,
@@ -98,7 +99,7 @@ export function classifyPlaybackSignal(message: HubToClientMessage): PlaybackSig
   if (message.type === 'audio') return { kind: 'chunk', base64: message.data };
   if (message.type === 'text') {
     if (message.data === AUDIO_INIT_SIGNAL) return { kind: 'init' };
-    if (message.data === AUDIO_END_SIGNAL) return { kind: 'end' };
+    if (message.data === AUDIO_END_SIGNAL) return { kind: 'end', ...(message.caption ? { caption: message.caption } : {}) };
   }
   return null;
 }
@@ -176,6 +177,7 @@ export function reduceVoicePlayback(
       const completedCount = state.completedCount + 1;
       const utterance: CompletedUtterance = {
         id: `utterance-${completedCount}`,
+        ...(signal.caption ? { caption: signal.caption } : {}),
         chunksBase64: state.pending,
         byteLength: state.pendingBytes,
         receivedAt: at,

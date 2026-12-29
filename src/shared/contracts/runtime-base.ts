@@ -3,6 +3,7 @@ import type { ContextManifest } from './context-manifest-contracts.js';
 import type { CompanionPresenceMetadata, EmbodimentPresenceMetadata } from './presence-contracts.js';
 import type { CompanionScreen } from './companion-screen.js';
 import type { CompanionView } from './companion-sight.js';
+import type { CompanionVideo } from './companion-attachments.js';
 import type { CredentialReference } from './credential-contracts.js';
 import type { TrustLevel, ChannelPrivacy } from './trust-contracts.js';
 import type { TurnID } from './turn-contracts.js';
@@ -1196,6 +1197,8 @@ export interface PromptSectionTelemetry {
 
 export interface LLMContext {
   systemPrompt: string;
+  /** Carries one local video across the non-streamed vision call only. */
+  videoInput?: CompanionVideo;
   /**
    * Ordered nonempty session-derived blocks appended to the base system
    * prompt by the session context builder (memories, compaction summaries,
@@ -1561,6 +1564,8 @@ export interface ModelRegistryCapabilityMetadata {
   maxOutputTokens?: number;
   contextWindow?: number;
   supportsVision?: boolean;
+  /** Opt in to processing video attachments. Lower rank is preferred. */
+  supportsVideo?: boolean;
   supportsReasoning?: boolean;
   /**
    * Provider effort names for this model (see ModelThinkingLevelMap). Declaring

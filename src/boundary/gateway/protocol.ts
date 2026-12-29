@@ -1,4 +1,5 @@
 import type { IcpActivityEndReasonCode } from '../../shared/contracts/icp-autonomy.js';
+import type { CompanionVideo } from '../../shared/contracts/companion-attachments.js';
 import type {
   WorldAvatarActOutcome,
   WorldAvatarMap,
@@ -256,6 +257,7 @@ export interface LLMChatParams extends GatewayCorrelationParams, GatewayLLMCance
 }
 
 export interface LLMCompleteParams extends GatewayCorrelationParams, GatewayLLMCancellationParams, LLMModelHint {
+  videoInput?: CompanionVideo;
   model: string;
   provider: string;
   messages: GatewayLLMMessage[];

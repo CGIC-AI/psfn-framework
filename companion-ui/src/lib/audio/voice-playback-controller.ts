@@ -21,6 +21,7 @@ import {
   type NormalizeOptions,
 } from './amplitude.js';
 import { decodeBase64ToBytes } from './base64.js';
+import { captionTrack } from './captions.js';
 import type { CompletedUtterance } from './frame-reassembly.js';
 
 /** Mono PCM decoded from one encoded reply. */
@@ -32,6 +33,8 @@ export interface DecodedPcm {
 /** Handle for one in-flight clip. `finished` resolves at end or on `stop`. */
 export interface PlayingClip {
   readonly finished: Promise<void>;
+  /** Follows the device clock, which pauses while Web Audio is suspended. */
+  readonly elapsedMs?: () => number;
   stop(): void;
 }
 
@@ -47,6 +50,7 @@ export interface VoicePlaybackControllerOptions {
   readonly onMouthOpen: (open: boolean, envelope: number) => void;
   /** Called when she begins and ends speaking. Quiet passages and the change from one clip to the next do not end it. */
   readonly onPlaybackActive?: (active: boolean) => void;
+  readonly onCaption?: (text: string | null) => void;
   /** Optional structured error sink for decode/playback anomalies. */
   readonly onError?: (message: string) => void;
   /** Envelope frame size in milliseconds (default 60ms). */
@@ -63,6 +67,7 @@ export class VoicePlaybackController {
   private readonly source: AudioClipSource;
   private readonly onMouthOpen: (open: boolean, envelope: number) => void;
   private readonly onPlaybackActive?: (active: boolean) => void;
+  private readonly onCaption?: (text: string | null) => void;
   private readonly onError?: (message: string) => void;
   private readonly frameMs: number;
   private readonly gate: MouthGateOptions;
@@ -82,6 +87,7 @@ export class VoicePlaybackController {
     this.source = options.source;
     this.onMouthOpen = options.onMouthOpen;
     this.onPlaybackActive = options.onPlaybackActive;
+    this.onCaption = options.onCaption;
     this.onError = options.onError;
     this.frameMs = options.frameMs && options.frameMs > 0 ? options.frameMs : DEFAULT_FRAME_MS;
     this.gate = options.gate ?? DEFAULT_MOUTH_GATE;
@@ -101,7 +107,10 @@ export class VoicePlaybackController {
     this.chain = this.chain.then(() => this.playOne(utterance, generation)).then(() => {
       if (generation !== this.generation) return;
       this.unplayed -= 1;
-      if (this.unplayed === 0) this.onPlaybackActive?.(false);
+      if (this.unplayed === 0) {
+        this.onPlaybackActive?.(false);
+        this.onCaption?.(null);
+      }
     });
   }
 
@@ -112,6 +121,7 @@ export class VoicePlaybackController {
     this.chain = Promise.resolve();
     if (this.unplayed > 0) this.onPlaybackActive?.(false);
     this.unplayed = 0;
+    this.onCaption?.(null);
     this.setMouth(false, 0);
   }
 
@@ -140,14 +150,16 @@ export class VoicePlaybackController {
       return;
     }
     this.current = clip;
-    this.startTicking(envelope, generation);
+    this.startTicking(envelope, generation, clip, utterance.caption);
     try {
       await clip.finished;
     } catch (error) {
       this.reportError(error, 'play');
     } finally {
-      if (this.current === clip) this.current = null;
-      this.stopTicking();
+      if (this.current === clip) {
+        this.current = null;
+        this.stopTicking();
+      }
       if (generation === this.generation) this.setMouth(false, 0);
     }
   }
@@ -164,14 +176,20 @@ export class VoicePlaybackController {
     return bytes;
   }
 
-  private startTicking(envelope: number[], generation: number): void {
+  private startTicking(envelope: number[], generation: number, clip: PlayingClip, caption?: string): void {
     this.stopTicking();
+    const track = caption ? captionTrack(caption, envelope) : [];
+    let current = track[0] ?? null;
+    this.onCaption?.(current);
     if (envelope.length === 0) return;
     let index = 0;
     this.tickHandle = this.schedule(() => {
-      if (generation !== this.generation) {
-        this.stopTicking();
-        return;
+      if (generation !== this.generation || clip !== this.current) return;
+      if (clip.elapsedMs) index = Math.max(0, Math.floor(clip.elapsedMs() / this.frameMs));
+      const page = track[Math.min(index, track.length - 1)];
+      if (page && page !== current) {
+        current = page;
+        this.onCaption?.(page);
       }
       const value = index < envelope.length ? envelope[index] ?? 0 : 0;
       index += 1;
@@ -241,9 +259,11 @@ export function createWebAudioClipSource(
       const finished = new Promise<void>((resolve) => {
         node.onended = () => resolve();
       });
+      const started = context.currentTime;
       node.start();
       return {
         finished,
+        ...(typeof started === 'number' ? { elapsedMs: () => (context.currentTime! - started) * 1000 } : {}),
         stop() {
           if (stopped) return;
           stopped = true;
@@ -260,6 +280,7 @@ export function createWebAudioClipSource(
 
 /** Minimal Web Audio surface the default clip source needs. */
 export interface AudioContextLike {
+  readonly currentTime?: number;
   readonly destination: AudioNodeLike;
   decodeAudioData(data: ArrayBuffer): Promise<AudioBufferLike>;
   createBuffer(channels: number, length: number, sampleRate: number): AudioBufferLike;

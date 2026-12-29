@@ -601,6 +601,7 @@ function normalizeModelRegistryEntry(value: unknown, fieldPath: string): ModelRe
   }
   for (const capability of [
     'supportsVision',
+    'supportsVideo',
     'supportsReasoning',
     'supportsPromptCaching',
     'rejectsTemperature', // psfn-framework-mlhn3
@@ -608,6 +609,10 @@ function normalizeModelRegistryEntry(value: unknown, fieldPath: string): ModelRe
     if (capabilities?.[capability] !== undefined && typeof capabilities[capability] !== 'boolean') {
       throw new Error(`Invalid model registry at ${fieldPath}.capabilities.${capability}: expected boolean`);
     }
+  }
+  if (capabilities?.supportsVideo === true
+    && (provider !== 'openrouter' || apiKind !== 'openai-completions' || capabilities.supportsVision !== true)) {
+    throw new Error(`Invalid model registry at ${fieldPath}.capabilities.supportsVideo: requires OpenRouter, openai-completions and supportsVision`);
   }
   if (capabilities?.thinkingLevelMap !== undefined) {
     const thinkingLevelMap = normalizeModelThinkingLevelMap(

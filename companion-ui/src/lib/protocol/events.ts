@@ -112,6 +112,8 @@ export interface StatusMessage {
 export interface TextMessage {
   type: 'text';
   data: string;
+  /** Only on the closing frame of a dialogue-only audio clip. */
+  caption?: string;
 }
 
 export interface AudioOutMessage {

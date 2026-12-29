@@ -37,6 +37,7 @@ export interface SatelliteHubSession {
   canListShards?: boolean;
   /** Gateway transport only: she can look at what a page shows her. */
   takesViews?: boolean;
+  takesFiles?: boolean;
   identity?: RuntimeIdentity;
 }
 

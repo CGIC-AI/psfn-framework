@@ -52,6 +52,7 @@ import {
 } from './companion-view-layout.js';
 import { DisplayHud } from './display-hud.js';
 import { Composer } from './composer.js';
+import type { CompanionUpload } from '../../../src/shared/contracts/companion-attachments.js';
 import { useComposerController } from './composer-controller.js';
 import {
   HUD_PATH,
@@ -161,14 +162,16 @@ export function App({ onAccessSettled }: {
   });
   const composer = useComposerController(`${fleet.activeCompanionId ?? 'none'}:${streamState.session?.activeShardId ?? 'companion'}`);
   const spriteHud = hud && document.querySelector('meta[name="hud-avatar"]')?.getAttribute('content') === 'sprite';
+  const deviceOwner = access.state === 'signed_in' ? access.displayStateBinding : access.state === 'signed_out' ? null : undefined;
   const ownAvatar = useCompanionAvatar(
     access.state === 'signed_in' && !spriteHud ? fleet.activeCompanionId : null,
     streamState.connection === 'ready',
+    deviceOwner,
   );
   const display = useCompanionDisplay(
     fleet.activeCompanionId,
     ownAvatar.state === 'ready',
-    access.state === 'signed_in' ? access.displayStateBinding : access.state === 'signed_out' ? null : undefined,
+    deviceOwner,
   );
   const spriteEnabled = display.mode === 'sprite';
   const spriteManifest = useSpriteManifest(!hud && spriteEnabled && !display.spritePack);
@@ -653,9 +656,9 @@ export function App({ onAccessSettled }: {
     }
   }
 
-  function sendUserText(text: string): boolean {
+  function sendUserText(text: string, attachments?: readonly CompanionUpload[]): boolean {
     if (!canSend || !storeRef.current || !sight.share()) return false;
-    storeRef.current.sendUserText(text, { interrupt: true });
+    storeRef.current.sendUserText(text, { interrupt: true, ...(attachments ? { attachments } : {}) });
     return true;
   }
 
@@ -738,6 +741,7 @@ export function App({ onAccessSettled }: {
         body={body}
         mouthOpen={mouthOpen}
         speaking={voicePlayback.active}
+        spokenCaption={voicePlayback.caption}
         touch={touch}
         pending={approvals.requests.some(request => request.status === 'pending')}
         microphone={browserMic.state}
@@ -824,6 +828,8 @@ export function App({ onAccessSettled }: {
               />
             )}
             <Composer
+              key={`${deviceOwner}:${fleet.activeCompanionId}:${streamState.session?.activeShardId ?? ''}`}
+              takesFiles={Boolean(streamState.session?.takesFiles && !streamState.session.activeShardId && !roomActive)}
               canSend={canSend}
               controller={composer}
               micActive={browserMic.state.phase === 'active'}

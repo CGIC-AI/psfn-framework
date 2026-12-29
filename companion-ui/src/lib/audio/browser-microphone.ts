@@ -391,7 +391,7 @@ export function describeMicrophoneFailure(error: unknown): string {
   }
   const resolved = microphoneError(error);
   if (resolved.name === 'NotAllowedError' || /permission|access was lost/iu.test(resolved.message)) {
-    return 'Allow microphone access in Settings.';
+    return 'Enable microphone permission in Settings.';
   }
   return `Microphone stopped: ${resolved.message}`;
 }

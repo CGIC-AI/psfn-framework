@@ -333,7 +333,7 @@ from anybody else.
 | On her | Gesture | What the conversation hears |
 | --- | --- | --- |
 | head | tap or a resting finger | `headpat` |
-| head, cheek, ear, tail | stroke | `petting` |
+| head, cheek, ear, tail | stroke; on an ear or the tail a finger that rests there counts too | `petting` |
 | cheek | tap / double tap | `poke` / `kiss` |
 | hand | hold | `hold` |
 | body | hold | `hug` |

@@ -31,7 +31,9 @@ describe('avatar region and gesture mapping', () => {
     ['cheek', 'double-tap', 'kiss'],
     ['cheek', 'drag', 'petting'],
     ['ear', 'drag', 'petting'],
+    ['ear', 'long-press', 'petting'],
     ['tail', 'drag', 'petting'],
+    ['tail', 'long-press', 'petting'],
     ['hand', 'long-press', 'hold'],
     ['body', 'long-press', 'hug'],
     ['ear', 'tap', 'twitch'],
@@ -43,7 +45,6 @@ describe('avatar region and gesture mapping', () => {
 
   it.each([
     ['cheek', 'long-press'],
-    ['ear', 'long-press'],
     ['tail', 'tap'],
     ['body', 'drag'],
   ] as const)('leaves unsupported %s %s combinations inert', (region, gesture) => {

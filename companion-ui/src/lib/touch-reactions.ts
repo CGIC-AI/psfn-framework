@@ -5,7 +5,7 @@ const HOLD_MS = 2_600;
 const SHORT_MS = 1_400;
 
 /** Her first answer to a touch, right where it happened. What it means to her comes back from the conversation. */
-export const TOUCH_REACTIONS: Readonly<Record<TouchAnswer, Reaction>> = {
+const TOUCH_REACTIONS: Readonly<Record<TouchAnswer, Reaction>> = {
   // Ears lie down flat under a hand.
   headpat: { expression: 'joy', intensity: 0.55, gaze: 'partner', ears: 'flat', tail: 'wag', holdMs: HOLD_MS },
   petting: { expression: 'love', intensity: 0.55, gaze: 'partner', ears: 'flat', tail: 'curl', holdMs: HOLD_MS },

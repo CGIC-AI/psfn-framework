@@ -18,8 +18,9 @@ export const DOUBLE_TAP_MS = 340;
 const MEANINGS: Readonly<Record<TouchRegion, Readonly<Partial<Record<AvatarGesture, TouchAnswer>>>>> = {
   head: { tap: 'headpat', 'long-press': 'headpat', drag: 'petting' },
   cheek: { tap: 'poke', 'double-tap': 'kiss', drag: 'petting' },
-  ear: { tap: 'twitch', drag: 'petting' },
-  tail: { drag: 'petting' },
+  // Both are so small in the picture that a stroke along them can be too short for a drag.
+  ear: { tap: 'twitch', 'long-press': 'petting', drag: 'petting' },
+  tail: { 'long-press': 'petting', drag: 'petting' },
   hand: { tap: 'glance', 'long-press': 'hold' },
   body: { tap: 'glance', 'long-press': 'hug' },
 };

@@ -225,6 +225,13 @@ describe('touching her 3D body', () => {
     };
   }
 
+  it('offers a kiss without a pointer', () => {
+    const onInteraction = vi.fn();
+    const { getByRole } = renderBody({ onInteraction });
+    fireEvent.click(getByRole('button', { name: 'Kiss' }));
+    expect(onInteraction).toHaveBeenCalledExactlyOnceWith({ kind: 'kiss', region: 'cheek', durationMs: 0 });
+  });
+
   it('answers a tap on the head and a stroke over it, without turning the view', () => {
     const { touch, then, onInteraction, getByRole } = renderBody();
     expect(touch('head')).toBe(true);

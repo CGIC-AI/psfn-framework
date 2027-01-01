@@ -273,6 +273,7 @@ export function AvatarView({
           <div className="avatar-model-affection" role="group" aria-label="Companion gestures">
             <button type="button" onClick={() => { showReaction({ kind: 'headpat', region: 'head' }); onInteraction({ kind: 'headpat', region: 'head', durationMs: 0 }); }}>Headpat</button>
             <button type="button" onClick={() => { showReaction({ kind: 'hug', region: 'body' }); onInteraction({ kind: 'hug', region: 'body', durationMs: 0 }); }}>Hug</button>
+            <button type="button" onClick={() => { showReaction({ kind: 'kiss', region: 'cheek' }); onInteraction({ kind: 'kiss', region: 'cheek', durationMs: 0 }); }}>Kiss</button>
           </div>
         )}
       </div>

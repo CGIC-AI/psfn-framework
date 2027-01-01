@@ -36,6 +36,8 @@ const HAND_LENGTH = 0.1;
 const SPOT_RADIUS: Readonly<Partial<Record<BodyRegion, number>>> = { ear: 0.04, tail: 0.045 };
 /** The round volumes of head, neck and hips reach over face, ears and hands that a person sees in front of them. */
 const SHOWS_THROUGH = 0.08;
+/** Just enough for her face to show through her head, but not through an arm before it. */
+const FACE_SHOWS_THROUGH = 0.05;
 
 /** How far along the ray it meets the rod, or null when it passes by. */
 function meets(ray: Ray, from: Vector3, to: Vector3, radius: number): number | null {
@@ -87,7 +89,7 @@ export function touchedRegion(ray: Ray, { humanoid, meta }: VRM, crown: number, 
       return { part, spot, radius, away: ray.distanceToPoint(spot) / radius };
     });
     const { part, spot, radius } = places.reduce((best, place) => place.away < best.away ? place : best);
-    feel(part, spot, spot, radius, SHOWS_THROUGH);
+    feel(part, spot, spot, radius, FACE_SHOWS_THROUGH);
   }
   const neck = at('neck');
   if (neck) {

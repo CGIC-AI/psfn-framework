@@ -169,6 +169,9 @@ export class Physics {
   /** True while a result is under way. */
   get busy(): boolean { return !this.dead && this.free === null; }
 
+  /** Lets everything come to rest in the next pose instead of swinging there. Until that is done it hangs as it did. */
+  anew(): void { this.settle = true; }
+
   /** Called once for every picture, when her pose is final. `hand` is the ray through a finger on her. */
   advance(dt: number, still: boolean, hand: Ray | null = null): void {
     if (this.dead) return;

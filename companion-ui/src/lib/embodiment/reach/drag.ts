@@ -26,7 +26,9 @@ export class Drag {
   }
 
   /** Brings the plane closer (below 1) or moves it away (above 1). */
-  deepen(factor: number): void { this.distance = clamp(this.distance * factor, this.start * DEPTH.nearest, this.start * DEPTH.farthest); }
+  deepen(factor: number): void { this.push(this.distance * (factor - 1)); }
+  /** The same in metres, along the way the camera looked at the beginning: below 0 is closer. */
+  push(by: number): void { this.distance = clamp(this.distance + by, this.start * DEPTH.nearest, this.start * DEPTH.farthest); }
 
   /** How far the place has moved since the beginning. */
   moved(ray: Ray, into: Vector3): Vector3 {

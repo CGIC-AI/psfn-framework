@@ -1,4 +1,4 @@
-import { HalfFloatType, Matrix4, Vector2, WebGLRenderTarget, type Object3D, type PerspectiveCamera, type Scene, type WebGLRenderer } from 'three';
+import { HalfFloatType, Matrix4, Vector2, WebGLRenderTarget, type Object3D, type PerspectiveCamera, type Scene, type Vector3, type WebGLRenderer } from 'three';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { screenSheet, type Backdrop } from './backdrop.js';
@@ -140,6 +140,20 @@ void main() {
     if (this.renderer.xr.isPresenting) this.hifi?.plain(); else this.hifi?.before(this.root, camera);
     try { this.renderer.render(this.scene, camera); }
     finally { this.wall.visible = true; }
+  }
+
+  /**
+   * For somebody who stands in the room with her: a place that is built around her is drawn first, sharp and whole as it
+   * is seen from `eye`, and she into the same depth. Both eyes at once, right into what the renderer draws on.
+   */
+  drawAround(camera: PerspectiveCamera, eye: Vector3): void {
+    const { renderer, backdrop } = this;
+    if (backdrop.solid) {
+      const draw = (): void => { renderer.render(backdrop.scene, camera); };
+      if (backdrop.whole) backdrop.whole(draw, eye); else draw();
+      renderer.autoClear = false;
+    }
+    try { this.drawPassthrough(camera); } finally { renderer.autoClear = true; }
   }
 
   /** Shaders differ between canvas and film, so they have to be prepared for the one they will draw on. */

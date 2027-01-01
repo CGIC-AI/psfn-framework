@@ -2,6 +2,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { Vector3 } from 'three';
 import { expect, it } from 'vitest';
+import { changeScene, type RoomEdit } from '../documents/room-edits.js';
 import type { Scene, SceneObject } from '../world/scene.js';
 import { STUDIO } from '../world/studio.js';
 import { ObjectRoom } from './room.js';
@@ -62,5 +63,52 @@ it('brings back a thing whose place is no number any more', async () => {
   for (let step = 0; step < 90; step += 1) { room.step(); highest = Math.max(highest, cup.pose.place.y); }
   expect(highest).toBeGreaterThan(0.95);
   expect(cup.pose.place.y).toBeCloseTo(0.81, 2);
+  room.dispose();
+});
+
+const edited = (edit: RoomEdit, scene: Scene = STUDIO): Scene => changeScene(scene, edit)!;
+const stands = (room: ObjectRoom, id: string): number => room.poses.get(id)!.place.y;
+
+it('builds only what an edit has changed, and goes on with everything else', async () => {
+  const room = await ObjectRoom.open(STUDIO);
+  steps(room, 20);
+  const [cup, pose] = [room.props.get('cup')!, room.poses.get('desk')!];
+  const box: SceneObject = { id: 'box', shape: 'box', size: [0.1, 0.1, 0.1], world: { p: [0, 0.5, 1], q: [0, 0, 0, 1] }, mass: 1, anchors: [] };
+  const scene = edited({ kind: 'resize', id: 'desk', size: [0.6, 0.5, 1.2] }, edited({ kind: 'add', object: box }));
+  room.change(scene, id => scene.objects.find(object => object.id === id)!.world);
+  room.put('desk', scene.objects[1]!.world);
+  room.settle(new Set(['desk', 'box']));
+  expect([room.props.get('cup'), room.poses.get('desk')]).toEqual([cup, pose]);
+  steps(room, 90);
+  // The desk is lower now, and the cup with it.
+  expect(stands(room, 'cup')).toBeCloseTo(0.55, 2);
+  expect(stands(room, 'box')).toBeCloseTo(0.05, 2);
+  // What weighs nothing stands still from now on, also in the air.
+  const light = edited({ kind: 'weigh', id: 'box', mass: 0 }, scene);
+  room.change(light, id => light.objects.find(object => object.id === id)!.world);
+  expect([room.props.has('box'), room.poses.has('box')]).toEqual([false, true]);
+  room.change(STUDIO, () => box.world);
+  expect(room.poses.has('box')).toBe(false);
+  room.dispose();
+});
+
+it('sets a thing down on top of what has come into its place, and wakes what stood on a thing that was moved', async () => {
+  const tray: SceneObject = { id: 'tray', shape: 'box', size: [0.4, 0.04, 0.4], world: { p: [0, 0.48, -1.6], q: [0, 0, 0, 1] }, mass: 2, anchors: [] };
+  const room = await ObjectRoom.open({ ...STUDIO, objects: [...STUDIO.objects, tray] });
+  room.put('cup', { p: [0, 0.55, -1.6], q: [0, 0, 0, 1] });
+  steps(room, 200);
+  expect(room.props.get('cup')!.body.isSleeping()).toBe(true);
+  room.put('tray', { p: [0, 0.02, 1.6], q: [0, 0, 0, 1] });
+  room.settle(new Set(['tray']));
+  steps(room, 90);
+  expect(stands(room, 'cup')).toBeCloseTo(0.51, 2);
+  // The desk is pushed to where the cup stands. Inside of it the cup would be thrown about.
+  room.put('bench', { p: [0, 0.23, 2], q: [0, 0, 0, 1] });
+  room.put('desk', { p: [0, 0.38, -1.6], q: [0, 0, 0, 1] });
+  room.settle(new Set(['bench', 'desk']));
+  let highest = 0;
+  for (let step = 0; step < 90; step += 1) { room.step(); highest = Math.max(highest, stands(room, 'cup')); }
+  expect(stands(room, 'cup')).toBeCloseTo(0.81, 2);
+  expect(highest).toBeLessThan(0.82);
   room.dispose();
 });

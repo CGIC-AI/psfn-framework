@@ -41,7 +41,8 @@ const TOUCHING = 0.004;
 
 /** Something in the room that can be moved. It belongs to one hand at a time. */
 export interface Prop {
-  readonly object: SceneObject;
+  /** As the room has it since its last edit. */
+  object: SceneObject;
   readonly body: RigidBody;
   readonly collider: Collider;
   readonly pose: Pose;
@@ -65,30 +66,38 @@ export class ObjectRoom {
   readonly props = new Map<string, Prop>();
   /** Where every object is right now. The same poses for good; only what moves changes them. */
   readonly poses = new Map<string, Pose>();
-  /** What never moves, by the id of its object, and the floor. */
+  /** What never moves, by the id of its object. */
   private readonly fixed = new Map<string, Collider>();
+  private readonly ground: RigidBody;
+  private readonly floor: Collider;
 
-  private constructor(readonly rapier: Rapier, readonly world: World, readonly scene: Scene) {
-    const { RigidBodyDesc, ColliderDesc } = rapier;
-    const ground = world.createRigidBody(RigidBodyDesc.fixed());
-    const [width, depth] = scene.size;
-    world.createCollider(ColliderDesc.cuboid(width / 2, FLOOR / 2, depth / 2).setTranslation(0, -FLOOR / 2, 0).setCollisionGroups(groups('fixed')), ground);
-    for (const object of scene.objects) {
-      const pose = newPose(object.world);
-      this.poses.set(object.id, pose);
-      const desc = new ColliderDesc(this.shapeOf(object)).setFriction(0.7);
-      const { x, y, z } = pose.place;
-      if (object.mass === 0) {
-        desc.setTranslation(x, y, z).setRotation(pose.turn).setCollisionGroups(groups('fixed'));
-        this.fixed.set(object.id, world.createCollider(desc, ground));
-        continue;
-      }
-      const body = world.createRigidBody(RigidBodyDesc.dynamic().setTranslation(x, y, z).setRotation(pose.turn).setCcdEnabled(true));
-      const collider = world.createCollider(desc.setMass(object.mass).setCollisionGroups(groups('prop')), body);
-      this.props.set(object.id, { object, body, collider, pose, home: copyPose(pose, newPose()), owner: null, spares: null, tie: null, calm: 0, loose: null });
-    }
+  private constructor(readonly rapier: Rapier, readonly world: World, private current: Scene) {
+    this.ground = world.createRigidBody(rapier.RigidBodyDesc.fixed());
+    this.floor = world.createCollider(rapier.ColliderDesc.cuboid(...this.slab).setTranslation(0, -FLOOR / 2, 0).setCollisionGroups(groups('fixed')), this.ground);
+    for (const object of current.objects) this.build(object, newPose(object.world));
     // Only a step makes the room answer questions about what is in it.
     world.step();
+  }
+
+  /** The room as it was read, or as somebody has edited it since. */
+  get scene(): Scene { return this.current; }
+
+  /** Half of the floor on every side. */
+  private get slab(): readonly [number, number, number] { const { size: [width, depth] } = this.current; return [width / 2, FLOOR / 2, depth / 2]; }
+
+  private build(object: SceneObject, pose: Pose): void {
+    const { world, rapier: { RigidBodyDesc, ColliderDesc } } = this;
+    this.poses.set(object.id, pose);
+    const desc = new ColliderDesc(this.shapeOf(object)).setFriction(0.7);
+    const { x, y, z } = pose.place;
+    if (object.mass === 0) {
+      desc.setTranslation(x, y, z).setRotation(pose.turn).setCollisionGroups(groups('fixed'));
+      this.fixed.set(object.id, world.createCollider(desc, this.ground));
+      return;
+    }
+    const body = world.createRigidBody(RigidBodyDesc.dynamic().setTranslation(x, y, z).setRotation(pose.turn).setCcdEnabled(true));
+    const collider = world.createCollider(desc.setMass(object.mass).setCollisionGroups(groups('prop')), body);
+    this.props.set(object.id, { object, body, collider, pose, home: copyPose(pose, newPose()), owner: null, spares: null, tie: null, calm: 0, loose: null });
   }
 
   /** Rapier is large, so it is loaded only for a room that has use for it. */
@@ -121,8 +130,69 @@ export class ObjectRoom {
     const collider = this.fixed.get(id);
     collider?.setTranslationWrtParent(pose.place);
     collider?.setRotationWrtParent(pose.turn);
-    // What stood on it may fall now.
-    for (const { body } of this.props.values()) body.wakeUp();
+  }
+
+  /**
+   * Takes over what an edit has made of the room, and builds anew only what has another shape or weight. Where things
+   * are `put` says; only what is new begins where `place` has it. Nobody may hold what changes or goes.
+   */
+  change(scene: Scene, place: (id: string) => Transform): void {
+    const before = new Map(this.current.objects.map(object => [object.id, object]));
+    const [width, depth] = this.current.size;
+    this.current = scene;
+    if (width !== scene.size[0] || depth !== scene.size[1]) this.floor.setHalfExtents(vectorOf(this.slab));
+    for (const id of before.keys()) if (!scene.objects.some(object => object.id === id)) this.remove(id);
+    for (const object of scene.objects) {
+      const old = before.get(object.id);
+      const prop = this.props.get(object.id);
+      if (old && sameBody(old, object)) { if (prop) prop.object = object; continue; }
+      // Whoever draws it goes on with the same pose.
+      const pose = this.poses.get(object.id) ?? newPose(place(object.id));
+      this.remove(object.id);
+      this.build(object, pose);
+    }
+  }
+
+  /**
+   * After something was moved or edited: whatever is inside of something now is put on top of it, and settles there.
+   * What has lost its ground falls by itself. Of two things that can both be moved the heavier one stays.
+   */
+  settle(moved: ReadonlySet<string>): void {
+    for (const prop of this.props.values()) {
+      const { object, body, pose, home } = prop;
+      if (prop.owner !== null) continue;
+      const own = moved.has(object.id);
+      const others = this.current.objects.filter(({ id, mass }) => id !== object.id && (own || moved.has(id))
+        && (mass === 0 || mass > object.mass || (mass === object.mass && own)));
+      let lifted = false;
+      for (let under; (under = others.find(other => this.overlap(object, pose, other)));) {
+        const at = this.poses.get(under.id)!;
+        pose.place.y = at.place.y + depthOf(under, at.turn) + depthOf(object, pose.turn) + TOUCHING;
+        lifted = true;
+      }
+      if (!lifted) continue;
+      prop.loose = null;
+      copyPose(pose, home);
+      still(body, pose);
+    }
+  }
+
+  private overlap(one: SceneObject, { place, turn }: Pose, other: SceneObject): boolean {
+    const at = this.poses.get(other.id)!;
+    return this.shapeOf(one, TOUCHING).intersectsShape(place, turn, this.shapeOf(other), at.place, at.turn);
+  }
+
+  /** Takes everybody out who is no thing of this room. */
+  clear(): void {
+    const own = new Set([this.ground.handle, ...[...this.props.values()].map(({ body }) => body.handle)]);
+    for (const prop of this.props.values()) {
+      if (prop.tie) this.release(prop);
+      prop.owner = prop.spares = null;
+      prop.collider.setCollisionGroups(groups('prop'));
+    }
+    const others: RigidBody[] = [];
+    this.world.forEachRigidBody((body) => { if (!own.has(body.handle)) others.push(body); });
+    for (const body of others) this.world.removeRigidBody(body);
   }
 
   /** How far away a ray meets her, in metres; null beside her. */
@@ -130,12 +200,13 @@ export class ObjectRoom {
     return this.world.castRay(new this.rapier.Ray(origin, direction), FAR, true, undefined, asks(KIND.left | KIND.right | KIND.body))?.timeOfImpact ?? null;
   }
 
-  /** Takes something out that stood still. */
+  /** Takes something out. Whoever had it in the hand has it no longer. */
   remove(id: string): void {
-    const collider = this.fixed.get(id);
-    if (!collider) return;
-    this.world.removeCollider(collider, true);
+    const [collider, prop] = [this.fixed.get(id), this.props.get(id)];
+    if (collider) this.world.removeCollider(collider, true);
+    if (prop) { this.release(prop); this.world.removeRigidBody(prop.body); }
     this.fixed.delete(id);
+    this.props.delete(id);
     this.poses.delete(id);
   }
 
@@ -153,7 +224,7 @@ export class ObjectRoom {
     const joint = this.world.createImpulseJoint(JointData.fixed(held.place, held.turn, { x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: 0, w: 1 }), hand, prop.body, true);
     prop.tie = { hand, held, free: () => { if (joint.isValid()) this.world.removeImpulseJoint(joint, true); } };
     prop.calm = 0;
-    // Her arm knows what it carries: it does not sink under the weight, also when forces move it.
+    // Her arm carries it, so it does not fall. What an arm that yields feels of its weight comes from `RoomObjects`.
     prop.body.setGravityScale(0, true);
   }
 
@@ -234,10 +305,7 @@ export class ObjectRoom {
   }
 
   /** From its middle down to its lowest point in this pose, in metres. */
-  depth({ object: { shape, size: [x, y, z] } }: Prop, turn: Quaternion): number {
-    up.copy(UP).applyQuaternion(back.copy(turn).invert());
-    return Math.abs(up.y) * y / 2 + (shape === 'cylinder' ? Math.hypot(up.x, up.z) * x / 2 : (Math.abs(up.x) * x + Math.abs(up.z) * z) / 2);
-  }
+  depth({ object }: Prop, turn: Quaternion): number { return depthOf(object, turn); }
 
   /** Whether it could be in this pose without being inside of anything else. */
   free({ object, collider }: Prop, { place, turn }: Pose): boolean {
@@ -283,6 +351,16 @@ export class ObjectRoom {
     for (const side of SIDES) { const prop = this.heldBy(side); if (prop) this.release(prop); }
     this.world.free();
   }
+}
+
+const vectorOf = ([x, y, z]: readonly [number, number, number]): { x: number; y: number; z: number } => ({ x, y, z });
+/** Whether both are the same for whatever meets them. */
+export const sameBody = (one: SceneObject, other: SceneObject): boolean =>
+  one.shape === other.shape && one.mass === other.mass && one.size.every((extent, axis) => extent === other.size[axis]);
+
+function depthOf({ shape, size: [x, y, z] }: SceneObject, turn: Quaternion): number {
+  up.copy(UP).applyQuaternion(back.copy(turn).invert());
+  return Math.abs(up.y) * y / 2 + (shape === 'cylinder' ? Math.hypot(up.x, up.z) * x / 2 : (Math.abs(up.x) * x + Math.abs(up.z) * z) / 2);
 }
 
 /** Puts a body somewhere, at rest. */

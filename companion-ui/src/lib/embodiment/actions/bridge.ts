@@ -29,8 +29,8 @@ export interface BridgeOptions {
   readonly allows?: Permissions;
   /** Plays what the controller streams for a line; false when no line waits for sound. While there is none, a controller is offered captions only. */
   readonly speech?: () => { readonly receive: (chunk: SpeechChunk) => boolean } | null;
-  /** What touches her in this step. Only asked while the person shares it. */
-  readonly touches?: () => readonly Touch[];
+  /** What touches her in this step, or null while nobody can, which ends every touch at once. Only asked while the person shares it. */
+  readonly touches?: () => readonly Touch[] | null;
 }
 
 /** What one side may ask of the other. Times in milliseconds. */
@@ -93,7 +93,7 @@ export class ControllerBridge {
       if (status !== 'accepted' && status !== 'running') this.lines.delete(id);
       this.send({ kind: 'result', body: result });
       onResult?.(result);
-    });
+    }, { outside: true });
     channel.onClose(() => { this.end(); });
     channel.onMessage((data) => { this.receive(data); });
     this.send({ kind: 'hello', body: { token } });
@@ -117,7 +117,8 @@ export class ControllerBridge {
         if (this.sight() !== this.known) this.announce();
       }
       if (this.allowed.contact && this.touches) {
-        for (const event of this.contacts.advance(this.touches(), () => this.actions.state().tick)) this.send({ kind: 'contact', body: event });
+        const [touches, tick] = [this.touches(), () => this.actions.state().tick];
+        for (const event of touches ? this.contacts.advance(touches, tick) : this.contacts.flush(tick)) this.send({ kind: 'contact', body: event });
       }
     }
     this.flush();
@@ -227,8 +228,11 @@ export class ControllerBridge {
     return command.action !== 'gesture' || gestures.some(({ name }) => name === command.name);
   }
 
-  /** What `ready` would say, apart from what changes all the time. */
-  private sight(): string { return JSON.stringify([this.abilities, this.actions.state().anchors]); }
+  /** What `ready` would say, apart from what changes all the time. It hears too when she takes commands again. */
+  private sight(): string {
+    const { anchors, stopped } = this.actions.state();
+    return JSON.stringify([this.abilities, anchors, stopped]);
+  }
 
   private flooded(kind: keyof typeof RATE): boolean {
     const now = this.now();

@@ -446,6 +446,27 @@ describe('Companion', () => {
     expect(companion.touched(through)).toBe('head');
   });
 
+  it('shows the face of a clip instead of her own, and still blinks and talks', async () => {
+    const { vrm, companion } = await open();
+    const weight = (name: string): number => vrm.expressionManager!.getExpression(name)!.weight;
+    companion.act(action({ expression: 'grief', holdMs: 10_000 }));
+    run(companion, 1);
+    expect(weight('grief')).toBeGreaterThan(0.9);
+    companion.mask = () => new Map([['joy', 0.6]]);
+    companion.mouth.hear(() => 0.7);
+    let blinked = 0;
+    for (let step = 0; step < 60 * 12; step += 1) {
+      companion.advance(STEP, WATCHING, false);
+      blinked = Math.max(blinked, weight('blink'));
+      expect([weight('joy'), weight('grief')]).toEqual([0.6, 0]);
+    }
+    expect(companion.mouth.open).toBeGreaterThan(0);
+    expect(blinked).toBeGreaterThan(0.9);
+    companion.mask = null;
+    run(companion, 0.1);
+    expect(weight('joy')).toBe(0);
+  });
+
   describe('with hands that nobody thinks of', () => {
     const FINGERS = ['Thumb', 'Index', 'Middle', 'Ring', 'Little'] as const;
     const bends = (vrm: VRM, side: 'left' | 'right'): number[] => FINGERS.map(finger =>

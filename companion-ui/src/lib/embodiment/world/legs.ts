@@ -23,6 +23,9 @@ const LAP = { along: 0.6, inward: 0.35, inside: 0.02, above: 0.02 } as const;
 const HANGS = { from: 0.55, to: 0.8 } as const;
 /** More room on every side than this nobody takes, in metres: wider shoulders turn, and the desk of the studio leaves no more. */
 const WIDEST = 0.245;
+/** The room that somebody takes up, in metres. */
+export interface Bulk { readonly radius: number; readonly height: number }
+export const bulkOf = ({ halfWidth, crown, floor }: Figure): Bulk => ({ radius: Math.min(halfWidth, WIDEST), height: crown - floor });
 /** Without skin to measure, what is below the joint of a leg, as a share of the length of a thigh. */
 const FLESH = 0.17;
 
@@ -81,7 +84,7 @@ export class Legs {
     const long = legs[0]!.lower.position.length();
     const size = (figure.eyes - figure.hips) / COMMON;
     this.build = {
-      radius: Math.min(figure.halfWidth, WIDEST), height: figure.crown - figure.floor, size,
+      ...bulkOf(figure), size,
       stance: { left, right }, hips: hips.y, ankle: ankles[0]!.y, above: hips.y - thigh.y, thigh: long, shin: legs[0]!.end.position.length(),
       under: fleshBelow(vrm, long) ?? long * FLESH,
     };

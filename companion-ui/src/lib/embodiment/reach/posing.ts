@@ -5,7 +5,9 @@ import type { Figure } from '../framing.js';
 import { JOINTS, skeletonOf, Stance, type JointName, type Skeleton, type Turns } from './skeleton.js';
 import { POSE_SCHEMA, POSED, parsePose, type SavedPin, type SavedPose } from './saved-pose.js';
 import { EFFECTORS, type Effector } from './effectors.js';
+import { Soles } from './soles.js';
 import { Solver, type Target, type Targets } from './solver.js';
+import type { Transform } from '../world/scene.js';
 
 /** A hand that was let go is back in the motion after so long, in seconds. */
 const RELEASE = 0.18;
@@ -17,6 +19,8 @@ const LAG = 0.06;
 const PALM = 0.03;
 /** A pose whose pins she misses by more than this is not hers. As a share of the height of her hips. */
 const MISFIT = 0.05;
+/** A place that somebody names in numbers is taken only when she gets this close to it: the same share, and in radians. */
+const EXACT = { place: 0.02, turn: 0.1 } as const;
 const FEET = ['leftFoot', 'rightFoot'] as const;
 
 export interface ReachOptions {
@@ -45,6 +49,15 @@ export interface Held {
   /** Where its pin belongs to; null while there is none. */
   readonly frame: PinFrame | null;
   /** How far the part is from where it shall be, in metres. */
+  readonly missing: number;
+}
+
+/** A part of her as an editor shows it. Places and turns are meant in the room, and turns as in `ReachOptions`. */
+export interface PartOfHer {
+  readonly pin: { readonly frame: PinFrame; readonly turned: boolean } | null;
+  readonly target: Transform | null;
+  readonly actual: Transform;
+  /** How far apart the two are, in metres. */
   readonly missing: number;
 }
 
@@ -78,11 +91,13 @@ interface Fixed { readonly place: Vector3; readonly turn: Quaternion | null }
 /** Feet that stay where they stood, with the hips that stand on them. */
 interface Stand { readonly hips: Quaternion; weight: number; readonly feet: readonly { readonly foot: typeof FEET[number]; readonly target: Target & { weight: number } }[]; released: number | null }
 /** Where a saved pose pins a part of her. */
-interface Pinned { readonly effector: Effector; readonly place: Vector3; readonly turn: Quaternion | null; readonly world: boolean }
+interface Pinned { readonly effector: Effector; readonly place: Vector3; /** So far it was in the ground, in metres. */ readonly sunk: number; readonly turn: Quaternion | null; readonly world: boolean }
 /** A pose on all bones at once. */
 interface Shape { readonly hips: Vector3; readonly turns: Map<VRMHumanBoneName, Quaternion> }
+/** A saved pose at her own size. */
+interface Fitted { readonly to: Shape; readonly pins: readonly Pinned[] }
 /** The pose that she holds instead of her motion, and what she comes from; null is the motion itself. */
-interface Hold { readonly from: Shape | null; readonly to: Shape | null; time: number }
+interface Hold { readonly from: Shape | null; readonly to: Shape | null; /** How long the way from one to the other takes, in seconds, and how much of it is over. */ readonly seconds: number; time: number }
 
 const HALF_TURN = new Quaternion(0, 1, 0, 0);
 const [way, step] = [new Vector3(), new Vector3()];
@@ -96,7 +111,14 @@ export class Posing {
   private readonly goals = new Map<Effector, Goal>();
   private stands: Stand | null = null;
   private hold: Hold | null = null;
+  /** Called before each of her steps, with its seconds, while something else than her motion tells her how to stand. */
+  score: ((dt: number) => void) | null = null;
+  /** What `commit` has made last, as long as she holds it. */
+  private made: SavedPose | null = null;
+  /** Her hair has to start from rest in the pose of this step. */
+  private fresh = false;
   private readonly solver: Solver;
+  private readonly soles: Soles;
   /** The motion with its breath and gaze, and what came of it. */
   private readonly source: Turns;
   private readonly result: Turns;
@@ -105,13 +127,13 @@ export class Posing {
   private readonly hips: Object3D;
   private readonly root: Object3D;
   private readonly skin: VRM['humanoid'];
+  private readonly vrm: VRM;
   /** What the motion gave her before anybody else touched it, and where the held pose put her before she breathed. */
   private readonly motion: Shape;
   private readonly posed: Shape;
   private touched = false;
   private readonly rest: Vector3;
   private readonly height: number;
-  private readonly ankles: number;
   private readonly ground: number;
 
   /** Null for a figure that lacks a limb. It has to be at rest. */
@@ -127,6 +149,7 @@ export class Posing {
 
   private constructor(vrm: VRM, private readonly skeleton: Skeleton, figure: Figure) {
     const { humanoid } = vrm;
+    this.vrm = vrm;
     this.skin = humanoid;
     this.root = humanoid.normalizedHumanBonesRoot;
     this.nodes = skeleton.joints.map(({ name }) => humanoid.getNormalizedBoneNode(name)!);
@@ -139,9 +162,12 @@ export class Posing {
     [this.motion, this.posed] = [shape(), shape()];
     this.rest = this.hips.position.clone();
     this.height = Math.max(1e-3, figure.hips - figure.floor);
-    const stance = new Stance(skeleton).read(this.read(turns()));
-    this.ankles = Math.min(...FEET.map(foot => stance.places[this.solver.jointOf(foot)]!.y));
     this.ground = this.rest.y - this.height;
+    const toes = (side: 'left' | 'right'): Vector3 | undefined => {
+      const bone = humanoid.getNormalizedBoneNode(`${side}Toes`);
+      return bone ? placeIn(bone, this.root) : undefined;
+    };
+    this.soles = new Soles(skeleton, this.ground, this.height, { leftFoot: toes('left'), rightFoot: toes('right') });
   }
 
   /** True while anything but her motion moves her. */
@@ -154,6 +180,23 @@ export class Posing {
         const now = this.skin.getRawBoneNode(effector)!.getWorldPosition(new Vector3());
         return { effector, owner, pinned: pin, frame: pin ? fixed ? 'world' : 'root' : null, missing: now.distanceTo(this.root.localToWorld(wanted.clone())) };
       });
+  }
+
+  /** All of her parts as they are now. */
+  get parts(): ReadonlyMap<Effector, PartOfHer> {
+    const { turns } = this.now();
+    return new Map(EFFECTORS.map((effector) => {
+      const goal = this.goals.get(effector);
+      const { owner = null, pin = false, fixed = null, kept = null } = goal ?? {};
+      const at = this.skin.getRawBoneNode(effector)!.getWorldPosition(new Vector3());
+      const actual: Transform = { p: at.toArray(), q: this.inRoom(turns[this.solver.jointOf(effector)]!).toArray() };
+      const wanted = goal && (owner !== null || pin) ? this.root.localToWorld(goal.wanted.clone()) : null;
+      return [effector, {
+        pin: pin ? { frame: fixed ? 'world' : 'root', turned: (kept ?? goal!).turn !== null } : null,
+        target: wanted && { p: wanted.toArray(), q: goal!.turn ? this.inRoom(goal!.turn).toArray() : actual.q },
+        actual, missing: wanted?.distanceTo(at) ?? 0,
+      }];
+    }));
   }
 
   /** `target` is a place in the room. Null lets go. False when somebody else holds that part. */
@@ -169,11 +212,12 @@ export class Posing {
     const values = [target.x, target.y, target.z, weight, ...(rotation ?? [])];
     if (!values.every(Number.isFinite) || (rotation && Math.hypot(...rotation) < 1e-3)) return false;
     const taken = this.take(effector);
+    this.made = null;
     if (taken.pin && taken.owner === null) taken.kept = { wanted: taken.wanted.clone(), turn: taken.turn?.clone() ?? null, fixed: taken.fixed };
     taken.owner = owner;
     taken.strength = Math.min(1, Math.max(0, weight));
     taken.wanted.copy(this.root.worldToLocal(target.clone()));
-    this.keepAbove(effector, taken.wanted);
+    taken.wanted.y = Math.max(taken.wanted.y, this.lowest(effector));
     if (rotation) taken.turn = this.inHer(spin.fromArray(rotation));
     else if (!taken.pin) taken.turn = null;
     this.settle();
@@ -186,12 +230,15 @@ export class Posing {
     if (!goal || goal.owner !== owner) return;
     const { kept } = goal;
     this.letGo(effector, goal);
-    if (kept && goal.pin) { goal.wanted.copy(kept.wanted); goal.turn = kept.turn; goal.fixed = kept.fixed; }
+    // She stops on her way there.
+    if (!goal.pin) goal.wanted.copy(goal.place);
+    else if (kept) { goal.wanted.copy(kept.wanted); goal.turn = kept.turn; goal.fixed = kept.fixed; }
   }
 
   /** Keeps a part of her where it is right now, whoever lets go of it. Again with other options it changes only those. */
   pin(effector: Effector, on: boolean, { frame, turned }: PinOptions = {}): void {
     const goal = this.goals.get(effector);
+    this.made = null;
     if (on) {
       const { places, turns } = this.now();
       const pinned = this.take(effector);
@@ -229,66 +276,152 @@ export class Posing {
     if (this.stands?.released != null) this.stands = null;
   }
 
-  /** Her pose without her breath and her gaze, which come back by themselves. */
+  /** Her pose without her breath and her gaze, which come back by themselves, and with everything that is held where it is going. */
   saved(): SavedPose {
-    const { skeleton: { front }, posed, touched } = this;
+    const { skeleton: { front }, height } = this;
+    const { stance, shape } = this.calm();
     const bones: Partial<Record<VRMHumanBoneName, readonly [number, number, number, number]>> = {};
-    // Solved once more for a body that does not breathe, or the arm would keep its answer to this very breath.
-    const from: Turns = touched ? { hips: posed.hips, turns: this.nodes.map((_, at) => posed.turns.get(this.skeleton.joints[at]!.name)!) } : this.source;
-    const calm = touched ? new Solver(this.skeleton) : null;
-    const into: Turns = { hips: new Vector3(), turns: this.nodes.map(() => new Quaternion()) };
-    calm?.solve(from, this.targets(), this.stands, 1, into);
-    for (const [name, bone] of this.bones) {
-      const joint = this.skeleton.joints.findIndex(one => one.name === name);
-      const turn = !touched || isFinger(name) ? bone.quaternion : joint >= 0 ? into.turns[joint]! : posed.turns.get(name)!;
-      bones[name] = ahead(spin.copy(turn).normalize(), front);
-    }
-    const hips = touched ? into.hips : this.hips.position;
+    for (const [name, turn] of shape.turns) bones[name] = ahead(spin.copy(turn).normalize(), front);
     const at = ({ x, y, z }: Vector3): readonly [number, number, number] => [x * front, y, z * front];
-    const { places } = calm?.stance ?? this.now();
-    const pins = [...this.goals].flatMap(([effector, { pin, wanted, turn, fixed, missing }]): SavedPin[] => {
+    const pins = [...this.goals].flatMap(([effector, { pin, wanted, turn: held, fixed, kept }]): SavedPin[] => {
       if (!pin) return [];
+      const place = stance.places[this.solver.jointOf(effector)]!;
       // A pin she cannot reach is saved where she holds on instead.
-      way.copy(missing > this.height * 0.01 ? places[this.solver.jointOf(effector)]! : wanted);
+      way.copy(place.distanceTo(wanted) > height * 0.01 ? place : wanted);
+      // Whoever turns a part does not lock it.
+      const turn = kept && !kept.turn ? null : held;
       if (fixed) {
-        const { place, turn: there } = this.fix({ wanted: way, turn });
-        return [{ effector, at: place.toArray(), ...(there && { turn: there.toArray() }), frame: 'world' }];
+        const { place: there, turn: turned } = this.fix({ wanted: way, turn });
+        return [{ effector, at: there.toArray(), ...(turned && { turn: turned.toArray() }), frame: 'world' }];
       }
       way.y -= this.ground;
       return [{ effector, at: at(way), ...(turn && { turn: ahead(turn, front) }) }];
     });
-    return { schema: POSE_SCHEMA, height: this.height, hips: at(way.copy(hips).sub(this.rest)), bones, pins };
+    return { schema: POSE_SCHEMA, height, hips: at(way.copy(shape.hips).sub(this.rest)), bones, pins };
+  }
+
+  /** What her body comes to rest in when nobody moves anything any more. It does not breathe, or an arm would keep its answer to this very breath. */
+  private calm(more: Targets = {}, where: 'wanted' | 'place' = 'wanted'): { readonly stance: Stance; readonly shape: Shape } {
+    const { hold, touched, skeleton, stands } = this;
+    const from = hold?.to ?? (touched ? hold ? this.motion : this.posed : null);
+    const into = from ? turnsOf(from, skeleton) : this.read({ hips: new Vector3(), turns: this.nodes.map(() => new Quaternion()) });
+    if (hold) this.soles.lift(into);
+    const targets: Partial<Record<Effector, Target>> = {};
+    const standing = stands?.released === null ? stands : null;
+    for (const { foot, target } of standing?.feet ?? []) targets[foot] = target;
+    for (const [effector, goal] of this.goals) {
+      const { turn, strength, pin, released } = goal;
+      if (released === null) targets[effector] = { place: goal[where], turn, weight: strength, pin };
+    }
+    Object.assign(targets, more);
+    if (Object.keys(targets).length > 0) new Solver(skeleton).solve(into, targets, standing, 1, into);
+    for (const foot of FEET) if (hold || this.goals.has(foot) || more[foot]) this.soles.flatten(into, foot);
+    const turns = new Map(this.bones.map(([name, bone]) => {
+      const joint = skeleton.joints.findIndex(one => one.name === name);
+      return [name, joint >= 0 ? into.turns[joint]! : isFinger(name) && !hold?.to ? bone.quaternion.clone() : (from?.turns.get(name) ?? bone.quaternion).clone()];
+    }));
+    return { stance: new Stance(skeleton).read(into), shape: { hips: into.hips, turns } };
+  }
+
+  /** Whether a part would get to a place in the room, turned like this unless that is null, while every pin stays where it is. */
+  reaches(effector: Effector, p: Transform['p'], q: Transform['q'] | null): boolean {
+    const place = this.root.worldToLocal(new Vector3(...p));
+    const turn = q && this.inHer(new Quaternion(...q));
+    const { stance } = this.calm({ [effector]: { place: place.clone().setY(Math.max(place.y, this.lowest(effector))), turn, weight: 1, pin: this.pinned(effector) } });
+    const joint = this.solver.jointOf(effector);
+    const near = (at: number, where: Vector3): boolean => stance.places[at]!.distanceTo(where) <= this.height * EXACT.place;
+    return near(joint, place) && (!turn || stance.turns[joint]!.angleTo(turn) <= EXACT.turn)
+      && [...this.goals].every(([part, { pin, wanted }]) => part === effector || !pin || near(this.solver.jointOf(part), wanted));
+  }
+
+  /** Makes what the person holds right now her pose, so that letting go of it changes nothing. */
+  commit(): SavedPose {
+    const pose = this.saved();
+    // From where she is by now, which is a little behind the one who leads her.
+    const { shape } = this.calm({}, 'place');
+    this.embody(this.sized(pose), shape, RELEASE, ([, { owner }]) => owner === null || owner === PERSON);
+    for (const [effector, { released }] of this.goals) if (released !== null) this.goals.delete(effector);
+    if (this.stands?.released != null) this.stands = null;
+    this.made = pose;
+    return pose;
+  }
+
+  /**
+   * One moment of a motion that somebody else plays, in place of her own. It is there at once, pins and all. After a
+   * `jump` her limbs and her hair begin anew; otherwise a pin that is gone lets go of her gently.
+   */
+  show(pose: SavedPose, jump: boolean): void {
+    const { to, pins } = this.sized(pose);
+    const { goals } = this;
+    this.made = null;
+    this.hold = { from: null, to, seconds: SETTLE, time: SETTLE };
+    for (const [effector, goal] of goals) {
+      if (goal.owner !== null || pins.some(pin => pin.effector === effector)) continue;
+      goal.pin = false;
+      goal.fixed = null;
+      if (jump) goals.delete(effector); else goal.released ??= 0;
+    }
+    for (const { effector, place: where, turn, world } of pins) {
+      const goal = this.take(effector);
+      if (goal.owner !== null) continue;
+      goal.pin = true;
+      goal.strength = 1;
+      goal.turn = turn;
+      goal.place.copy(goal.wanted.copy(where));
+      goal.speed.set(0, 0, 0);
+      goal.fixed = world ? this.fix(goal) : null;
+    }
+    if (![...goals.values()].some(({ owner }) => owner !== null)) this.stands = null;
+    if (!jump) return;
+    this.solver.rest();
+    this.fresh = true;
   }
 
   /** Holds a saved pose, or goes back to her motion. False when the pose is broken or does not fit her; then nothing changes. */
   assume(value: unknown): boolean {
+    if (value !== null && value === this.made) return true;
     if (value === null) {
-      if (this.hold?.to) this.hold = { from: this.copy(this.posed), to: null, time: 0 };
+      this.made = null;
+      if (this.hold?.to) this.hold = { from: this.copy(this.posed), to: null, seconds: SETTLE, time: 0 };
       this.unpin();
       return true;
     }
     const wanted = this.measure(value);
     if (!wanted) return false;
-    const { to, pins } = wanted;
-    const from = this.hold ? this.copy(this.posed) : null;
-    for (const [effector, goal] of this.goals) { goal.pin = false; goal.fixed = null; this.letGo(effector, goal); }
+    this.embody(wanted, this.hold ? this.copy(this.posed) : null, SETTLE, () => true);
+    return true;
+  }
+
+  /** Lets go of what is hers to let go of, and holds a pose with its pins instead. */
+  private embody({ to, pins }: Fitted, from: Shape | null, seconds: number, free: (goal: readonly [Effector, Goal]) => boolean): void {
+    for (const one of [...this.goals].filter(free)) {
+      const [effector, goal] = one;
+      goal.pin = false;
+      goal.fixed = null;
+      this.letGo(effector, goal);
+    }
     // Her feet stand where the pose has them, so nothing is planted before somebody takes hold of her.
     for (const { effector, place: where, turn, world } of pins) {
       const goal = this.take(effector);
+      if (goal.owner !== null) continue;
       goal.pin = true;
       goal.strength = 1;
       goal.turn = turn;
       goal.wanted.copy(where);
       goal.fixed = world ? this.fix(goal) : null;
     }
-    this.hold = { from, to, time: 0 };
-    return true;
+    this.hold = { from, to, seconds, time: 0 };
+    this.made = null;
   }
 
   /** A saved pose at her own size; null when it is broken or does not fit her. */
-  private measure(value: unknown): { readonly to: Shape; readonly pins: readonly Pinned[] } | null {
+  private measure(value: unknown): Fitted | null {
     const saved = parsePose(value);
-    if (!saved) return null;
+    const fitted = saved && this.sized(saved);
+    return fitted && this.fits(fitted) ? fitted : null;
+  }
+
+  private sized(saved: SavedPose): Fitted {
     const { skeleton: { front }, height, rest, ground } = this;
     const scale = height / saved.height;
     const place = ([x, y, z]: readonly [number, number, number]): Vector3 => new Vector3(x * front, y, z * front).multiplyScalar(scale);
@@ -296,13 +429,13 @@ export class Posing {
       hips: place(saved.hips).add(rest),
       turns: new Map(this.bones.map(([name]) => [name, own(saved.bones[name] ?? [0, 0, 0, 1], front)])),
     };
-    const pins = saved.pins.map(({ effector, at, turn, frame }) => {
-      if (frame) return { effector, place: this.root.worldToLocal(new Vector3(...at)), turn: turn ? this.inHer(new Quaternion(...turn)) : null, world: true };
-      const where = place(at);
-      where.y += ground;
-      return { effector, place: where, turn: turn ? own(turn, front) : null, world: false };
+    const pins = saved.pins.map(({ effector, at, turn, frame }): Pinned => {
+      const where = frame ? this.root.worldToLocal(new Vector3(...at)) : place(at).setY(at[1] * scale + ground);
+      const sunk = Math.max(0, this.lowest(effector) - where.y);
+      where.y += sunk;
+      return { effector, place: where, sunk, turn: turn ? frame ? this.inHer(new Quaternion(...turn)) : own(turn, front) : null, world: frame !== undefined };
     });
-    return this.fits(to, pins) ? { to, pins } : null;
+    return { to, pins };
   }
 
   /** Whether `assume` would take this pose, where she is now. */
@@ -317,13 +450,14 @@ export class Posing {
 
   /** After the motion has moved her, and before she breathes and looks around: puts the held pose in its place. */
   begin(dt: number): void {
+    this.score?.(dt);
     if (!this.active) return;
     this.touched = true;
     this.keep(this.motion);
     const { hold } = this;
     if (hold) {
       hold.time += dt;
-      const share = smoothstep(hold.time / SETTLE);
+      const share = smoothstep(hold.time / hold.seconds);
       const [from, to] = [hold.from ?? this.motion, hold.to ?? this.motion];
       this.hips.position.lerpVectors(from.hips, to.hips, share);
       for (const [name, bone] of this.bones) bone.quaternion.slerpQuaternions(from.turns.get(name)!, to.turns.get(name)!, share);
@@ -334,21 +468,44 @@ export class Posing {
 
   /** After everything else has moved her: lets her reach for what is held. `walking` feet belong to the walk. */
   solve(dt: number, walking = false): void {
-    if (!this.touched) return;
+    if (this.touched) this.bring(dt, walking);
+    if (!this.fresh) return;
+    this.fresh = false;
+    const { scene, springBoneManager } = this.vrm;
+    this.skin.update();
+    scene.updateMatrixWorld(true);
+    springBoneManager?.reset();
+  }
+
+  private bring(dt: number, walking: boolean): void {
     // A hand of a held pose keeps its shape.
     if (this.hold) for (const [name, bone] of this.bones) if (isFinger(name)) bone.quaternion.copy(this.posed.turns.get(name)!);
     // On a walk nothing in the room is in its place any more.
     if (walking) { this.stop(); this.stands = null; }
-    if (walking || (this.goals.size === 0 && !this.stands)) { this.solver.rest(); return; }
-    this.advance(dt);
-    const { solver, source, result, goals, stands } = this;
+    const { solver, source, result, goals, stands, hold, soles } = this;
+    const led = !walking && (goals.size > 0 || stands !== null);
+    if (!led) solver.rest();
+    if (walking || (!led && !hold)) return;
     this.read(source);
-    solver.solve(source, this.targets(), stands, dt, result);
-    for (const [effector, goal] of goals) goal.missing = solver.stance.places[solver.jointOf(effector)]!.distanceTo(goal.wanted);
-    this.nodes.forEach((node, at) => { node.quaternion.copy(result.turns[at]!); });
-    this.hips.position.copy(result.hips);
+    const own = hold ? this.share(hold) : 1;
+    if (hold) soles.lift(source, own > 0 ? soles.depths(turnsOf(this.motion, this.skeleton)).map(deep => deep * own) : undefined);
+    if (led) {
+      this.advance(dt);
+      solver.solve(source, this.targets(), stands, dt, result);
+      for (const [effector, goal] of goals) goal.missing = solver.stance.places[solver.jointOf(effector)]!.distanceTo(goal.wanted);
+    }
+    const pose = led ? result : source;
+    for (const foot of FEET) soles.flatten(pose, foot, Math.max(1 - own, goals.get(foot)?.weight ?? 0));
+    this.nodes.forEach((node, at) => { node.quaternion.copy(pose.turns[at]!); });
+    this.hips.position.copy(pose.hips);
     for (const [effector, { released }] of goals) if (released !== null && released >= RELEASE) goals.delete(effector);
     if (stands?.released != null && stands.released >= RELEASE) this.stands = null;
+  }
+
+  /** How much of a held pose is still, or again, her motion. */
+  private share({ from, to, seconds, time }: Hold): number {
+    const share = smoothstep(time / seconds);
+    return from ? to ? 0 : share : to ? 1 - share : 1;
   }
 
   private targets(): Targets {
@@ -416,11 +573,14 @@ export class Posing {
     const inside = this.root.getWorldQuaternion(new Quaternion()).invert().multiply(turn).normalize();
     return this.skeleton.front < 0 ? inside.multiply(HALF_TURN) : inside;
   }
+  /** And the other way round. */
+  private inRoom(turn: Quaternion): Quaternion {
+    const there = this.root.getWorldQuaternion(new Quaternion()).multiply(turn).normalize();
+    return this.skeleton.front < 0 ? there.multiply(HALF_TURN) : there;
+  }
   /** The place in the room of a goal that is given within her. */
   private fix({ wanted, turn }: Pick<Goal, 'wanted' | 'turn'>): Fixed {
-    const there = turn && this.root.getWorldQuaternion(new Quaternion()).multiply(turn).normalize();
-    if (there && this.skeleton.front < 0) there.multiply(HALF_TURN);
-    return { place: this.root.localToWorld(wanted.clone()), turn: there };
+    return { place: this.root.localToWorld(wanted.clone()), turn: turn && this.inRoom(turn) };
   }
 
   private unpin(): void { for (const effector of EFFECTORS) this.pin(effector, false); }
@@ -441,13 +601,13 @@ export class Posing {
   }
 
   /** Whether she can hold a pose with all of its pins. */
-  private fits({ hips, turns }: Shape, pins: readonly Pinned[]): boolean {
+  private fits({ to, pins }: Fitted): boolean {
     if (pins.length === 0) return true;
     const trial = new Solver(this.skeleton);
-    const from: Turns = { hips, turns: this.skeleton.joints.map(({ name }) => turns.get(name)!) };
-    const into: Turns = { hips: new Vector3(), turns: from.turns.map(() => new Quaternion()) };
-    trial.solve(from, Object.fromEntries(pins.map(({ effector, place, turn }) => [effector, { place, turn, weight: 1, pin: true }])), null, 1, into);
-    return pins.every(({ effector, place }) => trial.stance.places[trial.jointOf(effector)]!.distanceTo(place) <= this.height * MISFIT);
+    const into = turnsOf(to, this.skeleton);
+    this.soles.lift(into);
+    trial.solve(into, Object.fromEntries(pins.map(({ effector, place, turn }) => [effector, { place, turn, weight: 1, pin: true }])), null, 1, into);
+    return pins.every(({ effector, place, sunk }) => trial.stance.places[trial.jointOf(effector)]!.distanceTo(place) + sunk <= this.height * MISFIT);
   }
 
   /** Her pose at the end of her last step. */
@@ -470,12 +630,14 @@ export class Posing {
   private copy({ hips, turns }: Shape): Shape { return { hips: hips.clone(), turns: new Map([...turns].map(([name, turn]) => [name, turn.clone()])) }; }
 
   /** Nobody can press her hands or feet into the ground. */
-  private keepAbove(effector: Effector, place: Vector3): void {
-    if (isFoot(effector)) place.y = Math.max(place.y, this.ankles);
-    else if (effector !== 'hips' && effector !== 'head') place.y = Math.max(place.y, this.ground + this.height * PALM);
+  private lowest(effector: Effector): number {
+    if (effector === 'leftFoot' || effector === 'rightFoot') return this.soles.lowest(effector);
+    return effector === 'leftHand' || effector === 'rightHand' ? this.ground + this.height * PALM : -Infinity;
   }
 }
 
+/** A copy of a pose for the joints that a solver knows. */
+const turnsOf = ({ hips, turns }: Shape, { joints }: Skeleton): Turns => ({ hips: hips.clone(), turns: joints.map(({ name }) => turns.get(name)!.clone()) });
 const isFoot = (effector: Effector): boolean => effector === 'leftFoot' || effector === 'rightFoot';
 const isFinger = (name: VRMHumanBoneName): boolean => /Thumb|Index|Middle|Ring|Little/u.test(name);
 const fading = (released: number | null): number => (released === null ? 1 : 1 - smoothstep(released / RELEASE));

@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { Ray, Vector3 } from 'three';
 import { expect, it, vi } from 'vitest';
+import { changeScene, type RoomEdit } from '../documents/room-edits.js';
 import { PERSON } from '../reach/posing.js';
 import { Lap, Legs, Travel } from '../world/index.js';
 import { STUDIO } from '../world/studio.js';
@@ -63,6 +64,81 @@ it('does not go away with a thing in her hand, and leaves it behind in its place
   expect(companion.things).toBeNull();
   expect(room.place('cup')!.q).toHaveLength(4);
   shop.companion.advance(1 / 60, new Vector3(4, 1.4, 0), false);
+});
+
+it('draws what she carries between two steps as it draws her, at every rhythm of a screen', async () => {
+  const shop = await Workshop.open(read);
+  const { companion, objects } = shop;
+  objects.pickUp('left', 'cupGrip');
+  // Until she has it in her hand and lifts it.
+  for (let picture = 0; objects.holds('left') === null; picture += 1) { expect(picture).toBeLessThan(300); shop.run(1 / 60); }
+  const seen: { readonly steps: number; readonly cup: Vector3; readonly hand: Vector3 }[] = [];
+  for (let picture = 0; picture < 48; picture += 1) {
+    shop.picture(1 / 240);
+    seen.push({ steps: companion.steps, cup: placeOf(shop), hand: shop.bone('leftHand') });
+  }
+  const ways = seen.slice(1).map(({ cup }, at) => cup.distanceTo(seen[at]!.cup)).slice(12);
+  // Four pictures share the way of one step evenly. Without that three would stand still and one would jump.
+  expect(seen.at(-1)!.steps - seen[0]!.steps).toBeLessThanOrEqual(12);
+  expect(Math.min(...ways)).toBeGreaterThan(1e-4);
+  expect(ways.slice(1).filter((way, at) => Math.abs(way - ways[at]!) < 1e-5).length).toBeGreaterThan(ways.length * 0.7);
+  const gaps = seen.map(({ cup, hand }) => cup.distanceTo(hand));
+  expect(Math.max(...gaps) - Math.min(...gaps)).toBeLessThan(2e-3);
+});
+
+/** The room after an edit, as an editor shows it. */
+function edit({ room }: Workshop, change: RoomEdit): void { room.change(changeScene(room.scene, change)!); }
+
+it('keeps what she holds through an edit of something else, and lets go of it when it is taken out of the room', async () => {
+  const shop = await Workshop.open(read);
+  const { companion, room } = shop;
+  companion.things!.pickUp('left', 'cupGrip');
+  shop.run(3);
+  edit(shop, { kind: 'resize', id: 'bench', size: [0.8, 0.46, 0.45] });
+  edit(shop, { kind: 'move', id: 'desk', world: { p: [1.75, 0.38, 0], q: [0, 0, 0, 1] } });
+  shop.run(1);
+  expect(companion.things!.holds('left')).toBe('cup');
+  expect(placeOf(shop).y).toBeGreaterThan(0.88);
+  const hands = companion.things;
+  edit(shop, { kind: 'remove', id: 'cup' });
+  // Somebody may ask where it is before she takes her next step.
+  expect(companion.objects!.rest('cup')).toBeNull();
+  shop.run(1);
+  expect([companion.things, companion.things!.holds('left'), companion.things!.busy('left'), room.place('cup')]).toEqual([hands, null, false, null]);
+  companion.enter(null);
+});
+
+it('lets go of a thing that is taken away while she reaches for it', async () => {
+  const shop = await Workshop.open(read);
+  const { companion } = shop;
+  companion.things!.pickUp('left', 'cupGrip');
+  shop.run(0.2);
+  expect(companion.things!.state('left')).toBe('running');
+  edit(shop, { kind: 'remove', id: 'cup' });
+  shop.run(1);
+  expect([companion.things!.state('left'), companion.things!.busy('left')]).toEqual(['interrupted', false]);
+});
+
+it('can take a thing that was not in the room when she came in', async () => {
+  const shop = await Workshop.open(read);
+  const { companion, room } = shop;
+  const cup = STUDIO.objects.find(({ id }) => id === 'cup')!;
+  edit(shop, { kind: 'remove', id: 'cup' });
+  shop.run(0.5);
+  companion.yielding = true;
+  edit(shop, { kind: 'add', object: { ...cup, id: 'mug', anchors: [{ ...cup.anchors[0]!, id: 'mugGrip' }] } });
+  shop.run(0.5);
+  expect(companion.yielding).toBe(true);
+  companion.yielding = false;
+  expect(companion.things!.pickUp('left', 'mugGrip')).toBeNull();
+  shop.run(3);
+  expect(companion.things!.holds('left')).toBe('mug');
+  expect(room.place('mug')!.p[1]).toBeGreaterThan(0.88);
+  // Something new comes, and her hand begins anew with it. What she held comes to rest and does not float.
+  edit(shop, { kind: 'add', object: cup });
+  shop.run(3);
+  expect(companion.things!.holds('left')).toBeNull();
+  expect(companion.things!.room.rests(companion.things!.room.props.get('mug')!)).toBe(true);
 });
 
 it('gives way to a finger on her arm only when it shall', async () => {

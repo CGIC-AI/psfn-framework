@@ -15,6 +15,8 @@ export type { Held, PinFrame, PinOptions, ReachOptions } from './reach/posing.js
 export type {
   ClipPlayer, Editing, Immersive, PartState, PoseEditing, RoomEditing, SpatialControl, Tool, Unsubscribe,
 } from './editing/types.js';
+export type { RoomReport } from './editing/room.js';
+export type { OneArmGestures } from './one-arm.js';
 export { parsePose, POSE_SCHEMA } from './reach/saved-pose.js';
 export type { SavedPin, SavedPose } from './reach/saved-pose.js';
 export { EFFECTORS } from './reach/effectors.js';

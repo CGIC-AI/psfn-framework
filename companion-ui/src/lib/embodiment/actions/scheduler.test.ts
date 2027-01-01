@@ -259,6 +259,26 @@ describe('the action scheduler', () => {
     expect(story('yes')).toEqual(['accepted', 'running']);
   });
 
+  it('leaves her body to the person who edits, while her face and voice go on', () => {
+    const { scheduler, body, ask, step, story, session } = open();
+    const joy = { action: 'express', name: 'joy', weight: 1, durationMs: 5000 };
+    ask('line', LINE); ask('look', LOOK); ask('wave', WAVE); ask('joy', joy);
+    step();
+    scheduler.edit(true);
+    step();
+    for (const id of ['look', 'wave']) expect(story(id).at(-1)).toBe('cancelled interrupted');
+    for (const id of ['line', 'joy']) expect(story(id).at(-1)).toBe('running');
+    expect(body.going.has('right')).toBe(false);
+    ask('reach', REACH); ask('walk', { action: 'stand' });
+    step();
+    for (const id of ['reach', 'walk']) expect(story(id)).toEqual(['rejected busy']);
+    scheduler.edit(false);
+    ask('again', WAVE);
+    step();
+    expect(story('again')).toEqual(['accepted', 'running']);
+    expect(session.state().claimed).toContain('rightArm');
+  });
+
   it('speaks with the sound of the host and shuts her mouth when interrupted', () => {
     const { body, session, ask, step, story } = open();
     ask('line', SPEECH);

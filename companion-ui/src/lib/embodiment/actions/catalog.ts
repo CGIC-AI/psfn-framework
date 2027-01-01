@@ -73,9 +73,10 @@ export interface Abilities {
 /*
  * The specification names limits for frames, ids and commands. Its schema files were not supplied, so the other bounds
  * in this file are ours, and so are the mode `sound` where the specification streams `pcm`, gestures of both hands,
- * and points as targets. Together they keep the largest possible `ready` inside one 16 KiB frame.
+ * and points as targets. All anchors that a room may have fit into one frame of 16 KiB together with everything that
+ * changes, because their kinds are short words; names of expressions and gestures take what is left.
  */
-export const LIMITS = { names: 48, anchors: 32, textPoints: 1000, holdMs: 60_000, metres: 100 } as const;
+export const LIMITS = { names: 48, anchors: 127, kind: 16, textPoints: 1000, holdMs: 60_000, metres: 100 } as const;
 const WORD = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/u;
 export const isWord = (value: unknown): value is string => typeof value === 'string' && WORD.test(value);
 
@@ -93,8 +94,9 @@ export function advertise(able: Abilities): Abilities {
   };
 }
 
+/** All of a room. The person watching is always there as well and needs no entry. */
 export const advertiseAnchors = (anchors: readonly Anchor[]): Anchor[] =>
-  anchors.filter(({ id, kind }) => id !== VIEWER && isWord(id) && isWord(kind)).slice(0, LIMITS.anchors).map(({ id, kind }) => ({ id, kind }));
+  anchors.filter(({ id, kind }) => id !== VIEWER && isWord(id) && isWord(kind) && kind.length <= LIMITS.kind).slice(0, LIMITS.anchors).map(({ id, kind }) => ({ id, kind }));
 
 /** Exactly these keys, no more and no fewer. */
 export function hasKeys(value: Readonly<Record<string, unknown>>, keys: readonly string[]): boolean {

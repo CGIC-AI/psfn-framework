@@ -235,6 +235,12 @@ async function hashedFiles({ directory }: BuiltFixture): Promise<string[]> {
   return (await readdir(resolve(directory, 'assets'))).filter((name) => /\.(?:js|css)$/u.test(name));
 }
 
+const sourcesOf = async ({ directory }: BuiltFixture, path: string): Promise<string[]> =>
+  (JSON.parse(await readFile(resolve(directory, `${path}.map`), 'utf8')) as { sources: string[] }).sources;
+
+/** The stage has editors and a room for headsets, and no page of this app opens them. */
+const isOnlyForEditors = (sources: readonly string[]): boolean => sources.some((source) => /\/embodiment\/(?:editing|immersive)\//u.test(source));
+
 async function installNavigationRecorder(
   page: import('@playwright/test').Page,
 ): Promise<void> {
@@ -393,7 +399,11 @@ test('generated A to B ignores a legacy cache, keeps active state, and remains a
     server.use(buildB);
     await waitForWorker(page, buildB, 'psfn-satellite-mobile-chat-app-v1');
     const filesOfA = await hashedFiles(buildA);
-    const newFiles = (await hashedFiles(buildB)).filter((name) => !filesOfA.includes(name));
+    const newFiles: string[] = [];
+    for (const name of await hashedFiles(buildB)) {
+      if (filesOfA.includes(name) || (name.endsWith('.js') && isOnlyForEditors(await sourcesOf(buildB, `assets/${name}`)))) continue;
+      newFiles.push(name);
+    }
     expect(server.askedByWorker.sort()).toEqual([
       '/companion-ui/', '/companion-ui/index.html', ...newFiles.map((name) => `/companion-ui/assets/${name}`),
     ].sort());
@@ -532,8 +542,7 @@ test('what makes things solid is fetched with the first room that needs it, and 
       const name = opening.pop()!;
       if (loaded.has(name)) continue;
       loaded.add(name);
-      const map = JSON.parse(await read(`assets/${name}.map`)) as { sources: string[] };
-      expect(map.sources.filter((source) => source.includes('/@dimforge/')), name).toEqual([]);
+      expect((await sourcesOf(fixture, `assets/${name}`)).filter((source) => source.includes('/@dimforge/')), name).toEqual([]);
       const script = await read(`assets/${name}`);
       for (const [, other] of script.matchAll(/(?:\bfrom|\bimport)\s*"\.\/([\w-]+\.js)"/gu)) opening.push(other!);
     }
@@ -541,6 +550,9 @@ test('what makes things solid is fetched with the first room that needs it, and 
 
     // What every device fetches in advance, whether or not anybody opens an editor or puts on a headset.
     const shell = [...(await read('sw.js')).matchAll(/"\/companion-ui\/(assets\/[^"]+)"/gu)].map(([, path]) => path!);
+    const named = await Promise.all(shell.filter((path) => path.endsWith('.js')).map((path) => sourcesOf(fixture, path)));
+    expect(named.flat().some((source) => source.endsWith('/embodiment/stage.ts'))).toBe(true);
+    expect(named.filter(isOnlyForEditors)).toEqual([]);
     const sizes = await Promise.all(shell.map(async (path) => gzipSync(await readFile(resolve(fixture.directory, path))).length));
     expect(sizes.reduce((sum, size) => sum + size, 0)).toBeLessThan(530_000);
   } finally {

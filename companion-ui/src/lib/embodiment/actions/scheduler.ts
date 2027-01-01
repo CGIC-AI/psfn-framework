@@ -8,6 +8,9 @@ import { begin, type Progress, type Run } from './run.js';
 /** Ids a session may use. After that it has to begin anew. */
 const MOST_COMMANDS = 4096;
 
+/** What the person moves while they pose her or change the room. Her face and her voice go on. */
+const EDITED: readonly Claim[] = ['base', 'gaze', 'leftArm', 'rightArm'];
+
 /** What anybody may know about her right now. */
 export interface SceneState {
   readonly tick: number;
@@ -42,6 +45,8 @@ interface Job {
   readonly claims: readonly Claim[];
   readonly expires: number;
   readonly owner: symbol;
+  /** It belongs to a controller outside the page. */
+  readonly outside: boolean;
   readonly tell: (result: ActionResult) => void;
   run: Run | null;
   announced: boolean;
@@ -55,6 +60,7 @@ export class ActionScheduler {
   private tick = 0;
   private stopped = false;
   private suspended = false;
+  private editing = false;
   private stepping = false;
   private readonly jobs = new Set<Job>();
   /** What the person has taken into their own hands. */
@@ -66,7 +72,8 @@ export class ActionScheduler {
 
   get abilities(): Abilities { return advertise(this.body.abilities); }
 
-  connect(tell: (result: ActionResult) => void): ActionSession {
+  /** `outside` is a controller that is not part of the page. It has to wait while the person edits. */
+  connect(tell: (result: ActionResult) => void, { outside = false }: { readonly outside?: boolean } = {}): ActionSession {
     const owner = Symbol('session');
     const used = new Set<string>();
     let open = true;
@@ -81,10 +88,10 @@ export class ActionScheduler {
         if (used.size >= MOST_COMMANDS) return refuse('busy');
         used.add(id);
         if (parsed.kind === 'unknown') return refuse('unsupported');
-        const reason = this.attempt(() => this.refusal(parsed.command));
+        const reason = this.attempt(() => this.refusal(parsed.command, outside));
         // Undefined when the body could not even say what it can do.
         if (reason !== null) return refuse(reason ?? 'unsupported');
-        this.admit(parsed.command, owner, tell);
+        this.admit(parsed.command, { owner, outside, tell });
         return true;
       },
       cancel: (id) => {
@@ -124,12 +131,23 @@ export class ActionScheduler {
 
   resume(): void { this.stopped = false; }
 
-  /** The same while she takes no steps. It is apart from `stop`: what the person has stopped stays so when she goes on. */
+  /** The same while she takes no steps, because the page is paused or hidden. It is apart from `stop`: what the person has stopped stays so when she goes on. */
   suspend(on: boolean): void {
     if (on === this.suspended) return;
     this.suspended = on;
     if (on) this.cancelAll();
   }
+
+  /**
+   * The person poses her or changes the room. What needs her body ends, and everything a controller outside has under way;
+   * both are `busy` until this is over. Stopping, suspending and disconnecting work as ever.
+   */
+  edit(on: boolean): void {
+    if (on === this.editing) return;
+    this.editing = on;
+    if (on) for (const job of this.jobs) if (job.outside || job.claims.some(claim => EDITED.includes(claim))) this.cancel(job, 'interrupted');
+  }
+
   private cancelAll(): void { for (const job of this.jobs) this.cancel(job, 'localStop'); }
 
   /** One sixtieth of a second. */
@@ -150,10 +168,10 @@ export class ActionScheduler {
     for (const { tell, result } of letters) this.attempt(() => { tell(result); });
   }
 
-  private refusal(command: Command): RefusalReason | null {
+  private refusal(command: Command, outside: boolean): RefusalReason | null {
     if (this.stopped || this.suspended) return 'localStop';
     return refusalOf(command, this.abilities, advertiseAnchors(this.body.anchors))
-      ?? (claimsOf(command).some(claim => this.taken(claim)) || this.hindered(command) ? 'busy' : null);
+      ?? ((outside && this.editing) || claimsOf(command).some(claim => this.taken(claim)) || this.hindered(command) ? 'busy' : null);
   }
 
   /** What she sits on or carries speaks against it. Somebody has to ask her to stand, or to put the thing down, first. */
@@ -170,14 +188,14 @@ export class ActionScheduler {
   }
 
   private taken(claim: Claim): boolean {
-    if (this.grabbed.has(claim)) return true;
+    if (this.grabbed.has(claim) || (this.editing && EDITED.includes(claim))) return true;
     for (const job of this.jobs) if (job.claims.includes(claim)) return true;
     return false;
   }
 
-  private admit(command: Command, owner: symbol, tell: Job['tell']): void {
-    this.jobs.add({ command, owner, tell, claims: claimsOf(command), expires: this.tick + deadlineOf(command), run: null, announced: false });
-    this.post(tell, { id: command.id, tick: this.tick, status: 'accepted' });
+  private admit(command: Command, from: Pick<Job, 'owner' | 'outside' | 'tell'>): void {
+    this.jobs.add({ command, ...from, claims: claimsOf(command), expires: this.tick + deadlineOf(command), run: null, announced: false });
+    this.post(from.tell, { id: command.id, tick: this.tick, status: 'accepted' });
   }
 
   private advance(job: Job): void {

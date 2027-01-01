@@ -11,6 +11,7 @@
     "e2e/fixtures/mobile-reading.tsx",
     "e2e/fixtures/embodiment-stage.ts",
     "e2e/fixtures/embodied-world.ts",
+    "e2e/fixtures/embodied-immersive.ts",
     "src/lib/embodiment/index.ts",
     "src/lib/embodiment/actions/index.ts",
     "src/lib/embodiment/documents/index.ts",

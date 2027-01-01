@@ -1,4 +1,4 @@
-import type { Place, Transform, Turn } from './scene.js';
+import type { Place, SceneObject, Transform, Turn } from './scene.js';
 
 /** Where she stands and how she is turned: 0 looks along +z, and a quarter turn along +x. Metres and radians. */
 export interface Standing { readonly x: number; readonly z: number; readonly yaw: number }
@@ -30,4 +30,13 @@ export function inverse({ p, q: [x, y, z, w] }: Transform): Transform {
 export function headingOf(q: Turn): number {
   const [x, , z] = rotate(q, [0, 0, 1]);
   return Math.atan2(x, z);
+}
+/** How far something reaches from its middle along x, y and z of the room while it is turned like this. */
+export function reachOf({ shape, size: [x, y, z] }: Pick<SceneObject, 'shape' | 'size'>, q: Turn): Place {
+  const axes = [rotate(q, [1, 0, 0]), rotate(q, [0, 1, 0]), rotate(q, [0, 0, 1])] as const;
+  const along = (axis: 0 | 1 | 2): number => {
+    const [a, b, c] = axes.map(one => Math.abs(one[axis])) as [number, number, number];
+    return b * y / 2 + (shape === 'cylinder' ? Math.hypot(a, c) * x / 2 : a * x / 2 + c * z / 2);
+  };
+  return [along(0), along(1), along(2)];
 }

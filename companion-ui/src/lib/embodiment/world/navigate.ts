@@ -83,6 +83,22 @@ export class Floor {
     return way && this.straighten(way);
   }
 
+  /** The free spot that is closest to this one, or null when the room is full. */
+  nearest(to: Spot): Spot | null {
+    const { middles } = this;
+    const far = ([x, z]: Spot): number => Math.hypot(x - to[0], z - to[1]);
+    return middles.filter(spot => this.clear(spot)).reduce<Spot | null>((best, spot) => (best && far(best) <= far(spot) ? best : spot), null);
+  }
+
+  /** How many cells the floor has on either side. */
+  private get cells(): readonly [wide: number, deep: number] { return this.size.map(size => Math.max(1, Math.round(size / CELL))) as [number, number]; }
+
+  /** The middle of every cell, one row after the other. */
+  private get middles(): Spot[] {
+    const { size: [width, depth], cells: [wide, deep] } = this;
+    return Array.from({ length: wide * deep }, (_, cell) => [(cell % wide + 0.5) * width / wide - width / 2, (Math.floor(cell / wide) + 0.5) * depth / deep - depth / 2]);
+  }
+
   /** Inside the walls. */
   private holds(spot: Spot): boolean { return this.size.every((size, at) => Math.abs(spot[at]!) <= size / 2 - this.room); }
 
@@ -95,10 +111,10 @@ export class Floor {
   }
 
   private search(from: Spot, to: Spot): Spot[] | null {
-    const [wide, deep] = this.size.map(size => Math.max(1, Math.round(size / CELL))) as [number, number];
-    const middle = (cell: number): Spot => [(cell % wide + 0.5) * this.size[0] / wide - this.size[0] / 2, (Math.floor(cell / wide) + 0.5) * this.size[1] / deep - this.size[1] / 2];
-    const cells = Array.from({ length: wide * deep }, (_, cell) => cell);
-    const free = cells.map(cell => this.clear(middle(cell)));
+    const { cells: [wide, deep], middles } = this;
+    const middle = (cell: number): Spot => middles[cell]!;
+    const cells = [...middles.keys()];
+    const free = middles.map(spot => this.clear(spot));
     const near = (spot: Spot, most: number): number[] => cells.filter((cell) => {
       const [x, z] = middle(cell);
       return free[cell] && Math.hypot(x - spot[0], z - spot[1]) <= most;

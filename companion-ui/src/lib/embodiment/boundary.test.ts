@@ -27,11 +27,11 @@ it.each(['actions', 'speech', 'documents', 'storage', 'sidecars'])('loads no pac
   expect([...loaded(`${folder}/index.ts`)].filter(file => !file.endsWith('.ts'))).toEqual([]);
 });
 
-it('leaves rooms, things and clothes to whoever uses them', () => {
+it('leaves rooms, things, clothes, editors and headsets to whoever uses them', () => {
   const needed = [...loaded('index.ts')];
   expect(needed).toContain('stage.ts');
   // Of a room only a few sums.
-  expect(needed.filter(file => /^(?:world|objects|wardrobe|speech|storage|documents)\//u.test(file)).sort()).toEqual(['world/place.ts']);
+  expect(needed.filter(file => /^(?:world|objects|wardrobe|speech|storage|documents|editing|immersive)\//u.test(file)).sort()).toEqual(['world/place.ts']);
 });
 
 it('needs nothing from outside this folder but its packages and the words of the protocol', () => {

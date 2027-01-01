@@ -1,6 +1,6 @@
 import type { Collider, RigidBody } from '@dimforge/rapier3d-compat';
 import { Vector3 } from 'three';
-import { clamp } from '../ease.js';
+import { clamp, smoothstep } from '../ease.js';
 import { SIDES, type Side } from '../hands.js';
 import type { BodyRegion } from '../touch.js';
 import type { Scene, Transform } from '../world/scene.js';
@@ -30,6 +30,11 @@ const STRONG = { deep: 0.03, hard: 0.4 } as const;
 /** From here on two parts touch, in metres. Forces keep them a little apart. */
 const FEELS = 0.004;
 
+/** An arm that forces move sinks a little under what it carries: by this share of the weight, because her muscles know most of it, and counted up to so many kilograms. */
+const WEIGHT = { felt: 0.12, most: 1, gravity: 9.81 } as const;
+/** Steps in which it comes to feel that: more than its muscles take to come to their strength. */
+const GROWS = 60;
+
 interface Arm {
   readonly guard: ArmGuard;
   /** The same for where forces have moved the arm to. */
@@ -41,6 +46,8 @@ interface Arm {
   readonly pose: ArmPose;
   /** Whether that is not what was solved. */
   changed: boolean;
+  /** How much of a weight the arm feels by now, 0 to 1. */
+  load: number;
   failure: ChainFailure | null;
 }
 type OperatorProxy = { readonly body: RigidBody; readonly collider: Collider };
@@ -66,7 +73,7 @@ export class RoomObjects {
       const parts = [segments.parts.get(`${side}UpperArm`)!, segments.parts.get(`${side}LowerArm`)!, segments.parts.get(`${side}Hand`)!] as const;
       const guard = new ArmGuard(room, segments.shapesOf(side));
       return {
-        guard, parts, pose: newArm(), changed: false, failure: null,
+        guard, parts, pose: newArm(), changed: false, load: 0, failure: null,
         late: new ArmGuard(room, segments.shapesOf(side)),
         chain: new Chain(room, segments, armLinks(side), body.size ** 5),
         carrier: new Carrier(side, room, body, guard, parts[2]),
@@ -165,6 +172,7 @@ export class RoomObjects {
       arm.changed = guard.constrain(pose, STEP);
       parts.forEach(({ wanted }, at) => { copyPose(seen[at]!, wanted); });
       if (chain.active) chain.aim();
+      this.weigh(side);
     }
     segments.lead();
     room.step();
@@ -186,6 +194,17 @@ export class RoomObjects {
     }
     for (const side of SIDES) this.arms[side].carrier.step();
     this.touches = this.touched();
+  }
+
+  /** Lets an arm that yields feel what it carries. */
+  private weigh(side: Side): void {
+    const arm = this.arms[side];
+    const prop = arm.chain.active ? this.room.heldBy(side) : null;
+    arm.load = prop ? Math.min(1, arm.load + 1 / GROWS) : 0;
+    if (!prop) return;
+    // As much as her muscles have against it, so that an arm of any size sinks as far.
+    const force = this.body.size ** 3 * WEIGHT.felt * WEIGHT.gravity * Math.min(prop.object.mass, WEIGHT.most) * smoothstep(arm.load);
+    prop.body.applyImpulse({ x: 0, y: -force * STEP, z: 0 }, true);
   }
 
   /** What the hands of the person touch. */

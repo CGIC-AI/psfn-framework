@@ -2,7 +2,7 @@ import { Box3, Mesh, Quaternion, SkinnedMesh, Vector3, type AnimationClip, type 
 import type { VRM, VRMHumanBoneName, VRMSpringBoneColliderGroup, VRMSpringBoneJoint } from '@pixiv/three-vrm';
 import { Accessories } from './accessories.js';
 import type { Touch } from './actions/policy.js';
-import type { EmbodimentActionPayload, EmbodimentGesture } from './protocol.js';
+import type { EmbodimentActionPayload, EmbodimentExpression, EmbodimentGesture } from './protocol.js';
 import { Between } from './between.js';
 import { Blink } from './blink.js';
 import { COMMON, Contact } from './contact/contact.js';
@@ -20,6 +20,7 @@ import { Lean } from './lean.js';
 import { loadMotion, type LoadedModel } from './load-model.js';
 import { AvatarModelError } from './model-file.js';
 import { Mouth } from './mouth.js';
+import { OneArm, type OneArmGestures } from './one-arm.js';
 import { PhotoPoses } from './photo-poses.js';
 import type { Physics } from './physics/physics.js';
 import { Poise } from './poise.js';
@@ -27,8 +28,11 @@ import { PERSON, Posing, type ReachOptions } from './reach/posing.js';
 import { parsePose, type SavedPose } from './reach/saved-pose.js';
 import type { Effector } from './reach/effectors.js';
 import { POINTER, touchedRegion, type BodyRegion } from './touch.js';
+import { Stoop } from './stoop.js';
+import { Upright } from './upright.js';
 import type { Legs } from './world/legs.js';
 import { turnTo, type Standing } from './world/place.js';
+import type { FigureBody } from './objects/figure.js';
 import type { LiveObjects } from './objects/live.js';
 import type * as World from './world/index.js';
 import type { Lap } from './world/lap.js';
@@ -103,6 +107,8 @@ export class Companion {
   private handOn: BodyRegion | null = null;
   /** What she looks at instead of the person, in the room; null for the person. */
   focus: Vector3 | null = null;
+  /** Makes of her own feelings what her face shows, while somebody else has a say in it, such as a clip. */
+  mask: ((own: ReadonlyMap<EmbodimentExpression, number>) => ReadonlyMap<EmbodimentExpression, number>) | null = null;
   /** Whether she can see what she looks at without turning round. */
   sees = true;
   private readonly crane: Look = { yaw: 0, pitch: 0 };
@@ -116,6 +122,9 @@ export class Companion {
   private readonly face: FaceRig;
   private readonly body: Body;
   private readonly walk: Walk;
+  private readonly single: OneArm;
+  private readonly upright: Upright;
+  private readonly stoop: Stoop;
   /** Measured when she first needs them to get around a room. */
   private legs: Legs | null = null;
   private readonly restingHead: Vector3;
@@ -127,6 +136,8 @@ export class Companion {
   private lap: Lap | null = null;
   /** The things of that room in her hands. Null until they are there, and without a room. */
   private live: LiveObjects | null = null;
+  /** Where her hands are led there. */
+  private handling: FigureBody['goals'] | null = null;
   /** Counts what was asked for, because things take a moment to come. */
   private taking = 0;
   private soft = false;
@@ -161,6 +172,9 @@ export class Companion {
     this.restingHead = this.headPlace();
     this.springs = springsOf(vrm);
     this.walk = new Walk(vrm);
+    this.single = new OneArm(vrm.humanoid);
+    this.upright = new Upright(vrm);
+    this.stoop = new Stoop(vrm, this.size);
     this.body = new Body(vrm, this.figure);
     this.posing = Posing.of(vrm, this.figure);
     const { position, quaternion } = vrm.scene;
@@ -269,6 +283,7 @@ export class Companion {
     this.body.addClip(motion.id, clip);
     const info = { ...motion, duration: clip.duration };
     this.director.addMotion(info);
+    this.single.add(info, clip);
     this.poses.add(info);
   }
 
@@ -295,12 +310,18 @@ export class Companion {
 
   dropGesture(): void { this.director.dropGesture(); }
 
+  /** Her gestures of one arm, beside what the rest of her does. */
+  get arms(): OneArmGestures {
+    if (this.single.active && Date.now() - this.clock > UNSEEN) this.catchUp();
+    return this.single;
+  }
+
   /** What she does goes on by the clock, also while nobody draws her and where a picture takes long. */
   private catchUp(): void {
     const missed = Date.now() - this.clock;
     // Her time runs a little ahead between two pictures. More than that is a clock that was set back.
     if (missed > 0 || missed < -1_000) this.clock += missed;
-    if (missed > 0) this.director.skip(missed / 1000);
+    if (missed > 0) { this.director.skip(missed / 1000); this.single.skip(missed / 1000); }
   }
 
   /**
@@ -338,9 +359,11 @@ export class Companion {
     // Her own bones as her motion has them, without what her body objected.
     this.restore();
     this.vrm.humanoid.update();
-    const live = await LiveObjects.open(room, new FigureBody(this.vrm, posing, this.size));
+    const body = new FigureBody(this.vrm, posing, this.size);
+    const live = await LiveObjects.open(room, body);
     if (mine !== this.taking) { live.dispose(); return; }
     this.live = live;
+    this.handling = body.goals;
     for (const side of SIDES) live.hands.yields(side, this.soft);
   }
 
@@ -361,6 +384,7 @@ export class Companion {
     this.taking += 1;
     this.live?.dispose();
     this.live = null;
+    this.handling = null;
   }
 
   /** While somebody else says where she is, such as a camera in a real room, she stands as the file has her, and does not travel. */
@@ -430,7 +454,7 @@ export class Companion {
 
   /** What holds her legs, so that she cannot go anywhere. */
   private get rooted(): boolean {
-    return this.posed !== null || (this.posing?.held.some(({ effector, owner, frame }) => owner !== SEAT && (isFoot(effector) || effector === 'hips' || frame === 'world')) ?? false);
+    return this.posed !== null || this.posing?.score != null || (this.posing?.held.some(({ effector, owner, frame }) => owner !== SEAT && (isFoot(effector) || effector === 'hips' || frame === 'world')) ?? false);
   }
 
   /** Programs let go of her before she moves away from what they made her reach for. */
@@ -488,7 +512,8 @@ export class Companion {
       this.vrm.scene.updateMatrixWorld();
       this.physics.others = this.around;
       this.physics.laid = this.lap?.laid ?? 0;
-      this.physics.advance(shown, still, this.hand);
+      // Where a moment is held and no time passes, her cloth hangs as it did until somebody lets it fall anew.
+      if (seconds > 0 || !still) this.physics.advance(shown, still, this.hand);
     }
   }
 
@@ -528,11 +553,16 @@ export class Companion {
     this.steps += 1;
     director.advance(dt, still);
     mouth.advance(dt);
+    // In the reverse order of how they come on top of each other.
+    this.single.restore();
     this.walk.restore();
     posing?.restore();
+    this.stoop.restore();
     legs?.restore();
+    this.upright.restore();
     const pose = this.poses.layer;
     body.pose(pose ? [pose] : director.layers);
+    if (!pose) this.upright.pose();
     if (travel?.busy && this.rooted) travel.halt();
     const carriage = travel && legs ? travel.step(dt, legs.read()) : null;
     if (travel && legs && carriage) {
@@ -542,15 +572,19 @@ export class Companion {
       this.keepSeat(carriage.seated === 1);
       if (!travel.busy) this.support = { at: travel.at, seat: travel.seatId };
     }
+    // On a seat, on her way and in a pose her hips have something else to do.
+    const stands = !pose && !this.posed && !this.stray && this.posture === 'standing';
+    this.stoop.pose(dt, stands ? this.handling : null);
     posing?.begin(dt);
     if (stride && !still) this.walk.pose(stride);
-    const moods = director.moods.weights();
+    const moods = this.mask?.(director.moods.weights()) ?? director.moods.weights();
     if (!still && !pose) {
       poise.advance(dt, director.state, moods);
       body.breathe(poise.breath);
       hands.advance(dt, director.state, poise.haste);
       body.moveHands(hands);
-    }
+      this.single.pose(dt);
+    } else this.single.rest();
     flush.advance(dt, moods, director.face);
     const partner = body.lookTo(this.focus ?? eye);
     this.aim(dt, partner, still || Boolean(pose));
@@ -660,7 +694,7 @@ export class Companion {
 
   /** The fingertips of the hands she lifts, for a camera that wants to show them; null while she makes no gesture. */
   liftedHands(): Vector3[] | null {
-    if (!this.poses.layer && !this.director.performing) return null;
+    if (!this.poses.layer && !this.director.performing && !this.single.active) return null;
     return (['left', 'right'] as const).flatMap((side) => {
       const elbow = this.place(`${side}LowerArm`);
       const forearm = elbow && this.place(`${side}Hand`)?.sub(elbow);

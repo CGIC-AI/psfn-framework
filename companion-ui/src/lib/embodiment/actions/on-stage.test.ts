@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import type { GestureState } from '../director.js';
+import type { OneArmGestures } from '../one-arm.js';
 import type { EmbodimentStage, StageObjects } from '../stage.js';
 import type { Held } from '../reach/posing.js';
 import { Room } from '../world/room.js';
@@ -31,6 +33,8 @@ function setUp(objects: StageObjects | null = null, sound?: LineSound) {
   const session = actions.connect((result) => { results.push(`${result.id} ${result.status}${'reason' in result ? ` ${result.reason}` : ''}`); });
   return { stage, held, step, caption, actions, results, session };
 }
+/** Longer than it takes until the clock is looked at again in a hidden page. */
+const HIDDEN = 300;
 const reach = { id: 'r', action: 'reach', hand: 'left', target: 'cup', durationMs: 100 };
 
 beforeEach(() => { vi.useFakeTimers({ toFake: ['performance', 'requestAnimationFrame', 'cancelAnimationFrame', 'setInterval', 'clearInterval'] }); });
@@ -108,17 +112,84 @@ it('keeps looking while a feeling comes and goes', () => {
   expect(new Set(ids).size).toBe(3);
 });
 
-it('goes on in a hidden page, and after a long sleep only as far as everything needs to be over', () => {
+it('ends everything at once in a hidden page, with sound and reservations, and takes new commands afterwards', () => {
+  const sound = { start: vi.fn(), state: () => ({ phase: 'playing', sample: 0 }) as const, stop: vi.fn() };
+  const { stage, held, results, session } = setUp(null, sound);
+  const hide = (hidden: boolean): void => { vi.spyOn(document, 'hidden', 'get').mockReturnValue(hidden); document.dispatchEvent(new Event('visibilitychange')); };
+  session.submit({ id: 'line', action: 'say', text: 'Hi', mode: 'sound' });
+  session.submit(reach);
+  vi.advanceTimersByTime(50);
+  hide(true);
+  // No timer has run since.
+  expect(results.slice(-2)).toEqual(['line cancelled localStop', 'r cancelled localStop']);
+  expect(sound.stop).toHaveBeenCalledTimes(1);
+  expect(held).toEqual([]);
+  expect(session.state()).toMatchObject({ active: [], claimed: [], stopped: true });
+  session.submit({ ...reach, id: 'hidden' });
+  vi.advanceTimersByTime(HIDDEN);
+  expect(results.at(-1)).toBe('hidden rejected localStop');
+  hide(false);
+  session.submit({ ...reach, id: 'back' });
+  vi.advanceTimersByTime(50);
+  expect(results.slice(-2)).toEqual(['back accepted', 'back running']);
+  expect(stage.reach).toHaveBeenCalled();
+});
+
+it('makes up in a hidden page only for as long a sleep as everything needs to be over', () => {
   const { step } = setUp();
   vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
   document.dispatchEvent(new Event('visibilitychange'));
   vi.advanceTimersByTime(1000);
   expect(step.mock.calls.length).toBeGreaterThanOrEqual(58);
   step.mockClear();
-  vi.setSystemTime(0);
   vi.spyOn(performance, 'now').mockReturnValue(1e9);
   vi.advanceTimersToNextTimer();
   expect(step.mock.calls.length).toBeLessThanOrEqual(4200);
+});
+
+it('uses one arm where she can, and both where the whole body moves', () => {
+  const { stage, actions, results, session } = setUp();
+  expect(actions.scheduler.abilities.gestures).toEqual([{ name: 'wave', hands: ['both'] }]);
+  let state: GestureState = 'playing';
+  const arms = { hands: () => ['left', 'right'] as const, play: vi.fn(() => true), state: () => state, drop: vi.fn() } satisfies OneArmGestures;
+  Object.assign(stage, { arms });
+  expect(actions.scheduler.abilities.gestures).toEqual([{ name: 'wave', hands: ['left', 'right', 'both'] }]);
+  session.submit({ id: 'wave', action: 'gesture', name: 'wave', hand: 'left' });
+  session.submit({ ...reach, hand: 'right' });
+  vi.advanceTimersByTime(50);
+  expect(arms.play).toHaveBeenCalledExactlyOnceWith('wave', 'left');
+  expect(stage.act).not.toHaveBeenCalled();
+  expect([...session.state().claimed].sort()).toEqual(['leftArm', 'rightArm']);
+  state = 'over';
+  vi.advanceTimersByTime(50);
+  expect(results).toEqual(['wave accepted', 'r accepted', 'wave running', 'r running', 'wave succeeded']);
+  expect(arms.drop).toHaveBeenCalledWith('left');
+});
+
+it('puts down what she holds when the person begins to edit, and only then', () => {
+  const drop = vi.fn();
+  const hands = { able: ['left', 'right'], holds: () => 'cup', state: () => 'idle', drop, blocked: () => false, interrupt: vi.fn() } as unknown as StageObjects;
+  const { actions, results, session } = setUp(hands);
+  session.submit({ id: 'look', action: 'lookAt', target: 'viewer', durationMs: 3000 });
+  vi.advanceTimersByTime(50);
+  actions.edit(true);
+  expect(drop.mock.calls).toEqual([['left'], ['right']]);
+  vi.advanceTimersByTime(50);
+  expect(results.at(-1)).toBe('look cancelled interrupted');
+  actions.edit(false);
+  expect(drop).toHaveBeenCalledTimes(2);
+});
+
+it('tells what there is to say when it does not know the words, also of a cup that is not there', () => {
+  const { stage, actions } = setUp();
+  const tell = vi.fn();
+  const local = new LocalController(actions.scheduler, tell);
+  for (const words of ['please wave', 'Hello!', 'pick up cup', '']) expect(local.enter(words)).toBe(false);
+  expect(tell).toHaveBeenCalledTimes(4);
+  for (const choice of local.choices) expect(tell.mock.lastCall![0]).toContain(choice);
+  expect(tell.mock.lastCall![0]).not.toContain('Pick up cup');
+  expect(local.enter('  look HERE ')).toBe(true);
+  expect(stage.act).not.toHaveBeenCalled();
 });
 
 it('ends everything when it is disposed of, and says so', () => {

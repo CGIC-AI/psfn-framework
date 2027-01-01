@@ -177,7 +177,7 @@ describe('the controller bridge', () => {
     const long = (at: number): string => `${String(at).padStart(2, '0')}${'x'.repeat(62)}`;
     const names = Array.from({ length: 90 }, (_, at) => long(at));
     body.abilities = { ...body.abilities, expressions: names, gestures: names.map(name => ({ name, hands: ['left', 'right', 'both'] })) };
-    body.anchors = names.map(id => ({ id, kind: id }));
+    body.anchors = Array.from({ length: 127 }, (_, at) => ({ id: at === 0 ? long(0) : `a${String(at).padStart(3, '0')}${'x'.repeat(60)}`, kind: 'approach' }));
     bridge.announce();
     for (const [at, command] of [WAVE, LINE, { action: 'lookAt', target: 'viewer', durationMs: 500 }, { action: 'express', name: names[0], weight: 1, durationMs: 500 },
       { action: 'reach', hand: 'left', target: names[0], durationMs: 500 }, { action: 'gesture', name: names[0], hand: 'right' }].entries()) {
@@ -188,6 +188,7 @@ describe('the controller bridge', () => {
     const ready = heard.at(-1)!;
     expect(ready.kind).toBe('ready');
     expect((ready.body.state as { active: string[] }).active).toHaveLength(5);
+    expect((ready.body.state as { anchors: unknown[] }).anchors).toHaveLength(127);
     expect(bytesOf(JSON.stringify(ready))).toBeLessThan(PROTOCOL.frameBytes);
   });
 
@@ -213,12 +214,13 @@ describe('the controller bridge', () => {
     const names = Array.from({ length: 48 }, (_, at) => name(at));
     const hands = ['left', 'right', 'both'] as const;
     const wide = (count: number): 'viewer'[] => Array.from({ length: count }, () => 'viewer');
-    body.abilities = { ...body.abilities, lookAt: wide(300), expressions: names, gestures: names.map(one => ({ name: one, hands })) };
-    body.anchors = Array.from({ length: 32 }, (_, at) => ({ id: name(at), kind: name(at) }));
+    body.abilities = { ...body.abilities, expressions: names, gestures: names.map(one => ({ name: one, hands })) };
+    const everywhere = Array.from({ length: 127 }, (_, at) => ({ id: `${String(at).padStart(3, '0')}${'x'.repeat(61)}`, kind: 'k'.repeat(16) }));
+    body.anchors = everywhere;
     bridge.announce();
     const { capabilities, state } = heard.at(-1)!.body as { capabilities: typeof body.abilities; state: { anchors: unknown[] } };
     const [told, moves] = [capabilities.expressions, capabilities.gestures.map(one => one.name)];
-    expect(state.anchors).toHaveLength(32);
+    expect(state.anchors).toEqual(everywhere);
     // The same names stay in both lists, and no more than necessary are gone.
     expect(Math.abs(told.length - moves.length)).toBeLessThanOrEqual(1);
     expect(told).toEqual(names.slice(0, told.length));
@@ -231,6 +233,54 @@ describe('the controller bridge', () => {
     body.abilities = { ...body.abilities, lookAt: wide(2000) };
     step(16);
     expect(wire).toMatchObject({ code: 1009 });
+  });
+
+  it('tells at any moment of every anchor that a room can have', () => {
+    const { body, heard, say, step } = dial();
+    body.anchors = Array.from({ length: 127 }, (_, at) => ({ id: `${String(at).padStart(3, '0')}${'x'.repeat(61)}`, kind: 'k'.repeat(16) }));
+    step(16);
+    say('getState');
+    step();
+    for (const kind of ['ready', 'state']) {
+      const last = heard.filter(frame => frame.kind === kind).at(-1)!;
+      expect((last.body.state as { anchors: unknown[] } | undefined ?? last.body as { anchors: unknown[] }).anchors).toEqual(body.anchors);
+      expect(bytesOf(JSON.stringify(last))).toBeLessThan(PROTOCOL.frameBytes);
+    }
+    say('command', { id: 'last', action: 'reach', hand: 'left', target: body.anchors.at(-1)!.id, durationMs: 100 });
+    step();
+    expect(heard.at(-1)!.body).toMatchObject({ id: 'last', status: 'running' });
+  });
+
+  it('has to wait while the person edits, and is told so; stopping, pausing and hanging up work as ever', () => {
+    const { scheduler, bridge, say, step, kinds } = dial();
+    say('command', WAVE); say('command', LINE);
+    step();
+    scheduler.edit(true);
+    say('command', { ...LINE, id: 'during' });
+    step();
+    expect(kinds().slice(-3)).toEqual(['result wave cancelled interrupted', 'result line cancelled interrupted', 'result during rejected busy']);
+    scheduler.stop();
+    say('command', { ...LINE, id: 'stopped' });
+    step();
+    expect(kinds().at(-1)).toBe('result stopped rejected localStop');
+    scheduler.resume();
+    scheduler.edit(false);
+    say('command', { ...LINE, id: 'after' });
+    step();
+    expect(kinds().at(-1)).toBe('result after running');
+    scheduler.edit(true);
+    bridge.close();
+    expect(bridge.phase).toBe('closed');
+  });
+
+  it('hears by itself that she has stopped, and that she takes commands again', () => {
+    const { scheduler, heard, step } = dial();
+    const stopped = (): unknown[] => heard.filter(({ kind }) => kind === 'ready').map(({ body }) => (body.state as { stopped: boolean }).stopped);
+    scheduler.suspend(true);
+    step(16);
+    scheduler.suspend(false);
+    step(16);
+    expect(stopped()).toEqual([false, true, false]);
   });
 
   it('hands every command on as it came, also one it has never heard of', () => {
@@ -345,6 +395,19 @@ describe('the controller bridge', () => {
     expect(call.heard.at(-1)).toMatchObject({ kind: 'ready', body: { shares: [] } });
   });
 
+  it('ends every touch at once while nothing can touch her, and stays silent then', () => {
+    let touches: Touch[] | null = [{ source: 'user', region: 'head', intensity: 0.5 }];
+    const { heard, step } = dial(true, { allows: { commands: true, text: false, contact: true }, touches: () => touches });
+    const told = (): unknown[] => heard.filter(({ kind }) => kind === 'contact').map(({ body }) => body.phase);
+    step(3);
+    expect(told()).toEqual(['begin']);
+    touches = null;
+    step();
+    expect(told()).toEqual(['begin', 'end']);
+    step(10);
+    expect(told()).toHaveLength(2);
+  });
+
   it('lets the person take her back, ends what was under way, and refuses the rest as denied', () => {
     const call = dial();
     call.say('command', WAVE); call.say('command', LINE);
@@ -419,6 +482,24 @@ describe('the controller in the page', () => {
     controller.enter('Look here');
     scheduler.step();
     expect(lines).toEqual(['Looking did not work: something else is still going on there.']);
+  });
+
+  it('greets with the hand that carries nothing, and with none when both do', () => {
+    const { body, scheduler, controller } = page();
+    const arms = (): unknown[] => {
+      controller.enter('Hello');
+      scheduler.step();
+      const moving = [body.going.get('left'), body.going.get('right')];
+      scheduler.stop();
+      scheduler.resume();
+      return moving;
+    };
+    body.held = { right: 'cup' };
+    expect(arms()).toEqual(['wave', undefined]);
+    body.held = { left: 'cup' };
+    expect(arms()).toEqual([undefined, 'wave']);
+    body.held = { left: 'cup', right: 'plate' };
+    expect(arms()).toEqual([undefined, undefined]);
   });
 
   it('stops at a word, stays stopped until told otherwise, and says what it understands', () => {

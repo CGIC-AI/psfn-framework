@@ -13,6 +13,7 @@ export const SAMPLE = '../../../../../packages/embodiment/sample';
 /** Gives back a file of the sample. Only a test can read one. */
 export type ReadSample = (name: string) => Buffer;
 const IDLES = ['breathing', 'hands-folded'];
+const GESTURES = ['wave', 'shrug', 'celebrate'] as const;
 
 /** The sample figure; `arms` shortens her arms to this share of their length. */
 async function sampleFigure(read: ReadSample, arms: number): Promise<{ readonly vrm: VRM; readonly companion: Companion }> {
@@ -42,7 +43,11 @@ export class Workshop {
 
   static async open(read: ReadSample, { scene = STUDIO, arms = 1 }: { readonly scene?: Scene; readonly arms?: number } = {}): Promise<Workshop> {
     const { vrm, companion } = await sampleFigure(read, arms);
-    await companion.learn(IDLES.map(id => ({ id, kind: 'idle', loop: true, data: new Uint8Array(read(`motions/${id}.vrma`)).buffer })), new AbortController().signal);
+    const data = (id: string) => new Uint8Array(read(`motions/${id}.vrma`)).buffer;
+    await companion.learn([
+      ...IDLES.map(id => ({ id, kind: 'idle', loop: true, data: data(id) }) as const),
+      ...GESTURES.map(id => ({ id, kind: 'gesture', gesture: id, loop: false, data: data(id) }) as const),
+    ], new AbortController().signal);
     const [x, , z] = scene.objects.find(({ id }) => id === 'desk')!.world.p;
     const room = new Room(scene);
     companion.enter({ room, Lap, Legs, Travel }, { x: x - 0.58, z, yaw: Math.PI / 2 });

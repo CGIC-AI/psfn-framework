@@ -28,6 +28,8 @@ export class FigureBody implements ObjectBody {
   private readonly bones = new Map<VRMHumanBoneName, OwnBone>();
   private readonly fingerNames: Readonly<Record<Side, readonly (readonly VRMHumanBoneName[])[]>>;
   private readonly led: Record<Side, boolean> = { left: false, right: false };
+  /** Where her wrists shall be in the room; null for a hand that nothing leads here. */
+  readonly goals: Record<Side, Vector3 | null> = { left: null, right: null };
 
   constructor(private readonly vrm: VRM, private readonly posing: Posing, readonly size: number) {
     // Models of VRM 0 look along -z.
@@ -76,13 +78,16 @@ export class FigureBody implements ObjectBody {
     const { posing, led } = this;
     const hand = `${side}Hand` as const;
     const mine = led[side] && posing.held.some(({ effector, owner }) => effector === hand && owner === OWNER);
+    this.goals[side] = null;
     if (!goal) {
       led[side] = false;
       return !mine || posing.reach(hand, null, { owner: OWNER });
     }
     if (led[side] && !mine) return led[side] = false;
     const { x, y, z, w } = goal.turn;
-    return led[side] = posing.reach(hand, goal.place, { owner: OWNER, rotation: [x, y, z, w] });
+    led[side] = posing.reach(hand, goal.place, { owner: OWNER, rotation: [x, y, z, w] });
+    if (led[side]) this.goals[side] = goal.place.clone();
+    return led[side];
   }
 
   fingers(side: Side, turns: readonly Quaternion[], weight: number): void {

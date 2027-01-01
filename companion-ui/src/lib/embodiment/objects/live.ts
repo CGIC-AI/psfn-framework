@@ -1,10 +1,12 @@
 import { Quaternion, Vector3, type Ray } from 'three';
+import { SIDES } from '../hands.js';
 import type { Room } from '../world/room.js';
-import type { Transform } from '../world/scene.js';
+import type { Scene, Transform } from '../world/scene.js';
 import type { ObjectBody } from './body.js';
 import { POINTER } from '../touch.js';
 import { RoomObjects } from './index.js';
 import type { Pose } from './pose.js';
+import { sameBody } from './room.js';
 
 /** How thick a finger on the screen is among the things, in metres. */
 const FINGER = 0.02;
@@ -18,11 +20,19 @@ export class LiveObjects {
   /** How far away the finger met her. */
   private far: number | null = null;
 
-  private constructor(private readonly room: Room, readonly hands: RoomObjects) { this.heed(); }
+  /** Her hands among the things. Others when the room got something new, so nobody may keep them. */
+  hands: RoomObjects;
+  private scene: Scene;
+
+  private constructor(private readonly room: Room, hands: RoomObjects, private readonly body: ObjectBody) {
+    this.hands = hands;
+    this.scene = room.scene;
+    this.heed();
+  }
 
   static async open(room: Room, body: ObjectBody): Promise<LiveObjects> {
     const objects = room.objects.map(object => ({ ...object, world: room.place(object.id)! }));
-    return new LiveObjects(room, await RoomObjects.open({ ...room.scene, objects }, body));
+    return new LiveObjects(room, await RoomObjects.open({ ...room.scene, objects }, body), body);
   }
 
   /** Call it before `step`: a finger that goes on along this ray pushes her where it met her. */
@@ -51,27 +61,60 @@ export class LiveObjects {
 
   /** Where something stands by itself, or last stood while it is in a hand or falls. */
   rest(id: string): Transform | null {
-    const prop = this.hands.room.props.get(id);
-    return prop && !this.hands.room.rests(prop) ? transformOf(prop.home) : this.room.place(id);
+    const [prop, now] = [this.hands.room.props.get(id), this.room.place(id)];
+    // Somebody may have moved it since her last step.
+    return prop && now === this.known.get(id) && !this.hands.room.rests(prop) ? transformOf(prop.home) : now;
   }
 
   /** What is in a hand or falls is back where it last stood. */
   dispose(): void {
     for (const id of this.known.keys()) {
-      const rest = this.rest(id)!;
-      if (rest !== this.room.place(id)) this.room.move(id, rest);
+      const rest = this.rest(id);
+      if (rest && rest !== this.room.place(id)) this.room.move(id, rest);
     }
     this.hands.dispose();
   }
 
   private heed(): void {
-    for (const { id } of this.room.objects) {
-      const place = this.room.place(id)!;
-      const last = this.known.get(id);
+    const { room, known } = this;
+    const moved = new Set<string>();
+    if (room.scene !== this.scene) this.change(room.scene, moved);
+    for (const { id } of room.objects) {
+      const place = room.place(id)!;
+      const last = known.get(id);
       if (place === last) continue;
-      this.known.set(id, place);
-      if (last) this.hands.put(id, place);
+      known.set(id, place);
+      if (!last) continue;
+      this.hands.put(id, place);
+      moved.add(id);
     }
+    if (moved.size > 0) this.hands.room.settle(moved);
+  }
+
+  /** Somebody has edited the room. What is not the same any more she lets go of first. */
+  private change(scene: Scene, moved: Set<string>): void {
+    const { room, known } = this;
+    const { room: solid } = this.hands;
+    const before = new Map(this.scene.objects.map(object => [object.id, object]));
+    this.scene = scene;
+    const changed = scene.objects.filter((object) => { const old = before.get(object.id); return !old || !sameBody(old, object); });
+    const gone = [...before.keys()].filter(id => !scene.objects.some(object => object.id === id));
+    for (const id of [...changed.map(object => object.id), ...gone]) {
+      const owner = solid.props.get(id)?.owner;
+      if (owner) this.hands.drop(owner);
+      moved.add(id);
+    }
+    const fresh = changed.some(({ id }) => !solid.poses.has(id));
+    if (fresh) {
+      // Her hands know the things of the room since they came into it, so they come in anew. What they hold falls.
+      const soft = SIDES.map(side => this.hands.yielding(side));
+      for (const side of SIDES) this.hands.drop(side);
+      solid.clear();
+      solid.change(scene, id => room.place(id)!);
+      this.hands = new RoomObjects(solid, this.body);
+      SIDES.forEach((side, at) => { this.hands.yields(side, soft[at]!); });
+    } else solid.change(scene, id => room.place(id)!);
+    for (const id of gone) known.delete(id);
   }
 }
 

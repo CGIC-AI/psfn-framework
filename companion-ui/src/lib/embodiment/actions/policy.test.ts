@@ -42,7 +42,7 @@ describe('touches', () => {
 
   it('begins after two steps and ends after three without, and a gap of two changes nothing', () => {
     expect(follow('3 3 3   ')).toEqual([]);
-    expect(follow('359  49   ')).toEqual([['begin', 1, 0.5, null], ['end', 9, 0.9, 117]]);
+    expect(follow('359  49   ')).toEqual([['begin', 1, 0.3, null], ['end', 9, 0.9, 117]]);
     expect(follow('22   22   ')).toEqual([['begin', 1, 0.2, null], ['end', 4, 0.2, 33], ['begin', 6, 0.2, null], ['end', 9, 0.2, 33]]);
   });
 
@@ -56,6 +56,16 @@ describe('touches', () => {
     const ended = [1, 2, 3, 4].flatMap(tick => log.advance([], () => tick));
     expect(ended.map(({ region }) => region)).toEqual(begun.map(({ region }) => region));
     expect(log.advance([], () => 9)).toEqual([]);
+  });
+
+  it('ends at once what it has told of when nothing can touch her any more', () => {
+    const log = new ContactLog();
+    const touch = (region: string): Touch => ({ source: 'user', region, intensity: 0.5 });
+    log.advance([touch('head')], () => 1);
+    log.advance([touch('head'), touch('hand')], () => 2);
+    expect(log.flush(() => 3)).toEqual([{ phase: 'end', source: 'user', region: 'head', tick: 3, intensity: 0.5, durationMs: 33 }]);
+    expect(log.flush(() => 4)).toEqual([]);
+    expect(log.advance([touch('head')], () => 5)).toEqual([]);
   });
 
   it('forgets on request', () => {

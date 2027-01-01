@@ -41,9 +41,12 @@ export function companionServiceWorker(): Plugin {
     },
     // Only now is every file there as a browser gets it, the page and the icons too.
     async writeBundle(_options, bundle) {
-      const assets = Object.keys(bundle)
+      const assets = Object.entries(bundle)
         // Pictures and shapes of a room, and physics, are fetched when somebody first sees them; the browser keeps them itself.
-        .filter((fileName) => fileName.startsWith('assets/') && !/^assets\/rapier-|\.(?:map|glb|webp|wasm)$/u.test(fileName))
+        .filter(([fileName]) => fileName.startsWith('assets/') && !/^assets\/rapier-|\.(?:map|glb|webp|wasm)$/u.test(fileName))
+        // The stage can also be edited and stepped into, which no page of this app asks it for.
+        .filter(([, file]) => !(file.type === 'chunk' && /\/embodiment\/(?:editing|immersive)\//u.test(file.facadeModuleId ?? '')))
+        .map(([fileName]) => fileName)
         .sort();
       const appShell = JSON.stringify(await Promise.all([...STATIC_APP_SHELL, ...assets].map(async (path) => [
         `${APP_SCOPE}${path}`,

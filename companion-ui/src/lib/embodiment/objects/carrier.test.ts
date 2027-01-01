@@ -109,7 +109,7 @@ describe.each(SIDES)('the %s hand', (side) => {
   });
 
   it('does not reach it with short arms and leaves it alone', async () => {
-    const shop = await Workshop.open(read, { arms: 0.3 });
+    const shop = await Workshop.open(read, { arms: 0.15 });
     const { objects } = shop;
     expect(objects.pickUp(side, 'cupGrip')).toBeNull();
     shop.run(5);

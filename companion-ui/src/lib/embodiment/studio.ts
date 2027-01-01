@@ -31,6 +31,9 @@ ShaderChunk.tonemapping_pars_fragment = ShaderChunk.tonemapping_pars_fragment.re
 
 const CHANGE_SECONDS = 0.9;
 
+/** What only darkens a floor lies exactly on it. Where that floor is drawn in the same picture it has to win. */
+const ON_THE_FLOOR = { polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -4 } as const;
+
 /** What decides about the light on her. */
 interface Setting {
   readonly look: StageLook;
@@ -101,9 +104,9 @@ export class Studio {
     this.dim = dimness(128, [[0, '#3c3c42'], [0.35, '#74747a'], [0.7, '#c8c8cc'], [1, '#ffffff']]);
     // Sheets this close together are told apart by their order alone.
     const shade = (width: number, depth: number, opacity: number): Mesh<PlaneGeometry, MeshBasicMaterial> => flat(width, depth, 2, new MeshBasicMaterial({
-      map: this.dim, opacity, blending: MultiplyBlending, premultipliedAlpha: true, transparent: true, depthWrite: false, toneMapped: false,
+      map: this.dim, opacity, blending: MultiplyBlending, premultipliedAlpha: true, transparent: true, depthWrite: false, toneMapped: false, ...ON_THE_FLOOR,
     }));
-    this.shadow = flat(4, 4, 1, new ShadowMaterial({ opacity: 0.2, depthWrite: false }));
+    this.shadow = flat(4, 4, 1, new ShadowMaterial({ opacity: 0.2, depthWrite: false, ...ON_THE_FLOOR }));
     this.shadow.receiveShadow = true;
     // Its picture of her ends somewhere; on the floor the shadow has to run out before.
     this.shadow.material.onBeforeCompile = (shader) => {

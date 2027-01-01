@@ -19,8 +19,9 @@ const stageHandle = () => ({
   resetView: vi.fn(), togglePassthrough: vi.fn(), prepareQuickLook: vi.fn(),
   setBackdrop: vi.fn(async () => undefined), setLight: vi.fn(), setLook: vi.fn(),
   setPaused: vi.fn(), setStill: vi.fn(), dispose: vi.fn(),
+  editing: vi.fn(async () => { throw new Error('No editors here.'); }), immersive: vi.fn(async () => { throw new Error('No headset here.'); }),
   setPosing: vi.fn(), reach: vi.fn(() => true), pin: vi.fn(() => true), held: [], pose: vi.fn(() => null), takePose: vi.fn(() => true),
-  abilities: null, gesture: 'none', steps: 0, dropGesture: vi.fn(), setMouth: vi.fn(),
+  abilities: null, arms: null, gesture: 'none', steps: 0, dropGesture: vi.fn(), setMouth: vi.fn(),
   setScene: vi.fn(async () => undefined), room: null, go: vi.fn(() => false), going: 'none', halt: vi.fn(), posture: 'standing', seat: null, standing: null,
   look: vi.fn(), sees: true, objects: null, setYielding: vi.fn(), yielding: false, touches: [], wardrobe: null, snapshot: vi.fn(() => null), restore: vi.fn(async () => undefined),
 }) satisfies EmbodimentStage;

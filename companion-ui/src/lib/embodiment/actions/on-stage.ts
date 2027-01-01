@@ -4,7 +4,7 @@ import type { Effector } from '../reach/effectors.js';
 import { openSpeaker, type Speaker } from '../speech/speaker.js';
 import { StreamedSpeech } from '../speech/speech.js';
 import type { EmbodimentStage, StageObjects } from '../stage.js';
-import { LIMITS, ticksFor, VIEWER, type Abilities, type ActionResult, type Anchor, type Claim, type Hand, type Point, type Target } from './catalog.js';
+import { LIMITS, ticksFor, VIEWER, type Abilities, type ActionResult, type Anchor, type Claim, type GestureHand, type Hand, type Point, type Target } from './catalog.js';
 import type { CueTrack } from './cues.js';
 import type { SpeechChunk } from './messages.js';
 import type { Destination, Doing, HeldObjects, Performer, Posture, SoundState } from './performer.js';
@@ -41,9 +41,9 @@ export interface ActionPage {
 }
 
 const STEP_MS = 1000 / 60;
-/** After a longer pause than this every action would be over anyway, in milliseconds. */
+/** What was missed in a longer pause than this is not made up for, because every action would be over anyway, in milliseconds. */
 const LONGEST_PAUSE = 70_000;
-/** How often the clock is looked at while the page is hidden, where a browser draws nothing. */
+/** How often the clock is looked at while the page is hidden. A browser draws nothing there, but a controller wants its answers. */
 const HIDDEN_MS = 250;
 /** Outlasts every action; the scheduler is what ends it. */
 const HOLD_MS = LIMITS.holdMs * 2;
@@ -62,6 +62,7 @@ let asked = 0;
 
 const PERSON: typeof PERSON_ON_STAGE = 'person';
 const OWNER = 'action';
+const SIDES = ['left', 'right'] as const satisfies readonly Hand[];
 const WRIST = { left: 'leftHand', right: 'rightHand' } as const satisfies Record<Hand, Effector>;
 /** What the person has in hand when they hold this part. Feet and hips carry everything above them. */
 const HELD: Readonly<Record<Effector, readonly Claim[]>> = {
@@ -96,8 +97,8 @@ class StageBody implements Performer {
     return {
       lookAt: ['viewer', 'anchor', 'point'],
       expressions: EMBODIMENT_EXPRESSIONS,
-      // Her motions move the whole body, so both arms are taken.
-      gestures: able.gestures.map(name => ({ name, hands: ['both'] })),
+      // A motion of the whole body takes both arms.
+      gestures: able.gestures.map(name => ({ name, hands: [...this.stage.arms?.hands(name) ?? [], 'both'] })),
       say,
       reach: able.poses ? ['left', 'right'] : [],
       // She may always get up again.
@@ -147,12 +148,14 @@ class StageBody implements Performer {
     this.act();
   }
 
-  gesture(name: string): void { this.act(name as EmbodimentGesture); }
-  gesturing(): boolean | 'blocked' {
-    const { gesture } = this.stage;
-    return gesture === 'none' ? 'blocked' : gesture === 'playing';
+  gesture(name: string, hand: GestureHand): void {
+    if (hand === 'both') this.act(name as EmbodimentGesture); else this.stage.arms?.play(name as EmbodimentGesture, hand);
   }
-  dropGesture(): void { this.stage.dropGesture(); }
+  gesturing(hand: GestureHand): boolean | 'blocked' {
+    const state = hand === 'both' ? this.stage.gesture : this.stage.arms?.state(hand) ?? 'none';
+    return state === 'none' ? 'blocked' : state === 'playing';
+  }
+  dropGesture(hand: GestureHand): void { if (hand === 'both') this.stage.dropGesture(); else this.stage.arms?.drop(hand); }
 
   reach(hand: Hand, target: Target | null): void {
     this.approaches.delete(hand);
@@ -224,8 +227,8 @@ class StageBody implements Performer {
 const streamed = (sound: LineSound): { readonly receive: NonNullable<LineSound['receive']> } | null => (sound.receive ? { receive: chunk => sound.receive!(chunk) } : null);
 
 /**
- * Actions for a figure on a stage. Keeps their clock, also while the page is hidden, and takes an arm away from them as
- * soon as the person holds it. While it is in use nobody else should call `act`, `reach`, `look`, `go` or `setMouth` on that stage.
+ * Actions for a figure on a stage. Keeps their clock, takes an arm away from them as soon as the person holds it, and ends
+ * all of them when the page is paused or hidden; afterwards she takes new ones. While it is in use nobody else should call `act`, `reach`, `look`, `go` or `setMouth` on that stage.
  */
 export class StageActions {
   readonly scheduler: ActionScheduler;
@@ -245,13 +248,27 @@ export class StageActions {
   constructor(private readonly stage: EmbodimentStage, private readonly page: ActionPage) {
     this.scheduler = new ActionScheduler(new StageBody(stage, page, () => page.sound ?? this.speech));
     this.link = new ControllerLink(this.scheduler, {
-      addresses: page.addresses ?? [], onResult: page.onResult, speech: () => (page.sound ? streamed(page.sound) : this.speech), touches: () => stage.touches,
+      addresses: page.addresses ?? [], onResult: page.onResult, speech: () => (page.sound ? streamed(page.sound) : this.speech), touches: () => (this.resting || !stage.abilities ? null : stage.touches),
     });
-    document.addEventListener('visibilitychange', () => { this.run(); }, { signal: this.life.signal });
+    document.addEventListener('visibilitychange', () => {
+      this.run();
+      // At once: the next look at the clock may be far away in a hidden page, and sound would go on until then.
+      this.scheduler.suspend(this.resting);
+      if (!this.stepping) this.step();
+    }, { signal: this.life.signal });
     this.run();
   }
 
   connect(tell: (result: ActionResult) => void): ActionSession { return this.scheduler.connect(tell); }
+
+  /**
+   * The person poses her or changes the room, until this is called with false. What needs her body ends, what she holds goes
+   * back to where it stood or settles below her hand, and a controller outside the page is told that she is busy.
+   */
+  edit(on: boolean): void {
+    this.scheduler.edit(on);
+    if (on) for (const hand of SIDES) this.stage.objects?.drop(hand);
+  }
 
   /** Lets her be heard. Call it while the person presses something, or the browser refuses and this rejects. */
   async unmute(): Promise<void> {
@@ -285,6 +302,9 @@ export class StageActions {
     if (!this.stepping) this.step();
   }
 
+  /** She takes no steps, so nothing she is asked for could come to an end. */
+  private get resting(): boolean { return document.hidden || (this.stage.abilities?.paused ?? false); }
+
   private rest(): void {
     cancelAnimationFrame(this.frame);
     clearInterval(this.timer);
@@ -314,7 +334,7 @@ export class StageActions {
     this.held = held;
     if (taken.length > 0) this.scheduler.grab(taken);
     if (left.length > 0) this.scheduler.letGo(left);
-    this.scheduler.suspend(this.stage.abilities?.paused ?? false);
+    this.scheduler.suspend(this.resting);
     this.stepping = true;
     this.scheduler.step();
     this.stepping = false;

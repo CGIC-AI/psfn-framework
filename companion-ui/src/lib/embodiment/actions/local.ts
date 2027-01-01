@@ -48,9 +48,11 @@ export class LocalController {
     return SHORTCUTS.filter(one => offered[one] ?? true);
   }
 
-  /** False when the words are none of the shortcuts; the person then sees which there are. */
+  /** No language is understood here, only these very words. False for any others, and the person then sees which there are. */
   enter(text: string): boolean {
-    const shortcut = SHORTCUTS.find(one => one.toLowerCase() === text.trim().toLowerCase());
+    const words = SHORTCUTS.find(one => one.toLowerCase() === text.trim().toLowerCase());
+    // Without a cup in the room these words mean nothing. Of a missing seat she says so.
+    const shortcut = (words === 'Pick up cup' || words === 'Set it down') && !this.choices.includes(words) ? undefined : words;
     switch (shortcut) {
       case 'Hello': this.perform(this.hello()); return true;
       case 'Look here': this.perform([{ id: 'look', action: 'lookAt', target: VIEWER, durationMs: 5000 }]); return true;
@@ -96,7 +98,10 @@ export class LocalController {
     const { gesture, expression, line } = this.greeting;
     const { lookAt, expressions, gestures, say } = this.scheduler.abilities;
     const hands = gestures.find(({ name }) => name === gesture)?.hands ?? [];
-    const hand = hands.includes('right') ? 'right' : hands[0];
+    const { held } = this.scene;
+    // The hand that carries something stays where it is.
+    const free = hands.filter(one => (one === 'left' || !held.right) && (one === 'right' || !held.left));
+    const hand = free.includes('right') ? 'right' : free[0];
     const commands: Command[] = [];
     if (lookAt.includes('viewer')) commands.push({ id: 'look', action: 'lookAt', target: VIEWER, durationMs: 3500 });
     if (hand) commands.push({ id: 'wave', action: 'gesture', name: gesture, hand });

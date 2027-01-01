@@ -44,7 +44,7 @@ export interface PoseEditing {
   cancel: () => void;
   /** After every finished edit, with the pose that came of it. Nothing is heard of an edit that was taken back. */
   onEdit: (listener: (pose: SavedPose) => void) => Unsubscribe;
-  /** Something that an inspector shows is different. At most four times a second. */
+  /** Something that an inspector shows is different: at once what is chosen, and how she moves at most four times a second. */
   onChange: (listener: () => void) => Unsubscribe;
 }
 
@@ -56,7 +56,7 @@ export interface ClipPlayer {
   /** Goes on from where it is shown, to the end or round and round. */
   play: (loop: boolean) => void;
   pause: () => void;
-  /** Gives her back to her own motion. */
+  /** Gives her back to the pose that she held before, or else to her own motion. The stage does this by itself when it is paused. */
   stop: () => void;
   onChange: (listener: () => void) => Unsubscribe;
 }

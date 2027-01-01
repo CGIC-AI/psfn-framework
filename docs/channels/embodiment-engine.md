@@ -62,6 +62,7 @@ A run on real devices belongs to every step and does not wait for the end.
   14 mm, and one hand at most 12 mm into the other.
 - A hand that is led into her body is kept out of it, and then misses its mark by up to 10 cm. Low and far targets fall
   4 to 12 cm short. An action that reaches there fails as `unreachable`.
+- While a page is hidden she takes no steps, but the deadlines of actions go on. A reach there ends as `timeout`.
 - Her gestures are motions of the whole body, so a gesture and a reach cannot go together.
 - The schemas and examples that the specification refers to were not supplied. The fields of the controller's messages
   are ours and may have to change.

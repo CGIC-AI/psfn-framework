@@ -144,6 +144,7 @@ and infrastructure inventory remain external to this public repository.
 - [`docs/security/filesystem-search.md`](./docs/security/filesystem-search.md) — filesystem search compatibility, limits, and cancellation
 - [`docs/channels/embodiment.md`](./docs/channels/embodiment.md) — a companion's body on a screen: the event, her tool, and her private avatar files
 - [`docs/channels/embodiment-avatars.md`](./docs/channels/embodiment-avatars.md) — bringing your own avatar: VRM, Unity, Blender or a plain GLB
+- [`docs/channels/embodiment-engine.md`](./docs/channels/embodiment-engine.md) — the way from the stage to an engine for others
 - [`docs/operator/multi-companion.md`](./docs/operator/multi-companion.md) — fleet topology
 - [`docs/apps/satellite-hub.md`](./docs/apps/satellite-hub.md) — Satellite Hub (ESPHome + realtime; not gateway Wyoming)
 - [`docs/tools/evals.md`](./docs/tools/evals.md) — offline eval toolkit

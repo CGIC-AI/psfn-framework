@@ -320,6 +320,11 @@ stage.dispose();
 [Her body on a screen](../docs/channels/embodiment.md) describes the action, how
 to receive it, and the files that `AvatarSource` fetches.
 
+`protocol.ts` is the only file that reaches out of the folder, and `boundary.test.ts` keeps it so.
+She lives in even steps of a sixtieth of a second; `between.ts` mixes the last two of them for each picture,
+so she moves the same on every screen. [From stage to engine](../docs/channels/embodiment-engine.md)
+says where this is going.
+
 Motions are VRM animations (`.vrma`) and may be made on another body: each one is
 raised or lowered until her own soles meet the floor. In a close view the picture
 opens for a hand she lifts in a gesture.

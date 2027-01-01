@@ -1,5 +1,6 @@
 import type { SpeechSource } from '../lib/embodiment/mouth.js';
 import {
+  type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
   useEffect,
@@ -157,9 +158,13 @@ export function AvatarView({
 
   const regionProps = (region: TouchRegion) => ({
     onPointerDown: (event: ReactPointerEvent<HTMLButtonElement>) => {
+      // As on her 3D body: other buttons and a second finger are not a hand on her.
+      if (!event.isPrimary || event.button !== 0) return;
       gestures.begin(region, event);
       event.currentTarget.setPointerCapture?.(event.pointerId);
     },
+    // An open menu would swallow the end of the touch.
+    onContextMenu: (event: ReactMouseEvent) => { event.preventDefault(); },
   });
   const avatar = displayMode === 'model' ? body?.avatar ?? null : null;
 

@@ -334,8 +334,11 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
     if (region) {
       const keep = options.onTouch?.(region, event) ?? false;
       view.turnable = keep !== true;
-      hand.touch(event, keep);
-      companion?.feel(ray);
+      // Where touch is not offered she does not feel it either.
+      if (keep) {
+        hand.touch(event, keep);
+        companion?.feel(ray);
+      }
     } else if (live.view) floorTap = event;
   }
 

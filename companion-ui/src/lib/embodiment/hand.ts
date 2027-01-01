@@ -10,7 +10,7 @@ export class Hand {
 
   get at(): Pick<Finger, 'clientX' | 'clientY'> | null { return this.finger; }
 
-  touch(down: PointerEvent, keep: KeepStroke): void {
+  touch(down: PointerEvent, keep: Exclude<KeepStroke, false>): void {
     this.release();
     let hers = keep === true;
     const release = (): void => { this.release(); };

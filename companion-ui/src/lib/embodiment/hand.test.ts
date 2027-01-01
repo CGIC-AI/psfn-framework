@@ -5,7 +5,7 @@ import { Hand } from './hand.js';
 beforeEach(() => { vi.useFakeTimers(); });
 afterEach(() => { vi.useRealTimers(); });
 
-function open(keep: KeepStroke = true) {
+function open(keep: Exclude<KeepStroke, false> = true) {
   const tell = { settled: vi.fn(), released: vi.fn() };
   const hand = new Hand(tell);
   const pointer = (type: string, clientX = 50, pointerId = 1) => {
@@ -50,8 +50,8 @@ describe('the hand on her', () => {
     expect(hand.at).toMatchObject({ clientX: 80 });
   });
 
-  it.each([false, 'once still'] as const)('lets go as soon as the stroke turns the view (%s)', (keep) => {
-    const { hand, pointer, settled } = open(keep);
+  it('lets go as soon as the stroke turns the view', () => {
+    const { hand, pointer, settled } = open('once still');
     pointer('pointermove', 60);
     expect(hand.at).not.toBeNull();
     pointer('pointermove', 70);

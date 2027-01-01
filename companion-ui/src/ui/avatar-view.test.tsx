@@ -68,7 +68,7 @@ describe('avatar view interactions', () => {
     expect(view.queryByText(/Tap or stroke/)).toBeNull();
     const head = view.getByRole('button', { name: /head: tap or drag/i });
 
-    fireEvent.pointerDown(head, { pointerId: 1, clientX: 40, clientY: 40 });
+    fireEvent.pointerDown(head, { isPrimary: true, pointerId: 1, clientX: 40, clientY: 40 });
     fireEvent.pointerUp(head, { pointerId: 1, clientX: 40, clientY: 40 });
 
     expect(view.onInteraction).toHaveBeenCalledTimes(1);
@@ -82,7 +82,7 @@ describe('avatar view interactions', () => {
     const view = renderAvatar(timeSource(2_000, 2_180));
     const head = view.getByRole('button', { name: /head: tap or drag/i });
 
-    fireEvent.pointerDown(head, { pointerId: 2, clientX: 20, clientY: 20 });
+    fireEvent.pointerDown(head, { isPrimary: true, pointerId: 2, clientX: 20, clientY: 20 });
     fireEvent.pointerUp(head, { pointerId: 2, clientX: 38, clientY: 20 });
 
     expect(view.onInteraction).toHaveBeenCalledWith({
@@ -95,7 +95,7 @@ describe('avatar view interactions', () => {
     const view = renderAvatar(timeSource(3_000, 3_550));
     const body = view.getByRole('button', { name: /body: long press/i });
 
-    fireEvent.pointerDown(body, { pointerId: 3, clientX: 50, clientY: 90 });
+    fireEvent.pointerDown(body, { isPrimary: true, pointerId: 3, clientX: 50, clientY: 90 });
     fireEvent.pointerUp(body, { pointerId: 3, clientX: 50, clientY: 90 });
 
     expect(view.onInteraction).toHaveBeenCalledWith({
@@ -108,11 +108,11 @@ describe('avatar view interactions', () => {
     const view = renderAvatar(timeSource(4_000, 4_060, 4_300, 4_360));
     const cheek = view.getByRole('button', { name: /cheek: tap, double tap/i });
 
-    fireEvent.pointerDown(cheek, { pointerId: 4, clientX: 46, clientY: 48 });
+    fireEvent.pointerDown(cheek, { isPrimary: true, pointerId: 4, clientX: 46, clientY: 48 });
     fireEvent.pointerUp(cheek, { pointerId: 4, clientX: 46, clientY: 48 });
     expect(view.onInteraction).not.toHaveBeenCalled();
 
-    fireEvent.pointerDown(cheek, { pointerId: 5, clientX: 46, clientY: 48 });
+    fireEvent.pointerDown(cheek, { isPrimary: true, pointerId: 5, clientX: 46, clientY: 48 });
     fireEvent.pointerUp(cheek, { pointerId: 5, clientX: 46, clientY: 48 });
 
     expect(view.onInteraction).toHaveBeenCalledTimes(1);
@@ -120,6 +120,36 @@ describe('avatar view interactions', () => {
       kind: 'kiss', region: 'cheek', durationMs: 60,
     });
     expect(view.getByRole('status').dataset.reaction).toBe('kiss');
+  });
+
+  it.each([
+    ['the right button', { button: 2, isPrimary: true }],
+    ['a second finger', { button: 0, isPrimary: false }],
+  ])('does not take %s for a touch', (_name, init) => {
+    vi.useFakeTimers();
+    try {
+      const onTouching = vi.fn();
+      const onInteraction = vi.fn();
+      const view = render(<AvatarView animated label="Companion" manifest={null} onInteraction={onInteraction} onTouching={onTouching} state="attentive" />);
+      const head = view.getByRole('button', { name: /head: tap or drag/i });
+
+      // The menu of the page may swallow the release, so none comes here.
+      fireEvent.pointerDown(head, { pointerId: 1, clientX: 40, clientY: 40, ...init });
+      act(() => { vi.advanceTimersByTime(2_000); });
+      fireEvent.pointerMove(window, { pointerId: 1, clientX: 90, clientY: 40 });
+      fireEvent.pointerUp(window, { pointerId: 1, clientX: 90, clientY: 40 });
+
+      expect(onTouching).not.toHaveBeenCalled();
+      expect(view.queryByRole('status')).toBeNull();
+      expect(onInteraction).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('opens no menu over her, which would swallow the end of a touch', () => {
+    const head = renderAvatar(timeSource(0)).getByRole('button', { name: /head: tap or drag/i });
+    expect(fireEvent.contextMenu(head)).toBe(false);
   });
 
   it('uses the full-body avatar expression entry when sprite sheets are available', () => {

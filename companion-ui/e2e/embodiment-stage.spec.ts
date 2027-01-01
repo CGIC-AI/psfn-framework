@@ -112,6 +112,33 @@ test('leans into a hand that strokes her head, answers before it lifts, and hand
   expect(complaints).toEqual([]);
 });
 
+test('does not lean into a hand where touch is not offered', async ({ page }) => {
+  const complaints = await open(page);
+  await page.evaluate(() => { let asked = 0; Math.random = () => 0.99 + (asked += 1) * 1e-9; });
+  const touch = await page.evaluateHandle(() => {
+    const touched: string[] = [];
+    return { ...window.fixture.open({ onTouch: (region) => { touched.push(region); return false; } }), touched };
+  });
+  await touch.evaluate(async ({ stage }) => {
+    stage.setShot('face');
+    await stage.load({ data: window.fixture.companionModel() });
+  });
+  const across = () => touch.evaluate(async ({ canvas }) => (await window.fixture.look(canvas)).across);
+  const box = await touch.evaluate(({ canvas }) => canvas.getBoundingClientRect().toJSON() as DOMRect);
+  await page.waitForTimeout(1000);
+  const before = await across();
+  await page.mouse.move(box.x + box.width * 0.6, box.y + box.height * 0.42);
+  await page.mouse.down();
+  await page.waitForTimeout(1500);
+  const held = await across();
+  await page.mouse.up();
+  const touched = await touch.evaluate(({ stage, touched }) => { stage.dispose(); return touched; });
+
+  expect(Math.abs(held - before)).toBeLessThan(0.002);
+  expect(touched).toEqual(['cheek']);
+  expect(complaints).toEqual([]);
+});
+
 test('joins in a motion that arrives while she holds it, and lets go on time although nobody was looking', async ({ page }) => {
   await open(page);
   const hand = await page.evaluate(async () => {

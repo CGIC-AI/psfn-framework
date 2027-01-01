@@ -10,6 +10,7 @@ import { clamp } from './ease.js';
 import { FaceRig } from './face-rig.js';
 import type { Figure } from './framing.js';
 import { Gaze } from './gaze.js';
+import { Lean } from './lean.js';
 import { loadMotion, type LoadedModel } from './load-model.js';
 import { AvatarModelError } from './model-file.js';
 import { Mouth } from './mouth.js';
@@ -22,6 +23,9 @@ const STANDING = 'standing';
 /** The smile that comes and goes by itself: whose it is, and how strong at most. */
 const HINT = { mood: 'approval', share: 0.3 } as const;
 
+/** Where a hand makes her lean into it. */
+const LEANS_FROM: readonly (BodyRegion | null)[] = ['head', 'cheek', 'ear'];
+
 /** A VRM animation and what it is for. */
 export interface StageMotion extends Omit<MotionInfo, 'duration'> {
   readonly data: ArrayBuffer;
@@ -32,6 +36,10 @@ export class Companion {
   readonly poses: PhotoPoses;
   readonly mouth = new Mouth();
   readonly figure: Figure;
+  /** The ray through the finger that lies on her right now, in the room she stands in; null while there is none. */
+  hand: Ray | null = null;
+  private handOn: BodyRegion | null = null;
+  private readonly lean = new Lean();
   private readonly director = new Director();
   private readonly gaze = new Gaze();
   private readonly blink = new Blink();
@@ -108,7 +116,13 @@ export class Companion {
   }
 
   touched(ray: Ray): BodyRegion | null {
-    return touchedRegion(ray, this.vrm, this.figure.crown - this.restingHead.y);
+    return touchedRegion(ray, this.vrm, this.figure.crown - this.restingHead.y, this.accessories.spots);
+  }
+
+  /** The finger on her, for every frame anew; one that has slid off her is in the air. */
+  feel(ray: Ray | null): void {
+    this.handOn = ray && this.touched(ray);
+    this.hand = this.handOn && ray;
   }
 
   /** Poses her for the next frame. `eye` is where the person watching looks from. */
@@ -144,9 +158,14 @@ export class Companion {
       if (gaze.advance(dt, director.gaze, director.state, partner)) blink.now();
       blink.advance(dt);
     }
-    // Eyes stay on their mark while the head nods or shakes around them.
+    const { lean } = this;
+    if (still || pose) lean.rest();
+    else lean.advance(dt, this.hand && LEANS_FROM.includes(this.handOn) ? body.handOnHead(this.hand) : null);
+    // Eyes stay on their mark while the head nods, shakes or leans around them.
     const gesture = pose ? { yaw: 0, pitch: 0 } : headTurn(director);
-    const tilt = this.poses.selected === 'tilt' ? 13 : still || pose ? 0 : poise.tilt;
+    gesture.yaw += lean.yaw;
+    gesture.pitch += lean.pitch;
+    const tilt = this.poses.selected === 'tilt' ? 13 : still || pose ? 0 : poise.tilt * (1 - lean.share) + lean.tilt;
     body.turnHead({ yaw: gaze.head.yaw + gesture.yaw, pitch: gaze.head.pitch + gesture.pitch }, tilt);
     const eyes = { yaw: gaze.eyes.yaw - gesture.yaw, pitch: gaze.eyes.pitch - gesture.pitch };
     body.turnEyes(eyes, this.headPlace().distanceTo(eye));
@@ -187,6 +206,7 @@ export class Companion {
   }
 
   dispose(): void {
+    this.feel(null);
     this.physics?.dispose();
     this.body.dispose();
   }

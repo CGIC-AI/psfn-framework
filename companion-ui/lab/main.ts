@@ -3,6 +3,10 @@ import { STAGE_SHOTS } from '../src/lib/embodiment/framing.js';
 import type { HifiFeatures } from '../src/lib/embodiment/hifi.js';
 import { QUALITY_CHOICES } from '../src/lib/embodiment/quality.js';
 import { STAGE_LIGHTS, STAGE_LOOKS } from '../src/lib/embodiment/scene.js';
+import { TouchGestures } from '../src/lib/touch-gestures.js';
+import { TouchInteractionCoalescer } from '../src/lib/touch-interactions.js';
+import { touchReaction } from '../src/lib/touch-reactions.js';
+import { describeCompanionTouch } from '../../src/shared/contracts/companion-relay.js';
 
 /**
  * A page to try the stage on a real model: every choice is in the address, so a picture can be taken again.
@@ -72,11 +76,24 @@ const motion = choice('motion', ['', ...manifest.motions.map(({ id }) => id)], '
 const again = Object.assign(document.createElement('button'), { type: 'button', textContent: 'Play again' });
 again.onclick = () => { act(query.get('motion') ?? ''); };
 const report = document.createElement('output');
-form.append(again, report);
+const touched = Object.assign(document.createElement('output'), { id: 'touched' });
+form.append(again, report, touched);
+
+/** What the conversation would hear of a touch, newest first, in the words she would read. Nothing is sent from here. */
+const heard = new TouchInteractionCoalescer({
+  emit: (touch) => { touched.prepend(`[${describeCompanionTouch(touch)}]\n`); },
+});
+const gestures = new TouchGestures({
+  answer: (answer, goesOn) => { stage?.react(touchReaction(answer, goesOn)); },
+  send: (touch) => { heard.record(touch); },
+  touching: (touching) => { heard.setTouching(touching); },
+});
 
 const failed = (error: unknown): void => { report.textContent = String(error); console.error(error); };
 try {
-  stage = createEmbodimentStage(canvas, { quality, features, onFailed: failed });
+  stage = createEmbodimentStage(canvas, {
+    quality, features, onFailed: failed, onTouch: (region, down) => gestures.begin(region, down),
+  });
   stage.setShot(shot as typeof STAGE_SHOTS[number]);
   stage.setLight(light as typeof STAGE_LIGHTS[number]);
   stage.setLook(look as typeof STAGE_LOOKS[number]);

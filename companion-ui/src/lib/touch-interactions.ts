@@ -1,12 +1,13 @@
-export type TouchStimulusKind = 'headpat' | 'petting' | 'hug' | 'kiss';
-export type TouchRegion = 'head' | 'cheek' | 'body';
+import {
+  COMPANION_TOUCH_LIMITS,
+  type CompanionTouch as TouchInteraction,
+} from '../../../src/shared/contracts/companion-relay.js';
 
-export interface TouchInteraction {
-  kind: TouchStimulusKind;
-  region: TouchRegion;
-  count: number;
-  durationMs: number;
-}
+export type {
+  CompanionTouch as TouchInteraction,
+  CompanionTouchRegion as TouchRegion,
+  CompanionTouchStimulusKind as TouchStimulusKind,
+} from '../../../src/shared/contracts/companion-relay.js';
 
 export type TouchInteractionInput = Omit<TouchInteraction, 'count'>;
 
@@ -18,10 +19,7 @@ export interface TouchInteractionCoalescerOptions {
   quietMs?: number;
 }
 
-
 const DEFAULT_QUIET_MS = 3_000;
-const MAX_COUNT = 20;
-const MAX_DURATION_MS = 60_000;
 
 /**
  * Coalesces repeated instances of one typed affection gesture. A different
@@ -39,6 +37,7 @@ export class TouchInteractionCoalescer {
   private startedAt = 0;
   private lastInteractionAt = 0;
   private longestGestureMs = 0;
+  private touching = false;
   private active: Pick<TouchInteraction, 'kind' | 'region'> | null = null;
 
   constructor(options: TouchInteractionCoalescerOptions) {
@@ -57,19 +56,30 @@ export class TouchInteractionCoalescer {
 
     const interactionAt = this.now();
     if (this.count === 0) {
-      this.startedAt = interactionAt;
+      // It is told when it is over, and counts from the moment the finger came down.
+      this.startedAt = interactionAt - interaction.durationMs;
       this.active = { kind: interaction.kind, region: interaction.region };
     }
     this.lastInteractionAt = interactionAt;
     this.longestGestureMs = Math.max(this.longestGestureMs, interaction.durationMs);
-    this.count = Math.min(this.count + 1, MAX_COUNT);
-    this.clearTimer();
-    this.timer = this.schedule(() => this.flush(), this.quietMs);
+    this.count = Math.min(this.count + 1, COMPANION_TOUCH_LIMITS.count);
+    this.waitForQuiet();
+  }
+
+  /** While a finger is on her nothing is over yet: what it does next may belong to the same touch. */
+  setTouching(touching: boolean): void {
+    this.touching = touching;
+    this.waitForQuiet();
   }
 
   destroy(): void {
     this.clearTimer();
     this.reset();
+  }
+
+  private waitForQuiet(): void {
+    this.clearTimer();
+    if (this.count > 0 && !this.touching) this.timer = this.schedule(() => this.flush(), this.quietMs);
   }
 
   private flush(): void {
@@ -80,7 +90,7 @@ export class TouchInteractionCoalescer {
       count: this.count,
       durationMs: Math.min(
         Math.max(this.lastInteractionAt - this.startedAt, this.longestGestureMs, 0),
-        MAX_DURATION_MS,
+        COMPANION_TOUCH_LIMITS.durationMs,
       ),
     });
     this.reset();

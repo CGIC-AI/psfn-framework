@@ -810,6 +810,7 @@ export function App({ onAccessSettled }: {
             manifest={selectedSpriteManifest}
             emotion={streamState.emotion}
             onInteraction={touch.interact}
+            onTouching={touch.touching}
             panel={activeView === 'avatar' && (
               <PresencePanel
                 key={fileScope}

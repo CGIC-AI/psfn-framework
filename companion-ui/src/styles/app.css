@@ -533,7 +533,8 @@ button:focus-visible {
   animation: avatar-hug 760ms ease-out;
 }
 
-.avatar-character.reaction-kiss {
+.avatar-character.reaction-kiss,
+.avatar-character.reaction-poke {
   animation: avatar-kiss 620ms ease-out;
 }
 

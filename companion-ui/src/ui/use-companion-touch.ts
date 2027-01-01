@@ -43,6 +43,9 @@ export function useCompanionTouch(store: HubStreamStore | null, enabled: boolean
     if (enabled) coalescerRef.current?.record(interaction);
   }
 
+  /** A finger came down on her or left her. */
+  function touching(now: boolean) { coalescerRef.current?.setTouching(now); }
+
   function headpat() {
     if (!enabled) return;
     setPetted(true);
@@ -51,5 +54,5 @@ export function useCompanionTouch(store: HubStreamStore | null, enabled: boolean
     interact({ kind: 'headpat', region: 'head', durationMs: 0 });
   }
 
-  return { petted, error, interact, headpat, reset };
+  return { petted, error, interact, touching, headpat, reset };
 }

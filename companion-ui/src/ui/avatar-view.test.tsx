@@ -1,7 +1,9 @@
 import { act, cleanup, fireEvent, render } from '@testing-library/react';
 import type { ComponentProps } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { KeepStroke } from '../lib/embodiment/finger.js';
 import { FIRST_SCENE } from '../lib/embodiment/scene.js';
+import type { TouchRegion } from '../lib/touch-interactions.js';
 import { buildSpriteManifest } from '../lib/sprites/manifest.js';
 import { AvatarView } from './avatar-view.js';
 import type { CompanionStage } from './companion-stage.js';
@@ -104,7 +106,7 @@ describe('avatar view interactions', () => {
 
   it('waits for a second cheek tap before emitting one kiss', () => {
     const view = renderAvatar(timeSource(4_000, 4_060, 4_300, 4_360));
-    const cheek = view.getByRole('button', { name: /cheek: double tap/i });
+    const cheek = view.getByRole('button', { name: /cheek: tap, double tap/i });
 
     fireEvent.pointerDown(cheek, { pointerId: 4, clientX: 46, clientY: 48 });
     fireEvent.pointerUp(cheek, { pointerId: 4, clientX: 46, clientY: 48 });
@@ -160,9 +162,9 @@ describe('touching her 3D body', () => {
     return {
       ...view, clock, onInteraction,
       again: (next: Partial<ComponentProps<typeof AvatarView>>) => { view.rerender(<AvatarView {...props} {...next} />); },
-      /** Touches a region; true when the stroke is hers and does not turn the view. */
-      touch(region: 'head' | 'cheek' | 'body') {
-        let kept = false;
+      /** Touches a region and says whether the stroke is hers, so that it does not turn the view. */
+      touch(region: TouchRegion) {
+        let kept: KeepStroke = false;
         const down = pointer('pointerdown');
         // The page hears the same event after the canvas did.
         act(() => { kept = body().onTouch(region, down); window.dispatchEvent(down); });
@@ -189,9 +191,31 @@ describe('touching her 3D body', () => {
     expect(onInteraction).toHaveBeenCalledTimes(2);
   });
 
+  it('lets her feel a stroke while it goes on, and sends it once', () => {
+    const { touch, then, onInteraction } = renderBody();
+    touch('ear');
+    then('pointermove', 100, { clientX: 140 });
+    expect(body().touch).toMatchObject({ kind: 'petting', again: false });
+    expect(onInteraction).not.toHaveBeenCalled();
+    then('pointerup', 900, { clientX: 100 });
+    expect(body().touch).toMatchObject({ kind: 'petting', again: true });
+    expect(onInteraction).toHaveBeenCalledExactlyOnceWith({ kind: 'petting', region: 'ear', durationMs: 1_000 });
+  });
+
+  it('lets go when her body is exchanged under the finger', () => {
+    const onTouching = vi.fn();
+    const { touch, then, onInteraction, again } = renderBody({ onTouching });
+    touch('head');
+    expect(onTouching).toHaveBeenLastCalledWith(true);
+    again({ body: { ...inputs, avatar: new File(['another'], 'other.vrm') } });
+    expect(onTouching).toHaveBeenLastCalledWith(false);
+    then('pointerup', 80);
+    expect(onInteraction).not.toHaveBeenCalled();
+  });
+
   it('takes a still hand on the body for a hug, and a moving one for a turn of the view', () => {
     const { touch, then, onInteraction } = renderBody();
-    expect(touch('body')).toBe(false);
+    expect(touch('body')).toBe('once still');
     then('pointermove', 300, { clientX: 130 });
     then('pointerup', 400, { clientX: 101 });
     expect(onInteraction).not.toHaveBeenCalled();

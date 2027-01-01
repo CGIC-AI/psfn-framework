@@ -1,7 +1,7 @@
 import type { SpeechSource } from '../lib/embodiment/mouth.js';
 import { useEffect, useRef, useState } from 'react';
 import { showAvatar } from '../lib/embodiment/avatar-source.js';
-import type { BodyRegion, EmbodimentStage, TurnState } from '../lib/embodiment/index.js';
+import type { BodyRegion, EmbodimentStage, KeepStroke, TurnState } from '../lib/embodiment/index.js';
 import type { LiveRoomState } from '../lib/embodiment/live-room.js';
 import type { PhotoPoseControls } from '../lib/embodiment/photo-poses.js';
 import { roomLabel } from '../lib/embodiment/room-modes.js';
@@ -10,8 +10,8 @@ import type { PassthroughState } from '../lib/embodiment/passthrough.js';
 import { AvatarModelError } from '../lib/embodiment/model-file.js';
 import { leftOf, type ArrivedMovement } from '../lib/embodiment/movements.js';
 import { BACKDROP_NAMES, type StageFraming, type StageScene } from '../lib/embodiment/scene.js';
-import type { TouchStimulusKind } from '../lib/touch-interactions.js';
-import { TOUCH_REACTIONS } from '../lib/touch-reactions.js';
+import type { TouchAnswer } from '../lib/avatar-interactions.js';
+import { touchReaction } from '../lib/touch-reactions.js';
 import { fullScreen } from '../lib/full-screen.js';
 import { StageControls } from './stage-controls.js';
 import type { OwnAvatar } from './use-companion-avatar.js';
@@ -37,8 +37,8 @@ export function CompanionStage({
   turn: TurnState;
   /** What the gateway says her body does, in the order it came. */
   movements: readonly ArrivedMovement[];
-  /** The touch she has just felt here. */
-  touch: { readonly kind: TouchStimulusKind } | null;
+  /** The touch she feels here now, `again` while the same one goes on. */
+  touch: { readonly kind: TouchAnswer; readonly again?: boolean } | null;
   voice: SpeechSource | null;
   onScene: (change: Partial<StageScene>) => void;
   /** A file to put behind her; fails when it is no picture. */
@@ -47,8 +47,8 @@ export function CompanionStage({
   onShown: (shown: boolean) => void;
   /** How the picture shows her now, also after somebody has moved the camera or asked for less motion. */
   onFramed: (framing: StageFraming) => void;
-  /** Returns true to keep the stroke; otherwise it turns the view. */
-  onTouch: (region: BodyRegion, event: PointerEvent) => boolean;
+  /** Says whether the stroke is hers; otherwise it turns the view. */
+  onTouch: (region: BodyRegion, event: PointerEvent) => KeepStroke;
   onRoomActive?: ((active: boolean) => void) | undefined;
   onOtherAppearance: () => void;
 }) {
@@ -167,7 +167,7 @@ export function CompanionStage({
   }, [ready, active, onShown, xr?.visible]);
   // The stage ignores what it has acted out before.
   useEffect(() => { if (ready) for (const action of leftOf(movements)) stage?.act(action); }, [stage, movements, ready]);
-  useEffect(() => { if (ready && touch) stage?.react(TOUCH_REACTIONS[touch.kind]); }, [stage, touch, ready]);
+  useEffect(() => { if (ready && touch) stage?.react(touchReaction(touch.kind, touch.again)); }, [stage, touch, ready]);
   useEffect(() => {
     const frame = frameRef.current;
     if (!stage || !frame) return;

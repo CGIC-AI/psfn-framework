@@ -8,12 +8,18 @@ import type {
 import type {
   CompanionLocationTransitionStimulusRequest,
   CompanionStimulusRequest,
-  CompanionTouchStimulusRequest,
 } from '../../../shared/contracts/companion-relay.js';
 import {
   COMPANION_LOCATION_TRANSITIONS,
+  COMPANION_TOUCH_KIND_REGIONS,
+  COMPANION_TOUCH_LIMITS,
   COMPANION_TOUCH_REGIONS,
   COMPANION_TOUCH_STIMULUS_KINDS,
+  describeCompanionTouch,
+  isCompanionTouchCount,
+  isCompanionTouchDuration,
+  isCompanionTouchKind,
+  isCompanionTouchRegion,
 } from '../../../shared/contracts/companion-relay.js';
 import {
   resolveSatelliteClaim,
@@ -125,20 +131,23 @@ function parseStimulusBody(body: unknown): CompanionStimulusRequest {
       responseMode,
     };
   }
-  if (typeof kind !== 'string' || !(COMPANION_TOUCH_STIMULUS_KINDS as readonly string[]).includes(kind)) {
+  if (!isCompanionTouchKind(kind)) {
     throw new Error(`kind must be one of: ${COMPANION_TOUCH_STIMULUS_KINDS.join(', ')}`);
   }
   const region = body.region;
-  if (typeof region !== 'string' || !(COMPANION_TOUCH_REGIONS as readonly string[]).includes(region)) {
+  if (!isCompanionTouchRegion(region)) {
     throw new Error(`region must be one of: ${COMPANION_TOUCH_REGIONS.join(', ')}`);
   }
+  if (!COMPANION_TOUCH_KIND_REGIONS[kind].includes(region)) {
+    throw new Error(`region for ${kind} must be one of: ${COMPANION_TOUCH_KIND_REGIONS[kind].join(', ')}`);
+  }
   const count = body.count;
-  if (!Number.isInteger(count) || (count as number) < 1 || (count as number) > 20) {
-    throw new Error('count must be an integer from 1 through 20');
+  if (!isCompanionTouchCount(count)) {
+    throw new Error(`count must be an integer from 1 through ${COMPANION_TOUCH_LIMITS.count}`);
   }
   const durationMs = body.durationMs;
-  if (!Number.isInteger(durationMs) || (durationMs as number) < 0 || (durationMs as number) > 60_000) {
-    throw new Error('durationMs must be an integer from 0 through 60000');
+  if (!isCompanionTouchDuration(durationMs)) {
+    throw new Error(`durationMs must be an integer from 0 through ${COMPANION_TOUCH_LIMITS.durationMs}`);
   }
   return {
     satelliteId,
@@ -146,10 +155,10 @@ function parseStimulusBody(body: unknown): CompanionStimulusRequest {
     claimType,
     sessionId,
     deviceId,
-    kind: kind as CompanionTouchStimulusRequest['kind'],
-    region: region as CompanionTouchStimulusRequest['region'],
-    count: count as number,
-    durationMs: durationMs as number,
+    kind,
+    region,
+    count,
+    durationMs,
     responseMode,
   };
 }
@@ -166,18 +175,7 @@ function describeStimulus(stimulus: CompanionStimulusRequest): string {
       ? `Your Partner left ${stimulus.placeLabel}.`
       : `Your Partner arrived at ${stimulus.placeLabel}.`;
   }
-  if (stimulus.kind === 'headpat') {
-    return stimulus.count === 1
-      ? 'Your Partner gives you a gentle headpat.'
-      : `Your Partner gives you ${stimulus.count} gentle headpats.`;
-  }
-  if (stimulus.kind === 'petting') {
-    return `Your Partner gently pets your ${stimulus.region}.`;
-  }
-  if (stimulus.kind === 'hug') {
-    return 'Your Partner gives you a gentle hug.';
-  }
-  return `Your Partner gives you a gentle kiss on the ${stimulus.region}.`;
+  return describeCompanionTouch(stimulus);
 }
 
 /** Authenticated typed physical interaction; caller prose is never accepted. */

@@ -305,7 +305,7 @@ describe('a signed-in browser at the agent', () => {
     );
     await expect(agent.handleChatCompletion(browserTurn())).resolves.toMatchObject({ ok: true });
     await expect(ask('conversation.touch', { kind: 'hug', region: 'body', count: 1, durationMs: 200 },
-      '[Authenticated device touch: kind=hug, region=body, count=1, durationMs=200]')).resolves.toMatchObject({ ok: true });
+      '[Your Partner gives you a gentle hug.]')).resolves.toMatchObject({ ok: true });
     expect(mirrorConversation).not.toHaveBeenCalled();
     await expect(ask('conversation.audio', { transcript: 'hello' }, 'hello')).resolves.toMatchObject({ ok: true });
     expect(mirrorConversation).toHaveBeenCalledExactlyOnceWith({ attachment: owner, question: 'hello', reply: 'reply' });
@@ -349,7 +349,7 @@ describe('a signed-in browser at the agent', () => {
     const agent = backend();
     const touch = capability('conversation.touch', { kind: 'hug', region: 'body', count: 1, durationMs: 200 });
     await expect(agent.handleChatCompletion(browserTurn(
-      '[Authenticated device touch: kind=hug, region=body, count=1, durationMs=200]',
+      '[Your Partner gives you a gentle hug.]',
       { companionUiCapability: touch.signed },
     ))).resolves.toMatchObject({ ok: true });
     await expect(agent.handleChatCompletion(browserTurn('spoken words', {

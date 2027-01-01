@@ -60,6 +60,8 @@ float quiet( float value ) {
   vec2 odd = vec2( ivec2( gl_FragCoord.xy ) & 1 ) - 0.5;
   return clamp( value - dFdx( value ) * odd.x - dFdy( value ) * odd.y, 0.0, 1.0 );
 }
+/** Whether a lamp sees this place. Asked this way round it is also false where a mesh without normals has no place at all. */
+bool inPicture( vec3 at ) { return all( greaterThan( at, vec3( 0.0 ) ) ) && all( lessThan( at, vec3( 1.0 ) ) ); }
 vec2 disc( int index, float count, float turn ) {
   float angle = float( index ) * 2.39996323 + turn;
   return sqrt( ( float( index ) + 0.5 ) / count ) * vec2( cos( angle ), sin( angle ) );

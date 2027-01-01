@@ -25,7 +25,7 @@ uniform int tries;
 /** How much of the lamp reaches this place. \`facing\` is its normal as the lamp sees it. */
 float softShadow( sampler2D depths, highp sampler2DShadow shadows, vec4 place, vec3 facing, float width, float strength, float pierced ) {
   vec3 at = place.xyz / place.w;
-  if ( strength <= 0.0 || at.z >= 1.0 || any( lessThan( at.xy, vec2( 0.0 ) ) ) || any( greaterThan( at.xy, vec2( 1.0 ) ) ) ) return 1.0;
+  if ( strength <= 0.0 || ! inPicture( at ) ) return 1.0;
   // The surface goes on beside this place: without its slope, every wide shadow would fall on its own ground.
   vec2 slope = clamp( facing.xy / max( facing.z, 0.15 ), - 4.0, 4.0 );
   float steep = length( slope );

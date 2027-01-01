@@ -19,6 +19,7 @@ vec3 formNormal;
 #if defined( USE_SHADOWMAP ) && NUM_DIR_LIGHT_SHADOWS > 0
 float depthInside( sampler2D depths, vec4 place ) {
   vec3 at = place.xyz / place.w;
+  if ( ! inPicture( at ) ) return - 1.0;
   float turn = grain( gl_FragCoord.xy ) * 6.2831853, sum = 0.0;
   for ( int index = 0; index < 5; index ++ ) {
     vec2 way = disc( index, 5.0, turn ) * 0.004;
@@ -158,7 +159,7 @@ const KINDS: Readonly<Record<string, string>> = {
   }
   own.directDiffuse += shineThrough( vec3( 62.0, 72.0, 80.0 ), geometryNormal, geometryViewDir, directLight.direction ) * BRDF_Lambert( material.diffuseColor ) * ( 0.8 + 1.2 * strandTone );`,
   fur: `
-  own.directDiffuse += shineThrough( vec3( 75.0, 165.0, 200.0 ), broadNormal, geometryViewDir, directLight.direction ) * vec3( 1.0, 0.74, 0.64 ) * BRDF_Lambert( material.diffuseColor ) * 1.5;
+  own.directDiffuse += shineThrough( vec3( 90.0, 145.0, 165.0 ), broadNormal, geometryViewDir, directLight.direction ) * vec3( 1.0, 0.84, 0.77 ) * BRDF_Lambert( material.diffuseColor ) * 1.5;
   own.directDiffuse += directLight.color * fuzz( geometryNormal, geometryViewDir, directLight.direction, material.diffuseColor ) * 0.3;`,
   cloth: `
   own.directDiffuse += directLight.color * fuzz( broadNormal, geometryViewDir, directLight.direction, material.diffuseColor ) * mix( 0.45, 0.25, painted );

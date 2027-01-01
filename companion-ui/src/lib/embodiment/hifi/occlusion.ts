@@ -12,7 +12,9 @@ import { GRAIN, swap, type Shared } from './program.js';
  */
 
 /** As far as something can still take light away, in metres. */
-const REACH = 0.16;
+const REACH = 0.24;
+/** More than what is measured. It sees only what the camera sees, and nothing of what stands outside of her. */
+const STRENGTH = 1.9;
 
 /** Fetches the four measured places around a pixel and trusts those that are as far away as it is itself. */
 export const LOOK_UP_AIR = /* glsl */`
@@ -32,10 +34,11 @@ float openness( float away ) {
     float weight = ( near.x * near.y + 0.01 ) / ( 0.002 + abs( place.g - away ) );
     sum += vec2( place.r, 1.0 ) * weight;
   }
-  return mix( 1.0, sum.x / sum.y, airShare );
+  return mix( 1.0, pow( sum.x / sum.y, ${STRENGTH} ), airShare );
 }
-/** Pale surfaces throw light into their own creases, in their own colour (Jimenez and others, 2016). */
+/** Pale surfaces throw light into their own creases, in their own colour (Jimenez and others, 2016). In full it makes skin look sore. */
 vec3 openColors( float open, vec3 body ) {
+  body = mix( vec3( dot( body, vec3( 0.333 ) ) ), body, 0.45 );
   vec3 a = 2.0404 * body - 0.3324, b = - 4.7951 * body + 0.6417, c = 2.7552 * body + 0.6903;
   return max( vec3( open ), ( ( open * a + b ) * open + c ) * open );
 }

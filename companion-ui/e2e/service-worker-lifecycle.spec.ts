@@ -209,6 +209,8 @@ async function buildFixture(
       return html.replace('<html lang="en">', `<html lang="en" data-test-build="${marker}">`);
     },
   };
+  // A development server that ran in this process before would otherwise leave its mode to the build.
+  process.env.NODE_ENV = 'production';
   await build({
     root: COMPANION_UI_ROOT,
     configFile: resolve(COMPANION_UI_ROOT, 'vite.config.ts'),

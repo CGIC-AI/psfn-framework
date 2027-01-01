@@ -163,7 +163,7 @@ progress::-moz-progress-bar { background: var(--accent); }
 kbd { padding: .1rem .4rem; border: 1px solid var(--line); border-radius: .35rem; background: var(--field); font: inherit; font-size: .85rem; }
 
 /* A mouse needs less room than a finger */
-@media (hover: hover) and (pointer: fine) and (not (any-pointer: coarse)) {
+@media (min-width: 60rem) and (hover: hover) and (pointer: fine) and (not (any-pointer: coarse)) {
   .panel button, .dialog-content button, .check { min-height: 2.25rem; }
   .panel input:is(:not([type]), [type='text'], [type='password']), .dialog-content :is(select, input:not([type])) { min-height: 2.25rem; }
   .modes button { min-height: 2.5rem; }

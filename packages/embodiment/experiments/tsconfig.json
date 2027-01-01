@@ -1,0 +1,16 @@
+{
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "types": ["node", "@webgpu/types"],
+    "typeRoots": ["../../../companion-ui/node_modules/@types", "../../../companion-ui/node_modules"],
+    "paths": {
+      "three": ["../../../companion-ui/node_modules/@types/three"],
+      "three/webgpu": ["../../../companion-ui/node_modules/@types/three/build/three.webgpu.d.ts"],
+      "three/addons/*": ["../../../companion-ui/node_modules/@types/three/examples/jsm/*"],
+      "@pixiv/three-vrm": ["../../../companion-ui/node_modules/@pixiv/three-vrm"],
+      "@pixiv/three-vrm/nodes": ["../../../companion-ui/node_modules/@pixiv/three-vrm/types/nodes"],
+      "@dimforge/rapier3d-compat": ["../../../companion-ui/node_modules/@dimforge/rapier3d-compat"]
+    }
+  },
+  "include": ["**/*.ts"]
+}

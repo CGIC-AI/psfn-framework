@@ -1,0 +1,1450 @@
+{
+ "experiment": "cloth",
+ "on": "2027-01-01",
+ "quick": false,
+ "seed": 7,
+ "runs": 3,
+ "machine": {
+  "processor": "AMD Ryzen Threadripper PRO 7965WX 24-Cores",
+  "threads": 48,
+  "system": "linux 6.8.0-155-generic"
+ },
+ "versions": {
+  "node": "24.24.0",
+  "v8": "13.6.233.17-node.66",
+  "three": "0.180.0",
+  "@pixiv/three-vrm": "3.5.4",
+  "@dimforge/rapier3d-compat": "0.21.0"
+ },
+ "files": {
+  "figure": "d5f4d16a22b5e12b5bcd35a4c5d50b7aa2a7197a76f6130a9924ccd43b70ba8b",
+  "solver": "37b54810e2c87d3cecce0a56854d88bce44cb29afe2dafca49d3f317d45b3341",
+  "rapier": "fca22b2f33d4e88d2992215f42df6312093476db7fea4197816fb8e4ce17cba4"
+ },
+ "gates": {
+  "inBodyP95": 2,
+  "inBodyMost": 10,
+  "stretchP95": 0.05,
+  "jitterMost": 0.1,
+  "costP95": 4
+ },
+ "garment": {
+  "corners": 720,
+  "loose": 672,
+  "pinned": 48,
+  "triangles": 1344,
+  "bytesForEachPicture": 17280
+ },
+ "motion": {
+  "seconds": 16,
+  "steps": 960,
+  "parts": {
+   "stand": 0,
+   "walk": 1,
+   "turn": 5,
+   "wait": 7,
+   "sit": 8,
+   "seated": 9,
+   "rise": 11,
+   "rest": 12,
+   "end": 16
+  }
+ },
+ "rods": {
+  "body": 19,
+  "seat": 6
+ },
+ "results": [
+  {
+   "name": "nothing",
+   "settings": {},
+   "points": 0,
+   "quality": {
+    "inBody": {
+     "p50": 0.0001,
+     "p95": 47.39315,
+     "most": 52.54164
+    },
+    "inSeat": {
+     "p50": 38.01293,
+     "p95": 41.85443,
+     "most": 43.48055
+    },
+    "inSkin": {
+     "p50": 0,
+     "p95": 37.78204,
+     "most": 38.05887
+    },
+    "shareInBody": 0.00882,
+    "stretch": {
+     "p50": 0,
+     "p95": 0,
+     "most": 0.00003
+    },
+    "jitter": {
+     "p50": 0,
+     "p95": 0,
+     "most": 0
+    },
+    "upright": 9.78867,
+    "seated": 52.54164
+   },
+   "cost": {
+    "runs": 3,
+    "step": {
+     "least": 0.00008,
+     "p50": 0.00008,
+     "p95": 0.00021
+    },
+    "show": {
+     "least": 0.00007,
+     "p50": 0.00008,
+     "p95": 0.00019
+    },
+    "processor": 0.002
+   },
+   "misses": [
+    "inBodyP95",
+    "inBodyMost"
+   ],
+   "excess": 26.95074
+  },
+  {
+   "name": "springs",
+   "settings": {
+    "colliders": "as authored"
+   },
+   "points": 48,
+   "quality": {
+    "inBody": {
+     "p50": 5.37976,
+     "p95": 49.44974,
+     "most": 52.50962
+    },
+    "inSeat": {
+     "p50": 39.94634,
+     "p95": 42.6371,
+     "most": 44.19231
+    },
+    "inSkin": {
+     "p50": 0,
+     "p95": 37.0378,
+     "most": 39.46121
+    },
+    "shareInBody": 0.04703,
+    "stretch": {
+     "p50": 0,
+     "p95": 0.10299,
+     "most": 1.63699
+    },
+    "jitter": {
+     "p50": 0,
+     "p95": 0,
+     "most": 0
+    },
+    "upright": 51.42109,
+    "seated": 52.50962
+   },
+   "cost": {
+    "runs": 3,
+    "step": {
+     "least": 0.02656,
+     "p50": 0.02676,
+     "p95": 0.02814
+    },
+    "show": {
+     "least": 0,
+     "p50": 0,
+     "p95": 0
+    },
+    "processor": null
+   },
+   "misses": [
+    "inBodyP95",
+    "inBodyMost",
+    "stretchP95"
+   ],
+   "excess": 29.03563
+  },
+  {
+   "name": "springs with the same rods",
+   "settings": {
+    "colliders": "rods of her body and the seat"
+   },
+   "points": 48,
+   "quality": {
+    "inBody": {
+     "p50": 5.51737,
+     "p95": 48.16752,
+     "most": 54.54525
+    },
+    "inSeat": {
+     "p50": 39.94634,
+     "p95": 42.63308,
+     "most": 44.19231
+    },
+    "inSkin": {
+     "p50": 0,
+     "p95": 37.86214,
+     "most": 39.24865
+    },
+    "shareInBody": 0.05477,
+    "stretch": {
+     "p50": 0,
+     "p95": 0.04721,
+     "most": 0.39539
+    },
+    "jitter": {
+     "p50": 0,
+     "p95": 0,
+     "most": 0
+    },
+    "upright": 50.53464,
+    "seated": 54.54525
+   },
+   "cost": {
+    "runs": 3,
+    "step": {
+     "least": 0.03661,
+     "p50": 0.03721,
+     "p95": 0.05157
+    },
+    "show": {
+     "least": 0,
+     "p50": 0,
+     "p95": 0
+    },
+    "processor": null
+   },
+   "misses": [
+    "inBodyP95",
+    "inBodyMost"
+   ],
+   "excess": 27.53829
+  },
+  {
+   "name": "own cloth 240",
+   "settings": {
+    "rate": 240,
+    "surface": true
+   },
+   "points": 672,
+   "quality": {
+    "inBody": {
+     "p50": 0.00011,
+     "p95": 0.00039,
+     "most": 13.6742
+    },
+    "inSeat": {
+     "p50": 0,
+     "p95": 0.9969,
+     "most": 6.85562
+    },
+    "inSkin": {
+     "p50": 0,
+     "p95": 0,
+     "most": 1.1422
+    },
+    "shareInBody": 0,
+    "stretch": {
+     "p50": 0.00637,
+     "p95": 0.04537,
+     "most": 3.2006
+    },
+    "jitter": {
+     "p50": 0.05096,
+     "p95": 0.1385,
+     "most": 0.16099
+    },
+    "upright": 0.00089,
+    "seated": 13.6742
+   },
+   "cost": {
+    "runs": 3,
+    "step": {
+     "least": 0.36646,
+     "p50": 0.37688,
+     "p95": 0.50765
+    },
+    "show": {
+     "least": 0.00846,
+     "p50": 0.00851,
+     "p95": 0.01428
+    },
+    "processor": 0.39364
+   },
+   "misses": [
+    "inBodyMost",
+    "jitterMost"
+   ],
+   "excess": 0.97732
+  },
+  {
+   "name": "own cloth 160",
+   "settings": {
+    "rate": 160,
+    "surface": true
+   },
+   "points": 672,
+   "quality": {
+    "inBody": {
+     "p50": 0.0001,
+     "p95": 0.00036,
+     "most": 1.45132
+    },
+    "inSeat": {
+     "p50": 0,
+     "p95": 0,
+     "most": 4.81561
+    },
+    "inSkin": {
+     "p50": 0,
+     "p95": 0,
+     "most": 1.60666
+    },
+    "shareInBody": 0,
+    "stretch": {
+     "p50": 0.00876,
+     "p95": 0.05271,
+     "most": 3.20306
+    },
+    "jitter": {
+     "p50": 0.047,
+     "p95": 0.121,
+     "most": 0.14297
+    },
+    "upright": 0.00091,
+    "seated": 1.45132
+   },
+   "cost": {
+    "runs": 3,
+    "step": {
+     "least": 0.32082,
+     "p50": 0.3276,
+     "p95": 0.38767
+    },
+    "show": {
+     "least": 0.00832,
+     "p50": 0.00832,
+     "p95": 0.0107
+    },
+    "processor": 0.33899
+   },
+   "misses": [
+    "stretchP95",
+    "jitterMost"
+   ],
+   "excess": 0.4839
+  },
+  {
+   "name": "own cloth 110",
+   "settings": {
+    "rate": 110,
+    "surface": true
+   },
+   "points": 672,
+   "quality": {
+    "inBody": {
+     "p50": 0.00012,
+     "p95": 0.00035,
+     "most": 33.88109
+    },
+    "inSeat": {
+     "p50": 0,
+     "p95": 3.26557,
+     "most": 15.14851
+    },
+    "inSkin": {
+     "p50": 0,
+     "p95": 0,
+     "most": 5.92228
+    },
+    "shareInBody": 0.00001,
+    "stretch": {
+     "p50": 0.01348,
+     "p95": 0.06857,
+     "most": 3.55659
+    },
+    "jitter": {
+     "p50": 0.01736,
+     "p95": 0.04838,
+     "most": 0.0621
+    },
+    "upright": 0.0008,
+    "seated": 33.88109
+   },
+   "cost": {
+    "runs": 3,
+    "step": {
+     "least": 0.28739,
+     "p50": 0.28938,
+     "p95": 0.34374
+    },
+    "show": {
+     "least": 0.00818,
+     "p50": 0.00819,
+     "p95": 0.00952
+    },
+    "processor": 0.29603
+   },
+   "misses": [
+    "inBodyMost",
+    "stretchP95"
+   ],
+   "excess": 2.75951
+  },
+  {
+   "name": "own cloth 240, rods only",
+   "settings": {
+    "rate": 240,
+    "surface": false
+   },
+   "points": 672,
+   "quality": {
+    "inBody": {
+     "p50": 0.00011,
+     "p95": 0.00039,
+     "most": 13.28381
+    },
+    "inSeat": {
+     "p50": 0,
+     "p95": 2.03608,
+     "most": 11.55351
+    },
+    "inSkin": {
+     "p50": 0,
+     "p95": 5.24817,
+     "most": 6.67579
+    },
+    "shareInBody": 0.00002,
+    "stretch": {
+     "p50": 0.00616,
+     "p95": 0.04779,
+     "most": 2.7056
+    },
+    "jitter": {
+     "p50": 0.04865,
+     "p95": 0.11866,
+     "most": 0.18645
+    },
+    "upright": 0.00084,
+    "seated": 13.28381
+   },
+   "cost": {
+    "runs": 3,
+    "step": {
+     "least": 0.26335,
+     "p50": 0.26448,
+     "p95": 0.28785
+    },
+    "show": {
+     "least": 0.00801,
+     "p50": 0.00814,
+     "p95": 0.00955
+    },
+    "processor": 0.28656
+   },
+   "misses": [
+    "inBodyMost",
+    "jitterMost"
+   ],
+   "excess": 1.19288
+  },
+  {
+   "name": "Rapier soft body",
+   "settings": {
+    "hertz": 60,
+    "substeps": 4,
+    "inner": 3,
+    "hull": true,
+    "bend": null,
+    "plain": true,
+    "touch": true,
+    "less": 0,
+    "damping": 5,
+    "friction": 0.35
+   },
+   "points": 720,
+   "quality": {
+    "inBody": {
+     "p50": 2.01058,
+     "p95": 2.59588,
+     "most": 10.20367
+    },
+    "inSeat": {
+     "p50": 0,
+     "p95": 10.31315,
+     "most": 11.04579
+    },
+    "inSkin": {
+     "p50": 0,
+     "p95": 14.71075,
+     "most": 15.03881
+    },
+    "shareInBody": 0.00987,
+    "stretch": {
+     "p50": 0.0081,
+     "p95": 0.07771,
+     "most": 0.43431
+    },
+    "jitter": {
+     "p50": 0.83663,
+     "p95": 1.57832,
+     "most": 1.60258
+    },
+    "upright": 10.20367,
+    "seated": 2.50409
+   },
+   "cost": {
+    "runs": 3,
+    "step": {
+     "least": 11.83015,
+     "p50": 11.95014,
+     "p95": 18.27096
+    },
+    "show": {
+     "least": 0.11911,
+     "p50": 0.11969,
+     "p95": 0.16642
+    },
+    "processor": 12.05027
+   },
+   "misses": [
+    "inBodyP95",
+    "inBodyMost",
+    "stretchP95",
+    "jitterMost",
+    "costP95"
+   ],
+   "excess": 19.46014
+  },
+  {
+   "name": "Rapier soft body, plain false",
+   "settings": {
+    "hertz": 60,
+    "substeps": 4,
+    "inner": 3,
+    "hull": true,
+    "bend": null,
+    "plain": false,
+    "touch": true,
+    "less": 0,
+    "damping": 5,
+    "friction": 0.35
+   },
+   "points": 720,
+   "quality": {
+    "inBody": {
+     "p50": 2.19169,
+     "p95": 2.67154,
+     "most": 8.12045
+    },
+    "inSeat": {
+     "p50": 0,
+     "p95": 11.47178,
+     "most": 11.96812
+    },
+    "inSkin": {
+     "p50": 0,
+     "p95": 9.85131,
+     "most": 11.8148
+    },
+    "shareInBody": 0.00993,
+    "stretch": {
+     "p50": 0.00731,
+     "p95": 0.06999,
+     "most": 0.46065
+    },
+    "jitter": {
+     "p50": 2.03789,
+     "p95": 2.91502,
+     "most": 2.93375
+    },
+    "upright": 8.12045,
+    "seated": 2.59667
+   },
+   "cost": {
+    "runs": 1,
+    "step": {
+     "least": 14.79578,
+     "p50": 14.79578,
+     "p95": 26.6903
+    },
+    "show": {
+     "least": 0.12715,
+     "p50": 0.12715,
+     "p95": 0.21858
+    },
+    "processor": 15.34885
+   },
+   "misses": [
+    "inBodyP95",
+    "stretchP95",
+    "jitterMost",
+    "costP95"
+   ],
+   "excess": 34.80029
+  },
+  {
+   "name": "Rapier soft body, touch false",
+   "settings": {
+    "hertz": 60,
+    "substeps": 4,
+    "inner": 3,
+    "hull": true,
+    "bend": null,
+    "plain": true,
+    "touch": false,
+    "less": 0,
+    "damping": 5,
+    "friction": 0.35
+   },
+   "points": 720,
+   "quality": {
+    "inBody": {
+     "p50": 69.05582,
+     "p95": 92.30996,
+     "most": 97.64259
+    },
+    "inSeat": {
+     "p50": 34.57089,
+     "p95": 42.33054,
+     "most": 44.34592
+    },
+    "inSkin": {
+     "p50": 38.77748,
+     "p95": 39.63746,
+     "most": 39.90839
+    },
+    "shareInBody": 0.43089,
+    "stretch": {
+     "p50": 0.00565,
+     "p95": 0.06665,
+     "most": 0.19908
+    },
+    "jitter": {
+     "p50": 0.01217,
+     "p95": 0.04612,
+     "most": 0.06548
+    },
+    "upright": 97.64259,
+    "seated": 81.31584
+   },
+   "cost": {
+    "runs": 1,
+    "step": {
+     "least": 0.78954,
+     "p50": 0.78954,
+     "p95": 1.25294
+    },
+    "show": {
+     "least": 0.10636,
+     "p50": 0.10636,
+     "p95": 0.19564
+    },
+    "processor": 0.97592
+   },
+   "misses": [
+    "inBodyP95",
+    "inBodyMost",
+    "stretchP95"
+   ],
+   "excess": 54.25224
+  },
+  {
+   "name": "Rapier soft body, hull false",
+   "settings": {
+    "hertz": 60,
+    "substeps": 4,
+    "inner": 3,
+    "hull": false,
+    "bend": null,
+    "plain": true,
+    "touch": true,
+    "less": 0,
+    "damping": 5,
+    "friction": 0.35
+   },
+   "points": 720,
+   "quality": {
+    "inBody": {
+     "p50": 2.60306,
+     "p95": 2.89871,
+     "most": 7.97425
+    },
+    "inSeat": {
+     "p50": 0,
+     "p95": 15.32702,
+     "most": 16.09307
+    },
+    "inSkin": {
+     "p50": 0,
+     "p95": 8.87321,
+     "most": 11.1961
+    },
+    "shareInBody": 0.00645,
+    "stretch": {
+     "p50": 0.00869,
+     "p95": 0.08025,
+     "most": 0.59316
+    },
+    "jitter": {
+     "p50": 8.99372,
+     "p95": 11.81439,
+     "most": 13.86144
+    },
+    "upright": 4.98373,
+    "seated": 7.97425
+   },
+   "cost": {
+    "runs": 1,
+    "step": {
+     "least": 7.77735,
+     "p50": 7.77735,
+     "p95": 10.6499
+    },
+    "show": {
+     "least": 0.11648,
+     "p50": 0.11648,
+     "p95": 0.17319
+    },
+    "processor": 8.0996
+   },
+   "misses": [
+    "inBodyP95",
+    "stretchP95",
+    "jitterMost",
+    "costP95"
+   ],
+   "excess": 140.37453
+  },
+  {
+   "name": "Rapier soft body, hertz 30",
+   "settings": {
+    "hertz": 30,
+    "substeps": 4,
+    "inner": 3,
+    "hull": true,
+    "bend": null,
+    "plain": true,
+    "touch": true,
+    "less": 0,
+    "damping": 5,
+    "friction": 0.35
+   },
+   "points": 720,
+   "quality": {
+    "inBody": {
+     "p50": 2.07693,
+     "p95": 2.75006,
+     "most": 13.79785
+    },
+    "inSeat": {
+     "p50": 0,
+     "p95": 14.13582,
+     "most": 15.29476
+    },
+    "inSkin": {
+     "p50": 0,
+     "p95": 9.1605,
+     "most": 12.11559
+    },
+    "shareInBody": 0.00923,
+    "stretch": {
+     "p50": 0.0274,
+     "p95": 0.14245,
+     "most": 0.78907
+    },
+    "jitter": {
+     "p50": 1.63798,
+     "p95": 2.49503,
+     "most": 2.75973
+    },
+    "upright": 13.79785,
+    "seated": 13.70543
+   },
+   "cost": {
+    "runs": 1,
+    "step": {
+     "least": 11.75475,
+     "p50": 11.75475,
+     "p95": 19.3144
+    },
+    "show": {
+     "least": 0.11703,
+     "p50": 0.11703,
+     "p95": 0.19866
+    },
+    "processor": 11.99318
+   },
+   "misses": [
+    "inBodyP95",
+    "inBodyMost",
+    "stretchP95",
+    "jitterMost",
+    "costP95"
+   ],
+   "excess": 33.07938
+  },
+  {
+   "name": "Rapier soft body, hertz 120",
+   "settings": {
+    "hertz": 120,
+    "substeps": 4,
+    "inner": 3,
+    "hull": true,
+    "bend": null,
+    "plain": true,
+    "touch": true,
+    "less": 0,
+    "damping": 5,
+    "friction": 0.35
+   },
+   "points": 720,
+   "quality": {
+    "inBody": {
+     "p50": 1.90087,
+     "p95": 2.64066,
+     "most": 7.43035
+    },
+    "inSeat": {
+     "p50": 0,
+     "p95": 12.89117,
+     "most": 13.27148
+    },
+    "inSkin": {
+     "p50": 0,
+     "p95": 10.232,
+     "most": 12.60518
+    },
+    "shareInBody": 0.01147,
+    "stretch": {
+     "p50": 0.00323,
+     "p95": 0.05442,
+     "most": 0.38552
+    },
+    "jitter": {
+     "p50": 0.42976,
+     "p95": 0.94118,
+     "most": 1.11671
+    },
+    "upright": 7.43035,
+    "seated": 3.13845
+   },
+   "cost": {
+    "runs": 1,
+    "step": {
+     "least": 12.81964,
+     "p50": 12.81964,
+     "p95": 20.22922
+    },
+    "show": {
+     "least": 0.11734,
+     "p50": 0.11734,
+     "p95": 0.14479
+    },
+    "processor": 12.78733
+   },
+   "misses": [
+    "inBodyP95",
+    "stretchP95",
+    "jitterMost",
+    "costP95"
+   ],
+   "excess": 14.66933
+  },
+  {
+   "name": "Rapier soft body, substeps 8",
+   "settings": {
+    "hertz": 60,
+    "substeps": 8,
+    "inner": 3,
+    "hull": true,
+    "bend": null,
+    "plain": true,
+    "touch": true,
+    "less": 0,
+    "damping": 5,
+    "friction": 0.35
+   },
+   "points": 720,
+   "quality": {
+    "inBody": {
+     "p50": 2.15427,
+     "p95": 2.67054,
+     "most": 10.66046
+    },
+    "inSeat": {
+     "p50": 0,
+     "p95": 10.49844,
+     "most": 10.7086
+    },
+    "inSkin": {
+     "p50": 0,
+     "p95": 10.35156,
+     "most": 12.32365
+    },
+    "shareInBody": 0.01123,
+    "stretch": {
+     "p50": 0.00593,
+     "p95": 0.0555,
+     "most": 0.41853
+    },
+    "jitter": {
+     "p50": 1.09799,
+     "p95": 1.13698,
+     "most": 1.1906
+    },
+    "upright": 10.66046,
+    "seated": 2.90031
+   },
+   "cost": {
+    "runs": 1,
+    "step": {
+     "least": 16.91935,
+     "p50": 16.91935,
+     "p95": 24.45243
+    },
+    "show": {
+     "least": 0.12649,
+     "p50": 0.12649,
+     "p95": 0.15873
+    },
+    "processor": 16.86524
+   },
+   "misses": [
+    "inBodyP95",
+    "inBodyMost",
+    "stretchP95",
+    "jitterMost",
+    "costP95"
+   ],
+   "excess": 16.57011
+  },
+  {
+   "name": "Rapier soft body, substeps 12",
+   "settings": {
+    "hertz": 60,
+    "substeps": 12,
+    "inner": 3,
+    "hull": true,
+    "bend": null,
+    "plain": true,
+    "touch": true,
+    "less": 0,
+    "damping": 5,
+    "friction": 0.35
+   },
+   "points": 720,
+   "quality": {
+    "inBody": {
+     "p50": 2.12349,
+     "p95": 2.64267,
+     "most": 5.93038
+    },
+    "inSeat": {
+     "p50": 0,
+     "p95": 10.03519,
+     "most": 10.08736
+    },
+    "inSkin": {
+     "p50": 0,
+     "p95": 10.47469,
+     "most": 12.92971
+    },
+    "shareInBody": 0.01008,
+    "stretch": {
+     "p50": 0.00518,
+     "p95": 0.05296,
+     "most": 0.31496
+    },
+    "jitter": {
+     "p50": 0.80128,
+     "p95": 1.06114,
+     "most": 1.08356
+    },
+    "upright": 5.93038,
+    "seated": 3.02744
+   },
+   "cost": {
+    "runs": 1,
+    "step": {
+     "least": 21.78037,
+     "p50": 21.78037,
+     "p95": 31.27802
+    },
+    "show": {
+     "least": 0.12257,
+     "p50": 0.12257,
+     "p95": 0.14073
+    },
+    "processor": 21.11452
+   },
+   "misses": [
+    "inBodyP95",
+    "stretchP95",
+    "jitterMost",
+    "costP95"
+   ],
+   "excess": 17.07082
+  },
+  {
+   "name": "Rapier soft body, hertz 120, substeps 12",
+   "settings": {
+    "hertz": 120,
+    "substeps": 12,
+    "inner": 3,
+    "hull": true,
+    "bend": null,
+    "plain": true,
+    "touch": true,
+    "less": 0,
+    "damping": 5,
+    "friction": 0.35
+   },
+   "points": 720,
+   "quality": {
+    "inBody": {
+     "p50": 1.67478,
+     "p95": 2.66909,
+     "most": 6.85602
+    },
+    "inSeat": {
+     "p50": 0,
+     "p95": 13.11996,
+     "most": 13.82137
+    },
+    "inSkin": {
+     "p50": 0,
+     "p95": 11.29666,
+     "most": 13.17267
+    },
+    "shareInBody": 0.00845,
+    "stretch": {
+     "p50": 0.00162,
+     "p95": 0.02727,
+     "most": 0.24474
+    },
+    "jitter": {
+     "p50": 1.03822,
+     "p95": 1.72947,
+     "most": 1.79883
+    },
+    "upright": 6.85602,
+    "seated": 2.98634
+   },
+   "cost": {
+    "runs": 1,
+    "step": {
+     "least": 22.10464,
+     "p50": 22.10464,
+     "p95": 32.56138
+    },
+    "show": {
+     "least": 0.12522,
+     "p50": 0.12522,
+     "p95": 0.14856
+    },
+    "processor": 21.72404
+   },
+   "misses": [
+    "inBodyP95",
+    "jitterMost",
+    "costP95"
+   ],
+   "excess": 24.50033
+  },
+  {
+   "name": "Rapier soft body, inner 10",
+   "settings": {
+    "hertz": 60,
+    "substeps": 4,
+    "inner": 10,
+    "hull": true,
+    "bend": null,
+    "plain": true,
+    "touch": true,
+    "less": 0,
+    "damping": 5,
+    "friction": 0.35
+   },
+   "points": 720,
+   "quality": {
+    "inBody": {
+     "p50": 1.96675,
+     "p95": 2.79631,
+     "most": 11.38719
+    },
+    "inSeat": {
+     "p50": 0,
+     "p95": 10.03084,
+     "most": 10.34057
+    },
+    "inSkin": {
+     "p50": 0,
+     "p95": 9.13364,
+     "most": 11.90419
+    },
+    "shareInBody": 0.01055,
+    "stretch": {
+     "p50": 0.00537,
+     "p95": 0.05185,
+     "most": 0.3867
+    },
+    "jitter": {
+     "p50": 0.89805,
+     "p95": 1.32914,
+     "most": 1.42784
+    },
+    "upright": 11.38719,
+    "seated": 2.54072
+   },
+   "cost": {
+    "runs": 1,
+    "step": {
+     "least": 17.22911,
+     "p50": 17.22911,
+     "p95": 25.373
+    },
+    "show": {
+     "least": 0.12418,
+     "p50": 0.12418,
+     "p95": 0.17245
+    },
+    "processor": 17.13605
+   },
+   "misses": [
+    "inBodyP95",
+    "inBodyMost",
+    "stretchP95",
+    "jitterMost",
+    "costP95"
+   ],
+   "excess": 19.23864
+  },
+  {
+   "name": "Rapier soft body, bend 2",
+   "settings": {
+    "hertz": 60,
+    "substeps": 4,
+    "inner": 3,
+    "hull": true,
+    "bend": 2,
+    "plain": true,
+    "touch": true,
+    "less": 0,
+    "damping": 5,
+    "friction": 0.35
+   },
+   "points": 720,
+   "quality": {
+    "inBody": {
+     "p50": 2.09758,
+     "p95": 2.81117,
+     "most": 5.30157
+    },
+    "inSeat": {
+     "p50": 0,
+     "p95": 11.10327,
+     "most": 11.55909
+    },
+    "inSkin": {
+     "p50": 0,
+     "p95": 11.40391,
+     "most": 15.09253
+    },
+    "shareInBody": 0.00946,
+    "stretch": {
+     "p50": 0.00796,
+     "p95": 0.07807,
+     "most": 0.34157
+    },
+    "jitter": {
+     "p50": 0.39533,
+     "p95": 0.91427,
+     "most": 0.93158
+    },
+    "upright": 5.30157,
+    "seated": 2.81594
+   },
+   "cost": {
+    "runs": 3,
+    "step": {
+     "least": 16.67812,
+     "p50": 16.92283,
+     "p95": 24.97177
+    },
+    "show": {
+     "least": 0.12769,
+     "p50": 0.12799,
+     "p95": 0.21058
+    },
+    "processor": 17.43941
+   },
+   "misses": [
+    "inBodyP95",
+    "stretchP95",
+    "jitterMost",
+    "costP95"
+   ],
+   "excess": 14.57567
+  },
+  {
+   "name": "Rapier soft body, less 0.006",
+   "settings": {
+    "hertz": 60,
+    "substeps": 4,
+    "inner": 3,
+    "hull": true,
+    "bend": null,
+    "plain": true,
+    "touch": true,
+    "less": 0.006,
+    "damping": 5,
+    "friction": 0.35
+   },
+   "points": 720,
+   "quality": {
+    "inBody": {
+     "p50": 7.04295,
+     "p95": 7.96958,
+     "most": 12.45114
+    },
+    "inSeat": {
+     "p50": 4.04088,
+     "p95": 8.01753,
+     "most": 8.35462
+    },
+    "inSkin": {
+     "p50": 4.78268,
+     "p95": 14.67728,
+     "most": 16.19448
+    },
+    "shareInBody": 0.16282,
+    "stretch": {
+     "p50": 0.00713,
+     "p95": 0.07455,
+     "most": 0.29963
+    },
+    "jitter": {
+     "p50": 1.55551,
+     "p95": 1.57364,
+     "most": 1.58201
+    },
+    "upright": 12.45114,
+    "seated": 8.29924
+   },
+   "cost": {
+    "runs": 1,
+    "step": {
+     "least": 13.42152,
+     "p50": 13.42152,
+     "p95": 22.20577
+    },
+    "show": {
+     "least": 0.12829,
+     "p50": 0.12829,
+     "p95": 0.215
+    },
+    "processor": 14.27656
+   },
+   "misses": [
+    "inBodyP95",
+    "inBodyMost",
+    "stretchP95",
+    "jitterMost",
+    "costP95"
+   ],
+   "excess": 23.1462
+  },
+  {
+   "name": "Rapier soft body, friction 0",
+   "settings": {
+    "hertz": 60,
+    "substeps": 4,
+    "inner": 3,
+    "hull": true,
+    "bend": null,
+    "plain": true,
+    "touch": true,
+    "less": 0,
+    "damping": 5,
+    "friction": 0
+   },
+   "points": 720,
+   "quality": {
+    "inBody": {
+     "p50": 2.23224,
+     "p95": 2.49963,
+     "most": 6.78358
+    },
+    "inSeat": {
+     "p50": 0,
+     "p95": 11.12714,
+     "most": 11.50433
+    },
+    "inSkin": {
+     "p50": 0,
+     "p95": 13.62282,
+     "most": 14.49941
+    },
+    "shareInBody": 0.01176,
+    "stretch": {
+     "p50": 0.0082,
+     "p95": 0.07842,
+     "most": 0.40143
+    },
+    "jitter": {
+     "p50": 1.04783,
+     "p95": 1.49622,
+     "most": 1.78668
+    },
+    "upright": 6.78358,
+    "seated": 2.43758
+   },
+   "cost": {
+    "runs": 1,
+    "step": {
+     "least": 13.0372,
+     "p50": 13.0372,
+     "p95": 19.47966
+    },
+    "show": {
+     "least": 0.12585,
+     "p50": 0.12585,
+     "p95": 0.172
+    },
+    "processor": 13.81975
+   },
+   "misses": [
+    "inBodyP95",
+    "stretchP95",
+    "jitterMost",
+    "costP95"
+   ],
+   "excess": 21.59793
+  },
+  {
+   "name": "Rapier soft body, damping 1.2",
+   "settings": {
+    "hertz": 60,
+    "substeps": 4,
+    "inner": 3,
+    "hull": true,
+    "bend": null,
+    "plain": true,
+    "touch": true,
+    "less": 0,
+    "damping": 1.2,
+    "friction": 0.35
+   },
+   "points": 720,
+   "quality": {
+    "inBody": {
+     "p50": 2.06925,
+     "p95": 2.57679,
+     "most": 3.42936
+    },
+    "inSeat": {
+     "p50": 0,
+     "p95": 11.37774,
+     "most": 11.48747
+    },
+    "inSkin": {
+     "p50": 0,
+     "p95": 10.50758,
+     "most": 12.1737
+    },
+    "shareInBody": 0.01153,
+    "stretch": {
+     "p50": 0.0085,
+     "p95": 0.07652,
+     "most": 0.33204
+    },
+    "jitter": {
+     "p50": 1.3008,
+     "p95": 2.96178,
+     "most": 3.30758
+    },
+    "upright": 3.42936,
+    "seated": 2.58357
+   },
+   "cost": {
+    "runs": 1,
+    "step": {
+     "least": 12.76611,
+     "p50": 12.76611,
+     "p95": 19.05333
+    },
+    "show": {
+     "least": 0.1217,
+     "p50": 0.1217,
+     "p95": 0.21497
+    },
+    "processor": 12.74856
+   },
+   "misses": [
+    "inBodyP95",
+    "stretchP95",
+    "jitterMost",
+    "costP95"
+   ],
+   "excess": 36.71167
+  }
+ ],
+ "roundTrip": {
+  "p50": 0.02484,
+  "p95": 0.03666,
+  "most": 0.47387
+ },
+ "bare": [
+  {
+   "substeps": 4,
+   "rods": false,
+   "jitter": {
+    "p50": 0.00002,
+    "p95": 0.00006,
+    "most": 0.00008
+   },
+   "cost": {
+    "p50": 1.36081,
+    "p95": 1.85796,
+    "most": 2.5551
+   }
+  },
+  {
+   "substeps": 4,
+   "rods": true,
+   "jitter": {
+    "p50": 6.07615,
+    "p95": 7.60654,
+    "most": 8.78186
+   },
+   "cost": {
+    "p50": 10.29901,
+    "p95": 15.53504,
+    "most": 20.01142
+   }
+  },
+  {
+   "substeps": 12,
+   "rods": true,
+   "jitter": {
+    "p50": 0.90251,
+    "p95": 1.09318,
+    "most": 1.12786
+   },
+   "cost": {
+    "p50": 22.33139,
+    "p95": 27.50209,
+    "most": 37.05969
+   }
+  }
+ ],
+ "nearestOfRapier": "Rapier soft body, bend 2",
+ "load": [
+  12.5,
+  10.1,
+  13.7
+ ]
+}

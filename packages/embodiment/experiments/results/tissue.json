@@ -1,0 +1,858 @@
+{
+ "experiment": "tissue",
+ "on": "2027-01-01",
+ "quick": false,
+ "seed": 7,
+ "runs": 3,
+ "machine": {
+  "processor": "AMD Ryzen Threadripper PRO 7965WX 24-Cores",
+  "threads": 48,
+  "system": "linux 6.8.0-155-generic"
+ },
+ "versions": {
+  "node": "24.24.0",
+  "v8": "13.6.233.17-node.66",
+  "three": "0.180.0",
+  "@pixiv/three-vrm": "3.5.4",
+  "@dimforge/rapier3d-compat": "0.21.0"
+ },
+ "files": {
+  "figure": "d5f4d16a22b5e12b5bcd35a4c5d50b7aa2a7197a76f6130a9924ccd43b70ba8b",
+  "solver": "37b54810e2c87d3cecce0a56854d88bce44cb29afe2dafca49d3f317d45b3341",
+  "rapier": "fca22b2f33d4e88d2992215f42df6312093476db7fea4197816fb8e4ce17cba4"
+ },
+ "gates": {
+  "inFinger": 3,
+  "jitterMost": 0.1,
+  "left": 1,
+  "stretchP95": 0.2,
+  "volume": 0.1,
+  "costP95": 1
+ },
+ "proxy": {
+  "corners": 422,
+  "triangles": 840,
+  "radius": 0.09,
+  "rings": 14,
+  "around": 28,
+  "back": 0.02,
+  "finger": {
+   "radius": 0.03,
+   "deep": 0.025
+  }
+ },
+ "motion": {
+  "seconds": 8,
+  "steps": 480,
+  "parts": {
+   "rest": 0,
+   "move": 1,
+   "stop": 1.35,
+   "press": 3.5,
+   "rub": 4.5,
+   "free": 5.5,
+   "end": 8
+  }
+ },
+ "results": [
+  {
+   "name": "nothing",
+   "settings": {},
+   "points": 0,
+   "quality": {
+    "swing": 0,
+    "calmAfter": 0,
+    "inFinger": 24.99931,
+    "gives": 0,
+    "volume": 0,
+    "stretch": {
+     "p50": 0,
+     "p95": 0,
+     "most": 0
+    },
+    "jitter": {
+     "p50": 0,
+     "p95": 0,
+     "most": 0
+    },
+    "left": 0.00001
+   },
+   "cost": {
+    "runs": 3,
+    "step": {
+     "least": 0.00016,
+     "p50": 0.00017,
+     "p95": 0.00033
+    },
+    "show": {
+     "least": 0.00016,
+     "p50": 0.00016,
+     "p95": 0.0003
+    },
+    "processor": 0.00308
+   },
+   "misses": [
+    "inFinger"
+   ],
+   "excess": 7.3331
+  },
+  {
+   "name": "springs",
+   "settings": {
+    "joints": 1
+   },
+   "points": 1,
+   "quality": {
+    "swing": 2.66727,
+    "calmAfter": 0.06667,
+    "inFinger": 24.99931,
+    "gives": 0,
+    "volume": 0,
+    "stretch": {
+     "p50": 0,
+     "p95": 0,
+     "most": 0
+    },
+    "jitter": {
+     "p50": 0,
+     "p95": 0,
+     "most": 0
+    },
+    "left": 0.00001
+   },
+   "cost": {
+    "runs": 3,
+    "step": {
+     "least": 0.00091,
+     "p50": 0.00093,
+     "p95": 0.00199
+    },
+    "show": {
+     "least": 0.00008,
+     "p50": 0.00009,
+     "p95": 0.00016
+    },
+    "processor": 0.00379
+   },
+   "misses": [
+    "inFinger"
+   ],
+   "excess": 7.3331
+  },
+  {
+   "name": "own tissue, 30 mm cells",
+   "settings": {
+    "cell": 0.03,
+    "reach": 0.02,
+    "pace": 3.5,
+    "fade": 0.28,
+    "stretch": 0.000001,
+    "press": 0.038
+   },
+   "points": 158,
+   "quality": {
+    "swing": 7.39816,
+    "calmAfter": 0.26667,
+    "inFinger": 0.00001,
+    "gives": 29.60565,
+    "volume": 0.0789,
+    "stretch": {
+     "p50": 0,
+     "p95": 0.06392,
+     "most": 0.25834
+    },
+    "jitter": {
+     "p50": 0.00006,
+     "p95": 0.00013,
+     "most": 0.00014
+    },
+    "left": 0.00007
+   },
+   "cost": {
+    "runs": 3,
+    "step": {
+     "least": 0.05228,
+     "p50": 0.06318,
+     "p95": 0.07925
+    },
+    "show": {
+     "least": 0.00422,
+     "p50": 0.00733,
+     "p95": 0.00778
+    },
+    "processor": 0.07589
+   },
+   "misses": [],
+   "excess": 0
+  },
+  {
+   "name": "own tissue, 20 mm cells",
+   "settings": {
+    "cell": 0.02,
+    "reach": 0.02,
+    "pace": 3.5,
+    "fade": 0.28,
+    "stretch": 0.000001,
+    "press": 0.038
+   },
+   "points": 278,
+   "quality": {
+    "swing": 8.07297,
+    "calmAfter": 0.26667,
+    "inFinger": 0.00002,
+    "gives": 29.66026,
+    "volume": 0.05884,
+    "stretch": {
+     "p50": 0,
+     "p95": 0.04009,
+     "most": 0.19983
+    },
+    "jitter": {
+     "p50": 0.00006,
+     "p95": 0.00015,
+     "most": 0.00018
+    },
+    "left": 0.00007
+   },
+   "cost": {
+    "runs": 3,
+    "step": {
+     "least": 0.08655,
+     "p50": 0.0941,
+     "p95": 0.12233
+    },
+    "show": {
+     "least": 0.00437,
+     "p50": 0.00439,
+     "p95": 0.0076
+    },
+    "processor": 0.10422
+   },
+   "misses": [],
+   "excess": 0
+  },
+  {
+   "name": "Rapier tetrahedra, 30 mm, 3000, 4 substeps",
+   "settings": {
+    "kind": "tetrahedra",
+    "cell": 0.03,
+    "stiff": 3000,
+    "substeps": 4
+   },
+   "points": 468,
+   "quality": {
+    "swing": 26.06616,
+    "calmAfter": 0.9,
+    "inFinger": 0,
+    "gives": 54.42124,
+    "volume": 0.04333,
+    "stretch": {
+     "p50": 0.03299,
+     "p95": 0.42468,
+     "most": 0.7184
+    },
+    "jitter": {
+     "p50": 0.00145,
+     "p95": 0.01166,
+     "most": 0.01381
+    },
+    "left": 0.00034
+   },
+   "cost": {
+    "runs": 3,
+    "step": {
+     "least": 3.4639,
+     "p50": 3.56478,
+     "p95": 5.35499
+    },
+    "show": {
+     "least": 0.04374,
+     "p50": 0.04613,
+     "p95": 0.07807
+    },
+    "processor": 3.73532
+   },
+   "misses": [
+    "stretchP95",
+    "costP95"
+   ],
+   "excess": 4.72865
+  },
+  {
+   "name": "Rapier tetrahedra, 30 mm, 10000, 4 substeps",
+   "settings": {
+    "kind": "tetrahedra",
+    "cell": 0.03,
+    "stiff": 10000,
+    "substeps": 4
+   },
+   "points": 468,
+   "quality": {
+    "swing": 7.84123,
+    "calmAfter": 0.26667,
+    "inFinger": 0,
+    "gives": 56.45883,
+    "volume": 0.05212,
+    "stretch": {
+     "p50": 0.02844,
+     "p95": 0.32639,
+     "most": 0.94802
+    },
+    "jitter": {
+     "p50": 0,
+     "p95": 0.00006,
+     "most": 0.00006
+    },
+    "left": 0.00004
+   },
+   "cost": {
+    "runs": 1,
+    "step": {
+     "least": 3.16659,
+     "p50": 3.16659,
+     "p95": 4.17696
+    },
+    "show": {
+     "least": 0.04584,
+     "p50": 0.04584,
+     "p95": 0.07363
+    },
+    "processor": 3.31924
+   },
+   "misses": [
+    "stretchP95",
+    "costP95"
+   ],
+   "excess": 3.88254
+  },
+  {
+   "name": "Rapier tetrahedra, 30 mm, 30000, 4 substeps",
+   "settings": {
+    "kind": "tetrahedra",
+    "cell": 0.03,
+    "stiff": 30000,
+    "substeps": 4
+   },
+   "points": 468,
+   "quality": {
+    "swing": 2.5669,
+    "calmAfter": 0.06667,
+    "inFinger": 1.65345,
+    "gives": 47.59927,
+    "volume": 0.05967,
+    "stretch": {
+     "p50": 0.01168,
+     "p95": 0.22526,
+     "most": 1.11543
+    },
+    "jitter": {
+     "p50": 0,
+     "p95": 0,
+     "most": 0
+    },
+    "left": 0.00004
+   },
+   "cost": {
+    "runs": 1,
+    "step": {
+     "least": 3.34946,
+     "p50": 3.34946,
+     "p95": 5.14912
+    },
+    "show": {
+     "least": 0.04828,
+     "p50": 0.04828,
+     "p95": 0.0806
+    },
+    "processor": 3.54507
+   },
+   "misses": [
+    "stretchP95",
+    "costP95"
+   ],
+   "excess": 4.35602
+  },
+  {
+   "name": "Rapier tetrahedra, 20 mm, 10000, 4 substeps",
+   "settings": {
+    "kind": "tetrahedra",
+    "cell": 0.02,
+    "stiff": 10000,
+    "substeps": 4
+   },
+   "points": 1050,
+   "quality": {
+    "swing": 15.8259,
+    "calmAfter": 1.15,
+    "inFinger": 0,
+    "gives": 54.75445,
+    "volume": 0.09394,
+    "stretch": {
+     "p50": 0.00526,
+     "p95": 0.11905,
+     "most": 0.24295
+    },
+    "jitter": {
+     "p50": 0.00935,
+     "p95": 0.04947,
+     "most": 0.07149
+    },
+    "left": 0.00691
+   },
+   "cost": {
+    "runs": 1,
+    "step": {
+     "least": 5.68122,
+     "p50": 5.68122,
+     "p95": 7.35803
+    },
+    "show": {
+     "least": 0.04617,
+     "p50": 0.04617,
+     "p95": 0.07545
+    },
+    "processor": 6.01565
+   },
+   "misses": [
+    "costP95"
+   ],
+   "excess": 6.43348
+  },
+  {
+   "name": "Rapier tetrahedra, 30 mm, 10000, 4 substeps, by its skin",
+   "settings": {
+    "kind": "tetrahedra",
+    "cell": 0.03,
+    "stiff": 10000,
+    "substeps": 4,
+    "skin": true
+   },
+   "points": 468,
+   "quality": {
+    "swing": 7.84123,
+    "calmAfter": 0.26667,
+    "inFinger": 0,
+    "gives": 51.40956,
+    "volume": 0.04684,
+    "stretch": {
+     "p50": 0.0114,
+     "p95": 0.16163,
+     "most": 0.6304
+    },
+    "jitter": {
+     "p50": 0,
+     "p95": 0.00003,
+     "most": 0.00006
+    },
+    "left": 0.00004
+   },
+   "cost": {
+    "runs": 1,
+    "step": {
+     "least": 3.17896,
+     "p50": 3.17896,
+     "p95": 4.46004
+    },
+    "show": {
+     "least": 0.04481,
+     "p50": 0.04481,
+     "p95": 0.07252
+    },
+    "processor": 3.37801
+   },
+   "misses": [
+    "costP95"
+   ],
+   "excess": 3.53256
+  },
+  {
+   "name": "Rapier tetrahedra, 30 mm, 10000, 1 substeps, by its skin",
+   "settings": {
+    "kind": "tetrahedra",
+    "cell": 0.03,
+    "stiff": 10000,
+    "substeps": 1,
+    "skin": true
+   },
+   "points": 468,
+   "quality": {
+    "swing": 10.9525,
+    "calmAfter": 0.26667,
+    "inFinger": 0,
+    "gives": 47.81403,
+    "volume": 0.08931,
+    "stretch": {
+     "p50": 0.00294,
+     "p95": 0.20271,
+     "most": 0.69019
+    },
+    "jitter": {
+     "p50": 0,
+     "p95": 0,
+     "most": 0.00001
+    },
+    "left": 0.00004
+   },
+   "cost": {
+    "runs": 3,
+    "step": {
+     "least": 1.37757,
+     "p50": 1.41939,
+     "p95": 3.75555
+    },
+    "show": {
+     "least": 0.04434,
+     "p50": 0.04618,
+     "p95": 0.07791
+    },
+    "processor": 1.88742
+   },
+   "misses": [
+    "stretchP95",
+    "costP95"
+   ],
+   "excess": 1.97964
+  },
+  {
+   "name": "Rapier finite elements, 30 mm, 3000, 4 substeps",
+   "settings": {
+    "kind": "finite elements",
+    "cell": 0.03,
+    "stiff": 3000,
+    "substeps": 4
+   },
+   "points": 468,
+   "quality": {
+    "swing": 28.02247,
+    "calmAfter": 1.31667,
+    "inFinger": 0,
+    "gives": 50.63149,
+    "volume": 0.05407,
+    "stretch": {
+     "p50": 0.01814,
+     "p95": 0.39557,
+     "most": 0.66034
+    },
+    "jitter": {
+     "p50": 0.00752,
+     "p95": 0.03911,
+     "most": 0.04342
+    },
+    "left": 0.00267
+   },
+   "cost": {
+    "runs": 1,
+    "step": {
+     "least": 8.06478,
+     "p50": 8.06478,
+     "p95": 68.31843
+    },
+    "show": {
+     "least": 0.07722,
+     "p50": 0.07722,
+     "p95": 0.09828
+    },
+    "processor": 21.85464
+   },
+   "misses": [
+    "stretchP95",
+    "costP95"
+   ],
+   "excess": 68.39456
+  },
+  {
+   "name": "Rapier finite elements, 30 mm, 10000, 4 substeps",
+   "settings": {
+    "kind": "finite elements",
+    "cell": 0.03,
+    "stiff": 10000,
+    "substeps": 4
+   },
+   "points": 468,
+   "quality": {
+    "swing": 8.71691,
+    "calmAfter": 0.41667,
+    "inFinger": 0,
+    "gives": 50.07351,
+    "volume": 0.0526,
+    "stretch": {
+     "p50": 0.01618,
+     "p95": 0.3892,
+     "most": 0.6806
+    },
+    "jitter": {
+     "p50": 0,
+     "p95": 0.00021,
+     "most": 0.00036
+    },
+    "left": 0.00006
+   },
+   "cost": {
+    "runs": 1,
+    "step": {
+     "least": 7.94324,
+     "p50": 7.94324,
+     "p95": 71.15682
+    },
+    "show": {
+     "least": 0.07762,
+     "p50": 0.07762,
+     "p95": 0.09969
+    },
+    "processor": 23.59722
+   },
+   "misses": [
+    "stretchP95",
+    "costP95"
+   ],
+   "excess": 71.20251
+  },
+  {
+   "name": "Rapier finite elements, 30 mm, 30000, 4 substeps",
+   "settings": {
+    "kind": "finite elements",
+    "cell": 0.03,
+    "stiff": 30000,
+    "substeps": 4
+   },
+   "points": 468,
+   "quality": {
+    "swing": 2.8258,
+    "calmAfter": 0.1,
+    "inFinger": 0,
+    "gives": 48.39614,
+    "volume": 0.04819,
+    "stretch": {
+     "p50": 0.01532,
+     "p95": 0.40402,
+     "most": 0.71777
+    },
+    "jitter": {
+     "p50": 0,
+     "p95": 0,
+     "most": 0
+    },
+    "left": 0.00004
+   },
+   "cost": {
+    "runs": 1,
+    "step": {
+     "least": 5.95493,
+     "p50": 5.95493,
+     "p95": 63.57616
+    },
+    "show": {
+     "least": 0.05885,
+     "p50": 0.05885,
+     "p95": 0.09653
+    },
+    "processor": 19.43301
+   },
+   "misses": [
+    "stretchP95",
+    "costP95"
+   ],
+   "excess": 63.69279
+  },
+  {
+   "name": "Rapier finite elements, 30 mm, 10000, 2 substeps",
+   "settings": {
+    "kind": "finite elements",
+    "cell": 0.03,
+    "stiff": 10000,
+    "substeps": 2
+   },
+   "points": 468,
+   "quality": {
+    "swing": 9.39549,
+    "calmAfter": 0.26667,
+    "inFinger": 0,
+    "gives": 50.4789,
+    "volume": 0.05263,
+    "stretch": {
+     "p50": 0.01648,
+     "p95": 0.40071,
+     "most": 0.7065
+    },
+    "jitter": {
+     "p50": 0,
+     "p95": 0,
+     "most": 0.00003
+    },
+    "left": 0.00004
+   },
+   "cost": {
+    "runs": 1,
+    "step": {
+     "least": 3.1152,
+     "p50": 3.1152,
+     "p95": 65.55798
+    },
+    "show": {
+     "least": 0.05852,
+     "p50": 0.05852,
+     "p95": 0.09967
+    },
+    "processor": 18.98966
+   },
+   "misses": [
+    "stretchP95",
+    "costP95"
+   ],
+   "excess": 65.6612
+  },
+  {
+   "name": "Rapier shape matching, 0 mm, 4, 4 substeps",
+   "settings": {
+    "kind": "shape matching",
+    "cell": 0,
+    "stiff": 4,
+    "substeps": 4
+   },
+   "points": 422,
+   "quality": {
+    "swing": 174.74456,
+    "calmAfter": null,
+    "inFinger": 0,
+    "gives": 76.91255,
+    "volume": 0.17863,
+    "stretch": {
+     "p50": 0.00225,
+     "p95": 0.43108,
+     "most": 3.15432
+    },
+    "jitter": {
+     "p50": 2.54164,
+     "p95": 3.63111,
+     "most": 3.66374
+    },
+    "left": 9.06896
+   },
+   "cost": {
+    "runs": 1,
+    "step": {
+     "least": 1.56295,
+     "p50": 1.56295,
+     "p95": 2.48037
+    },
+    "show": {
+     "least": 0.04583,
+     "p50": 0.04583,
+     "p95": 0.07422
+    },
+    "processor": 1.81564
+   },
+   "misses": [
+    "jitterMost",
+    "left",
+    "stretchP95",
+    "volume",
+    "costP95"
+   ],
+   "excess": 47.20265
+  },
+  {
+   "name": "Rapier shape matching, 0 mm, 8, 4 substeps",
+   "settings": {
+    "kind": "shape matching",
+    "cell": 0,
+    "stiff": 8,
+    "substeps": 4
+   },
+   "points": 422,
+   "quality": {
+    "swing": 103.79596,
+    "calmAfter": null,
+    "inFinger": 0,
+    "gives": 38.0094,
+    "volume": 0.22101,
+    "stretch": {
+     "p50": 0,
+     "p95": 0.19845,
+     "most": 1.02221
+    },
+    "jitter": {
+     "p50": 0.85259,
+     "p95": 1.45281,
+     "most": 1.53089
+    },
+    "left": 2.87105
+   },
+   "cost": {
+    "runs": 1,
+    "step": {
+     "least": 1.73669,
+     "p50": 1.73669,
+     "p95": 3.0309
+    },
+    "show": {
+     "least": 0.04703,
+     "p50": 0.04703,
+     "p95": 0.07867
+    },
+    "processor": 1.98335
+   },
+   "misses": [
+    "jitterMost",
+    "left",
+    "volume",
+    "costP95"
+   ],
+   "excess": 19.49962
+  },
+  {
+   "name": "Rapier shape matching, 0 mm, 16, 4 substeps",
+   "settings": {
+    "kind": "shape matching",
+    "cell": 0,
+    "stiff": 16,
+    "substeps": 4
+   },
+   "points": 422,
+   "quality": {
+    "swing": 12.14082,
+    "calmAfter": null,
+    "inFinger": 0,
+    "gives": 47.04203,
+    "volume": 0.18787,
+    "stretch": {
+     "p50": 0,
+     "p95": 0.18947,
+     "most": 1.13893
+    },
+    "jitter": {
+     "p50": 0.51157,
+     "p95": 1.11187,
+     "most": 1.29806
+    },
+    "left": 0.61712
+   },
+   "cost": {
+    "runs": 1,
+    "step": {
+     "least": 2.04118,
+     "p50": 2.04118,
+     "p95": 3.06032
+    },
+    "show": {
+     "least": 0.06276,
+     "p50": 0.06276,
+     "p95": 0.08366
+    },
+    "processor": 2.10148
+   },
+   "misses": [
+    "jitterMost",
+    "volume",
+    "costP95"
+   ],
+   "excess": 15.00328
+  }
+ ],
+ "nearestOfRapier": "Rapier tetrahedra, 30 mm, 10000, 1 substeps, by its skin",
+ "load": [
+  33.4,
+  31.9,
+  34.3
+ ]
+}

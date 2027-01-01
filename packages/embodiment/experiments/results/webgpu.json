@@ -1,0 +1,388 @@
+{
+ "experiment": "webgpu",
+ "on": "2027-01-01",
+ "quick": false,
+ "seed": 7,
+ "runs": 3,
+ "machine": {
+  "processor": "AMD Ryzen Threadripper PRO 7965WX 24-Cores",
+  "threads": 48,
+  "system": "linux 6.8.0-155-generic"
+ },
+ "versions": {
+  "node": "24.24.0",
+  "v8": "13.6.233.17-node.66",
+  "three": "0.180.0",
+  "@pixiv/three-vrm": "3.5.4",
+  "@dimforge/rapier3d-compat": "0.21.0"
+ },
+ "files": {
+  "figure": "d5f4d16a22b5e12b5bcd35a4c5d50b7aa2a7197a76f6130a9924ccd43b70ba8b",
+  "solver": "37b54810e2c87d3cecce0a56854d88bce44cb29afe2dafca49d3f317d45b3341",
+  "rapier": "fca22b2f33d4e88d2992215f42df6312093476db7fea4197816fb8e4ce17cba4"
+ },
+ "fallback": {
+  "withoutWebgpu": {
+   "used": "webgl2",
+   "why": "WebGPU found no graphics card."
+  },
+  "brokenOnTheWay": {
+   "used": "webgl2",
+   "why": "Broken on purpose."
+  }
+ },
+ "tried": [
+  {
+   "args": [
+    "--enable-gpu",
+    "--ignore-gpu-blocklist",
+    "--enable-unsafe-webgpu",
+    "--enable-features=Vulkan"
+   ],
+   "used": "none",
+   "why": "Error: page.evaluate: Error: Error creating WebGL context.",
+   "card": null,
+   "canvasShows": null
+  },
+  {
+   "args": [
+    "--enable-gpu",
+    "--ignore-gpu-blocklist",
+    "--enable-unsafe-webgpu",
+    "--enable-features=Vulkan",
+    "--disable-gpu-compositing"
+   ],
+   "used": "webgpu",
+   "why": null,
+   "card": {
+    "vendor": "nvidia",
+    "architecture": "lovelace",
+    "description": "",
+    "isFallbackAdapter": false
+   },
+   "canvasShows": false
+  }
+ ],
+ "views": [
+  {
+   "look": "sample",
+   "view": "stand",
+   "mean": 0.34696,
+   "over8": 0.00961,
+   "over32": 0.0027,
+   "worst": 204,
+   "twiceTheSame": 0.00012
+  },
+  {
+   "look": "sample",
+   "view": "side",
+   "mean": 0.34097,
+   "over8": 0.00974,
+   "over32": 0.00269,
+   "worst": 188,
+   "twiceTheSame": 0.00018
+  },
+  {
+   "look": "sample",
+   "view": "squat",
+   "mean": 0.3563,
+   "over8": 0.0099,
+   "over32": 0.00288,
+   "worst": 120,
+   "twiceTheSame": 0.00011
+  },
+  {
+   "look": "sample",
+   "view": "back",
+   "mean": 0.27226,
+   "over8": 0.0076,
+   "over32": 0.00182,
+   "worst": 109,
+   "twiceTheSame": 0.00002
+  },
+  {
+   "look": "sample",
+   "view": "face",
+   "mean": 1.06363,
+   "over8": 0.02281,
+   "over32": 0.01168,
+   "worst": 228,
+   "twiceTheSame": 0
+  },
+  {
+   "look": "sample",
+   "view": "happy",
+   "mean": 1.09012,
+   "over8": 0.02337,
+   "over32": 0.01199,
+   "worst": 113,
+   "twiceTheSame": 0,
+   "expression": {
+    "webgl": 0.05128,
+    "webgpu": 0.04999
+   }
+  },
+  {
+   "look": "sample",
+   "view": "speaks",
+   "mean": 1.03531,
+   "over8": 0.02102,
+   "over32": 0.01139,
+   "worst": 104,
+   "twiceTheSame": 0
+  },
+  {
+   "look": "sample",
+   "view": "flat",
+   "mean": 0.42175,
+   "over8": 0.01147,
+   "over32": 0.00342,
+   "worst": 182,
+   "twiceTheSame": 0
+  },
+  {
+   "look": "cartoon",
+   "view": "stand",
+   "mean": 4.49091,
+   "over8": 0.10779,
+   "over32": 0.04245,
+   "worst": 140,
+   "twiceTheSame": 0.00002
+  },
+  {
+   "look": "cartoon",
+   "view": "side",
+   "mean": 4.45095,
+   "over8": 0.1076,
+   "over32": 0.04575,
+   "worst": 154,
+   "twiceTheSame": 0.00002
+  },
+  {
+   "look": "cartoon",
+   "view": "squat",
+   "mean": 3.58684,
+   "over8": 0.07901,
+   "over32": 0.03922,
+   "worst": 149,
+   "twiceTheSame": 0.00008
+  },
+  {
+   "look": "cartoon",
+   "view": "back",
+   "mean": 10.42106,
+   "over8": 0.17239,
+   "over32": 0.1333,
+   "worst": 161,
+   "twiceTheSame": 0.00001
+  },
+  {
+   "look": "cartoon",
+   "view": "face",
+   "mean": 10.24952,
+   "over8": 0.30717,
+   "over32": 0.08984,
+   "worst": 139,
+   "twiceTheSame": 0
+  },
+  {
+   "look": "cartoon",
+   "view": "happy",
+   "mean": 10.30892,
+   "over8": 0.30676,
+   "over32": 0.09238,
+   "worst": 139,
+   "twiceTheSame": 0,
+   "expression": {
+    "webgl": 0.03272,
+    "webgpu": 0.03051
+   }
+  },
+  {
+   "look": "cartoon",
+   "view": "speaks",
+   "mean": 8.28559,
+   "over8": 0.25738,
+   "over32": 0.06436,
+   "worst": 186,
+   "twiceTheSame": 0
+  },
+  {
+   "look": "cartoon",
+   "view": "flat",
+   "mean": 6.63768,
+   "over8": 0.25625,
+   "over32": 0.01838,
+   "worst": 139,
+   "twiceTheSame": 0
+  }
+ ],
+ "materials": {
+  "sample, webgl": [
+   "Skin: MeshStandardMaterial",
+   "Mouth: MeshStandardMaterial",
+   "Teeth: MeshStandardMaterial",
+   "Brows: MeshStandardMaterial",
+   "Eyes: MeshStandardMaterial",
+   "Hair: MeshStandardMaterial",
+   "Clip: MeshStandardMaterial",
+   "Fur: MeshStandardMaterial",
+   "Jumper: MeshStandardMaterial",
+   "Knit: MeshStandardMaterial",
+   "Skirt: MeshStandardMaterial",
+   "Tights: MeshStandardMaterial",
+   "Boots: MeshStandardMaterial"
+  ],
+  "sample, webgpu": [
+   "Skin: MeshStandardMaterial",
+   "Mouth: MeshStandardMaterial",
+   "Teeth: MeshStandardMaterial",
+   "Brows: MeshStandardMaterial",
+   "Eyes: MeshStandardMaterial",
+   "Hair: MeshStandardMaterial",
+   "Clip: MeshStandardMaterial",
+   "Fur: MeshStandardMaterial",
+   "Jumper: MeshStandardMaterial",
+   "Knit: MeshStandardMaterial",
+   "Skirt: MeshStandardMaterial",
+   "Tights: MeshStandardMaterial",
+   "Boots: MeshStandardMaterial"
+  ],
+  "cartoon, webgl": [
+   "Skin: ShaderMaterial",
+   "Skin (Outline): ShaderMaterial",
+   "Mouth: ShaderMaterial",
+   "Teeth: ShaderMaterial",
+   "Brows: ShaderMaterial",
+   "Eyes: ShaderMaterial",
+   "Hair: ShaderMaterial",
+   "Hair (Outline): ShaderMaterial",
+   "Clip: ShaderMaterial",
+   "Fur: ShaderMaterial",
+   "Jumper: ShaderMaterial",
+   "Jumper (Outline): ShaderMaterial",
+   "Knit: ShaderMaterial",
+   "Skirt: ShaderMaterial",
+   "Skirt (Outline): ShaderMaterial",
+   "Tights: ShaderMaterial",
+   "Tights (Outline): ShaderMaterial",
+   "Boots: ShaderMaterial",
+   "Boots (Outline): ShaderMaterial"
+  ],
+  "cartoon, webgpu": [
+   "Skin: NodeMaterial",
+   "Skin (Outline): NodeMaterial",
+   "Mouth: NodeMaterial",
+   "Teeth: NodeMaterial",
+   "Brows: NodeMaterial",
+   "Eyes: NodeMaterial",
+   "Hair: NodeMaterial",
+   "Hair (Outline): NodeMaterial",
+   "Clip: NodeMaterial",
+   "Fur: NodeMaterial",
+   "Jumper: NodeMaterial",
+   "Jumper (Outline): NodeMaterial",
+   "Knit: NodeMaterial",
+   "Skirt: NodeMaterial",
+   "Skirt (Outline): NodeMaterial",
+   "Tights: NodeMaterial",
+   "Tights (Outline): NodeMaterial",
+   "Boots: NodeMaterial",
+   "Boots (Outline): NodeMaterial"
+  ]
+ },
+ "cost": {
+  "sample, webgl": {
+   "page": {
+    "least": 0.27,
+    "p50": 0.63,
+    "p95": 0.975
+   },
+   "done": {
+    "least": 0.74,
+    "p50": 1.955,
+    "p95": 2.41
+   }
+  },
+  "sample, webgpu": {
+   "page": {
+    "least": 0.37,
+    "p50": 0.82,
+    "p95": 1.22
+   },
+   "done": {
+    "least": 0.64,
+    "p50": 3.02,
+    "p95": 3.815
+   }
+  },
+  "cartoon, webgl": {
+   "page": {
+    "least": 0.325,
+    "p50": 0.78,
+    "p95": 1.1
+   },
+   "done": {
+    "least": 1.475,
+    "p50": 2.35,
+    "p95": 2.765
+   }
+  },
+  "cartoon, webgpu": {
+   "page": {
+    "least": 0.74,
+    "p50": 1.55,
+    "p95": 2.1
+   },
+   "done": {
+    "least": 1.145,
+    "p50": 3.79,
+    "p95": 4.755
+   }
+  }
+ },
+ "opened": {
+  "sample, webgl": {
+   "used": "webgl2",
+   "why": null,
+   "milliseconds": 197.205,
+   "card": "ANGLE (NVIDIA Corporation, NVIDIA GeForce RTX 4090/PCIe/SSE2, OpenGL 4.5.0)"
+  },
+  "sample, webgpu": {
+   "used": "webgpu",
+   "why": null,
+   "milliseconds": 324.71,
+   "card": {
+    "vendor": "nvidia",
+    "architecture": "lovelace",
+    "description": "",
+    "isFallbackAdapter": false
+   }
+  },
+  "cartoon, webgl": {
+   "used": "webgl2",
+   "why": null,
+   "milliseconds": 226.015,
+   "card": "ANGLE (NVIDIA Corporation, NVIDIA GeForce RTX 4090/PCIe/SSE2, OpenGL 4.5.0)"
+  },
+  "cartoon, webgpu": {
+   "used": "webgpu",
+   "why": null,
+   "milliseconds": 444.2,
+   "card": {
+    "vendor": "nvidia",
+    "architecture": "lovelace",
+    "description": "",
+    "isFallbackAdapter": false
+   }
+  }
+ },
+ "said": [
+  "MToonNodeMaterial: MToon ignores vertex colors. Consider using a model without vertex colors instead.",
+  "THREE.TSL: \"transformedNormalView\" is deprecated. Use \"normalView\" instead."
+ ],
+ "browser": "151.0.7922.75",
+ "load": [
+  24.4
+ ]
+}

@@ -12,6 +12,7 @@ import { LiveRoom, type LiveRoomState } from './live-room.js';
 import type { PhotoPoseControls } from './photo-poses.js';
 import type { RoomMode } from './room-modes.js';
 import type { Stride } from './walk.js';
+import { pause } from './ease.js';
 import { loadModel } from './load-model.js';
 import { AvatarModelError } from './model-file.js';
 import type { SpeechSource } from './mouth.js';
@@ -40,6 +41,8 @@ export interface StageOptions {
   readonly quality?: QualityChoice;
   /** Parts of the `ultra` quality to leave out. Other qualities have none of them. */
   readonly features?: Partial<HifiFeatures>;
+  /** False lets her hands and hair sink into her, to compare. */
+  readonly contact?: boolean;
   /** She was touched. Says whether the stroke is hers; otherwise it turns the view. */
   readonly onTouch?: (region: BodyRegion, event: PointerEvent) => KeepStroke;
   /** The mouse is over another part of her, or over none any more. */
@@ -114,7 +117,6 @@ const SPARE_PIXELS = 6_000_000;
 /** A graphics context that has not come back by then will not. */
 const GIVE_UP_MS = 10_000;
 const NO_INSETS: StageInsets = { top: 0, bottom: 0 };
-const pause = (ms = 0): Promise<void> => new Promise((resolve) => { setTimeout(resolve, ms); });
 
 /**
  * A stage for one companion on a canvas of its own. It knows nothing about the page around it: feed
@@ -382,7 +384,7 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
     };
     try {
       if (model.vrm) {
-        companion = await Companion.from(model, model.vrm, hifi?.physics ? materialRoles : null);
+        companion = await Companion.from(model, model.vrm, { roles: materialRoles, physics: hifi?.physics ?? false, contact: options.contact !== false });
         await companion.learn(motions, signal);
       } else if (model.gltf.animations[0]) mixer.clipAction(model.gltf.animations[0]).play();
       const figure = companion?.figure ?? measure(root, null);

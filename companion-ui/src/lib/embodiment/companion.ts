@@ -3,6 +3,7 @@ import type { VRM, VRMHumanBoneName, VRMSpringBoneColliderGroup, VRMSpringBoneJo
 import { Accessories } from './accessories.js';
 import type { EmbodimentActionPayload } from '../../../../src/shared/contracts/embodiment-action.js';
 import { Blink } from './blink.js';
+import { COMMON, Contact } from './contact/contact.js';
 import { Flush, markCheeks } from './cheeks.js';
 import { Walk, type Stride } from './walk.js';
 import { Body, standingClip } from './body.js';
@@ -28,6 +29,15 @@ const HINT = { mood: 'approval', share: 0.3 } as const;
 /** Where a hand makes her lean into it. */
 const LEANS_FROM: readonly (BodyRegion | null)[] = ['head', 'forehead', 'nose', 'cheek', 'lips', 'chin', 'ear'];
 
+export interface CompanionOptions {
+  /** What each material is, by its name. */
+  readonly roles?: Readonly<Record<string, string>>;
+  /** Simulates cloth and soft tissue instead of letting them follow the bones. */
+  readonly physics?: boolean;
+  /** Keeps her hands, arms and hair out of her body. Off only to see what the motions alone would do. */
+  readonly contact?: boolean;
+}
+
 /** A VRM animation and what it is for. */
 export interface StageMotion extends Omit<MotionInfo, 'duration'> {
   readonly data: ArrayBuffer;
@@ -37,7 +47,6 @@ export interface StageMotion extends Omit<MotionInfo, 'duration'> {
 export class Companion {
   readonly poses: PhotoPoses;
   readonly mouth = new Mouth();
-  readonly figure: Figure;
   /** The ray through the finger that lies on her right now, in the room she stands in; null while there is none. */
   hand: Ray | null = null;
   private handOn: BodyRegion | null = null;
@@ -57,8 +66,7 @@ export class Companion {
   /** The time she has reached, in milliseconds since 1970. */
   private clock = Date.now();
 
-  private constructor(private readonly vrm: VRM, private readonly accessories: Accessories, readonly physics: Physics | null, lids: LidPlan) {
-    this.figure = measure(vrm.scene, vrm);
+  private constructor(private readonly vrm: VRM, private readonly accessories: Accessories, readonly figure: Figure, private readonly contact: Contact | null, readonly physics: Physics | null, lids: LidPlan) {
     this.restingHead = this.headPlace();
     this.springs = [...vrm.springBoneManager?.joints ?? []].map(joint => [joint, joint.colliderGroups]);
     this.walk = new Walk(vrm);
@@ -73,16 +81,21 @@ export class Companion {
     this.body.addClip(cheer.id, standingClip(vrm, true));
   }
 
-  /** `physics` are the materials' roles when cloth shall be simulated, or null when it follows the bones. */
-  static async from({ gltf }: LoadedModel, vrm: VRM, physics: Readonly<Record<string, string>> | null = null): Promise<Companion> {
+  static async from({ gltf }: LoadedModel, vrm: VRM, { roles = {}, physics = false, contact: feels = true }: CompanionOptions = {}): Promise<Companion> {
     const accessories = await Accessories.read(gltf, vrm);
-    vrm.scene.updateMatrixWorld(true);
-    const simulated = physics && await import('./physics/physics.js').then(({ Physics }) => Physics.from(gltf, vrm, physics)).catch((error: unknown) => {
+    const figure = measure(vrm.scene, vrm);
+    const contact = feels ? await Contact.of(vrm, roles, (figure.eyes - figure.hips) / COMMON).catch((error: unknown) => {
+      console.error('She cannot feel her own body; her hands follow the motions alone.', error);
+      return null;
+    }) : null;
+    const simulated = physics ? await import('./physics/physics.js').then(({ Physics }) => Physics.from(gltf, vrm, roles)).catch((error: unknown) => {
       // She is worth showing without it.
       console.error('The physics could not be started; everything follows the bones.', error);
       return null;
-    });
-    return new Companion(vrm, accessories, simulated, parseLidPlan(gltf.parser.json.extras));
+    }) : null;
+    // Simulated flesh gives way further than springs do.
+    if (simulated && contact) contact.softness = 0.024;
+    return new Companion(vrm, accessories, figure, contact, simulated, parseLidPlan(gltf.parser.json.extras));
   }
 
   /** Learns motions one after the other; she can use each of them as soon as it is read. */
@@ -185,7 +198,13 @@ export class Companion {
     this.accessories.apply(moods, dt, still, director.state, director.wish);
     // Hair that fell over a shoulder while she bent down would stay there. It slips past as she rises.
     for (const [joint, obstacles] of this.springs) joint.colliderGroups = director.recovering ? [] : obstacles;
+    // What the motion asks for goes to her own bones first, where her body can still object.
+    const { humanoid } = this.vrm;
+    humanoid.update();
+    this.contact?.advance(dt, still || pose ? null : hands);
+    humanoid.autoUpdateHumanBones = false;
     this.vrm.update(dt);
+    humanoid.autoUpdateHumanBones = true;
   }
 
   /** How much she blushes, 0 to 1. */

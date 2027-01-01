@@ -19,6 +19,8 @@ pub struct Settings {
     pub fade: f32,
     /// How far lengths inside give.
     pub stretch: f32,
+    /// How far the softest part gives way to a limb that presses it, in metres.
+    pub press: f32,
 }
 
 /// Eight corners of a cell and how much of each a point inside takes, with the slopes of those shares.
@@ -30,6 +32,8 @@ struct Tet { corners: [u32; 4], six: f32 }
 /// A cube as six wedges around its diagonal. Neighbouring cubes share the same cut on their common side.
 const WEDGES: [[usize; 4]; 6] = [[0, 1, 3, 7], [0, 3, 2, 7], [0, 2, 6, 7], [0, 6, 4, 7], [0, 4, 5, 7], [0, 5, 1, 7]];
 const JUMP: f32 = 0.4;
+/// Seconds in which a dent loses most of the room it was given once nothing presses any more.
+const REFILLS: f32 = 0.16;
 
 pub struct Tissue {
     set: Settings,
@@ -37,6 +41,8 @@ pub struct Tissue {
     rest: Vec<V>,
     skin: Vec<Skin>,
     soft: Vec<f32>,
+    /// For every corner, 1 while a limb presses it and then less and less.
+    pressed: Vec<f32>,
     from: Vec<V>,
     goal: Vec<V>,
     pos: Vec<V>,
@@ -118,7 +124,7 @@ impl Tissue {
         pos.extend([all(0.0); 8]);
         let mut tissue = Tissue {
             set, nodes, skin, soft: node_soft, pos, tets, links: Links::new(&links, count as u32),
-            from: rest.clone(), goal: rest.clone(), rest, speed: vec![all(0.0); count], lift: vec![all(0.0); count],
+            from: rest.clone(), goal: rest.clone(), rest, speed: vec![all(0.0); count], pressed: vec![0.0; count], lift: vec![all(0.0); count],
             surface: Vec::new(), own: Vec::new(), fresh: true,
         };
         tissue.surface = vertices.iter().zip(skins).zip(soft)
@@ -194,6 +200,7 @@ impl Tissue {
         let turn = self.set.pace * core::f32::consts::TAU;
         let keep = (-2.0 * self.set.fade * turn * h).exp();
         let contacts = self.contacts(world);
+        let refill = (-h / REFILLS).exp();
         for substep in 0..substeps {
             let now = (substep + 1) as f32 / substeps as f32;
             for node in 0..count {
@@ -219,7 +226,9 @@ impl Tissue {
                 if self.soft[node] == 0.0 { continue; }
                 let goal = mix(self.from[node], self.goal[node], now);
                 let mut away = sub(self.pos[node], goal);
-                let (far, most) = (length(away), self.set.reach * self.soft[node]);
+                let room = self.set.reach + (self.set.press - self.set.reach).max(0.0) * self.pressed[node];
+                self.pressed[node] *= refill;
+                let (far, most) = (length(away), room * self.soft[node]);
                 if far > most { away = scale(away, most / far); }
                 let place = with_w(add(goal, away), 1.0);
                 self.speed[node] = scale(sub(place, self.speed[node]), 1.0 / h);
@@ -264,19 +273,28 @@ impl Tissue {
             let node = inside.corners[corner] as usize;
             let mass = w(self.pos[node]);
             self.pos[node] = with_w(add(self.pos[node], scale(push, inside.shares[corner] * inside.soft * mass)), mass);
+            self.pressed[node] = 1.0;
         }
     }
 
     /// Spots of skin a limb can reach before the next picture, and where the bones hold them.
     fn contacts(&self, world: &World) -> Vec<(usize, Vec<(u32, V)>)> {
+        let (mut low, mut high) = (all(f32::MAX), all(f32::MIN));
+        for &goal in &self.goal { low = smaller(low, goal); high = larger(high, goal); }
+        let reach = self.set.reach.max(self.set.press);
+        let near: Vec<usize> = world.capsules.iter().enumerate().filter(|(_, capsule)| {
+            let (from, to) = bounds(capsule, reach);
+            x(to) > x(low) && y(to) > y(low) && z(to) > z(low) && x(from) < x(high) && y(from) < y(high) && z(from) < z(high)
+        }).map(|(rod, _)| rod).collect();
+        if near.is_empty() { return Vec::new(); }
+        let places: Vec<V> = self.surface.iter().map(|(p, skin, _)| skin.frame(&world.bones).place(*p)).collect();
         let mut found = Vec::new();
-        for (rod, capsule) in world.capsules.iter().enumerate() {
+        for rod in near {
+            let capsule = &world.capsules[rod];
             let (low, high) = bounds(capsule, self.set.reach);
-            let points: Vec<(u32, V)> = self.surface.iter().enumerate().filter_map(|(point, (p, skin, _))| {
-                if self.own[rod][point] { return None; }
-                let place = skin.frame(&world.bones).place(*p);
+            let points: Vec<(u32, V)> = places.iter().enumerate().filter_map(|(point, &place)| {
                 let inside = x(place) > x(low) && y(place) > y(low) && z(place) > z(low) && x(place) < x(high) && y(place) < y(high) && z(place) < z(high);
-                (inside && capsule.near(place).2 < self.set.reach).then_some((point as u32, place))
+                (inside && !self.own[rod][point] && capsule.near(place).2 < self.set.reach).then_some((point as u32, place))
             }).collect();
             if !points.is_empty() { found.push((rod, points)); }
         }

@@ -37,7 +37,7 @@ export interface ClothShape {
 
 /** All in the order in which the solver reads them. */
 const CLOTH = ['reach', 'stretch', 'fold', 'damping', 'drag', 'friction', 'thickness', 'stitch', 'gravity'] as const;
-const TISSUE = ['cell', 'reach', 'pace', 'fade', 'stretch'] as const;
+const TISSUE = ['cell', 'reach', 'pace', 'fade', 'stretch', 'press'] as const;
 const DRAPE = ['gap', 'layer'] as const;
 export type DrapeSettings = Readonly<Record<typeof DRAPE[number], number>>;
 export type ClothSettings = Readonly<Record<typeof CLOTH[number], number>>;

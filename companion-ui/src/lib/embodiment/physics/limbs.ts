@@ -6,6 +6,8 @@ export interface Limb {
   readonly from: Object3D;
   readonly to: Object3D;
   readonly radii: readonly [number, number];
+  /** How much longer than from one bone to the other it is: the last bone of a finger has no end of its own. */
+  readonly beyond: number;
 }
 
 /** From, to, and whose skin tells its size if that is not the first one's. */
@@ -13,6 +15,8 @@ const RODS: readonly (readonly [VRMHumanBoneName, VRMHumanBoneName, VRMHumanBone
   ['leftUpperLeg', 'leftLowerLeg'], ['rightUpperLeg', 'rightLowerLeg'], ['leftLowerLeg', 'leftFoot'], ['rightLowerLeg', 'rightFoot'],
   ['leftUpperArm', 'leftLowerArm'], ['rightUpperArm', 'rightLowerArm'], ['leftLowerArm', 'leftHand'], ['rightLowerArm', 'rightHand'],
   ['leftHand', 'leftMiddleProximal'], ['rightHand', 'rightMiddleProximal'],
+  ...(['left', 'right'] as const).flatMap(side => (['Index', 'Middle', 'Ring', 'Little'] as const).map(finger =>
+    [`${side}${finger}Proximal`, `${side}${finger}Distal`, `${side}${finger}Intermediate`] as const)),
   ['hips', 'spine'], ['spine', 'chest'], ['leftUpperLeg', 'rightUpperLeg', 'hips'],
 ];
 /** Skin bulges between the points that were measured; a rod through the typical one leaves room for cloth to rest. */
@@ -64,6 +68,6 @@ export function measureLimbs(vrm: VRM, skin: readonly SkinnedMesh[], extra: Read
     const more = extra[owner] ?? 0;
     // Where clothes hide her the skin may be missing; the other half then speaks for both.
     const radii = [first ?? second, second ?? first].map(radius => (radius === null ? null : Math.max(0.005, radius + more)));
-    return radii[0] && radii[1] ? [{ from, to, radii: [radii[0], radii[1]] }] : [];
+    return radii[0] && radii[1] ? [{ from, to, radii: [radii[0], radii[1]], beyond: end.endsWith('Distal') ? 0.45 : 0 }] : [];
   });
 }

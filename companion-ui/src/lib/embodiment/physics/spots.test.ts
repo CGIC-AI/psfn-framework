@@ -16,7 +16,7 @@ function tube(radius: number, inwards = false): MeshShape {
   };
 }
 const end = (y: number): Object3D => { const node = new Object3D(); node.position.copy(new Vector3(0, y, 0)); node.updateMatrixWorld(); return node; };
-const limb = { from: end(0), to: end(0.3), radii: [0.05, 0.05] as const };
+const limb = { from: end(0), to: end(0.3), radii: [0.05, 0.05] as const, beyond: 0 as const };
 const radii = (meshes: MeshShape[]): number[] => {
   const { positions } = spotsOn(meshes, [limb]);
   return Array.from({ length: positions.length / 3 }, (_, at) => Math.hypot(positions[at * 3]!, positions[at * 3 + 2]!));

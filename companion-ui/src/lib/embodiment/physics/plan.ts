@@ -61,7 +61,7 @@ const CLOTH: ClothSettings = {
 };
 /** A lattice much finer than this costs more than it shows. */
 const FINEST = 0.01;
-const TISSUE: TissueSettings = { cell: 0.03, reach: 0.02, pace: 3.5, fade: 0.28, stretch: 1e-6 };
+const TISSUE: TissueSettings = { cell: 0.03, reach: 0.02, pace: 3.5, fade: 0.28, stretch: 1e-6, press: 0.038 };
 const HAIR: DrapeSettings = { gap: 0.003, layer: 0.022 };
 const DOWN = [0, -1, 0] as const;
 

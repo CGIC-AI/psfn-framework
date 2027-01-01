@@ -130,6 +130,9 @@ export class Physics {
     }
   }
 
+  /** True while a result is under way. */
+  get busy(): boolean { return !this.dead && this.free === null; }
+
   /** Called once for every picture, when her pose is final. `hand` is the ray through a finger on her. */
   advance(dt: number, still: boolean, hand: Ray | null = null): void {
     if (this.dead) return;
@@ -201,8 +204,12 @@ function hangs({ skeleton, geometry: { attributes: { skinIndex, skinWeight } } }
 }
 
 function writeLimbs(limbs: readonly Limb[], into = new Float32Array(limbs.length * 8)): Float32Array<ArrayBuffer> {
-  limbs.forEach(({ from, to, radii }, index) => {
-    into.set([...from.matrixWorld.elements.slice(12, 15), radii[0], ...to.matrixWorld.elements.slice(12, 15), radii[1]], index * 8);
+  const [start, end] = [new Vector3(), new Vector3()];
+  limbs.forEach(({ from, to, radii, beyond }, index) => {
+    start.setFromMatrixPosition(from.matrixWorld);
+    end.setFromMatrixPosition(to.matrixWorld);
+    end.addScaledVector(end, beyond).addScaledVector(start, -beyond);
+    into.set([start.x, start.y, start.z, radii[0], end.x, end.y, end.z, radii[1]], index * 8);
   });
   return into;
 }

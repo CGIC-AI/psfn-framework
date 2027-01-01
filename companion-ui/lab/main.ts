@@ -62,6 +62,7 @@ function choice(name: string, words: readonly string[], first: string, live?: (w
 const model = manifest.models.find(({ id }) => id === choice('model', manifest.models.map(({ id }) => id), manifest.models[0]!.id))!;
 const quality = choice('quality', QUALITY_CHOICES, 'ultra') as typeof QUALITY_CHOICES[number];
 const features = Object.fromEntries(FEATURES.map(name => [name, choice(name, ['on', 'off'], 'on') === 'on']));
+const contact = choice('contact', ['on', 'off'], 'on') === 'on';
 let stage: EmbodimentStage | undefined;
 let serial = 0;
 const act = (motion: string): void => {
@@ -108,7 +109,7 @@ lay(choice('finger', ['touch', 'kiss'], 'touch', lay));
 const failed = (error: unknown): void => { report.textContent = String(error); console.error(error); };
 try {
   stage = createEmbodimentStage(canvas, {
-    quality, features, onFailed: failed, onTouch: (region, down) => gestures.begin(region, down),
+    quality, features, contact, onFailed: failed, onTouch: (region, down) => gestures.begin(region, down),
     onHover: (region) => { over = region; point(); },
   });
   stage.setShot(shot as typeof STAGE_SHOTS[number]);

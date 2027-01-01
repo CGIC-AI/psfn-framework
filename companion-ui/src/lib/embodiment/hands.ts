@@ -6,6 +6,8 @@ export type Side = typeof SIDES[number];
 
 /** Degrees a finger bends further than the motion has it, and how far it goes away from its neighbours. */
 export interface FingerPose { curl: number; spread: number }
+/** `lift` is how far a finger that lies on something rises from it, in degrees. */
+interface LivingFinger extends FingerPose { lift: number }
 
 /** Thumb, index, middle, ring and little finger. */
 const COUNT = 5;
@@ -40,10 +42,12 @@ const swell = (time: number, rise: number, hold: number, fall: number): number =
   time < rise ? smoothstep(time / rise) : 1 - smoothstep((time - rise - hold) / fall);
 
 class RestingHand {
-  readonly fingers: readonly FingerPose[] = Array.from({ length: COUNT }, () => ({ curl: 0, spread: 0 }));
+  readonly fingers: readonly LivingFinger[] = Array.from({ length: COUNT }, () => ({ curl: 0, spread: 0, lift: 0 }));
   /** Degrees the wrist bends down and turns. */
   readonly wrist = { bend: 0, turn: 0 };
   held = false;
+  /** Fingers that lie on something: on a thigh, or on the other hand. */
+  resting: readonly boolean[] = [];
   private time: number;
   private settle = 0;
   private wait: number;
@@ -82,7 +86,10 @@ class RestingHand {
       const { curl, spread } = this.fidgeting(at);
       const free = 1 - this.clasp;
       const finger = this.fingers[at]!;
-      finger.curl = (rest.curl + drift + curl) * free + CLASP * this.clasp;
+      // What lies on something cannot bend into it. It rises instead, and comes down again: that is how fingers tap.
+      const lies = curl > 0 && (this.resting[at] ?? false);
+      finger.lift = approach(finger.lift, lies ? curl * free : 0, dt, 0.03);
+      finger.curl = (rest.curl + drift + (lies ? 0 : curl)) * free + CLASP * this.clasp;
       finger.spread = (rest.spread + spread) * free;
     });
   }
@@ -147,6 +154,9 @@ export class Hands {
 
   /** The hand that somebody holds closes around theirs. */
   hold(side: Side | null): void { for (const one of SIDES) this.hands[one].held = one === side; }
+
+  /** Tells a hand which of its fingers lie on something. */
+  rest(side: Side, fingers: readonly boolean[]): void { this.hands[side].resting = fingers; }
 
   /** `haste` is how much faster than at rest her feelings make her. */
   advance(dt: number, state: TurnState, haste: number): void { for (const side of SIDES) this.hands[side].advance(dt, state, haste); }

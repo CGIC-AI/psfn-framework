@@ -174,6 +174,66 @@ export function companionModel({ moods = true, skirt = false }: { moods?: boolea
   });
 }
 
+/** Round limbs of the solid fixture: the bone that carries each, where it begins and ends as that bone sees it, and its radius. */
+const LIMBS: readonly (readonly [bone: string, from: readonly [number, number, number], to: readonly [number, number, number], radius: number])[] = [
+  ['hips', [0, -.15, 0], [0, .1, 0], .13], ['spine', [0, -.1, 0], [0, .1, 0], .12], ['chest', [0, -.1, 0], [0, .15, 0], .13], ['head', [0, 0, 0], [0, .18, 0], .09],
+  ...(['left', 'right'] as const).flatMap((side) => {
+    const out = side === 'left' ? 1 : -1;
+    return [
+      [`${side}UpperLeg`, [0, 0, 0], [0, -.4, 0], .07], [`${side}LowerLeg`, [0, 0, 0], [0, -.4, 0], .05],
+      [`${side}UpperArm`, [0, 0, 0], [out * .3, 0, 0], .04], [`${side}LowerArm`, [0, 0, 0], [out * .25, 0, 0], .03], [`${side}Hand`, [0, 0, 0], [out * .08, 0, 0], .012],
+      ...['Index', 'Middle', 'Ring', 'Little'].map(finger => [`${side}${finger}Proximal`, [0, 0, 0], [out * .065, 0, 0], .007] as const),
+    ] as const;
+  }),
+];
+
+/** A figure with a round body, and a lock of hair at the back of her head that swings on three joints. */
+export function solidModel(): ArrayBuffer {
+  const pack = packer();
+  const bones: readonly Bone[] = [...BONES, ['lock', 'head', 0, 0, -.16], ['lock-mid', 'lock', 0, -.12, 0], ['lock-low', 'lock-mid', 0, -.12, 0], ['lock-end', 'lock-low', 0, -.12, 0]];
+  const places = new Map<string, readonly [number, number, number]>([['', [0, 0, 0]]]);
+  for (const [name, parent, x, y, z] of bones) { const [a, b, c] = places.get(parent)!; places.set(name, [a + x, b + y, c + z]); }
+  const tubes = (limbs: typeof LIMBS): object => {
+    const [positions, normals, joints, indices]: [number[], number[], number[], number[]] = [[], [], [], []];
+    const [rows, around] = [9, 12];
+    for (const [bone, from, to, radius] of limbs) {
+      const first = positions.length / 3;
+      const origin = places.get(bone)!;
+      const upright = from[1] !== to[1];
+      for (let row = 0; row < rows; row += 1) for (let step = 0; step < around; step += 1) {
+        const turn = step / around * Math.PI * 2;
+        const side = upright ? [Math.cos(turn), 0, -Math.sin(turn)] : [0, Math.cos(turn), Math.sin(turn)];
+        positions.push(...[0, 1, 2].map(axis => origin[axis]! + from[axis]! + (to[axis]! - from[axis]!) * row / (rows - 1) + side[axis]! * radius));
+        normals.push(...side);
+        joints.push(bones.findIndex(([name]) => name === bone), 0, 0, 0);
+        if (row === rows - 1) continue;
+        const [a, b] = [first + row * around + step, first + row * around + (step + 1) % around];
+        indices.push(a, b, a + around, b, b + around, a + around);
+      }
+    }
+    return {
+      attributes: {
+        POSITION: pack.add(positions, 'VEC3', { min: [-1, 0, -1], max: [1, 2, 1] }), NORMAL: pack.add(normals, 'VEC3'),
+        JOINTS_0: pack.joints(joints), WEIGHTS_0: pack.add(joints.map((_, at) => (at % 4 === 0 ? 1 : 0)), 'VEC4'),
+      },
+      indices: pack.indices(indices),
+    };
+  };
+  const body = tubes(LIMBS);
+  const hair = tubes([['lock', [0, 0, 0], [0, -.12, 0], .01], ['lock-mid', [0, 0, 0], [0, -.12, 0], .01], ['lock-low', [0, 0, 0], [0, -.12, 0], .01]]);
+  const inverse = pack.add(bones.flatMap(([name]) => { const [x, y, z] = places.get(name)!; return [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, -x, -y, -z, 1]; }), 'MAT4');
+  return pack.file({
+    scenes: [{ nodes: [0, bones.length, bones.length + 1] }], nodes: [...rig(bones, 0), { name: 'body', mesh: 0, skin: 0 }, { name: 'hair', mesh: 1, skin: 0 }],
+    materials: [{ ...MATERIALS[0], name: 'Skin' }, { ...MATERIALS[0], name: 'Hair' }], skins: [{ joints: bones.map((_, at) => at), inverseBindMatrices: inverse }],
+    meshes: [{ primitives: [{ ...body, material: 0 }] }, { primitives: [{ ...hair, material: 1 }] }],
+    extensionsUsed: ['VRMC_vrm', 'VRMC_springBone'],
+    extensions: {
+      VRMC_vrm: { specVersion: '1.0', meta: META, humanoid: { humanBones: Object.fromEntries(BONES.map(([bone], node) => [bone, { node }])) } },
+      VRMC_springBone: { specVersion: '1.0', springs: [{ joints: ['lock', 'lock-mid', 'lock-low', 'lock-end'].map(name => ({ node: nodeOf(bones, 0, name), stiffness: .2, dragForce: .4, gravityPower: .3, gravityDir: [0, -1, 0] })) }] },
+    },
+  });
+}
+
 /** Eight rows of sixteen points, half a metre long. */
 function skirtAround(pack: ReturnType<typeof packer>): object {
   const [rows, around] = [8, 16];

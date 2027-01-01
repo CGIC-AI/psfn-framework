@@ -44,7 +44,7 @@ const ball = (): MeshShape => {
   });
   return { ...held(points.flat(), [0, 0, 1], 1), cloth: null, drape: null };
 };
-const JELLY = { cell: 0.04, reach: 0.04, pace: 3, fade: 0.3, stretch: 1e-6 };
+const JELLY = { cell: 0.04, reach: 0.04, pace: 3, fade: 0.3, stretch: 1e-6, press: 0 };
 const figure = (meshes: readonly MeshShape[], more: Partial<FigureShape> = {}): FigureShape =>
   ({ bones: 1, capsules: NOWHERE, breeze: [0, 0, 0], tissue: null, surface: null, meshes, ...more });
 const moved = (x: number): Float32Array => { const bone = STANDING.slice(); bone[12] = x; return bone; };

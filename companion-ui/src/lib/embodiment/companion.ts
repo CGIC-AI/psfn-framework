@@ -64,7 +64,12 @@ export class Companion {
   static async from({ gltf }: LoadedModel, vrm: VRM, physics: Readonly<Record<string, string>> | null = null): Promise<Companion> {
     const accessories = await Accessories.read(gltf, vrm);
     vrm.scene.updateMatrixWorld(true);
-    return new Companion(vrm, accessories, physics && await import('./physics/physics.js').then(({ Physics }) => Physics.from(gltf, vrm, physics)));
+    const simulated = physics && await import('./physics/physics.js').then(({ Physics }) => Physics.from(gltf, vrm, physics)).catch((error: unknown) => {
+      // She is worth showing without it.
+      console.error('The physics could not be started; everything follows the bones.', error);
+      return null;
+    });
+    return new Companion(vrm, accessories, simulated);
   }
 
   /** Learns motions one after the other; she can use each of them as soon as it is read. */

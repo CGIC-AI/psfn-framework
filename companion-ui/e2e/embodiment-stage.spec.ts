@@ -50,6 +50,29 @@ test('shows her, moves her and lets her act once', async ({ page }) => {
   expect(complaints).toEqual([]);
 });
 
+test('simulates her clothes beside the page in the ultra quality, and leaves them to her bones in every other', async ({ page }) => {
+  const complaints = await open(page);
+  const seen = await page.evaluate(async () => {
+    const { fixture } = window;
+    const until = async (done: () => boolean) => { for (let tries = 0; tries < 100 && !done(); tries += 1) await new Promise(resolve => { setTimeout(resolve, 100); }); };
+    const stats = [];
+    for (const quality of ['high', 'ultra'] as const) {
+      const { canvas, stage } = fixture.open({ quality });
+      stage.setShot('full');
+      await stage.load({ data: fixture.companionModel({ skirt: true }) });
+      if (quality === 'ultra') await until(() => (stage.stats?.milliseconds ?? 0) > 0);
+      stats.push({ stats: stage.stats, purple: (await fixture.look(canvas)).purple });
+      stage.dispose();
+    }
+    return stats;
+  });
+  expect(seen[0]!.stats).toBeNull();
+  expect(seen[1]!.stats!.points).toBeGreaterThan(50);
+  expect(seen[1]!.stats!.milliseconds).toBeGreaterThan(0);
+  expect(seen[1]!.purple).toBeGreaterThan(0.02);
+  expect(complaints).toEqual([]);
+});
+
 test('joins in a motion that arrives while she holds it, and lets go on time although nobody was looking', async ({ page }) => {
   await open(page);
   const hand = await page.evaluate(async () => {

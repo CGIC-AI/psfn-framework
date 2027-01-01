@@ -42,8 +42,8 @@ export function companionServiceWorker(): Plugin {
     // Only now is every file there as a browser gets it, the page and the icons too.
     async writeBundle(_options, bundle) {
       const assets = Object.keys(bundle)
-        // Pictures and shapes of a room are fetched when somebody first sees it; the browser keeps them itself.
-        .filter((fileName) => fileName.startsWith('assets/') && !/\.(?:map|glb|webp)$/u.test(fileName))
+        // Pictures and shapes of a room, and physics, are fetched when somebody first sees them; the browser keeps them itself.
+        .filter((fileName) => fileName.startsWith('assets/') && !/\.(?:map|glb|webp|wasm)$/u.test(fileName))
         .sort();
       const appShell = JSON.stringify(await Promise.all([...STATIC_APP_SHELL, ...assets].map(async (path) => [
         `${APP_SCOPE}${path}`,

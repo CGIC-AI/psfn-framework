@@ -1,0 +1,119 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { beforeAll, describe, expect, it } from 'vitest';
+import { Solver, type FigureShape, type MeshShape } from './solver.js';
+
+const module = new Uint8Array(readFileSync(join(import.meta.dirname, 'solver.wasm')));
+beforeAll(() => { expect(WebAssembly.validate(module)).toBe(true); });
+const STEP = 1 / 60;
+const STANDING = Float32Array.of(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1);
+const NOWHERE = Float32Array.of(0, -9, 0, 0.01, 0, -9, 0.1, 0.01);
+
+/** All of it hangs on one bone. */
+const held = (positions: number[], normal: readonly number[], soft: number): Omit<MeshShape, 'cloth'> => {
+  const count = positions.length / 3;
+  return {
+    positions: new Float32Array(positions), normals: Float32Array.from({ length: count * 3 }, (_, at) => normal[at % 3]!),
+    bones: new Uint16Array(count * 4), shares: Float32Array.from({ length: count * 4 }, (_, at) => (at % 4 ? 0 : 1)), soft: new Float32Array(count).fill(soft),
+  };
+};
+
+/** A sheet of 11 by 11 points, half a metre wide, sticking out to the front from a rail at the height of one metre. */
+const SIDE = 11;
+const WIDTH = 0.5;
+function sheet(): MeshShape {
+  const points = Array.from({ length: SIDE * SIDE }, (_, at) => [at % SIDE, Math.floor(at / SIDE)] as const);
+  return {
+    ...held(points.flatMap(([x, z]) => [(x / (SIDE - 1) - 0.5) * WIDTH, 1, z / (SIDE - 1) * WIDTH]), [0, 1, 0], 0),
+    cloth: {
+      outs: Float32Array.from({ length: points.length * 3 }, (_, at) => (at % 3 === 1 ? 1 : 0)), loose: Float32Array.from(points, ([, z]) => (z === 0 ? 0 : 1)),
+      sink: new Float32Array(points.length).fill(1),
+      index: Uint32Array.from(points.flatMap(([x, z], at) => (x < SIDE - 1 && z < SIDE - 1 ? [at, at + SIDE, at + 1, at + 1, at + SIDE, at + SIDE + 1] : []))),
+      settings: { reach: 2, stretch: 0, fold: 1e-5, damping: 1.2, drag: 1, friction: 0.3, thickness: 0.005, stitch: 0, gravity: 9.81 },
+    },
+  };
+}
+
+/** The skin of a ball, ten centimetres in size. */
+const RADIUS = 0.1;
+const ball = (): MeshShape => {
+  const points = Array.from({ length: 400 }, (_, at) => {
+    const [y, turn] = [1 - 2 * (at + 0.5) / 400, at * 2.399963];
+    const around = Math.sqrt(1 - y * y);
+    return [Math.cos(turn) * around * RADIUS, y * RADIUS, Math.sin(turn) * around * RADIUS];
+  });
+  return { ...held(points.flat(), [0, 0, 1], 1), cloth: null };
+};
+const JELLY = { cell: 0.04, reach: 0.04, pace: 3, fade: 0.3, stretch: 1e-6 };
+const figure = (meshes: readonly MeshShape[], more: Partial<FigureShape> = {}): FigureShape =>
+  ({ bones: 1, capsules: NOWHERE, breeze: [0, 0, 0], tissue: null, meshes, ...more });
+const moved = (x: number): Float32Array => { const bone = STANDING.slice(); bone[12] = x; return bone; };
+
+function shown(solver: Solver, part = 0): (vertex: number) => [number, number, number] {
+  const { vertices } = solver.parts[part]!;
+  const [positions, normals] = [new Float32Array(vertices.length * 3), new Float32Array(vertices.length * 3)];
+  solver.read(part, positions, normals);
+  for (let at = 0; at < normals.length; at += 3) expect(Math.hypot(...normals.subarray(at, at + 3))).toBeCloseTo(1, 3);
+  return (vertex) => { const at = vertices.indexOf(vertex) * 3; return [positions[at]!, positions[at + 1]!, positions[at + 2]!]; };
+}
+const last = SIDE * SIDE - 1;
+
+describe('Solver', () => {
+  it('lets loose cloth fall around its seam without stretching it', async () => {
+    const solver = await Solver.start(module, figure([sheet()]));
+    for (let count = 0; count < 300; count += 1) solver.step(STANDING, NOWHERE, STEP);
+    const at = shown(solver);
+    const [, y, z] = at(last);
+    expect(1 - y).toBeGreaterThan(WIDTH * 0.95);
+    expect(1 - y).toBeLessThan(WIDTH * 1.03);
+    expect(Math.abs(z)).toBeLessThan(0.1);
+  });
+
+  it('keeps cloth outside of a limb', async () => {
+    const limb = Float32Array.of(-1, 0.8, 0.2, 0.1, 1, 0.8, 0.2, 0.1);
+    const solver = await Solver.start(module, figure([sheet()], { capsules: limb }));
+    for (let count = 0; count < 240; count += 1) solver.step(STANDING, limb, STEP);
+    const at = shown(solver);
+    for (const vertex of solver.parts[0]!.vertices) {
+      const [, y, z] = at(vertex);
+      expect(Math.hypot(y - 0.8, z - 0.2)).toBeGreaterThan(0.1);
+    }
+  });
+
+  it('gives soft tissue a swing that dies down, and never lets it go further than it may', async () => {
+    const solver = await Solver.start(module, figure([ball()], { tissue: JELLY }));
+    expect(solver.points).toBeGreaterThan(20);
+    solver.step(STANDING, NOWHERE, STEP, true);
+    const still = shown(solver)(0);
+    const swing: number[] = [];
+    for (let count = 1; count <= 180; count += 1) {
+      solver.step(moved(Math.min(0.2, count * 0.02)), NOWHERE, STEP);
+      swing.push(shown(solver)(0)[0] - still[0]);
+    }
+    expect(Math.min(...swing)).toBeLessThan(-0.005);
+    expect(Math.max(...swing)).toBeGreaterThan(0.002);
+    expect(Math.max(...swing.map(Math.abs))).toBeLessThanOrEqual(JELLY.reach + 1e-4);
+    expect(Math.abs(swing.at(-1)!)).toBeLessThan(0.0005);
+  });
+
+  it('dents where something presses and bulges elsewhere', async () => {
+    const finger = (x: number): Float32Array<ArrayBuffer> => Float32Array.of(x, -0.01, 0, 0.03, x, 0.01, 0, 0.03);
+    const solver = await Solver.start(module, figure([ball()], { tissue: JELLY, capsules: finger(0.4) }));
+    solver.step(STANDING, finger(0.4), STEP, true);
+    const before = shown(solver);
+    for (let count = 0; count <= 60; count += 1) solver.step(STANDING, finger(Math.max(0.115, 0.2 - count * 0.005)), STEP);
+    const after = shown(solver);
+    const vertices = [...solver.parts[0]!.vertices];
+    const side = (way: (point: [number, number, number]) => number): number => vertices.reduce((best, vertex) => (way(before(vertex)) > way(before(best)) ? vertex : best));
+    const near = side(([x]) => x);
+    expect(after(near)[0]).toBeLessThan(before(near)[0] - 0.005);
+    const grown = vertices.filter(vertex => Math.hypot(...after(vertex)) > Math.hypot(...before(vertex)) + 0.0005);
+    expect(grown.length).toBeGreaterThan(0);
+  });
+
+  it('refuses a garment that points at vertices it does not have', async () => {
+    const broken = sheet();
+    broken.cloth!.index[0] = 5000;
+    await expect(Solver.start(module, figure([broken]))).rejects.toThrow('vertices it does not have');
+  });
+});

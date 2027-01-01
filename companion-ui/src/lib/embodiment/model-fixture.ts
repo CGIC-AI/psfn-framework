@@ -26,7 +26,7 @@ function packer() {
   const bufferViews: object[] = [];
   const accessors: object[] = [];
   let byteLength = 0;
-  function append(values: Float32Array | Uint32Array, accessor: object): number {
+  function append(values: Float32Array | Uint32Array | Uint16Array, accessor: object): number {
     const bytes = new Uint8Array(values.buffer);
     bufferViews.push({ buffer: 0, byteOffset: byteLength, byteLength: bytes.length });
     parts.push(bytes);
@@ -34,10 +34,12 @@ function packer() {
     return accessors.push({ bufferView: bufferViews.length - 1, ...accessor }) - 1;
   }
   return {
-    add: (values: readonly number[], type: 'SCALAR' | 'VEC3' | 'VEC4', bounds: object = {}): number =>
-      append(new Float32Array(values), { componentType: 5126, count: values.length / { SCALAR: 1, VEC3: 3, VEC4: 4 }[type], type, ...bounds }),
+    add: (values: readonly number[], type: 'SCALAR' | 'VEC3' | 'VEC4' | 'MAT4', bounds: object = {}): number =>
+      append(new Float32Array(values), { componentType: 5126, count: values.length / { SCALAR: 1, VEC3: 3, VEC4: 4, MAT4: 16 }[type], type, ...bounds }),
     indices: (values: readonly number[]): number =>
       append(new Uint32Array(values), { componentType: 5125, count: values.length, type: 'SCALAR' }),
+    joints: (values: readonly number[]): number =>
+      append(new Uint16Array(values), { componentType: 5123, count: values.length / 4, type: 'VEC4' }),
     file(document: object): ArrayBuffer {
       const bytes = new Uint8Array(byteLength);
       let offset = 0;
@@ -73,7 +75,7 @@ const EXTRAS: readonly Bone[] = [
 ];
 
 /** Nodes for the bones, starting at `first`; the parents point at their children. */
-function rig(bones: readonly Bone[], first: number): { name: string; translation: number[]; children: number[]; mesh?: number }[] {
+function rig(bones: readonly Bone[], first: number): { name: string; translation: number[]; children?: number[]; mesh?: number; skin?: number }[] {
   return bones.map(([name, , x, y, z]) => ({
     name, translation: [x, y, z],
     children: bones.flatMap(([, parent], index) => (parent === name ? [index + first] : [])),
@@ -111,8 +113,8 @@ const SHAPES: Readonly<Record<string, readonly [mouth: number, lids: number, bro
   happy: [.01, -.004, .006], sad: [-.006, 0, .01], joy: [.012, 0, .01], grief: [0, -.02, -.01],
 };
 
-/** A small companion with a face, eyes, a right hand, an ear and a tail; `moods: false` leaves only the VRM presets. */
-export function companionModel({ moods = true }: { moods?: boolean } = {}): ArrayBuffer {
+/** A small companion with a face, eyes, a right hand, an ear and a tail; `moods: false` leaves only the VRM presets, `skirt` is loose cloth. */
+export function companionModel({ moods = true, skirt = false }: { moods?: boolean; skirt?: boolean } = {}): ArrayBuffer {
   const pack = packer();
   const body = pack.add([-.2, 0, 0, .2, 0, 0, 0, 1.9, 0], 'VEC3', { min: [-.2, 0, 0], max: [.2, 1.9, 0] });
   const face = pack.add([-.04, 0, .1, .04, 0, .1, -.04, .06, .1, .04, .06, .1, -.04, .1, .1, .04, .1, .1], 'VEC3', { min: [-.04, 0, .1], max: [.04, .1, .1] });
@@ -129,13 +131,16 @@ export function companionModel({ moods = true }: { moods?: boolean } = {}): Arra
   const nodes = [{ mesh: 0 }, ...rig(bones, 1), { name: 'face', mesh: 1 }, { name: 'hand', mesh: 2 }];
   rigChildren(nodes[node('head')]).push(bones.length + 1);
   rigChildren(nodes[node('rightHand')]).push(bones.length + 2);
+  if (skirt) nodes.push({ name: 'skirt', mesh: 3, skin: 0 });
   const turned = Math.SQRT1_2;
   return pack.file({
-    scenes: [{ nodes: [0, 1] }], nodes, materials: MATERIALS,
+    scenes: [{ nodes: skirt ? [0, 1, nodes.length - 1] : [0, 1] }], nodes, materials: [...MATERIALS, { ...MATERIALS[0], name: 'Skirt' }],
+    ...(skirt && { skins: [{ joints: [node('hips')], inverseBindMatrices: pack.add([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, -1, 0, 1], 'MAT4') }] }),
     meshes: [
       { primitives: [{ attributes: { POSITION: body }, material: 0 }] },
       { primitives: [{ attributes: { POSITION: face }, indices, targets, material: 0 }], extras: { targetNames: names } },
       { primitives: [{ attributes: { POSITION: hand }, material: 0 }] },
+      ...(skirt ? [{ primitives: [skirtAround(pack)] }] : []),
     ],
     extensionsUsed: ['VRMC_vrm', 'VRMC_springBone'],
     extensions: {
@@ -148,12 +153,35 @@ export function companionModel({ moods = true }: { moods?: boolean } = {}): Arra
       },
       VRMC_springBone: { specVersion: '1.0', springs: [{ joints: ['tail', 'tail-mid', 'tail-tip'].map(name => ({ node: node(name), stiffness: 2, dragForce: .5 })) }] },
     },
-    extras: moods ? { psfnCompanion: {
+    extras: { ...(skirt && { psfnPhysics: {
+      schema: 'psfn.physics/1', garments: [{ material: 'Skirt', loose: [{ bone: 'hips', from: 0, to: 0.1 }] }],
+    } }), ...(moods && { psfnCompanion: {
       schema: 'psfn.companion-motion/1',
       bones: { ear: { node: node('ear') }, tail: { node: node('tail') }, 'tail-mid': { node: node('tail-mid') } },
       poses: { joy: { ear: [0, 0, turned, turned], tail: [turned, 0, 0, turned], 'tail-mid': [0, 0, 0, 1] } },
-    } } : undefined,
+    } }) },
   });
+}
+
+/** Eight rows of sixteen points, half a metre long. */
+function skirtAround(pack: ReturnType<typeof packer>): object {
+  const [rows, around] = [8, 16];
+  const points = Array.from({ length: rows * around }, (_, at) => {
+    const [down, turn] = [Math.floor(at / around) / (rows - 1), (at % around) / around * Math.PI * 2];
+    return { down, side: [Math.cos(turn), 0, Math.sin(turn)] };
+  });
+  return {
+    attributes: {
+      POSITION: pack.add(points.flatMap(({ down, side: [x, , z] }) => { const wide = .15 + .2 * down; return [x! * wide, 1 - down / 2, z! * wide]; }), 'VEC3', { min: [-.35, .5, -.35], max: [.35, 1, .35] }),
+      NORMAL: pack.add(points.flatMap(({ side }) => side), 'VEC3'),
+      JOINTS_0: pack.joints(points.flatMap(() => [0, 0, 0, 0])), WEIGHTS_0: pack.add(points.flatMap(() => [1, 0, 0, 0]), 'VEC4'),
+    },
+    indices: pack.indices(Array.from({ length: (rows - 1) * around }, (_, at) => {
+      const next = at % around === around - 1 ? at + 1 - around : at + 1;
+      return [at, next, at + around, next, next + around, at + around];
+    }).flat()),
+    material: 1,
+  };
 }
 const rigChildren = (node: object | undefined): number[] => (node as { children: number[] }).children;
 

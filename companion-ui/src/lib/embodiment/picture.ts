@@ -1,10 +1,10 @@
-import { HalfFloatType, Matrix4, Vector2, WebGLRenderTarget, type PerspectiveCamera, type Scene, type WebGLRenderer } from 'three';
+import { HalfFloatType, Matrix4, Vector2, WebGLRenderTarget, type Object3D, type PerspectiveCamera, type Scene, type WebGLRenderer } from 'three';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { screenSheet, type Backdrop } from './backdrop.js';
 import { smoothstep } from './ease.js';
 import { PICTURE_SLOPE } from './framing.js';
-import type { HifiFeatures } from './hifi.js';
+import type { Hifi } from './hifi/index.js';
 
 /** The opening of the lens, in metres: a portrait lens, not wide open. */
 const APERTURE = 0.03;
@@ -42,6 +42,9 @@ export class Picture {
   private stale = true;
   private shown = false;
   private readonly seen = new Matrix4();
+  /** Only the `ultra` quality has this, and somebody to look at. */
+  hifi: Hifi | null = null;
+  root: Object3D | null = null;
   private readonly size = new Vector2();
   private readonly lens = screenSheet({ sharp: { value: null }, reach: { value: new Vector2() } }, /* glsl */`
 uniform sampler2D sharp;
@@ -75,7 +78,7 @@ void main() {
   /** Only on a strong device: light brighter than white is kept until the end. */
   private readonly film: { readonly sheet: WebGLRenderTarget; readonly glow: UnrealBloomPass; readonly output: OutputPass } | null = null;
 
-  constructor(private readonly renderer: WebGLRenderer, private readonly scene: Scene, private backdrop: Backdrop, rich: boolean, private readonly hifi: HifiFeatures | null = null) {
+  constructor(private readonly renderer: WebGLRenderer, private readonly scene: Scene, private backdrop: Backdrop, rich: boolean) {
     scene.add(this.wall);
     if (!rich) return;
     this.film = { sheet: target(4), glow: new UnrealBloomPass(new Vector2(1, 1), GLOW.strength, GLOW.radius, GLOW.threshold), output: new OutputPass() };
@@ -121,10 +124,11 @@ void main() {
     uniforms.now!.value = this.behind.shown.texture;
     uniforms.before!.value = this.leaving?.shown.texture ?? null;
     uniforms.share!.value = this.leaving ? smoothstep(this.arrived / CHANGE_SECONDS) : 1;
-    if (!film) { renderer.render(scene, camera); return; }
+    if (!film) { this.hifi?.before(this.root, camera); renderer.render(scene, camera); return; }
     const { sheet, glow, output } = film;
     if (sheet.width !== width || sheet.height !== height) { sheet.setSize(width, height); glow.setSize(width, height); }
     renderer.setRenderTarget(sheet);
+    this.hifi?.before(this.root, camera);
     renderer.render(scene, camera);
     if (glowing) glow.render(renderer, sheet, sheet, 0, false);
     output.render(renderer, sheet, sheet, 0, false);
@@ -133,6 +137,7 @@ void main() {
   /** Leave the space around her transparent for the headset compositor. */
   drawPassthrough(camera: PerspectiveCamera): void {
     this.wall.visible = false;
+    if (this.renderer.xr.isPresenting) this.hifi?.plain(); else this.hifi?.before(this.root, camera);
     try { this.renderer.render(this.scene, camera); }
     finally { this.wall.visible = true; }
   }

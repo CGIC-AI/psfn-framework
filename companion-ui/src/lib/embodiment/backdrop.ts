@@ -1,6 +1,6 @@
 import {
   Color, Mesh, PlaneGeometry, Scene, ShaderMaterial, SRGBColorSpace, Texture, Vector2,
-  type Object3D, type PerspectiveCamera,
+  type Object3D, type PerspectiveCamera, type Vector3,
 } from 'three';
 import { STAGE_LIGHTS, type Daylight, type StageLight } from './scene.js';
 
@@ -16,6 +16,8 @@ export interface Backdrop {
   setLight(light: Daylight): void;
   /** Called before a picture is taken; true if it looks different from there now. */
   look(camera: PerspectiveCamera, dt: number): boolean;
+  /** Shows all of it while `draw` runs, also what stands between the camera and her, as seen from `eye`. */
+  whole?(draw: () => void, eye: Vector3): void;
   dispose(): void;
 }
 
@@ -95,7 +97,7 @@ export function createOwnPicture(image: ImageBitmap): Backdrop {
   // An image bitmap cannot be turned over while it is handed to the graphics card.
   texture.flipY = false;
   texture.needsUpdate = true;
-  const fit = new Vector2();
+  const fit = new Vector2(1, 1);
   const sheet = screenSheet({ picture: { value: texture }, fit: { value: fit } }, /* glsl */`
 uniform sampler2D picture;
 uniform vec2 fit;

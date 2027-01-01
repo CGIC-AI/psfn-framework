@@ -23,25 +23,25 @@ describe('Companion UI audio wire contract', () => {
     expect(parseCompanionUiAudioControlFrame(JSON.stringify({
       schemaVersion: 1,
       type: 'audio.start',
-      requestId: 'z02-stream-1',
-    }))).toEqual({ schemaVersion: 1, type: 'audio.start', requestId: 'z02-stream-1' });
+      requestId: 'stream-1',
+    }))).toEqual({ schemaVersion: 1, type: 'audio.start', requestId: 'stream-1' });
     expect(parseCompanionUiAudioControlFrame(JSON.stringify({
       schemaVersion: 1,
       type: 'audio.interrupt',
-      requestId: 'z02-stream-1',
-    }))).toEqual({ schemaVersion: 1, type: 'audio.interrupt', requestId: 'z02-stream-1' });
+      requestId: 'stream-1',
+    }))).toEqual({ schemaVersion: 1, type: 'audio.interrupt', requestId: 'stream-1' });
     expect(parseCompanionUiAudioControlFrame(JSON.stringify({
       schemaVersion: 1,
       type: 'audio.stop',
-      requestId: 'z02-stream-1',
-    }))).toEqual({ schemaVersion: 1, type: 'audio.stop', requestId: 'z02-stream-1' });
+      requestId: 'stream-1',
+    }))).toEqual({ schemaVersion: 1, type: 'audio.stop', requestId: 'stream-1' });
 
     for (const frame of [
-      { schemaVersion: 1, type: 'audio.start', requestId: 'z02-stream-1', deviceId: 'browser-device' },
-      { schemaVersion: 1, type: 'audio.start', requestId: 'z02-stream-1', sessionId: 'browser-session' },
-      { schemaVersion: 1, type: 'audio.start', requestId: 'z02-stream-1', channelId: 'browser-channel' },
+      { schemaVersion: 1, type: 'audio.start', requestId: 'stream-1', deviceId: 'browser-device' },
+      { schemaVersion: 1, type: 'audio.start', requestId: 'stream-1', sessionId: 'browser-session' },
+      { schemaVersion: 1, type: 'audio.start', requestId: 'stream-1', channelId: 'browser-channel' },
       { schemaVersion: 1, type: 'audio.start', requestId: '../other' },
-      { schemaVersion: 1, type: 'audio.pause', requestId: 'z02-stream-1' },
+      { schemaVersion: 1, type: 'audio.pause', requestId: 'stream-1' },
     ]) {
       expect(() => parseCompanionUiAudioControlFrame(JSON.stringify(frame)))
         .toThrow(CompanionUiAudioProtocolError);
@@ -80,33 +80,33 @@ describe('Companion UI audio wire contract', () => {
     expect(parseCompanionUiAudioServerFrame({
       schemaVersion: 1,
       type: 'audio.ready',
-      requestId: 'z02-stream-1',
-    })).toEqual({ schemaVersion: 1, type: 'audio.ready', requestId: 'z02-stream-1' });
+      requestId: 'stream-1',
+    })).toEqual({ schemaVersion: 1, type: 'audio.ready', requestId: 'stream-1' });
     expect(parseCompanionUiAudioServerFrame({
       schemaVersion: 1,
       type: 'audio.ack',
-      requestId: 'z02-stream-1',
+      requestId: 'stream-1',
       sequence: 9,
     })).toEqual({
       schemaVersion: 1,
       type: 'audio.ack',
-      requestId: 'z02-stream-1',
+      requestId: 'stream-1',
       sequence: 9,
     });
     expect(parseCompanionUiAudioServerFrame({
       schemaVersion: 1,
       type: 'audio.stopped',
-      requestId: 'z02-stream-1',
-    })).toEqual({ schemaVersion: 1, type: 'audio.stopped', requestId: 'z02-stream-1' });
+      requestId: 'stream-1',
+    })).toEqual({ schemaVersion: 1, type: 'audio.stopped', requestId: 'stream-1' });
     expect(parseCompanionUiAudioServerFrame({
       schemaVersion: 1,
       type: 'audio.failed',
-      requestId: 'z02-stream-1',
-    })).toEqual({ schemaVersion: 1, type: 'audio.failed', requestId: 'z02-stream-1' });
+      requestId: 'stream-1',
+    })).toEqual({ schemaVersion: 1, type: 'audio.failed', requestId: 'stream-1' });
     expect(parseCompanionUiAudioServerFrame({
       schemaVersion: 1,
       type: 'audio.ready',
-      requestId: 'z02-stream-1',
+      requestId: 'stream-1',
       deviceId: 'smuggled',
     })).toBeUndefined();
   });

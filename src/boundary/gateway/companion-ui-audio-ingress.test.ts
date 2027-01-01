@@ -41,7 +41,7 @@ describe('GatewayCompanionUiAudioIngress', () => {
     });
     expect(harness.writes).toEqual([Uint8Array.of(0x01, 0x00, 0xff, 0xff)]);
     expect(partial).toHaveBeenCalledWith('hello world');
-    await session.stop('badge disconnected');
+    await session.stop('client disconnected');
     expect(harness.endInput).toHaveBeenCalledOnce();
   });
 

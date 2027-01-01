@@ -104,43 +104,6 @@ Run the development server:
 npm run dev
 ```
 
-### Linking a ZNP Z02 through the phone
-
-Open **Settings → Z02 badge → Link Z02** in Chrome on Android (or another Web
-Bluetooth browser) while the app is served over HTTPS. The phone is the
-conduit: the badge has no PSFN network connection of its own.
-
-Two BLE transports are recognized:
-
-- Stock `ZNP Z02`: JieLi RCSP service `AE00`, writes on `AE01`, notifications
-  on `AE02`. The app performs the recovered BagiBagi mutual authentication,
-  sends app-recording opcode `0x04` with codec `0x00`, and validates the success
-  response before accepting opcode `0x01` / sub-opcode `0x04` as signed 16-bit
-  little-endian, mono, 16 kHz PCM. Disconnect sends recording-stop opcode
-  `0x05` before closing GATT.
-- Stark Ruby `Omi`: service `19b10000-e8f2-537e-4f6c-d104768a1214`, Opus audio
-  characteristic `...0001`, and codec characteristic `...0002`. Codec `0x15`
-  is required. BLE fragments are reassembled into complete Opus frames and the
-  live WebCodecs adapter converts them to the same 16 kHz mono PCM boundary.
-
-RCSP envelopes are stream-decoded because one frame may span several BLE
-notifications or several frames may arrive together. Malformed envelopes,
-odd-sized PCM, rejected microphone-start responses, unsupported codecs, and
-timeouts fail closed. No RCSP OTA, erase, flash-write, file mutation, or
-recording-download command is implemented here.
-
-The link is local to the open app and is not persisted. Disconnect BagiBagi
-first because the badge accepts only one active BLE client. The transport sits
-behind a small connector interface so a packaged Android build can replace Web
-Bluetooth with a native BLE adapter without changing authentication, framing,
-or UI state. This replacement is required for Android WebView shells that do
-not expose Web Bluetooth; Chrome/TWA can use the browser connector directly.
-
-The UI reports receipt, decoding, and only server-acknowledged relay counts.
-The same-origin Companion Gateway owns the bounded PCM16 mono 16 kHz stream,
-STT, transcript screening, and conversation attachment. Browser code sends no
-Hub URL, device credential, session/channel identifier, or other authority.
-
 Build the PWA:
 
 ```bash
@@ -446,7 +409,7 @@ the same code. It is served from `../admin-ui`, whose packages have to be instal
 
 The full-app suite also runs in WebKit with `npm run test:browser -- --browser
 webkit companion-application.spec.ts`. This is browser-engine validation; physical
-iPhone/Android microphones, Bluetooth, and installation still need device checks.
+iPhone/Android microphones and installation still need device checks.
 
 For tracked repo work, the parent repository requires `npm run lint` before
 closing the bead. Run that from the repo root:

@@ -18,7 +18,7 @@ export interface Shared {
   /** How open every place of her is to its surroundings, and how far away it is. */
   readonly air: IUniform<Texture | null>;
   readonly airSize: IUniform<Vector2>;
-  /** 0 where nobody has measured it for this picture. */
+  /** 0 where nobody has measured it for this picture; then every place is as open as she usually is. */
   readonly airShare: IUniform<number>;
 }
 

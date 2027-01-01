@@ -15,6 +15,8 @@ import { GRAIN, swap, type Shared } from './program.js';
 const REACH = 0.24;
 /** More than what is measured. It sees only what the camera sees, and nothing of what stands outside of her. */
 const STRENGTH = 1.9;
+/** How open she is on average. Where nobody measures, she loses her creases, but does not become brighter all over. */
+const USUAL = 0.8;
 
 /** Fetches the four measured places around a pixel and trusts those that are as far away as it is itself. */
 export const LOOK_UP_AIR = /* glsl */`
@@ -22,7 +24,7 @@ uniform sampler2D air;
 uniform vec2 airSize;
 uniform float airShare;
 float openness( float away ) {
-  if ( airShare <= 0.0 ) return 1.0;
+  if ( airShare <= 0.0 ) return ${USUAL.toFixed(4)};
   vec2 at = gl_FragCoord.xy / airSize * vec2( textureSize( air, 0 ) ) - 0.5;
   ivec2 first = ivec2( floor( at ) ), last = textureSize( air, 0 ) - 1;
   vec2 part = fract( at );

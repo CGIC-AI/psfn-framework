@@ -61,7 +61,7 @@ function choice(name: string, words: readonly string[], first: string, live?: (w
 
 const model = manifest.models.find(({ id }) => id === choice('model', manifest.models.map(({ id }) => id), manifest.models[0]!.id))!;
 const quality = choice('quality', QUALITY_CHOICES, 'ultra') as typeof QUALITY_CHOICES[number];
-const features = Object.fromEntries(FEATURES.map(name => [name, choice(name, ['on', 'off'], 'on') === 'on']));
+const features = Object.fromEntries(FEATURES.flatMap((name) => { const word = choice(name, ['auto', 'on', 'off'], 'auto'); return word === 'auto' ? [] : [[name, word === 'on']]; }));
 const contact = choice('contact', ['on', 'off'], 'on') === 'on';
 let stage: EmbodimentStage | undefined;
 let serial = 0;

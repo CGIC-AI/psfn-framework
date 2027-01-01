@@ -10,6 +10,8 @@ interface Step {
   readonly kind: 'step';
   readonly dt: number;
   readonly settle: boolean;
+  /** Small steps a second. */
+  readonly rate: number;
   readonly touch: Touch | null;
   readonly bones: Float32Array<ArrayBuffer>;
   readonly capsules: Float32Array<ArrayBuffer>;
@@ -21,7 +23,7 @@ export interface Result { readonly positions: Float32Array<ArrayBuffer>; readonl
 
 export type FromWorker =
   | { readonly kind: 'built'; readonly parts: readonly PartView[]; readonly points: number }
-  | (Omit<Step, 'kind' | 'dt' | 'settle' | 'touch'> & { readonly kind: 'stepped'; readonly moved: number; readonly milliseconds: number })
+  | (Omit<Step, 'kind' | 'dt' | 'settle' | 'rate' | 'touch'> & { readonly kind: 'stepped'; readonly moved: number; readonly milliseconds: number })
   | { readonly kind: 'failed'; readonly reason: string };
 
 const scope = self as unknown as {
@@ -40,7 +42,8 @@ async function answer(message: ToWorker): Promise<void> {
   }
   if (!solver) throw new Error('The physics was asked to move before it was built.');
   const start = performance.now();
-  const { bones, capsules, results, dt, settle, touch } = message;
+  const { bones, capsules, results, dt, settle, rate, touch } = message;
+  solver.rate = rate;
   const moved = solver.step(bones, capsules, dt, settle, touch);
   results.forEach(({ positions, normals }, part) => { solver?.read(part, positions, normals); });
   scope.postMessage({ kind: 'stepped', moved, milliseconds: performance.now() - start, bones, capsules, results },

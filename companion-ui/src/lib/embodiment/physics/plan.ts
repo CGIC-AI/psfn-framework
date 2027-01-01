@@ -1,5 +1,9 @@
+import type { Object3D } from 'three';
 import { asObject } from '../json.js';
 import type { ClothSettings, DrapeSettings, TissueSettings } from './solver.js';
+
+/** A node of the file by its number, or the node itself. */
+export type NodeRef = number | Object3D;
 
 /**
  * What a model says about its own physics, in the glTF extras `psfnPhysics`. Which cloth is loose, and where it
@@ -11,7 +15,7 @@ export interface PhysicsPlan {
   readonly hair: readonly HairPlan[];
   readonly tissue: TissuePlan | null;
   /** Nodes whose springs the cloth replaces. */
-  readonly springs: readonly number[];
+  readonly springs: readonly NodeRef[];
   /** Metres added to the limbs that were measured, by humanoid bone. */
   readonly limbs: Readonly<Record<string, number>>;
 }
@@ -28,7 +32,7 @@ export interface HairPlan {
 
 /** Parts of her body that are soft: whatever hangs on these nodes, skin and clothes alike. */
 export interface TissuePlan {
-  readonly nodes: readonly number[];
+  readonly nodes: readonly NodeRef[];
   /** How much of its weight on those nodes makes a vertex as soft as it gets. */
   readonly full: number;
   readonly settings: TissueSettings;
@@ -44,8 +48,14 @@ export interface GarmentPlan {
   readonly settings: ClothSettings;
 }
 
+/** Cloth is as loose as it hangs on these nodes. */
+export interface HangingArea {
+  readonly nodes: readonly NodeRef[];
+  readonly most: number;
+}
+
 /** Cloth gets loose from `from` to `to`, in metres from a humanoid bone along `along`, as she stands at rest. */
-export interface LooseArea {
+export interface PlacedArea {
   readonly bone: string;
   readonly along: readonly [number, number, number];
   readonly from: number;
@@ -56,13 +66,15 @@ export interface LooseArea {
   readonly only: boolean;
 }
 
-const CLOTH: ClothSettings = {
+export type LooseArea = PlacedArea | HangingArea;
+
+export const CLOTH: ClothSettings = {
   reach: 0.25, stretch: 0, fold: 2e-6, damping: 1.2, drag: 1.6, friction: 0.35, thickness: 0.006, stitch: 0.012, gravity: 9.81,
 };
 /** A lattice much finer than this costs more than it shows. */
 const FINEST = 0.01;
-const TISSUE: TissueSettings = { cell: 0.03, reach: 0.02, pace: 3.5, fade: 0.28, stretch: 1e-6, press: 0.038 };
-const HAIR: DrapeSettings = { gap: 0.003, layer: 0.022 };
+export const TISSUE: TissueSettings = { cell: 0.03, reach: 0.02, pace: 3.5, fade: 0.28, stretch: 1e-6, press: 0.038 };
+export const HAIR: DrapeSettings = { gap: 0.003, layer: 0.022 };
 const DOWN = [0, -1, 0] as const;
 
 const isNumber = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
@@ -76,9 +88,11 @@ const three = (value: unknown, otherwise: readonly [number, number, number]): re
 const nodes = (value: unknown): readonly number[] => list(value).filter((node): node is number => Number.isInteger(node));
 
 const areas = (value: unknown): readonly LooseArea[] => list(value).flatMap((area): LooseArea[] => {
-  const { bone, along, from, to, most, only } = asObject(area) ?? {};
+  const { bone, along, from, to, most, only, nodes: carriers } = asObject(area) ?? {};
+  const loosest = Math.min(1, Math.max(0, number(most, 1)));
+  if (carriers !== undefined) return [{ nodes: nodes(carriers), most: loosest }];
   return typeof bone === 'string' && isNumber(from) && isNumber(to) && from !== to
-    ? [{ bone, from, to, along: three(along, DOWN), most: Math.min(1, Math.max(0, number(most, 1))), only: only === true }] : [];
+    ? [{ bone, from, to, along: three(along, DOWN), most: loosest, only: only === true }] : [];
 });
 
 function tissueFrom(tissue: Readonly<Record<string, unknown>> | null | undefined): TissuePlan | null {

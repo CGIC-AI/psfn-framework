@@ -84,11 +84,12 @@ export class Companion {
   static async from({ gltf }: LoadedModel, vrm: VRM, { roles = {}, physics = false, contact: feels = true }: CompanionOptions = {}): Promise<Companion> {
     const accessories = await Accessories.read(gltf, vrm);
     const figure = measure(vrm.scene, vrm);
-    const contact = feels ? await Contact.of(vrm, roles, (figure.eyes - figure.hips) / COMMON).catch((error: unknown) => {
+    const size = (figure.eyes - figure.hips) / COMMON;
+    const contact = feels ? await Contact.of(vrm, roles, size).catch((error: unknown) => {
       console.error('She cannot feel her own body; her hands follow the motions alone.', error);
       return null;
     }) : null;
-    const simulated = physics ? await import('./physics/physics.js').then(({ Physics }) => Physics.from(gltf, vrm, roles)).catch((error: unknown) => {
+    const simulated = physics ? await import('./physics/physics.js').then(({ Physics }) => Physics.from(gltf, vrm, roles, size)).catch((error: unknown) => {
       // She is worth showing without it.
       console.error('The physics could not be started; everything follows the bones.', error);
       return null;

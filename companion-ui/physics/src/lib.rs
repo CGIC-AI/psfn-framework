@@ -88,6 +88,10 @@ pub extern "C" fn scene_new(bones: usize, capsules: usize, rate: f32) -> *mut Sc
     }))
 }
 
+/// Fewer small steps a second are cheaper, and make everything a little softer.
+#[no_mangle]
+pub extern "C" fn scene_rate(scene: &mut Scene, rate: f32) { scene.rate = rate; }
+
 /// Sixteen numbers for each bone, column after column.
 #[no_mangle]
 pub extern "C" fn scene_bones(scene: &mut Scene) -> *mut f32 { scene.bones_in.as_mut_ptr() }

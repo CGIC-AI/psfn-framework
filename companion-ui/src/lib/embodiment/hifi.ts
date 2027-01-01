@@ -1,6 +1,8 @@
+import { chooseDeviceClass, type DeviceFacts, type QualityChoice } from './quality.js';
+
 /**
- * What the experimental `ultra` quality adds to the stage. Every part can be left out by itself, to
- * compare pictures and to see what each one costs. Loads no three.js.
+ * What the stage can do beyond a lit figure that moves. Every part can be left out by itself, to compare pictures and
+ * to see what each one costs. Loads no three.js.
  */
 export interface HifiFeatures {
   /** Cloth and soft tissue are simulated instead of following their bones. */
@@ -15,9 +17,28 @@ export interface HifiFeatures {
   readonly roomLight: boolean;
 }
 
+const NONE: HifiFeatures = { physics: false, softShadows: false, occlusion: false, scattering: false, roomLight: false };
 const ALL: HifiFeatures = { physics: true, softShadows: true, occlusion: true, scattering: true, roomLight: true };
+/** What a good phone does without getting hot: no second look at the picture, and no wide search in the shadows. */
+const POCKET: HifiFeatures = { ...ALL, softShadows: false, occlusion: false };
+/** Simulation runs beside the page, so that needs a core of its own. */
+const CORES = 4;
 
-/** Null for every other quality: then nothing of this is loaded, compiled or drawn. */
-export function hifiFeatures(quality: string | undefined, chosen: Partial<HifiFeatures> = {}): HifiFeatures | null {
-  return quality === 'ultra' ? { ...ALL, ...chosen } : null;
+/**
+ * Where each choice and device begins. From there it is measured: `PictureGovernor` trades detail for fluid motion,
+ * and the simulation takes larger steps or leaves the cloth to its springs. `small` is a stage in a corner of the page.
+ */
+export function chooseFeatures(choice: QualityChoice, device: DeviceFacts, small = false, chosen: Partial<HifiFeatures> = {}): HifiFeatures {
+  const weak = device.saveData || (device.memory ?? 8) <= 2 || (device.cores ?? CORES) < 2;
+  const begin = (): HifiFeatures => {
+    if (choice === 'light') return NONE;
+    if (choice === 'ultra') return ALL;
+    if (weak || choice === 'high') return { ...NONE, physics: !weak };
+    if (small || chooseDeviceClass(choice, device) === 'phone' || (device.cores ?? CORES) < CORES) return POCKET;
+    return ALL;
+  };
+  return { ...begin(), ...chosen };
 }
+
+/** Whether the picture itself is drawn in another way, which takes its own lights and shaders. */
+export const drawsRich = ({ physics: _, ...picture }: HifiFeatures): boolean => Object.values(picture).some(Boolean);

@@ -6,7 +6,7 @@ import type { Reaction, TurnState } from './director.js';
 import type { KeepStroke } from './finger.js';
 import type { Figure, StageInsets, StageShot } from './framing.js';
 import { Hand } from './hand.js';
-import { hifiFeatures, type HifiFeatures } from './hifi.js';
+import { chooseFeatures, drawsRich, type HifiFeatures } from './hifi.js';
 import type { Hifi } from './hifi/index.js';
 import { LiveRoom, type LiveRoomState } from './live-room.js';
 import type { PhotoPoseControls } from './photo-poses.js';
@@ -21,6 +21,7 @@ import { QuickLook, type QuickLookState } from './quick-look.js';
 import { Picture } from './picture.js';
 import { chooseDeviceClass, PictureGovernor, readDevice, type DeviceClass, type QualityChoice } from './quality.js';
 import { disposeScenes } from './resources.js';
+import { guessRoles } from './roles.js';
 import { FIRST_SCENE, type StageBackdrop, type StageFraming, type StageLight, type StageLook } from './scene.js';
 import { Studio } from './studio.js';
 import type { BodyRegion } from './touch.js';
@@ -39,7 +40,7 @@ export interface StageOptions {
   readonly hud?: boolean;
   /** How much this device shall do; it cannot be changed later. */
   readonly quality?: QualityChoice;
-  /** Parts of the `ultra` quality to leave out. Other qualities have none of them. */
+  /** Parts to add or leave out, whatever the quality and the device say. */
   readonly features?: Partial<HifiFeatures>;
   /** False lets her hands and hair sink into her, to compare. */
   readonly contact?: boolean;
@@ -133,8 +134,10 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
   const { signal: ended } = life;
   // Registered before the camera controls, so a touch on her can hold them back.
   canvas.addEventListener('pointerdown', touch, { signal: ended });
-  const hifi = hifiFeatures(options.quality, options.features);
-  const deviceClass = chooseDeviceClass(options.quality ?? 'auto', readDevice(renderer.capabilities.maxTextureSize));
+  const device = readDevice(renderer.capabilities.maxTextureSize);
+  const deviceClass = chooseDeviceClass(options.quality ?? 'auto', device);
+  const features = chooseFeatures(options.quality ?? 'auto', device, options.hud, options.features);
+  const hifi = drawsRich(features) ? features : null;
   let behind: Backdrop = createStudioWall();
   let place = 0;
   const studio = new Studio(renderer, { ...FIRST_SCENE, backdrop: 'studio' }, behind);
@@ -371,9 +374,10 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
   }, { signal: ended });
   canvas.addEventListener('pointercancel', () => { floorTap = null; }, { signal: ended });
 
-  async function prepare({ data, materialRoles = {}, motions = [] }: StageModel, signal: AbortSignal): Promise<Performer> {
+  async function prepare({ data, materialRoles: told = {}, motions = [] }: StageModel, signal: AbortSignal): Promise<Performer> {
     const model = await loadModel(data, signal);
     const root = model.gltf.scene;
+    const materialRoles = Object.keys(told).length > 0 ? told : guessRoles(root);
     let companion: Companion | null = null;
     const mixer = new AnimationMixer(root);
     const dispose = (): void => {
@@ -384,7 +388,7 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
     };
     try {
       if (model.vrm) {
-        companion = await Companion.from(model, model.vrm, { roles: materialRoles, physics: hifi?.physics ?? false, contact: options.contact !== false });
+        companion = await Companion.from(model, model.vrm, { roles: materialRoles, physics: features.physics, contact: options.contact !== false });
         await companion.learn(motions, signal);
       } else if (model.gltf.animations[0]) mixer.clipAction(model.gltf.animations[0]).play();
       const figure = companion?.figure ?? measure(root, null);

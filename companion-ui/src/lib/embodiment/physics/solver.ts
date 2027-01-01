@@ -71,6 +71,7 @@ interface Exports {
   take(bytes: number): number;
   give(pointer: number, bytes: number): void;
   scene_new(bones: number, capsules: number, rate: number): number;
+  scene_rate(scene: number, rate: number): void;
   scene_bones(scene: number): number;
   scene_capsules(scene: number): number;
   scene_arms(scene: number, first: number, end: number): void;
@@ -116,6 +117,9 @@ export class Solver {
     this.parts = meshes.flatMap((mesh, index) => this.add(mesh, index));
     this.points = wasm.scene_points(this.scene);
   }
+
+  /** Small steps a second from now on. */
+  set rate(rate: number) { this.wasm.scene_rate(this.scene, rate); }
 
   static async start(module: BufferSource, figure: FigureShape): Promise<Solver> {
     const { instance } = await WebAssembly.instantiate(module);

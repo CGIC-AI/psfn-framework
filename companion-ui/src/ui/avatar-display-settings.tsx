@@ -36,7 +36,7 @@ export function AvatarDisplaySettings({ display }: {
           <div className="appearance-options" role="group" aria-labelledby={qualityId}>
             {QUALITY_CHOICES.map((choice: QualityChoice) => (
               <button type="button" key={choice} aria-pressed={display.scene.quality === choice} onClick={() => display.setScene({ quality: choice })}>
-                {{ auto: 'Auto', high: 'High', light: 'Light', ultra: 'Ultra (test)' }[choice]}
+                {{ auto: 'Auto', high: 'High', light: 'Light', ultra: 'Ultra' }[choice]}
               </button>
             ))}
           </div>

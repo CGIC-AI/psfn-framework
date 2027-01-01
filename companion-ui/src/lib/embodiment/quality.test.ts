@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
+import { chooseFeatures, drawsRich } from './hifi.js';
 import { chooseDeviceClass, PictureGovernor, type DeviceClass, type DeviceFacts } from './quality.js';
 
-const LAPTOP: DeviceFacts = { touch: false, saveData: false, memory: 8, maxTextureSize: 16_384 };
+const LAPTOP: DeviceFacts = { touch: false, saveData: false, memory: 8, maxTextureSize: 16_384, cores: 8 };
 
 describe('chooseDeviceClass', () => {
   it('gives the full model to a laptop', () => {
@@ -20,6 +21,27 @@ describe('chooseDeviceClass', () => {
     expect(chooseDeviceClass('light', LAPTOP)).toBe('phone');
     expect(chooseDeviceClass('high', { ...LAPTOP, touch: true, saveData: true })).toBe('desktop');
     expect(chooseDeviceClass('ultra', { ...LAPTOP, touch: true })).toBe('desktop');
+  });
+});
+
+describe('chooseFeatures', () => {
+  const on = (...facts: Parameters<typeof chooseFeatures>): string[] => Object.entries(chooseFeatures(...facts)).flatMap(([name, is]) => (is ? [name] : []));
+
+  it('gives everything to a strong computer and most of it to a phone', () => {
+    expect(on('auto', LAPTOP)).toHaveLength(5);
+    expect(on('auto', { ...LAPTOP, touch: true })).toEqual(['physics', 'scattering', 'roomLight']);
+    expect(on('auto', LAPTOP, true)).toEqual(['physics', 'scattering', 'roomLight']);
+  });
+
+  it('starts low where data, memory or cores are short, and where the person wants it light', () => {
+    for (const facts of [{ saveData: true }, { memory: 2 }, { cores: 1 }]) expect(on('auto', { ...LAPTOP, ...facts })).toEqual([]);
+    expect(on('light', LAPTOP)).toEqual([]);
+  });
+
+  it('draws the plain picture for high quality, where cloth still swings', () => {
+    expect(on('high', LAPTOP)).toEqual(['physics']);
+    expect(drawsRich(chooseFeatures('high', LAPTOP))).toBe(false);
+    expect(on('ultra', LAPTOP, false, { physics: false })).not.toContain('physics');
   });
 });
 

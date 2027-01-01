@@ -1,5 +1,6 @@
-import { Matrix4, SkinnedMesh, Vector3, type Material, type Object3D } from 'three';
+import { Matrix4, SkinnedMesh, Vector3, type Object3D } from 'three';
 import type { VRM, VRMHumanBoneName } from '@pixiv/three-vrm';
+import { materialOf } from '../roles.js';
 import type { Spots } from './volume.js';
 
 /** The parts of a body that can meet each other, and the loose cloth that hangs close around hips and legs. */
@@ -56,7 +57,7 @@ function carriesSkin(vrm: VRM, chain: readonly Object3D[], roles: Readonly<Recor
   let found = false;
   vrm.scene.traverse((object) => {
     if (found || !(object instanceof SkinnedMesh)) return;
-    const { name } = object.material as Material;
+    const name = materialOf(object);
     if (name in roles ? roles[name] !== 'skin' : !/skin|body/iu.test(name)) return;
     const { skinIndex, skinWeight } = object.geometry.attributes;
     const mine = new Set(chain.map(bone => object.skeleton.bones.findIndex(one => one === bone)));
@@ -103,7 +104,7 @@ export function outsideOf(vrm: VRM, roles: Readonly<Record<string, string>>, spr
   let layer = 0;
   vrm.scene.traverse((mesh) => {
     if (!(mesh instanceof SkinnedMesh) || !mesh.visible) return;
-    const role = roles[(mesh.material as Material).name];
+    const role = roles[materialOf(mesh)];
     if (role !== undefined && role !== 'skin' && role !== 'cloth') return;
     layer += 1;
     if (role === 'cloth') garments.push(mesh);

@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Bone, BufferAttribute, CylinderGeometry, MeshBasicMaterial, Ray, SkinnedMesh, Vector3, type BufferGeometry } from 'three';
-import type { VRM } from '@pixiv/three-vrm';
+import { VRMSpringBoneJoint, type VRM } from '@pixiv/three-vrm';
 import { loadModel, type LoadedModel } from '../load-model.js';
 import { companionModel } from '../model-fixture.js';
 import { Physics, type Engine } from './physics.js';
@@ -24,6 +24,7 @@ class Beside implements Engine {
   onerror: Engine['onerror'] = null;
   ended = false;
   broken = false;
+  milliseconds = 1;
   readonly asked: ToWorker[] = [];
   private solver: Solver | null = null;
   postMessage(message: ToWorker): void {
@@ -39,10 +40,11 @@ class Beside implements Engine {
       this.answer({ kind: 'built', parts: solver.parts, points: solver.points });
       return;
     }
-    const { dt, settle, touch, kind: _, ...arrays } = message;
+    const { dt, settle, rate, touch, kind: _, ...arrays } = message;
+    this.solver!.rate = rate;
     const moved = this.solver!.step(arrays.bones, arrays.capsules, dt, settle, touch);
     arrays.results.forEach(({ positions, normals }, part) => { this.solver!.read(part, positions, normals); });
-    this.answer({ kind: 'stepped', moved, milliseconds: 1, ...arrays });
+    this.answer({ kind: 'stepped', moved, milliseconds: this.milliseconds, ...arrays });
   }
   terminate(): void { this.ended = true; }
   private answer(data: FromWorker): void { this.onmessage?.({ data } as MessageEvent<FromWorker>); }
@@ -81,7 +83,7 @@ const farthest = (one: Float32Array, other: Float32Array): number => one.reduce(
 async function start(plan?: object, engine = new Beside()) {
   const figure = await dressed(plan);
   const rest = copy(figure.skirt);
-  const physics = (await Physics.from(figure.model.gltf, figure.vrm, ROLES, () => engine))!;
+  const physics = (await Physics.from(figure.model.gltf, figure.vrm, ROLES, 1, () => engine))!;
   return { ...figure, rest, engine, physics };
 }
 
@@ -108,7 +110,7 @@ describe('Physics', () => {
     });
     const engine = new Beside();
     const rest = copy(figure.skirt);
-    const physics = await Physics.from(figure.model.gltf, figure.vrm, ROLES, () => engine);
+    const physics = await Physics.from(figure.model.gltf, figure.vrm, ROLES, 1, () => engine);
     physics!.advance(STEP, false);
     await engine.deliver();
     expect(farthest(copy(figure.skirt), rest)).toBeLessThan(1e-5);
@@ -166,7 +168,7 @@ describe('Physics', () => {
     vi.useFakeTimers();
     const engine = new Beside();
     engine.deliver = () => Promise.resolve();
-    const started = expect(Physics.from(figure.model.gltf, figure.vrm, ROLES, () => engine)).rejects.toThrow('did not answer');
+    const started = expect(Physics.from(figure.model.gltf, figure.vrm, ROLES, 1, () => engine)).rejects.toThrow('did not answer');
     await vi.runAllTimersAsync();
     await started;
     expect(engine.ended).toBe(true);
@@ -197,9 +199,50 @@ describe('Physics', () => {
     expect(engine.asked[0]).toMatchObject({ touch: null });
   });
 
+  it('dresses a figure whose file counts in centimetres', async () => {
+    const figure = await dressed();
+    const rest = copy(figure.skirt);
+    figure.vrm.scene.traverse((node) => {
+      if (!(node instanceof SkinnedMesh) || !['Skin', 'Skirt'].includes((node.material as MeshBasicMaterial).name)) return;
+      node.geometry.scale(100, 100, 100);
+      if ((node.material as MeshBasicMaterial).name === 'Skirt') for (const inverse of node.skeleton.boneInverses) inverse.scale(new Vector3(0.01, 0.01, 0.01));
+    });
+    const engine = new Beside();
+    const physics = (await Physics.from(figure.model.gltf, figure.vrm, ROLES, 1, () => engine))!;
+    physics.advance(STEP, false);
+    await engine.deliver();
+    const metres = copy(figure.skirt).map(value => value / 100);
+    expect(farthest(metres, rest)).toBeGreaterThan(0.01);
+    expect(farthest(metres, rest)).toBeLessThan(0.05);
+    expect(farthest(metres.slice(0, 24 * 3), rest.slice(0, 24 * 3))).toBeLessThan(1e-5);
+  });
+
+  it('takes larger steps on a slow device, and gives the springs back where that does not help', async () => {
+    const warned = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const figure = await dressed({ ...PLAN, springs: [900] });
+    const soft = await figure.model.gltf.parser.getDependency('node', 900) as Bone;
+    const joint = new VRMSpringBoneJoint(soft, null);
+    figure.vrm.springBoneManager!.addJoint(joint);
+    const engine = new Beside();
+    const physics = (await Physics.from(figure.model.gltf, figure.vrm, ROLES, 1, () => engine))!;
+    expect(figure.vrm.springBoneManager!.joints.has(joint)).toBe(false);
+    engine.milliseconds = 40;
+    const rates = new Set<number>();
+    for (let count = 0; count < 300 && !engine.ended; count += 1) {
+      physics.advance(1 / 20, false);
+      const [asked] = engine.asked;
+      if (asked?.kind === 'step') rates.add(asked.rate);
+      await engine.deliver();
+    }
+    expect([...rates]).toEqual([240, 160, 110]);
+    expect(engine.ended).toBe(true);
+    expect(figure.vrm.springBoneManager!.joints.has(joint)).toBe(true);
+    expect(warned).toHaveBeenCalledOnce();
+  });
+
   it('leaves a figure alone whose file says nothing', async () => {
     const { model, vrm } = await dressed({});
-    expect(await Physics.from(model.gltf, vrm, ROLES, () => new Beside())).toBeNull();
+    expect(await Physics.from(model.gltf, vrm, ROLES, 1, () => new Beside())).toBeNull();
   });
 });
 

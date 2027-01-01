@@ -1,7 +1,7 @@
 /** Which model suits this device, and how much of the picture it can draw in time. */
 
 export type DeviceClass = 'desktop' | 'phone';
-/** What the person asked for; `auto` leaves the choice to the device and never picks the experimental `ultra`. */
+/** What the person asked for; `auto` leaves the choice to the device. */
 export const QUALITY_CHOICES = ['auto', 'high', 'light', 'ultra'] as const;
 export type QualityChoice = typeof QUALITY_CHOICES[number];
 
@@ -12,6 +12,8 @@ export interface DeviceFacts {
   /** Gigabytes, where the browser tells. */
   readonly memory: number | undefined;
   readonly maxTextureSize: number;
+  /** Processor cores, where the browser tells. */
+  readonly cores: number | undefined;
 }
 
 export function readDevice(maxTextureSize: number): DeviceFacts {
@@ -24,6 +26,7 @@ export function readDevice(maxTextureSize: number): DeviceFacts {
     saveData: connection?.saveData === true,
     memory: deviceMemory,
     maxTextureSize,
+    cores: navigator.hardwareConcurrency,
   };
 }
 
@@ -35,7 +38,7 @@ export function chooseDeviceClass(choice: QualityChoice, device: DeviceFacts): D
 
 /**
  * Share of the full pixel ratio, size of the shadow map, whether bright spots glow, and how much of the
- * costly parts of `ultra` is left: 2 is all of it, 0 only what costs next to nothing. Every step is
+ * costly parts of `hifi.ts` is left: 2 is all of it, 0 only what costs next to nothing. Every step is
  * clearly cheaper than the one before. More pixels than the screen has calm the weave of her clothes.
  */
 const STEPS = [

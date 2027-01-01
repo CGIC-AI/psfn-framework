@@ -30,15 +30,15 @@ function turned(a: Four, b: Four, share: number): Four {
   return [four[0] / length, four[1] / length, four[2] / length, four[3] / length];
 }
 
-/** The same pose for a figure whose hips are `height` above the ground. */
+/** The same pose for a figure whose hips are `height` above the ground. A place in the room stays where it is. */
 function sized(pose: SavedPose, height: number): SavedPose {
   const scale = height / pose.height;
   if (scale === 1) return pose;
   const longer = ([x, y, z]: Three): Three => [x * scale, y * scale, z * scale];
-  return { ...pose, height, hips: longer(pose.hips), pins: pose.pins.map(pin => ({ ...pin, at: longer(pin.at) })) };
+  return { ...pose, height, hips: longer(pose.hips), pins: pose.pins.map(pin => (pin.frame ? pin : { ...pin, at: longer(pin.at) })) };
 }
 
-/** `share` is below 1, so the pins are those of `a`. One that both of them have moves along with everything else. */
+/** `share` is below 1, so the pins are those of `a`. One that both of them have in the same frame moves along with everything else. */
 function blend(a: SavedPose, b: SavedPose, share: number): SavedPose {
   const bones: Partial<Record<VRMHumanBoneName, Four>> = {};
   for (const name of POSED) {
@@ -46,9 +46,9 @@ function blend(a: SavedPose, b: SavedPose, share: number): SavedPose {
     if (before || after) bones[name] = turned(before ?? REST, after ?? REST, share);
   }
   const pins = a.pins.map((pin): SavedPin => {
-    const next = b.pins.find(({ effector }) => effector === pin.effector);
+    const next = b.pins.find(({ effector, frame }) => effector === pin.effector && frame === pin.frame);
     if (!next) return pin;
-    return { effector: pin.effector, at: between(pin.at, next.at, share), ...(pin.turn && { turn: next.turn ? turned(pin.turn, next.turn, share) : pin.turn }) };
+    return { ...pin, at: between(pin.at, next.at, share), ...(pin.turn && { turn: next.turn ? turned(pin.turn, next.turn, share) : pin.turn }) };
   });
   return { ...a, hips: between(a.hips, b.hips, share), bones, pins };
 }

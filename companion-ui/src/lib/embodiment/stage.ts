@@ -25,7 +25,7 @@ import { Picture } from './picture.js';
 import { chooseDeviceClass, PictureGovernor, readDevice, type DeviceClass, type QualityChoice } from './quality.js';
 import { Handling } from './reach/handling.js';
 import type { Held, ReachOptions } from './reach/posing.js';
-import type { SavedPose } from './reach/saved-pose.js';
+import { movedPose, type SavedPose } from './reach/saved-pose.js';
 import type { Effector } from './reach/effectors.js';
 import { disposeScenes } from './resources.js';
 import { guessRoles } from './roles.js';
@@ -699,7 +699,7 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
     const { garments, shape, props, pose, seat, root: { p: [x, , z], q } } = state;
     const why = !companion ? 'nobody is here'
       : misplaced(state, mine?.now.scene ?? null)
-        ?? (pose && (seat !== undefined || !companion.posing?.takes(pose)) ? 'she cannot hold this pose' : null)
+        ?? (pose && (seat !== undefined || !companion.posing?.takes(movedPose(pose, state.root, rootAt(companion.standing)))) ? 'she cannot hold this pose' : null)
         ?? (!wardrobe && (garments.length > 0 || Object.keys(shape).length > 0) ? 'she has no wardrobe' : null);
     if (why !== null) throw new AvatarModelError(`This cannot be brought back: ${why}.`);
     const worn = wardrobe?.outfit;

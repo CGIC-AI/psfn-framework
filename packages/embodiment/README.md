@@ -234,6 +234,7 @@ If the files of the package come with a policy of their own, the worker follows 
 
 | In this folder | |
 | --- | --- |
+| `npm run app` | The [app](app): one page to live with a figure, pose it, and furnish its room, on `http://127.0.0.1:18461` |
 | `npm run demo` | The [demo page](demo), on `http://127.0.0.1:18441` |
 | `npm run verify` | Packs the package, installs it in an empty folder, and looks at the figure on three pages: built by Vite, without a build, and from Vite's development server. Needs the Chromium of Playwright |
 | `npm run sample` | Makes the [sample figure](sample) and its motions again. `npm run test:sample` checks them |

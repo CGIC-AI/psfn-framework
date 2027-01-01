@@ -1,14 +1,19 @@
 import type { VRMHumanBoneName } from '@pixiv/three-vrm';
 import { asObject } from '../json.js';
 import { EFFECTORS, type Effector } from './effectors.js';
+import { inverse, within } from '../world/place.js';
+import type { Transform } from '../world/scene.js';
 
 export const POSE_SCHEMA = 'psfn.pose/1';
 
 type Three = readonly [x: number, y: number, z: number];
 type Four = readonly [x: number, y: number, z: number, w: number];
 
-/** A place that a part of her keeps, in metres from where she stands. A foot also keeps its turn. */
-export interface SavedPin { readonly effector: Effector; readonly at: Three; readonly turn?: Four }
+/**
+ * A place that a part of her keeps, in metres, and with `turn` how it is turned there. Both count from where she stands,
+ * or with `frame: 'world'` in the room, where they stay the same for a figure of every size.
+ */
+export interface SavedPin { readonly effector: Effector; readonly at: Three; readonly turn?: Four; readonly frame?: 'world' }
 
 /**
  * How she holds herself, as a file. Everything is meant for a figure that looks along +z, so that a pose fits models of
@@ -42,13 +47,15 @@ const EXACT = 1e-12;
 const HEIGHT = [0.01, 100] as const;
 /** Nobody is posed further away than this from where she stands, in heights of her hips. */
 const FAR = 10;
+/** As large as a room may be, in metres. */
+const ROOM = 50;
 
 function numbers(value: unknown, count: number): number[] | null {
   return Array.isArray(value) && value.length === count && value.every(one => typeof one === 'number' && Number.isFinite(one)) ? value as number[] : null;
 }
-function place(value: unknown, height: number): Three | null {
+function place(value: unknown, far: number): Three | null {
   const three = numbers(value, 3);
-  return three && Math.hypot(...three) <= FAR * height ? [three[0]!, three[1]!, three[2]!] : null;
+  return three && Math.hypot(...three) <= far ? [three[0]!, three[1]!, three[2]!] : null;
 }
 function turn(value: unknown): Four | null {
   const four = numbers(value, 4);
@@ -64,7 +71,7 @@ export function parsePose(value: unknown): SavedPose | null {
   if (!file || file.schema !== POSE_SCHEMA || !bones || !Array.isArray(file.pins)) return null;
   const { height } = file;
   if (typeof height !== 'number' || !(height >= HEIGHT[0] && height <= HEIGHT[1])) return null;
-  const hips = place(file.hips, height);
+  const hips = place(file.hips, FAR * height);
   if (!hips) return null;
   const turns: Partial<Record<VRMHumanBoneName, Four>> = {};
   for (const [name, given] of Object.entries(bones)) {
@@ -77,10 +84,22 @@ export function parsePose(value: unknown): SavedPose | null {
   for (const given of file.pins as unknown[]) {
     const pin = asObject(given);
     const effector = EFFECTORS.find(one => one === pin?.effector);
-    const at = place(pin?.at, height);
+    const frame = pin?.frame;
+    const at = place(pin?.at, frame === 'world' ? ROOM : FAR * height);
     const four = pin?.turn === undefined ? undefined : turn(pin.turn);
-    if (!effector || !at || four === null || pins.some(one => one.effector === effector)) return null;
-    pins.push({ effector, at, ...(four && { turn: four }) });
+    if (!effector || !at || four === null || (frame !== undefined && frame !== 'world') || pins.some(one => one.effector === effector)) return null;
+    pins.push({ effector, at, ...(four && { turn: four }), ...(frame && { frame }) });
   }
   return { schema: POSE_SCHEMA, height, hips, bones: turns, pins };
+}
+
+/** The pose of somebody at `to` whose pins in the room are to her what those of this pose are to somebody at `from`. */
+export function movedPose(pose: SavedPose, from: Transform, to: Transform): SavedPose {
+  const back = inverse(from);
+  const pins = pose.pins.map((pin): SavedPin => {
+    if (!pin.frame) return pin;
+    const { p, q } = within(to, within(back, { p: pin.at, q: pin.turn ?? [0, 0, 0, 1] }));
+    return { ...pin, at: p, ...(pin.turn && { turn: q }) };
+  });
+  return { ...pose, pins };
 }

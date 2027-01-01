@@ -2,6 +2,7 @@ import { createServer, type Server } from 'node:http';
 import { mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { extname, resolve, sep } from 'node:path';
+import { gzipSync } from 'node:zlib';
 import { expect, test } from '@playwright/test';
 import { build, type Plugin } from 'vite';
 
@@ -537,6 +538,11 @@ test('what makes things solid is fetched with the first room that needs it, and 
       for (const [, other] of script.matchAll(/(?:\bfrom|\bimport)\s*"\.\/([\w-]+\.js)"/gu)) opening.push(other!);
     }
     expect([...loaded].some((name) => name.startsWith('libraries-'))).toBe(true);
+
+    // What every device fetches in advance, whether or not anybody opens an editor or puts on a headset.
+    const shell = [...(await read('sw.js')).matchAll(/"\/companion-ui\/(assets\/[^"]+)"/gu)].map(([, path]) => path!);
+    const sizes = await Promise.all(shell.map(async (path) => gzipSync(await readFile(resolve(fixture.directory, path))).length));
+    expect(sizes.reduce((sum, size) => sum + size, 0)).toBeLessThan(530_000);
   } finally {
     await rm(fixture.directory, { force: true, recursive: true });
   }

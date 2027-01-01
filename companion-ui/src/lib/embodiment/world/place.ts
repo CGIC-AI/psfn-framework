@@ -20,6 +20,12 @@ export function within({ p, q }: Transform, inner: Transform): Transform {
     q: [d * e + a * h + b * g - c * f, d * f - a * g + b * h + c * e, d * g + a * f - b * e + c * h, d * h - a * e - b * f - c * g],
   };
 }
+/** What leads back from there. */
+export function inverse({ p, q: [x, y, z, w] }: Transform): Transform {
+  const q: Turn = [-x, -y, -z, w];
+  const [a, b, c] = rotate(q, p);
+  return { p: [-a, -b, -c], q };
+}
 /** The way something looks on the floor, in radians: 0 is +z, and a quarter turn +x. */
 export function headingOf(q: Turn): number {
   const [x, , z] = rotate(q, [0, 0, 1]);

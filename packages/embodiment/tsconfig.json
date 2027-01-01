@@ -1,8 +1,41 @@
 {
   "extends": "../../companion-ui/tsconfig.json",
   "compilerOptions": {
-    "paths": { "@cgic/psfn-embodiment": ["./src/index.ts"], "@cgic/psfn-embodiment/actions": ["./src/actions.ts"], "@cgic/psfn-embodiment/worlds": ["./src/worlds.ts"] }
+    "paths": {
+      "@cgic/psfn-embodiment": [
+        "./src/index.ts"
+      ],
+      "@cgic/psfn-embodiment/actions": [
+        "./src/actions.ts"
+      ],
+      "@cgic/psfn-embodiment/worlds": [
+        "./src/worlds.ts"
+      ],
+      "react": [
+        "../../companion-ui/node_modules/@types/react"
+      ],
+      "react/jsx-runtime": [
+        "../../companion-ui/node_modules/@types/react/jsx-runtime"
+      ],
+      "react-dom": [
+        "../../companion-ui/node_modules/@types/react-dom"
+      ],
+      "react-dom/client": [
+        "../../companion-ui/node_modules/@types/react-dom/client"
+      ]
+    }
   },
-  "include": ["src/**/*.ts", "demo/**/*.ts", "peer/**/*.ts", "vite.config.ts"],
-  "exclude": ["demo/dist"]
+  "include": [
+    "src/**/*.ts",
+    "app/**/*.ts",
+    "app/**/*.tsx",
+    "demo/**/*.ts",
+    "peer/**/*.ts",
+    "in-repository.ts",
+    "vite.config.ts"
+  ],
+  "exclude": [
+    "app/dist",
+    "demo/dist"
+  ]
 }

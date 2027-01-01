@@ -1,11 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { Quaternion, Vector3 } from 'three';
+import { Group, Quaternion, Vector3 } from 'three';
 import type { VRM, VRMHumanBoneName } from '@pixiv/three-vrm';
 import { Companion } from '../companion.js';
 import { loadModel } from '../load-model.js';
 import { companionModel, humanoidModel, motionFile } from '../model-fixture.js';
 import { PERSON, type Posing } from './posing.js';
-import { POSED, type SavedPose } from './saved-pose.js';
+import { movedPose, POSED, type SavedPose } from './saved-pose.js';
 import type { Effector } from './effectors.js';
 
 const signal = new AbortController().signal;
@@ -260,12 +260,57 @@ describe('a saved pose', () => {
       undefined, 'pose', {}, { ...saved, schema: 'psfn.pose/2' }, { ...saved, height: 0 }, { ...saved, height: 5e-324, hips: [0, 0, 0], bones: {}, pins: [] }, { ...saved, hips: [0, Infinity, 0] }, { ...saved, hips: [0, 0] },
       { ...saved, bones: { ...saved.bones, head: [0, 0, 0, 1.001] } }, { ...saved, bones: { ...saved.bones, wing: [0, 0, 0, 1] } },
       { ...saved, bones: { ...saved.bones, toString: [0, 0, 0, 1] } }, { ...saved, pins: [{ effector: 'nose', at: [0, 1, 0] }] },
-      { ...saved, pins: [saved.pins[0], saved.pins[0]] }, { ...saved, pins: [{ effector: 'leftHand', at: [0, 1, 0], turn: [1, 1, 0, 0] }] },
+      { ...saved, pins: [saved.pins[0], saved.pins[0]] }, { ...saved, pins: [{ effector: 'leftHand', at: [0, 1, 0], frame: 'root' }] }, { ...saved, pins: [{ effector: 'leftHand', at: [0, 1, 0], turn: [1, 1, 0, 0] }] },
       // Nobody reaches that far.
       { ...saved, pins: [{ effector: 'leftHand', at: [3, 1, 0] }, { effector: 'rightFoot', at: [-0.1, 0.1, 0] }] },
     ];
     for (const one of wrong) expect(scene.posing.assume(one), JSON.stringify(one)).toBe(false);
     expect(scene.posing.active).toBe(false);
+  });
+
+  it.each(VERSIONS)('keeps a pin of the room in its place there on a VRM %s, turned as it was, wherever she is put', async (version) => {
+    const scene = await open(humanoidModel(version), true);
+    const { vrm, posing } = scene;
+    const group = new Group().add(vrm.scene);
+    const hand = (): Quaternion => vrm.humanoid.getNormalizedBoneNode('leftHand')!.getWorldQuaternion(new Quaternion());
+    run(scene, 0.3);
+    posing.reach('leftHand', new Vector3(0.4, 1.4, 0.3));
+    run(scene, 0.6);
+    posing.pin('leftHand', true, { frame: 'world', turned: true });
+    posing.reach('leftHand', null);
+    posing.pin('rightHand', true);
+    run(scene, 0.3);
+    const [pinned, turned, own] = [place(vrm, 'leftHand'), hand(), place(vrm, 'rightHand')];
+    const saved = JSON.parse(JSON.stringify(posing.saved())) as SavedPose;
+    expect(saved.pins.map(({ effector, frame, turn }) => [effector, frame, Boolean(turn)])).toEqual([['leftHand', 'world', true], ['rightHand', undefined, false]]);
+
+    group.position.x += 0.1;
+    group.rotateY(0.2);
+    group.updateMatrixWorld(true);
+    run(scene, 0.6);
+    expect(place(vrm, 'leftHand').distanceTo(pinned)).toBeLessThan(0.01);
+    expect(hand().angleTo(turned)).toBeLessThan(0.02);
+    expect(place(vrm, 'rightHand').distanceTo(own)).toBeGreaterThan(0.05);
+
+    // A program that borrows it turns it as well, and gives it back as it was.
+    posing.reach('leftHand', new Vector3(0.4, 1.2, 0.3), { rotation: [0, 0, 0, 1] });
+    run(scene, 0.5);
+    posing.reach('leftHand', null);
+    run(scene, 0.6);
+    expect(place(vrm, 'leftHand').distanceTo(pinned)).toBeLessThan(0.01);
+    expect(hand().angleTo(turned)).toBeLessThan(0.02);
+
+    const other = await open(humanoidModel('1'));
+    run(other, 0.1);
+    expect(other.posing.assume(saved)).toBe(true);
+    run(other, 1);
+    expect(place(other.vrm, 'leftHand').distanceTo(pinned)).toBeLessThan(0.02);
+    const far = new Group().add(other.vrm.scene);
+    far.position.x = 8;
+    far.updateMatrixWorld(true);
+    expect(other.posing.takes(saved), 'the pin is out of her reach').toBe(false);
+    const turn = [0, 0, 0, 1] as const;
+    expect(other.posing.takes(movedPose(saved, { p: [0, 0, 0], q: turn }, { p: [8, 0, 0], q: turn }))).toBe(true);
   });
 
   it('fits a figure of another size', async () => {

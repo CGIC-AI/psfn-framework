@@ -18,7 +18,7 @@ function setUp(objects: StageObjects | null = null, sound?: LineSound) {
     reach: vi.fn<EmbodimentStage['reach']>((effector, target, { owner = '' } = {}) => {
       if (held.some(one => one.effector === effector && one.owner !== owner)) return false;
       held.splice(0, held.length, ...held.filter(one => one.effector !== effector));
-      if (target) held.push({ effector, owner, pinned: false, missing: 0.5 });
+      if (target) held.push({ effector, owner, pinned: false, frame: null, missing: 0.5 });
       return true;
     }),
   };

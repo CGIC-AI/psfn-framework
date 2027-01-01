@@ -422,14 +422,15 @@ export class Companion {
     if (!posed || SIDES.some(side => this.live?.hands.busy(side))) return posed;
     // Only pins change a pose for good. Without another one it is still the very pose she took.
     const now = this.posing!.saved();
-    const same = now.pins.length === posed.pins.length && now.pins.every(({ effector, at }) => posed.pins.some(pin =>
-      pin.effector === effector && Math.hypot(...pin.at.map((one, axis) => one * now.height / posed.height - at[axis]!)) < UNMOVED * now.height));
+    const same = now.pins.length === posed.pins.length && now.pins.every(({ effector, at, frame, turn }) => posed.pins.some(pin =>
+      pin.effector === effector && pin.frame === frame && !pin.turn === !turn
+      && Math.hypot(...pin.at.map((one, axis) => one * (frame ? 1 : now.height / posed.height) - at[axis]!)) < UNMOVED * now.height));
     return same ? posed : now;
   }
 
   /** What holds her legs, so that she cannot go anywhere. */
   private get rooted(): boolean {
-    return this.posed !== null || (this.posing?.held.some(({ effector, owner }) => owner !== SEAT && (isFoot(effector) || effector === 'hips')) ?? false);
+    return this.posed !== null || (this.posing?.held.some(({ effector, owner, frame }) => owner !== SEAT && (isFoot(effector) || effector === 'hips' || frame === 'world')) ?? false);
   }
 
   /** Programs let go of her before she moves away from what they made her reach for. */

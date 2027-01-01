@@ -54,3 +54,11 @@ it('keeps one size when the poses come from figures of several', () => {
 });
 
 it('shows nothing when a pose is missing', () => { expect(sampleClip(GREETING, new Map([['low', armPose(0)]]), 10)).toBeNull(); });
+
+it('leaves a pin of the room where it is for a figure of every size, and never mixes it with one of hers', () => {
+  const fixed = armPose(0, { height: 1.8, pins: [{ effector: 'leftHand', at: [1, 1, 1], frame: 'world' }] });
+  const clip = { ...GREETING, duration: 60, keys: [{ tick: 0, pose: 'low', expressions: [] }, { tick: 20, pose: 'fixed', expressions: [] }, { tick: 40, pose: 'own', expressions: [] }] };
+  const own = armPose(0, { pins: [{ effector: 'leftHand', at: [0, 1, 0] }] });
+  const all = new Map([['low', armPose(0)], ['fixed', fixed], ['own', own]]);
+  for (const tick of [20, 30]) expect(sampleClip(clip, all, tick)!.pose.pins).toEqual(fixed.pins);
+});

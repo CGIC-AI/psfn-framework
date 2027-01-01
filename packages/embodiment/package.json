@@ -41,6 +41,9 @@
   },
   "scripts": {
     "build": "node build.mjs",
+    "app": "node ../../companion-ui/node_modules/vite/bin/vite.js --config app/vite.config.ts",
+    "app:build": "node ../../companion-ui/node_modules/vite/bin/vite.js build --config app/vite.config.ts",
+    "app:preview": "node ../../companion-ui/node_modules/vite/bin/vite.js preview --config app/vite.config.ts",
     "demo": "node build.mjs && node ../../companion-ui/node_modules/vite/bin/vite.js --config demo/vite.config.ts",
     "demo:build": "node build.mjs && node ../../companion-ui/node_modules/vite/bin/vite.js build --config demo/vite.config.ts",
     "sample": "node sample/make-figure.mjs",

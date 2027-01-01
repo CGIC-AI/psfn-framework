@@ -5,4 +5,4 @@ export const alias = {
 };
 
 /** Shared files must find these in the Garden's packages, never in the PWA's. */
-export const dedupe = ['three', '@pixiv/three-vrm', '@pixiv/three-vrm-animation'];
+export const dedupe = ['three', '@pixiv/three-vrm', '@pixiv/three-vrm-animation', '@dimforge/rapier3d-compat'];

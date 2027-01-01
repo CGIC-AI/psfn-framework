@@ -12,6 +12,7 @@
     "test": "vitest run --config vitest.config.ts"
   },
   "devDependencies": {
+    "@dimforge/rapier3d-compat": "0.21.0",
     "@pixiv/three-vrm": "3.5.4",
     "@pixiv/three-vrm-animation": "3.5.4",
     "@sveltejs/adapter-static": "4.0.1",

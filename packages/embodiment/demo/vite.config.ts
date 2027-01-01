@@ -1,18 +1,8 @@
 import { resolve } from 'node:path';
-import type { Plugin, UserConfig } from 'vite';
+import type { UserConfig } from 'vite';
+import { INTERFACE, peers } from '../in-repository.js';
 
 const PACKAGE = resolve(import.meta.dirname, '..');
-const INTERFACE = resolve(PACKAGE, '../../companion-ui');
-
-/** In this repository the packages that the stage needs lie with `companion-ui`. Elsewhere npm puts them where they belong. */
-const peers: Plugin = {
-  name: 'peers',
-  enforce: 'pre',
-  resolveId(id, importer) {
-    return /^(?:three|@pixiv|@dimforge)(?:\/|$)/u.test(id) && !importer?.startsWith(INTERFACE)
-      ? this.resolve(id, resolve(INTERFACE, 'package.json'), { skipSelf: true }) : null;
-  },
-};
 
 export default {
   root: import.meta.dirname,

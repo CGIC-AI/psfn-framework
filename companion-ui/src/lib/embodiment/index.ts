@@ -11,7 +11,10 @@ export type { AvatarManifest, OpenAvatarFile } from './avatar-source.js';
 export { AvatarModelError } from './model-file.js';
 export type { MouthShape, SpeechSource } from './mouth.js';
 export type { DeviceClass, QualityChoice } from './quality.js';
-export type { Held, ReachOptions } from './reach/posing.js';
+export type { Held, PinFrame, PinOptions, ReachOptions } from './reach/posing.js';
+export type {
+  ClipPlayer, Editing, Immersive, PartState, PoseEditing, RoomEditing, SpatialControl, Tool, Unsubscribe,
+} from './editing/types.js';
 export { parsePose, POSE_SCHEMA } from './reach/saved-pose.js';
 export type { SavedPin, SavedPose } from './reach/saved-pose.js';
 export { EFFECTORS } from './reach/effectors.js';

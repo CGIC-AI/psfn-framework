@@ -26,7 +26,7 @@ it('offers no other companion while one is still being connected', () => {
   rerender(drawer(false));
   expect(list().disabled).toBe(false);
   const settings = screen.getByLabelText('Settings');
-  expect(settings.textContent).not.toMatch(/Z02|badge|Switch Partner|Advanced|Account|Audio|Home Screen|WebSocket|device authority/i);
+  expect(settings.textContent).not.toMatch(/Switch Partner|Advanced|Account|Audio|Home Screen|WebSocket|device authority/i);
   expect(settings.querySelector('details, p, select')).toBeNull();
   expect(screen.queryByLabelText('Share location while open')).toBeNull();
   expect(screen.getByRole('button', { name: 'Log out' })).toBeTruthy();

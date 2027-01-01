@@ -13,13 +13,13 @@ measurement shows it.
 
 | Milestone of the specification | Exists | Missing |
 | --- | --- | --- |
-| **M0 Foundation** | A package that can be installed, [`packages/embodiment`](../../packages/embodiment/README.md), proven in an empty project (`npm run verify:embodiment-package`). One folder that needs only `three` and the three-vrm packages, and reaches PSFN through `protocol.ts` alone (`boundary.test.ts`). One clock of 60 steps a second with pictures in between; the same life at 30, 60, 72, 90 and 144 Hz (`companion.test.ts`) | Publishing it. Three of the five versioned schemas: saved poses and the messages of a controller have theirs |
-| **M1 Presence** | Import of VRM 1.0, VRM 0.x and plain GLB, with a failed import leaving the old figure in place. Idle life, blinking, gaze, feelings, gestures, lip movement from sound or from timed cues, captions, two rooms, four times of day. An original sample figure with thirteen motions, made by a script. A demo page without PSFN, network or account | Real speech with timed cues |
-| **M2 Posing** | Arms, hands and fingers stay out of the body. Hands, feet, hips and head can be dragged with mouse, finger and keys, and pinned, within the limits of the joints. Poses are saved and fit other figures (`reach/`) | Turning a part by hand, a list of poses with undo, obstacles, grabbing in a headset. A button for it in the app |
-| **M3 Actions** | Look, express, gesture, say and reach, each with exactly one end; claims on arms, eyes, face and voice; a hard stop; the same way in for buttons and for a controller on a socket (`actions/`). Touch events by place | Looking at things, gestures of one arm. Walking around furniture, sitting, standing up. Sound that a controller sends. A run with a real controller at the other end |
-| **M4 Objects** | Nothing | Things with weight, picking up, putting down, an arm that yields |
-| **M5 Clothes and physics** | Loose cloth, soft tissue and hair, simulated beside the page and planned automatically from spring bones. Hands rest on cloth | Changing single garments, shape sliders, cloth that collides with itself |
-| **M6 World and editor** | The room, the light and the camera are remembered | Editing a room, a timeline for motions, saves that survive a crash, moving a scene to another device |
+| **M0 Foundation** | A package that can be installed, [`packages/embodiment`](../../packages/embodiment/README.md), proven in an empty project (`npm run verify:embodiment-package`). One folder that needs only `three`, the three-vrm packages and Rapier, and reaches PSFN through `protocol.ts` alone (`boundary.test.ts`). One clock of 60 steps a second with pictures in between; the same life at 30, 60, 72, 90 and 144 Hz (`companion.test.ts`). Versioned formats for avatars, rooms, poses, motions, saves and messages | Publishing it |
+| **M1 Presence** | Import of VRM 1.0, VRM 0.x and plain GLB, with a failed import leaving the old figure in place. Idle life, blinking, gaze, feelings, gestures, lip movement from sound or from timed cues, captions, speech that a controller streams and that can be cut short. Two rooms, four times of day, and a furnished one. An original sample figure, full and sparse, with thirteen motions and a spoken line, all made by scripts. A demo page without PSFN, network or account | Starting again without a network |
+| **M2 Posing** | Arms, hands and fingers stay out of the body. Hands, feet, hips and head can be dragged with mouse, finger and keys, and pinned, within the limits of the joints. Poses are saved and fit other figures (`reach/`). Hands and forearms stop at furniture (`objects/guard.ts`) | Turning a part by hand, a list of poses with undo, grabbing in a headset. A button for it in the app |
+| **M3 Actions** | Look, express, gesture, say, reach, walk, sit, stand, pick up and place, each with exactly one end; claims on arms, legs, eyes, face and voice; a hard stop (`actions/`, `world/`). She walks around furniture, says when a way is blocked, and can try again. The same way in for buttons and for a controller on a socket, with consent, quotas and an [example controller](../../packages/embodiment/peer/README.md). Touch events by place | Gestures of one arm |
+| **M4 Objects** | Things with weight. She picks a cup up with either hand, carries it and puts it down; the person can take the hand away at any time. Arms that yield when pushed, by choice (`objects/`) | The weight of a thing in a yielding arm. A torso and legs that yield fall over in the experiment and are not offered |
+| **M5 Clothes and physics** | Loose cloth, soft tissue and hair, simulated beside the page and planned automatically from spring bones. Hands rest on cloth. Garments that change one by one, shape sliders, presets and spring tuning, with a failed change taken back (`wardrobe/`, `sidecars/`). A linter for avatar packages and a tool that tries every garment in every pose | Cloth that collides with itself |
+| **M6 World and editor** | Rooms as data. Saves that survive a crash, a full disk and a second tab, and one file that takes a world to another device (`documents/`, `storage/`). The logic of editing rooms and of motions made of poses, with undo | The editor itself |
 | **M7 Devices** | Quality chosen per device and then measured. AR on iPhone and on headsets | Long runs on real phones and headsets. Desktop packages. VR with controllers |
 
 ## Where we go another way
@@ -27,7 +27,7 @@ measurement shows it.
 | The specification | We | Why |
 | --- | --- | --- |
 | A new workspace from nothing | Grow the stage that exists | It already covers much of M1 and M5, with tests |
-| Rapier for everything, its cloth first | Our own solver for cloth and tissue. Rapier when the first object with weight arrives | Ours is measured on real garments and keeps hands on fabric. A comparison with Rapier's cloth is still owed |
+| Rapier for everything, its cloth first | Our own solver for cloth and tissue. Rapier for things with weight and for arms that yield | Ours is measured on real garments and keeps hands on fabric. A comparison with Rapier's cloth is still owed |
 | VRM 1.0 only | VRM 0.x and plain GLB as well, turned into the same form when they open (`rig/`) | Most avatars people own are not VRM 1.0 |
 | At most four steps to catch up | Six | With four, hair swings differently at ten pictures a second |
 | Physics inside each step | Body contact inside each step, cloth in a worker, one picture late | The page stays fluid while the cloth is busy |
@@ -48,9 +48,12 @@ Each step leaves something that runs.
    (`reach/posing.test.ts`).
 3. **Actions with an outcome.** Done for look, express, gesture, say and reach: each ends exactly once, also when it is
    interrupted (`actions/scheduler.test.ts`, and on the real stage in `embodiment-stage.spec.ts`).
-4. **A room to live in.** Obstacles, a way around them, a seat, and one object to pick up and put down. Here Rapier comes in.
-5. **Wardrobe.** Garments that change one by one on the same figure.
-6. **Saves and an editor.** Poses first, then rooms and motions.
+4. **A room to live in.** Done: obstacles, a way around them, a seat, and a cup to pick up and put down. Rapier
+   came in here and is loaded with the first room that has things in it (`embodied-world.spec.ts`).
+5. **Wardrobe.** Done: garments change one by one on the same figure, also while she sits or carries something.
+6. **Saves.** Done: a page that is opened anew finds her where she was, with what she wore and held.
+7. **An editor** for poses, rooms, motions and clothes, which also runs without a network.
+8. **Devices.** Immersive rooms with tracked controllers, a desktop app, long runs.
 
 A run on real devices belongs to every step and does not wait for the end.
 
@@ -63,6 +66,10 @@ A run on real devices belongs to every step and does not wait for the end.
 - A hand that is led into her body is kept out of it, and then misses its mark by up to 10 cm. Low and far targets fall
   4 to 12 cm short. An action that reaches there fails as `unreachable`.
 - While a page is hidden she takes no steps, but the deadlines of actions go on. A reach there ends as `timeout`.
+  A paused stage is different: everything ends as `cancelled` with `localStop`, and new commands are refused until it goes on.
+- While she sits, a skirt is laid over the seat by its bones. It spreads wide and does not swing.
+- Only hands and forearms stop at furniture. Her knees can touch the front of a desk.
+- Boxes and cylinders up to 11 cm wide can be picked up, and only upright.
 - Her gestures are motions of the whole body, so a gesture and a reach cannot go together.
 - The schemas and examples that the specification refers to were not supplied. The fields of the controller's messages
   are ours and may have to change.

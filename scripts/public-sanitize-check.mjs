@@ -8,6 +8,7 @@ export const DEFAULT_LOCAL_BLOCKLIST_PATH = 'workspace/sanitize/local-blocklist.
 
 const BINARY_EXTENSIONS = new Set([
   '.png', '.jpg', '.jpeg', '.gif', '.webp', '.ico', '.pdf', '.zip', '.gz', '.tar', '.woff', '.woff2',
+  '.glb', '.vrm', '.vrma',
 ]);
 
 const SOURCE_CODE_EXTENSIONS = new Set([

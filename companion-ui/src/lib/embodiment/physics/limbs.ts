@@ -8,6 +8,8 @@ export interface Limb {
   readonly radii: readonly [number, number];
   /** How much longer than from one bone to the other it is: the last bone of a finger has no end of its own. */
   readonly beyond: number;
+  /** An arm or a part of a hand. They follow each other. */
+  readonly arm: boolean;
 }
 
 /** From, to, and whose skin tells its size if that is not the first one's. */
@@ -68,6 +70,6 @@ export function measureLimbs(vrm: VRM, skin: readonly SkinnedMesh[], extra: Read
     const more = extra[owner] ?? 0;
     // Where clothes hide her the skin may be missing; the other half then speaks for both.
     const radii = [first ?? second, second ?? first].map(radius => (radius === null ? null : Math.max(0.005, radius + more)));
-    return radii[0] && radii[1] ? [{ from, to, radii: [radii[0], radii[1]], beyond: end.endsWith('Distal') ? 0.45 : 0 }] : [];
+    return radii[0] && radii[1] ? [{ from, to, radii: [radii[0], radii[1]], beyond: end.endsWith('Distal') ? 0.45 : 0, arm: !/hips|spine|Leg/u.test(start) }] : [];
   });
 }

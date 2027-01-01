@@ -46,7 +46,7 @@ const ball = (): MeshShape => {
 };
 const JELLY = { cell: 0.04, reach: 0.04, pace: 3, fade: 0.3, stretch: 1e-6, press: 0 };
 const figure = (meshes: readonly MeshShape[], more: Partial<FigureShape> = {}): FigureShape =>
-  ({ bones: 1, capsules: NOWHERE, breeze: [0, 0, 0], tissue: null, surface: null, meshes, ...more });
+  ({ bones: 1, capsules: NOWHERE, arms: [0, 0], breeze: [0, 0, 0], tissue: null, surface: null, meshes, ...more });
 const moved = (x: number): Float32Array => { const bone = STANDING.slice(); bone[12] = x; return bone; };
 
 function shown(solver: Solver, part = 0): (vertex: number) => [number, number, number] {
@@ -77,6 +77,32 @@ describe('Solver', () => {
     for (const vertex of solver.parts[0]!.vertices) {
       const [, y, z] = at(vertex);
       expect(Math.hypot(y - 0.8, z - 0.2)).toBeGreaterThan(0.1);
+    }
+  });
+
+  it('lays an arm on cloth that hangs over it', async () => {
+    // The first one is the limb it is worn on.
+    const rod = (y: number): Float32Array<ArrayBuffer> => Float32Array.of(-1, 0.8, -0.2, 0.05, 1, 0.8, -0.2, 0.05, -1, y, 0.25, 0.03, 1, y, 0.25, 0.03);
+    const solver = await Solver.start(module, figure([sheet()], { capsules: rod(2), arms: [1, 2] }));
+    solver.step(STANDING, rod(2), STEP);
+    // Just below the sheet, which has begun to fall.
+    for (let count = 0; count < 20; count += 1) solver.step(STANDING, rod(0.99), STEP);
+    const middle = SIDE * 5 + 5;
+    expect(shown(solver)(middle)[1]).toBeLessThan(0.99 - 0.03);
+  });
+
+  it('keeps cloth on skin that rises below it on a bone of its own', async () => {
+    const spots = Array.from({ length: 900 }, (_, at) => [(at % 30) * 0.02 - 0.29, 0.97, Math.floor(at / 30) * 0.02]);
+    const skin = held(spots.flat(), [0, 1, 0], 0);
+    skin.bones.forEach((_, at) => { if (at % 4 === 0) skin.bones[at] = 1; });
+    const solver = await Solver.start(module, figure([sheet()], { bones: 2, surface: skin }));
+    const pose = (rise: number): Float32Array => { const second = STANDING.slice(); second[13] = rise; return Float32Array.of(...STANDING, ...second); };
+    solver.step(pose(0), NOWHERE, STEP, true);
+    for (let count = 0; count <= 60; count += 1) {
+      solver.step(pose(Math.min(0.1, count * 0.005)), NOWHERE, STEP);
+      const at = shown(solver);
+      const lowest = Math.min(...[...solver.parts[0]!.vertices].filter(vertex => vertex >= SIDE * 2).map(vertex => at(vertex)[1]));
+      expect(lowest).toBeGreaterThan(0.97 + Math.min(0.1, count * 0.005) + 0.002);
     }
   });
 

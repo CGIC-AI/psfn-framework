@@ -19,3 +19,10 @@ impl Capsule {
         (t, away, length(away) - w(centre))
     }
 }
+
+/// Whether a place on her at rest, as she holds her arms out, belongs to an arm: no other limb is nearer.
+pub fn on_arm(point: V, resting: &[Capsule], arms: &core::ops::Range<usize>) -> bool {
+    let far = |rod: &Capsule| rod.near(point).2;
+    let nearest = (0..resting.len()).min_by(|&one, &other| far(&resting[one]).total_cmp(&far(&resting[other])));
+    nearest.is_some_and(|rod| arms.contains(&rod))
+}

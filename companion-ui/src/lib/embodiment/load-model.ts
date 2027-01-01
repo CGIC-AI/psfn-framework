@@ -5,6 +5,7 @@ import { VRM, VRMCore, VRMLoaderPlugin, VRMUtils } from '@pixiv/three-vrm';
 import { createVRMAnimationClip, VRMAnimationLoaderPlugin, type VRMAnimation } from '@pixiv/three-vrm-animation';
 import { AvatarModelError, embeddedResourceUrl, inspectModel, validateModelFile } from './model-file.js';
 import { disposeScenes } from './resources.js';
+import { humanFrom } from './rig/index.js';
 
 /** Parses one self-contained GLB. Nothing inside it can reach the network. */
 async function parseGlb(
@@ -46,7 +47,7 @@ async function parseGlb(
 
 export interface LoadedModel {
   readonly gltf: GLTF;
-  /** Null for a plain GLB, which can be looked at but not acted with. */
+  /** Null for a plain GLB without a human skeleton, which can be looked at but not acted with. */
   readonly vrm: VRM | null;
 }
 
@@ -55,7 +56,7 @@ export async function loadModel(source: File | ArrayBuffer, signal: AbortSignal)
   const data = source instanceof File ? await source.arrayBuffer() : source;
   signal.throwIfAborted();
   const { gltf, hasVrm } = await parseGlb(data, signal, parser => new VRMLoaderPlugin(parser));
-  const vrm = gltf.userData.vrm instanceof VRM ? gltf.userData.vrm : null;
+  const vrm = gltf.userData.vrm instanceof VRM ? gltf.userData.vrm : hasVrm ? null : humanFrom(gltf.scene);
   if (hasVrm && !vrm) {
     disposeScenes(gltf.scenes);
     throw new AvatarModelError('The VRM is missing a supported humanoid or model description.');

@@ -87,7 +87,7 @@ export class Physics {
     const outside = meshes.filter(mesh => mesh.skeleton === first.skeleton && ['skin', 'cloth'].includes(roles[named(mesh)] ?? ''));
     const shapes = moved.map(({ mesh, garment, hair, softness }) => shapeOf(vrm, mesh, { garment, hair }, softness, skin));
     const figure: FigureShape = {
-      bones: first.skeleton.bones.length, capsules: writeLimbs(limbs), breeze: plan.breeze, tissue: plan.tissue?.settings ?? null,
+      bones: first.skeleton.bones.length, capsules: writeLimbs(limbs), arms: armsIn(limbs), breeze: plan.breeze, tissue: plan.tissue?.settings ?? null,
       surface: spotsOn(outside.map((mesh) => {
         const known = moved.findIndex(one => one.mesh === mesh);
         return shapes[known] ?? shapeOf(vrm, mesh, {}, new Float32Array(mesh.geometry.attributes.position?.count ?? 0), skin);
@@ -201,6 +201,11 @@ function hangs({ skeleton, geometry: { attributes: { skinIndex, skinWeight } } }
     if (skinIndex.getComponent(Math.floor(at / 4), at % 4) === mine && skinWeight.getComponent(Math.floor(at / 4), at % 4) > 0.1) return true;
   }
   return false;
+}
+
+function armsIn(limbs: readonly Limb[]): [number, number] {
+  const first = limbs.findIndex(({ arm }) => arm);
+  return first < 0 ? [0, 0] : [first, first + limbs.filter(({ arm }) => arm).length];
 }
 
 function writeLimbs(limbs: readonly Limb[], into = new Float32Array(limbs.length * 8)): Float32Array<ArrayBuffer> {

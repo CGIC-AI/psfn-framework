@@ -2,8 +2,8 @@ import { Matrix4, SkinnedMesh, Vector3, type Material, type Object3D } from 'thr
 import type { VRM, VRMHumanBoneName } from '@pixiv/three-vrm';
 import type { Spots } from './volume.js';
 
-/** The parts of a body that can meet each other. */
-export const REGIONS = ['torso', 'head', 'leftLeg', 'rightLeg', 'leftUpperArm', 'rightUpperArm', 'leftLowerArm', 'rightLowerArm', 'leftHand', 'rightHand'] as const;
+/** The parts of a body that can meet each other, and the loose cloth that hangs close around hips and legs. */
+export const REGIONS = ['torso', 'head', 'leftLeg', 'rightLeg', 'leftUpperArm', 'rightUpperArm', 'leftLowerArm', 'rightLowerArm', 'leftHand', 'rightHand', 'skirt'] as const;
 export type Region = typeof REGIONS[number];
 
 /** The outside of a figure at rest: what a hand would feel, clothes and all. */
@@ -30,6 +30,8 @@ const SOFT_PLACES: readonly VRMHumanBoneName[] = ['hips', 'spine', 'chest', 'upp
 /** One point in every cube of this width and another below clothes this thick, both in metres for a figure of common size. */
 const APART = 0.014;
 const COVER = 0.03;
+/** A hand rests on loose cloth that hangs about this close to her. It pushes in whatever stands out further. */
+const CLOSE = 0.025;
 
 /** Sorts the springs of any avatar, whoever made it. */
 export function swinging(vrm: VRM, roles: Readonly<Record<string, string>> = {}): Swinging {
@@ -97,13 +99,15 @@ export function outsideOf(vrm: VRM, roles: Readonly<Record<string, string>>, spr
   const apart = APART * size;
   const found: Point[] = [];
   const cells = new Map<number, Point[]>();
+  const garments: SkinnedMesh[] = [];
   let layer = 0;
   vrm.scene.traverse((mesh) => {
     if (!(mesh instanceof SkinnedMesh) || !mesh.visible) return;
     const role = roles[(mesh.material as Material).name];
     if (role !== undefined && role !== 'skin' && role !== 'cloth') return;
     layer += 1;
-    pointsOn(mesh, numberOf, springs, apart, (place, carry) => {
+    if (role === 'cloth') garments.push(mesh);
+    pointsOn(mesh, numberOf, springs, false, apart, (place, carry) => {
       const key = cellOf(place, apart);
       const cell = cells.get(key);
       if (cell?.some(one => one.layer === layer && one.nx * place.nx + one.ny * place.ny + one.nz * place.nz >= 0.3)) return;
@@ -113,12 +117,14 @@ export function outsideOf(vrm: VRM, roles: Readonly<Record<string, string>>, spr
     });
   });
   const shown = uncovered(found, COVER * size);
+  const bodyPoints = shown.length;
+  shown.push(...closeCloth(garments, numberOf, springs, found, apart, CLOSE * size).filter(point => !facesIn(point, rods)));
   const humanBones = shown.map(({ bones, shares }) => names[bones[heaviest(shares)]!]!);
   return {
     count: shown.length, carriers, boneNames: names, humanBones,
     positions: Float32Array.from(shown.flatMap(({ x, y, z }) => [x, y, z])), normals: Float32Array.from(shown.flatMap(({ nx, ny, nz }) => [nx, ny, nz])),
     bones: Uint16Array.from(shown.flatMap(({ bones }) => bones)), shares: Float32Array.from(shown.flatMap(({ shares }) => shares)),
-    regions: Uint8Array.from(humanBones, name => REGIONS.indexOf(name ? regionOf(name) : 'torso')),
+    regions: Uint8Array.from(humanBones, (name, at) => REGIONS.indexOf(at >= bodyPoints ? 'skirt' : name ? regionOf(name) : 'torso')),
     soft: Float32Array.from(shown, ({ bones, shares }) => bones.reduce((sum, bone, lane) => sum + (springs.soft.has(carriers[bone]!) ? shares[lane]! : 0), 0)),
   };
 }
@@ -132,7 +138,7 @@ const keyOf = (x: number, y: number, z: number): number => (x + 2048) * 16777216
 const cellOf = ({ x, y, z }: Pick<Point, 'x' | 'y' | 'z'>, wide: number): number => keyOf(Math.floor(x / wide), Math.floor(y / wide), Math.floor(z / wide));
 
 /** Points on the triangles of a mesh, so close together that a coarse model is covered as densely as a fine one. */
-function pointsOn(mesh: SkinnedMesh, numberOf: (bone: Object3D) => number, springs: Swinging, apart: number, see: (place: Place, carry: () => Carried) => void): void {
+function pointsOn(mesh: SkinnedMesh, numberOf: (bone: Object3D) => number, springs: Swinging, swings: boolean, apart: number, see: (place: Place, carry: () => Carried) => void): void {
   const { attributes: { position, normal, skinIndex, skinWeight }, index } = mesh.geometry;
   if (!position || !normal || !skinIndex || !skinWeight) return;
   const bones = mesh.skeleton.bones.map(numberOf);
@@ -157,7 +163,7 @@ function pointsOn(mesh: SkinnedMesh, numberOf: (bone: Object3D) => number, sprin
   const corners = index?.count ?? position.count;
   for (let at = 0; at + 2 < corners; at += 3) {
     const three = [at, at + 1, at + 2].map(corner => index?.getX(corner) ?? corner) as [number, number, number];
-    if (loose[three[0]] || loose[three[1]] || loose[three[2]]) continue;
+    if (three.some(corner => loose[corner] === 1) !== swings) continue;
     const edge = (a: number, b: number): number => {
       const x = places[a * 3]! - places[b * 3]!, y = places[a * 3 + 1]! - places[b * 3 + 1]!, z = places[a * 3 + 2]! - places[b * 3 + 2]!;
       return Math.sqrt(x * x + y * y + z * z);
@@ -188,6 +194,23 @@ function pointsOn(mesh: SkinnedMesh, numberOf: (bone: Object3D) => number, sprin
       });
     }
   }
+}
+
+/** The loose parts of clothes that hang close to the body, one point in every cube. */
+function closeCloth(garments: readonly SkinnedMesh[], numberOf: (bone: Object3D) => number, springs: Swinging, body: readonly Point[], apart: number, close: number): Point[] {
+  const near = new Set<number>();
+  for (const { x, y, z } of body) {
+    const [cx, cy, cz] = [x, y, z].map(value => Math.floor(value / close)) as [number, number, number];
+    for (let dx = -1; dx <= 1; dx += 1) for (let dy = -1; dy <= 1; dy += 1) for (let dz = -1; dz <= 1; dz += 1) near.add(keyOf(cx + dx, cy + dy, cz + dz));
+  }
+  const taken = new Map<number, Point>();
+  for (const mesh of garments) {
+    pointsOn(mesh, numberOf, springs, true, apart, (place, carry) => {
+      const key = cellOf(place, apart);
+      if (!taken.has(key) && near.has(cellOf(place, close))) taken.set(key, { ...place, ...carry(), layer: 0 });
+    });
+  }
+  return [...taken.values()];
 }
 
 type Rod = readonly [Vector3, Vector3];

@@ -1,6 +1,6 @@
 //! One piece of clothing. Its points follow the skin where it sits tight, and fall, swing and crease where it is loose.
-use crate::surface::along;
-use crate::capsules::Capsule;
+use crate::surface::{along, Surface};
+use crate::capsules::{on_arm, Capsule};
 use crate::links::{Link, Links};
 use crate::math::*;
 use crate::mesh;
@@ -30,6 +30,10 @@ pub struct Settings {
 
 /// A jump this long between two pictures is a new place, not a movement.
 const JUMP: f32 = 0.4;
+/// The skin below a point counts when the spots around know it this well, from 0 to 1.
+const KNOWN: f32 = 0.3;
+/// So far an arm that comes from below may push cloth in one small step to get on top of it, in metres.
+const PUSHES: f32 = 0.004;
 /// Cloth never hangs further from what holds it than along its threads, and this much give.
 const GIVE: f32 = 1.02;
 
@@ -68,6 +72,13 @@ pub struct Cloth {
     /// For every rod, how far each point has to stay outside of it. Where a rod is thicker than she is, the
     /// dress she was fitted with is right and the rod is wrong.
     apart: Vec<Vec<f32>>,
+    /// Points that belong to a sleeve. Arms are inside of it, and lie on all other cloth from outside.
+    sleeve: Vec<bool>,
+    arms: core::ops::Range<usize>,
+    /// The same for her skin, for each free point; and where that skin is during this step: a place, the way out, and
+    /// in `w` how far out of that place the point has to be at its end.
+    above: Vec<f32>,
+    backstop: Vec<Option<(V, V)>>,
     of: Vec<u32>,
     drawn_normal: Vec<V>,
     pub positions: Vec<f32>,
@@ -76,7 +87,7 @@ pub struct Cloth {
 }
 
 impl Cloth {
-    pub fn new(set: Settings, vertices: &[V], normals: &[V], outs: &[V], skins: &[Skin], loose: &[f32], sink: &[f32], index: &[u32], resting: &[Capsule], tissue: Option<(&Tissue, &[f32])>) -> Cloth {
+    pub fn new(set: Settings, vertices: &[V], normals: &[V], outs: &[V], skins: &[Skin], loose: &[f32], sink: &[f32], index: &[u32], resting: &[Capsule], arms: &core::ops::Range<usize>, tissue: Option<(&Tissue, &[f32])>, surface: Option<&Surface>) -> Cloth {
         let (all_of, first) = mesh::weld(vertices);
         let all_loose: Vec<f32> = first.iter().map(|&vertex| loose[vertex as usize]).collect();
         // Only triangles with a loose corner matter; their other corners hold them.
@@ -119,8 +130,14 @@ impl Cloth {
         let mut pos: Vec<V> = rest.iter().zip(&held).map(|(&p, &is)| with_w(p, if is { 0.0 } else { 1.0 })).collect();
         pos.extend([all(0.0); 8]);
         let apart = resting.iter().map(|rod| rest.iter().map(|&p| rod.near(p).2.min(set.thickness)).collect()).collect();
+        let sleeve: Vec<bool> = rest.iter().map(|&p| on_arm(p, resting, arms)).collect();
+        let free: Vec<u32> = (0..count as u32).filter(|&point| !held[point as usize]).collect();
+        let above = free.iter().map(|&point| {
+            let skin = surface.and_then(|surface| surface.outside(rest[point as usize], outs[point as usize], Some(sleeve[point as usize])));
+            skin.map_or(set.thickness, |(far, ..)| far.min(set.thickness))
+        }).collect();
         Cloth {
-            set, loose, pos, tethers, of, apart,
+            set, loose, pos, tethers, of, apart, sleeve, arms: arms.clone(), above, backstop: Vec::with_capacity(free.len()),
             sink: kept.iter().map(|&vertex| sink[vertex as usize]).collect(),
             skin: kept.iter().map(|&vertex| skins[vertex as usize]).collect(),
             rest_normal: outs,
@@ -134,7 +151,7 @@ impl Cloth {
             from: rest.clone(), goal: rest.clone(), normal: vec![all(0.0); count],
             speed: vec![all(0.0); count], hung: vec![all(0.0); count],
             links: Links::new(&links, count as u32),
-            free: (0..count as u32).filter(|&point| !held[point as usize]).collect(),
+            free,
             flat: vec![all(0.0); count], turned: vec![all(0.0); count], shown: rest.clone(),
             positions: vec![0.0; drawn.len() * 3], normals: vec![0.0; drawn.len() * 3],
             vertices: drawn, triangles, rest, fresh: true,
@@ -153,7 +170,7 @@ impl Cloth {
     }
 
     /// Moves the cloth on by `dt` and returns how far, in metres, the point that moved most over the body went.
-    pub fn step(&mut self, world: &World, tissue: Option<&Tissue>, dt: f32, substeps: u32, touched: bool) -> f32 {
+    pub fn step(&mut self, world: &World, tissue: Option<&Tissue>, surface: Option<&Surface>, dt: f32, substeps: u32, touched: bool) -> f32 {
         core::mem::swap(&mut self.from, &mut self.goal);
         let mut furthest = 0.0f32;
         for point in 0..self.goal.len() {
@@ -175,12 +192,31 @@ impl Cloth {
                 self.speed[point] = all(0.0);
             }
         }
-        if dt > 0.0 { self.simulate(world, dt, substeps); }
+        if dt > 0.0 {
+            self.find_skin(surface);
+            self.simulate(world, dt, substeps);
+        }
         for point in 0..self.goal.len() {
             if w(self.pos[point]) == 0.0 { self.pos[point] = with_w(self.goal[point], 0.0); }
             if !touched { self.hung[point] = sub(self.pos[point], self.goal[point]); }
         }
         self.show()
+    }
+
+    /// Where her skin will be below each loose point when this step ends. The bones of the cloth are not those of the
+    /// skin below it: a thigh that rises would come through a hem that hangs on the hips.
+    fn find_skin(&mut self, surface: Option<&Surface>) {
+        self.backstop.clear();
+        let Some(surface) = surface else { return };
+        for (&point, &above) in self.free.iter().zip(&self.above) {
+            let point = point as usize;
+            // It goes along with its bones at least; only what is left then is for the skin to push.
+            let here = add(self.pos[point], sub(self.goal[point], self.from[point]));
+            self.backstop.push(match surface.outside(here, self.normal[point], Some(self.sleeve[point])) {
+                Some((far, out, known)) if known > KNOWN => Some((with_w(here, above - far), out)),
+                _ => None,
+            });
+        }
     }
 
     fn simulate(&mut self, world: &World, dt: f32, substeps: u32) {
@@ -225,18 +261,26 @@ impl Cloth {
                     let (t, away, outside) = is.near(here);
                     let inside = self.apart[*rod][point as usize] - outside;
                     if inside <= 0.0 { continue; }
-                    let out = unit(away);
-                    let mut place = add(here, scale(out, inside));
+                    let mut out = unit(away);
+                    let mut push = inside;
+                    let normal = self.normal[point as usize];
+                    // A hand that the hem has swung over belongs on top of it, so the cloth goes back in under the hand.
+                    if self.arms.contains(rod) && !self.sleeve[point as usize] && dot(out, normal) > 0.0 {
+                        let axis = unit(sub(is.b, is.a));
+                        out = unit(sub(scale(axis, dot(axis, normal)), normal));
+                        push = (w(mix(is.a, is.b, t)) + self.apart[*rod][point as usize] - dot(away, out)).clamp(0.0, PUSHES);
+                    }
+                    let mut place = add(here, scale(out, push));
                     // Cloth that rests on an arm goes along with it.
                     let carried = sub(mix(is.a, is.b, t), mix(was.a, was.b, t));
                     let slid = sub(sub(place, self.speed[point as usize]), carried);
                     let along = sub(slid, scale(out, dot(slid, out)));
                     let long = length(along);
-                    if long > 1e-9 { place = sub(place, scale(along, (friction * inside / long).min(1.0))); }
+                    if long > 1e-9 { place = sub(place, scale(along, (friction * push / long).min(1.0))); }
                     self.pos[point as usize] = with_w(place, 1.0);
                 }
             }
-            for &point in &self.free {
+            for (at, &point) in self.free.iter().enumerate() {
                 let point = point as usize;
                 let goal = mix(self.from[point], self.goal[point], now);
                 let normal = self.normal[point];
@@ -247,7 +291,15 @@ impl Cloth {
                 let far = length(away);
                 let most = reach * loose;
                 if far > most { away = scale(away, most / far); }
-                let place = with_w(add(goal, away), 1.0);
+                let mut place = add(goal, away);
+                if let Some(&Some((skin, out))) = self.backstop.get(at) {
+                    let need = w(skin);
+                    // What lies too deep comes out evenly over the whole step instead of jumping.
+                    let skin = sub(skin, scale(sub(self.goal[point], self.from[point]), 1.0 - now));
+                    let short = (if need > 0.0 { need * now } else { need }) - dot(sub(place, skin), out);
+                    if short > 0.0 { place = add(place, scale(out, short)); }
+                }
+                let place = with_w(place, 1.0);
                 self.speed[point] = scale(sub(place, self.speed[point]), 1.0 / h);
                 self.pos[point] = place;
             }

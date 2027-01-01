@@ -88,7 +88,7 @@ impl Drape {
             let lock = self.lock[point] as usize;
             let side = unit(self.side[lock]);
             if let (true, Some(surface)) = (free > 0.0, surface) {
-                if let Some((far, out, known)) = surface.outside(held, side) {
+                if let Some((far, out, known)) = surface.outside(held, side, None) {
                     if far > 0.0 { self.votes[lock] = add(self.votes[lock], scale(out, known * (1.0 - far / HEARD).max(0.0))); }
                     if far < layer {
                         // Starts without a kink at `layer` and never lets one lock overtake another.

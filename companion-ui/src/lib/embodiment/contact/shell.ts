@@ -21,11 +21,13 @@ const AROUND: Readonly<Partial<Record<Region, readonly Region[]>>> = {
   leftLeg: ['torso'], rightLeg: ['torso'],
   leftUpperArm: ['torso', 'leftLowerArm'], rightUpperArm: ['torso', 'rightLowerArm'],
   leftLowerArm: ['leftUpperArm', 'leftHand'], rightLowerArm: ['rightUpperArm', 'rightHand'],
+  skirt: ['torso', 'leftLeg', 'rightLeg'],
 };
 const BONES: Readonly<Partial<Record<Region, readonly VRMHumanBoneName[]>>> = {
   torso: ['hips', 'spine', 'chest', 'upperChest', 'neck'], head: ['head'],
   leftLeg: ['leftUpperLeg', 'leftLowerLeg', 'leftFoot'], rightLeg: ['rightUpperLeg', 'rightLowerLeg', 'rightFoot'],
   leftUpperArm: ['leftUpperArm'], rightUpperArm: ['rightUpperArm'], leftLowerArm: ['leftLowerArm'], rightLowerArm: ['rightLowerArm'],
+  skirt: ['hips', 'leftUpperLeg', 'rightUpperLeg'],
 };
 /** Width of the grid, in metres for a figure of common size. */
 const CELL = 0.012;

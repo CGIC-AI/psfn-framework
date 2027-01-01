@@ -26,6 +26,8 @@ pub struct World {
     pub bones: Vec<Frame>,
     pub capsules: Vec<Capsule>,
     pub capsules_before: Vec<Capsule>,
+    /// Which of them are arms and hands. They lie on what she wears elsewhere, and never below it.
+    pub arms: core::ops::Range<usize>,
     breeze: V,
     time: f32,
 }
@@ -79,6 +81,7 @@ pub extern "C" fn scene_new(bones: usize, capsules: usize, rate: f32) -> *mut Sc
             bones: vec![Frame::zero(); bones],
             capsules: vec![AWAY; capsules + 1],
             capsules_before: vec![AWAY; capsules + 1],
+            arms: 0..0,
             breeze: all(0.0), time: 0.0,
         },
         tissue: None, surface: None, touch: Touch { ray: None, hand: Hand { at: all(0.0), way: all(0.0), there: 0.0 } }, parts: Vec::new(), bones_in: vec![0.0; bones * 16], capsules_in: vec![0.0; capsules * 8], rate, started: false,
@@ -95,6 +98,10 @@ pub extern "C" fn scene_capsules(scene: &mut Scene) -> *mut f32 { scene.capsules
 
 #[no_mangle]
 pub extern "C" fn scene_breeze(scene: &mut Scene, x: f32, y: f32, z: f32) { scene.world.breeze = v(x, y, z, 0.0); }
+
+/// Says which capsules are arms and hands. Comes before the garments.
+#[no_mangle]
+pub extern "C" fn scene_arms(scene: &mut Scene, first: usize, end: usize) { scene.world.arms = first..end; }
 
 /// Her limbs, and the hand as the last of them.
 fn rods(numbers: &[f32], hand: Capsule) -> Vec<Capsule> {
@@ -180,8 +187,8 @@ pub unsafe extern "C" fn cloth_add(
     if index.iter().any(|&corner| corner as usize >= mesh.count) { return u32::MAX; }
     let numbers = |from: *const f32| core::slice::from_raw_parts(from, mesh.count);
     let cloth = Cloth::new(
-        *settings, &points, &normals, &three(outs, mesh.count), &skins, numbers(loose), numbers(sink), index, &rods(&scene.capsules_in, AWAY),
-        scene.tissue.as_ref().map(|tissue| (tissue, numbers(soft))),
+        *settings, &points, &normals, &three(outs, mesh.count), &skins, numbers(loose), numbers(sink), index, &rods(&scene.capsules_in, AWAY), &scene.world.arms,
+        scene.tissue.as_ref().map(|tissue| (tissue, numbers(soft))), scene.surface.as_ref(),
     );
     scene.parts.push(Part::Cloth(cloth));
     scene.parts.len() as u32 - 1
@@ -208,7 +215,8 @@ pub unsafe extern "C" fn flesh_add(scene: &mut Scene, mesh: &Mesh, soft: *const 
 #[no_mangle]
 pub unsafe extern "C" fn surface_add(scene: &mut Scene, mesh: &Mesh, soft: *const f32) {
     let Read { points, normals, skins } = mesh.read(scene.world.bones.len());
-    scene.surface = Some(Surface::new(&points, &normals, &skins, core::slice::from_raw_parts(soft, mesh.count), scene.tissue.as_ref()));
+    scene.surface = Some(Surface::new(&points, &normals, &skins, core::slice::from_raw_parts(soft, mesh.count), scene.tissue.as_ref(),
+        &rods(&scene.capsules_in, AWAY), &scene.world.arms));
 }
 
 /// Adds hair that swings on its own bones and shall not sink into her.
@@ -280,7 +288,7 @@ pub extern "C" fn step(scene: &mut Scene, dt: f32) -> f32 {
     if let Some(surface) = surface { surface.update(world, tissue.as_ref()); }
     parts.iter_mut().map(|part| match part {
         Part::Drape(drape) => drape.step(world, surface.as_ref(), hand),
-        Part::Cloth(cloth) => cloth.step(world, tissue.as_ref(), dt, substeps, hand.is_some()),
+        Part::Cloth(cloth) => cloth.step(world, tissue.as_ref(), surface.as_ref(), dt, substeps, hand.is_some()),
         Part::Flesh(flesh) => tissue.as_ref().map_or(0.0, |tissue| flesh.show(world, tissue)),
     }).fold(0.0, f32::max)
 }

@@ -25,7 +25,7 @@ const LIFTS = [0.9, 0.25, 0] as const;
 
 /** What an arm may meet. Its own upper arm always lies in its shoulder. */
 const MEETS: Readonly<Record<Side, readonly Region[]>> = {
-  left: ['torso', 'head', 'leftLeg', 'rightLeg', 'rightUpperArm'], right: ['torso', 'head', 'leftLeg', 'rightLeg', 'leftUpperArm'],
+  left: ['torso', 'head', 'leftLeg', 'rightLeg', 'skirt', 'rightUpperArm'], right: ['torso', 'head', 'leftLeg', 'rightLeg', 'skirt', 'leftUpperArm'],
 };
 
 /** A piece of a hand or an arm: a rod with round ends. */

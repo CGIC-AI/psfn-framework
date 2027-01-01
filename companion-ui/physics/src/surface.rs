@@ -1,4 +1,5 @@
 //! The outside of her figure, skin or clothes, as spots that know which way is out. Between them it is smooth.
+use crate::capsules::{on_arm, Capsule};
 use crate::math::*;
 use crate::skin::Skin;
 use crate::tissue::{Inside, Tissue};
@@ -10,7 +11,7 @@ const NONE: u32 = u32::MAX;
 /// A figure with an arm far out still fits; what lies beyond is not found and not touched.
 const MOST_CELLS: usize = 120_000;
 
-struct Spot { rest: V, normal: V, skin: Skin, inside: Option<Inside> }
+struct Spot { rest: V, normal: V, skin: Skin, inside: Option<Inside>, arm: bool }
 
 pub struct Surface {
     spots: Vec<Spot>,
@@ -23,26 +24,31 @@ pub struct Surface {
 }
 
 impl Surface {
-    pub fn new(points: &[V], normals: &[V], skins: &[Skin], soft: &[f32], tissue: Option<&Tissue>) -> Surface {
+    pub fn new(points: &[V], normals: &[V], skins: &[Skin], soft: &[f32], tissue: Option<&Tissue>, resting: &[Capsule], arms: &core::ops::Range<usize>) -> Surface {
         let spots: Vec<Spot> = (0..points.len()).map(|at| Spot {
-            rest: points[at], normal: normals[at], skin: skins[at], inside: tissue.and_then(|tissue| tissue.inside(points[at], soft[at])),
+            rest: points[at], normal: normals[at], skin: skins[at], inside: tissue.and_then(|tissue| tissue.inside(points[at], soft[at])), arm: on_arm(points[at], resting, arms),
         }).collect();
         let count = spots.len();
-        Surface { spots, place: points.to_vec(), out: normals.to_vec(), low: all(0.0), size: [0; 3], first: Vec::new(), next: vec![NONE; count] }
+        let mut surface = Surface { spots, place: points.to_vec(), out: normals.to_vec(), low: all(0.0), size: [0; 3], first: Vec::new(), next: vec![NONE; count] };
+        surface.sort();
+        surface
     }
 
     /// Goes along with her pose.
     pub fn update(&mut self, world: &World, tissue: Option<&Tissue>) {
-        let (mut low, mut high) = (all(f32::INFINITY), all(f32::NEG_INFINITY));
         for (at, spot) in self.spots.iter().enumerate() {
             let frame = spot.skin.frame(&world.bones);
             let mut place = frame.place(spot.rest);
             if let (Some(tissue), Some(inside)) = (tissue, &spot.inside) { place = add(place, tissue.carried(inside)); }
             self.place[at] = with_w(place, 0.0);
             self.out[at] = unit(frame.turn(spot.normal));
-            low = smaller(low, self.place[at]);
-            high = larger(high, self.place[at]);
         }
+        self.sort();
+    }
+
+    /// Puts every spot into its cell.
+    fn sort(&mut self) {
+        let (low, high) = self.place.iter().fold((all(f32::INFINITY), all(f32::NEG_INFINITY)), |(low, high), &place| (smaller(low, place), larger(high, place)));
         self.low = low;
         self.size = [x(sub(high, low)), y(sub(high, low)), z(sub(high, low))].map(|long| if long.is_finite() && long >= 0.0 { (long / HEARD) as usize + 1 } else { 0 });
         let cells = self.size.iter().fold(1usize, |all, &one| all.saturating_mul(one));
@@ -65,8 +71,9 @@ impl Surface {
     }
 
     /// Metres outside of her, the way out, and how well the spots around know it, from 0 to 1. `side` is where the
-    /// point came from: in the middle of an arm every way leads out, and only that one is right.
-    pub fn outside(&self, p: V, side: V) -> Option<(f32, V, f32)> {
+    /// point came from: in the middle of an arm every way leads out, and only that one is right. `arms` asks for nothing
+    /// but her arms, or for everything else.
+    pub fn outside(&self, p: V, side: V, arms: Option<bool>) -> Option<(f32, V, f32)> {
         let [cx, cy, cz] = self.cell(p);
         let [sx, sy, sz] = self.size.map(|long| long as i32);
         if cx < -1 || cy < -1 || cz < -1 || cx > sx || cy > sy || cz > sz { return None; }
@@ -77,7 +84,7 @@ impl Surface {
                 let spot = at as usize;
                 let away = sub(p, self.place[spot]);
                 let near = 1.0 - dot(away, away) / (HEARD * HEARD);
-                if near > 0.0 {
+                if near > 0.0 && arms.is_none_or(|arm| arm == self.spots[spot].arm) {
                     let fits = 0.5 + 0.5 * dot(self.out[spot], side);
                     let weight = near * near * (0.02 + fits * fits);
                     far += weight * dot(away, self.out[spot]);

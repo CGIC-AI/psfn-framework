@@ -47,6 +47,8 @@ export interface FigureShape {
   readonly bones: number;
   /** Both ends of every limb at rest: place and radius. */
   readonly capsules: Float32Array<ArrayBuffer>;
+  /** The first of them that is an arm or a hand, and the first after those. */
+  readonly arms: readonly [first: number, end: number];
   /** Metres a second. */
   readonly breeze: readonly [number, number, number];
   readonly tissue: TissueSettings | null;
@@ -71,6 +73,7 @@ interface Exports {
   scene_new(bones: number, capsules: number, rate: number): number;
   scene_bones(scene: number): number;
   scene_capsules(scene: number): number;
+  scene_arms(scene: number, first: number, end: number): void;
   scene_breeze(scene: number, x: number, y: number, z: number): void;
   scene_reset(scene: number): void;
   tissue_add(scene: number, settings: number, mesh: number, soft: number): void;
@@ -105,6 +108,7 @@ export class Solver {
   private constructor(private readonly wasm: Exports, private readonly figure: FigureShape) {
     this.scene = wasm.scene_new(figure.bones, figure.capsules.length / 8, RATE);
     this.write(wasm.scene_capsules(this.scene), figure.capsules);
+    wasm.scene_arms(this.scene, ...figure.arms);
     wasm.scene_breeze(this.scene, ...figure.breeze);
     const { meshes, tissue, surface } = figure;
     if (tissue) this.lend((put) => { wasm.tissue_add(this.scene, put(Float32Array.from(TISSUE, name => tissue[name])), ...given(joined(meshes), put)); });

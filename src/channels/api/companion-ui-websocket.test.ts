@@ -398,11 +398,11 @@ describe('CompanionUiWebSocketAdapter upgrade policy', () => {
     built.webSocket.emit('message', Buffer.from(JSON.stringify({
       schemaVersion: 1,
       type: 'audio.start',
-      requestId: 'z02-stream-1',
+      requestId: 'stream-1',
     })), false);
     await vi.waitFor(() => expect(built.audioIngress?.start).toHaveBeenCalledOnce());
     await vi.waitFor(() => expect(built.webSocket.sent).toContainEqual(
-      JSON.stringify({ schemaVersion: 1, type: 'audio.ready', requestId: 'z02-stream-1' }),
+      JSON.stringify({ schemaVersion: 1, type: 'audio.ready', requestId: 'stream-1' }),
     ));
     expect(built.audioIngress?.start).toHaveBeenCalledWith(expect.objectContaining({
       companionId,
@@ -419,7 +419,7 @@ describe('CompanionUiWebSocketAdapter upgrade policy', () => {
       JSON.stringify({
         schemaVersion: 1,
         type: 'audio.ack',
-        requestId: 'z02-stream-1',
+        requestId: 'stream-1',
         sequence: 0,
       }),
     ));
@@ -467,11 +467,11 @@ describe('CompanionUiWebSocketAdapter upgrade policy', () => {
     built.webSocket.emit('message', Buffer.from(JSON.stringify({
       schemaVersion: 1,
       type: 'audio.stop',
-      requestId: 'z02-stream-1',
+      requestId: 'stream-1',
     })), false);
     await vi.waitFor(() => expect(built.audioIngress?.stop).toHaveBeenCalledWith('client stop'));
     await vi.waitFor(() => expect(built.webSocket.sent).toContainEqual(
-      JSON.stringify({ schemaVersion: 1, type: 'audio.stopped', requestId: 'z02-stream-1' }),
+      JSON.stringify({ schemaVersion: 1, type: 'audio.stopped', requestId: 'stream-1' }),
     ));
     await built.adapter.stop();
   });
@@ -501,7 +501,7 @@ describe('CompanionUiWebSocketAdapter upgrade policy', () => {
     built.webSocket.emit('message', Buffer.from(JSON.stringify({
       schemaVersion: 1,
       type: 'audio.start',
-      requestId: 'z02-stream-interrupt',
+      requestId: 'stream-interrupt',
     })), false);
     await vi.waitFor(() => expect(built.audioIngress?.start).toHaveBeenCalledOnce());
 
@@ -519,7 +519,7 @@ describe('CompanionUiWebSocketAdapter upgrade policy', () => {
       JSON.stringify({
         schemaVersion: 1,
         type: 'audio.turn.started',
-        requestId: 'z02-stream-interrupt',
+        requestId: 'stream-interrupt',
       }),
     ));
 
@@ -528,7 +528,7 @@ describe('CompanionUiWebSocketAdapter upgrade policy', () => {
     built.webSocket.emit('message', Buffer.from(JSON.stringify({
       schemaVersion: 1,
       type: 'audio.interrupt',
-      requestId: 'z02-stream-interrupt',
+      requestId: 'stream-interrupt',
     })), false);
     await vi.waitFor(() => expect(input.signal?.aborted).toBe(true));
     finishAction();
@@ -537,7 +537,7 @@ describe('CompanionUiWebSocketAdapter upgrade policy', () => {
       JSON.stringify({
         schemaVersion: 1,
         type: 'audio.turn.ended',
-        requestId: 'z02-stream-interrupt',
+        requestId: 'stream-interrupt',
       }),
     ));
     expect(built.webSocket.sent).toContainEqual(JSON.stringify({
@@ -558,7 +558,7 @@ describe('CompanionUiWebSocketAdapter upgrade policy', () => {
     built.webSocket.emit('message', Buffer.from(JSON.stringify({
       schemaVersion: 1,
       type: 'audio.start',
-      requestId: 'z02-stream-failure',
+      requestId: 'stream-failure',
     })), false);
     await vi.waitFor(() => expect(built.audioIngress?.start).toHaveBeenCalledOnce());
 
@@ -576,7 +576,7 @@ describe('CompanionUiWebSocketAdapter upgrade policy', () => {
       JSON.stringify({
         schemaVersion: 1,
         type: 'audio.turn.started',
-        requestId: 'z02-stream-failure',
+        requestId: 'stream-failure',
       }),
     ));
 
@@ -586,7 +586,7 @@ describe('CompanionUiWebSocketAdapter upgrade policy', () => {
     await vi.waitFor(() => expect(built.audioIngress?.cancel)
       .toHaveBeenCalledWith('transcription failed'));
     expect(built.webSocket.sent).toContainEqual(JSON.stringify({
-      schemaVersion: 1, type: 'audio.failed', requestId: 'z02-stream-failure',
+      schemaVersion: 1, type: 'audio.failed', requestId: 'stream-failure',
     }));
     finishAction();
     await delivering;
@@ -614,13 +614,13 @@ describe('CompanionUiWebSocketAdapter upgrade policy', () => {
     built.webSocket.emit('message', Buffer.from(JSON.stringify({
       schemaVersion: 1,
       type: 'audio.start',
-      requestId: 'z02-start-a',
+      requestId: 'start-a',
     })), false);
     await vi.waitFor(() => expect(built.audioIngress?.start).toHaveBeenCalledOnce());
     built.webSocket.emit('message', Buffer.from(JSON.stringify({
       schemaVersion: 1,
       type: 'audio.start',
-      requestId: 'z02-start-b',
+      requestId: 'start-b',
     })), false);
 
     await vi.waitFor(() => expect(built.webSocket.readyState).toBe(WebSocket.CLOSED));

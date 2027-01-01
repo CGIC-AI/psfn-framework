@@ -687,10 +687,8 @@ output capability, which stands for `audio_output` in the ceiling. With it the
 client reassembles a bracketed audio stream (`audio-init` text signal, base64
 `audio` frames, `audio-end`), decodes it through Web Audio, drives
 amplitude-only lipsync on the sprite, and drops any audio outside a bracket,
-malformed base64, or over the size ceiling. The Z02
-BLE badge link (Web Bluetooth, `use-z02-link.ts`) captures PCM through the
-phone and reports `Mic received` / `Mic decoded` — it never claims upstream
-relay, because the shipped transport accepts final transcripts, not raw PCM.
+malformed base64, or over the size ceiling.
+
 The live voice surfaces themselves (Discord voice, the `/v1/voice/ws` API
 websocket, the Satellite Hub) are documented on the voice page, not here.
 

@@ -1,0 +1,103 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "sidecar-body.schema.json",
+  "title": "BodyFile",
+  "description": "What the materials, bones and sliders of a figure are.",
+  "type": "object",
+  "properties": {
+    "schema": { "const": "psfn.sidecar.body/1" },
+    "materials": {
+      "type": "object",
+      "propertyNames": { "$ref": "common.schema.json#/$defs/label" },
+      "additionalProperties": { "$ref": "common.schema.json#/$defs/role" },
+      "maxProperties": 256
+    },
+    "attachments": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": { "$ref": "common.schema.json#/$defs/id" },
+          "bone": { "$ref": "common.schema.json#/$defs/id" },
+          "local": { "$ref": "common.schema.json#/$defs/transform" }
+        },
+        "required": ["id", "bone", "local"],
+        "additionalProperties": false
+      },
+      "maxItems": 256
+    },
+    "joints": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": { "id": { "$ref": "common.schema.json#/$defs/id" }, "node": { "$ref": "common.schema.json#/$defs/label" } },
+        "required": ["id", "node"],
+        "additionalProperties": false
+      },
+      "maxItems": 256
+    },
+    "regions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": { "$ref": "common.schema.json#/$defs/id" },
+          "material": { "$ref": "common.schema.json#/$defs/label" },
+          "within": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "from": {
+                  "type": "array",
+                  "prefixItems": [
+                    { "type": "number", "minimum": -10, "maximum": 10 },
+                    { "type": "number", "minimum": -10, "maximum": 10 },
+                    { "type": "number", "minimum": -10, "maximum": 10 }
+                  ],
+                  "items": false,
+                  "minItems": 3,
+                  "maxItems": 3
+                },
+                "to": {
+                  "type": "array",
+                  "prefixItems": [
+                    { "type": "number", "minimum": -10, "maximum": 10 },
+                    { "type": "number", "minimum": -10, "maximum": 10 },
+                    { "type": "number", "minimum": -10, "maximum": 10 }
+                  ],
+                  "items": false,
+                  "minItems": 3,
+                  "maxItems": 3
+                }
+              },
+              "required": ["from", "to"],
+              "additionalProperties": false
+            },
+            "maxItems": 16
+          }
+        },
+        "required": ["id", "material"],
+        "additionalProperties": false
+      },
+      "maxItems": 256
+    },
+    "shapes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": { "$ref": "common.schema.json#/$defs/id" },
+          "morph": { "$ref": "common.schema.json#/$defs/label" },
+          "min": { "type": "number", "minimum": -1, "maximum": 0 },
+          "max": { "type": "number", "minimum": 0, "maximum": 1 }
+        },
+        "required": ["id", "morph", "min", "max"],
+        "additionalProperties": false
+      },
+      "maxItems": 256
+    }
+  },
+  "required": ["schema", "materials", "attachments", "joints", "regions", "shapes"],
+  "additionalProperties": false
+}

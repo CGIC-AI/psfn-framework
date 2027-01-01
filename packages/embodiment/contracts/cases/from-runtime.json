@@ -1,0 +1,48 @@
+{
+  "schema": "from-runtime.schema.json",
+  "examples": ["examples/from-runtime.json"],
+  "refused": [
+    { "name": "a field that nobody knows", "by": "schema", "patch": [{ "op": "add", "path": "/more", "value": 1 }] },
+    { "name": "a token with a space", "by": "schema", "patch": [{ "op": "replace", "path": "/body/token", "value": "one use" }] },
+    { "name": "an end without a reason", "by": "schema", "patch": [{ "op": "remove", "path": "/body/reason" }], "base": 5 },
+    {
+      "name": "a reason that is for something else",
+      "by": "schema",
+      "patch": [{ "op": "replace", "path": "/body/reason", "value": "disconnected" }],
+      "base": 3
+    },
+    { "name": "a reason where there is none", "by": "schema", "patch": [{ "op": "add", "path": "/body/reason", "value": "busy" }], "base": 2 },
+    { "name": "a posture nobody knows", "by": "schema", "patch": [{ "op": "replace", "path": "/body/posture", "value": "lying" }], "base": 7 },
+    { "name": "a touch that begins with a length", "by": "schema", "patch": [{ "op": "add", "path": "/body/durationMs", "value": 5 }], "base": 9 },
+    { "name": "a touch that ends without one", "by": "schema", "patch": [{ "op": "remove", "path": "/body/durationMs" }], "base": 10 },
+    {
+      "name": "an anchor called viewer",
+      "by": "schema",
+      "patch": [{ "op": "replace", "path": "/body/state/anchors/0/id", "value": "viewer" }],
+      "base": 1
+    },
+    { "name": "an ability nobody knows", "by": "schema", "patch": [{ "op": "add", "path": "/body/capabilities/fly", "value": true }], "base": 1 },
+    { "name": "half a step", "by": "schema", "patch": [{ "op": "replace", "path": "/body/tick", "value": 1.5 }], "base": 2 },
+    {
+      "name": "two gestures of one name",
+      "by": "meaning",
+      "patch": [{ "op": "replace", "path": "/body/capabilities/gestures/0/name", "value": "wave" }],
+      "base": 1
+    },
+    {
+      "name": "two anchors of one name",
+      "by": "meaning",
+      "patch": [{ "op": "replace", "path": "/body/anchors/1/id", "value": "benchSeat" }],
+      "base": 7
+    },
+    { "name": "words of nothing but spaces", "by": "meaning", "patch": [{ "op": "replace", "path": "/body/text", "value": "  " }], "base": 8 },
+    { "name": "a message that is missing", "by": "meaning", "patch": [{ "op": "replace", "path": "/seq", "value": 12 }], "base": 2 },
+    { "name": "another session", "by": "meaning", "patch": [{ "op": "replace", "path": "/session", "value": "other" }], "base": 2 },
+    { "name": "more than 16,384 bytes", "by": "text", "patch": [], "pad": 16385 },
+    {
+      "name": "a key that comes twice",
+      "by": "text",
+      "text": "{\"v\":1,\"session\":\"sample-session\",\"seq\":1,\"kind\":\"hello\",\"body\":{\"token\":\"a\",\"token\":\"b\"}}"
+    }
+  ]
+}

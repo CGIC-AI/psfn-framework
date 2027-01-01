@@ -1,0 +1,106 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "common.schema.json",
+  "title": "Common",
+  "description": "What several formats share.",
+  "$defs": {
+    "id": {
+      "description": "A name that files use for something. The person watching is always called viewer, so nothing else is.",
+      "type": "string",
+      "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$",
+      "not": { "const": "viewer" }
+    },
+    "name": {
+      "description": "What a person calls something, in any script.",
+      "type": "string",
+      "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f ](?:[^\\u0000-\\u001f\\u007f-\\u009f]{0,62}[^\\u0000-\\u001f\\u007f-\\u009f ])?$"
+    },
+    "label": {
+      "description": "What the author of a model has called something.",
+      "type": "string",
+      "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f]{1,128}$",
+      "not": { "const": "__proto__" }
+    },
+    "word": { "description": "A name in a message.", "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$" },
+    "digest": { "description": "SHA-256 in small letters.", "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "path": {
+      "description": "A file next to the document that names it.",
+      "type": "string",
+      "maxLength": 200,
+      "pattern": "^(?:[A-Za-z0-9_-][A-Za-z0-9._-]*/)*[A-Za-z0-9_-][A-Za-z0-9._-]*\\.(?:glb|vrm|vrma|json|txt|md)$"
+    },
+    "place": {
+      "description": "Metres, y up.",
+      "type": "array",
+      "prefixItems": [
+        { "type": "number", "minimum": -50, "maximum": 50 },
+        { "type": "number", "minimum": -50, "maximum": 50 },
+        { "type": "number", "minimum": -50, "maximum": 50 }
+      ],
+      "items": false,
+      "minItems": 3,
+      "maxItems": 3
+    },
+    "turn": {
+      "description": "A quaternion of length 1, give or take 0.0001: x, y, z, w.",
+      "type": "array",
+      "prefixItems": [
+        { "type": "number", "minimum": -1.0001, "maximum": 1.0001 },
+        { "type": "number", "minimum": -1.0001, "maximum": 1.0001 },
+        { "type": "number", "minimum": -1.0001, "maximum": 1.0001 },
+        { "type": "number", "minimum": -1.0001, "maximum": 1.0001 }
+      ],
+      "items": false,
+      "minItems": 4,
+      "maxItems": 4
+    },
+    "transform": {
+      "type": "object",
+      "properties": { "p": { "$ref": "#/$defs/place" }, "q": { "$ref": "#/$defs/turn" } },
+      "required": ["p", "q"],
+      "additionalProperties": false
+    },
+    "span": {
+      "type": "object",
+      "properties": { "min": { "type": "number", "minimum": 0.25, "maximum": 1 }, "max": { "type": "number", "minimum": 1, "maximum": 4 } },
+      "required": ["min", "max"],
+      "additionalProperties": false,
+      "description": "Factors on what the model says."
+    },
+    "share": { "type": "number", "minimum": 0, "maximum": 1 },
+    "time": { "description": "Milliseconds since 1970, as the clock on the wall has them.", "type": "integer", "minimum": 0, "maximum": 8640000000000000 },
+    "expression": {
+      "enum": [
+        "neutral", "admiration", "amusement", "anger", "annoyance", "approval", "caring", "confusion", "curiosity", "desire", "disappointment",
+        "disapproval", "disgust", "embarrassment", "excitement", "fear", "gratitude", "grief", "joy", "love", "nervousness", "optimism", "pride",
+        "realization", "relief", "remorse", "sadness", "surprise"
+      ]
+    },
+    "gesture": { "enum": ["wave", "nod", "head_shake", "shrug", "celebrate", "reach", "offer", "thanks", "laugh", "startle"] },
+    "vowel": { "enum": ["aa", "ih", "ou", "ee", "oh"] },
+    "role": { "enum": ["skin", "hair", "cloth", "metal", "eye", "teeth", "fur"] },
+    "shape": {
+      "description": "How far each slider stands from the figure as it was made.",
+      "type": "object",
+      "propertyNames": { "$ref": "#/$defs/id" },
+      "additionalProperties": { "type": "number", "minimum": -1, "maximum": 1 },
+      "maxProperties": 256
+    },
+    "springs": {
+      "description": "How each chain swings, as factors. What is missing is 1.",
+      "type": "object",
+      "propertyNames": { "$ref": "#/$defs/id" },
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "stiffness": { "type": "number", "minimum": 0.25, "maximum": 4 },
+          "drag": { "type": "number", "minimum": 0.25, "maximum": 4 },
+          "gravity": { "type": "number", "minimum": 0.25, "maximum": 4 }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "maxProperties": 256
+    }
+  }
+}

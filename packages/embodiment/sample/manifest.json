@@ -3,6 +3,7 @@
   "materialRoles": {
     "Skin": "skin",
     "Hair": "hair",
+    "Fur": "fur",
     "Clip": "metal",
     "Brows": "hair",
     "Eyes": "eye",

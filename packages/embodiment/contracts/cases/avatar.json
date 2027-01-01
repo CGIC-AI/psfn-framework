@@ -1,0 +1,48 @@
+{
+  "schema": "avatar.schema.json",
+  "examples": ["examples/avatar.json", "../sample/avatar.json", "../sample/sparse/avatar.json"],
+  "refused": [
+    { "name": "a field that nobody knows", "by": "schema", "patch": [{ "op": "add", "path": "/more", "value": 1 }] },
+    { "name": "another version", "by": "schema", "patch": [{ "op": "replace", "path": "/version", "value": 2 }] },
+    { "name": "a version in words", "by": "schema", "patch": [{ "op": "replace", "path": "/version", "value": "1" }] },
+    { "name": "a yes for a version", "by": "schema", "patch": [{ "op": "replace", "path": "/version", "value": true }] },
+    { "name": "no licence", "by": "schema", "patch": [{ "op": "remove", "path": "/license" }] },
+    { "name": "an address", "by": "schema", "patch": [{ "op": "replace", "path": "/model", "value": "https://example.org/figure.vrm" }] },
+    { "name": "a model that is a program", "by": "schema", "patch": [{ "op": "replace", "path": "/model", "value": "figure.js" }] },
+    {
+      "name": "an extension that nobody knows",
+      "by": "schema",
+      "patch": [{ "op": "add", "path": "/extensions", "value": { "weather": "weather.json" } }]
+    },
+    { "name": "a digest that is too short", "by": "schema", "patch": [{ "op": "replace", "path": "/files/0/sha256", "value": "abc" }] },
+    { "name": "a model that is not listed", "by": "meaning", "patch": [{ "op": "replace", "path": "/model", "value": "other.vrm" }] },
+    {
+      "name": "an extension that is not listed",
+      "by": "meaning",
+      "patch": [{ "op": "add", "path": "/extensions", "value": { "body": "body.json" } }]
+    },
+    {
+      "name": "two paths that are one on some disks",
+      "by": "meaning",
+      "patch": [
+        {
+          "op": "add",
+          "path": "/files/-",
+          "value": { "path": "FIGURE.vrm", "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }
+        }
+      ]
+    },
+    {
+      "name": "a body sidecar where the motions should be",
+      "by": "meaning",
+      "base": 1,
+      "patch": [{ "op": "replace", "path": "/extensions/animations", "value": "sidecars/body.json" }],
+      "within": "package"
+    },
+    {
+      "name": "a key that comes twice",
+      "by": "text",
+      "text": "{\"id\":\"sample\",\"version\":1,\"model\":\"figure.vrm\",\"rigId\":\"one\",\"rigId\":\"other\",\"license\":\"x\",\"files\":[{\"path\":\"figure.vrm\",\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}]}"
+    }
+  ]
+}

@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "sidecar-animations.schema.json",
+  "title": "AnimationsFile",
+  "description": "The motions of a figure.",
+  "type": "object",
+  "properties": {
+    "schema": { "const": "psfn.sidecar.animations/1" },
+    "clips": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": { "$ref": "common.schema.json#/$defs/id" },
+          "path": { "type": "string", "maxLength": 200, "pattern": "^(?:[A-Za-z0-9_-][A-Za-z0-9._-]*/)*[A-Za-z0-9_-][A-Za-z0-9._-]*\\.(?:vrma)$" },
+          "kind": { "enum": ["idle", "listening", "thinking", "talking", "mood", "gesture"] },
+          "loop": { "type": "boolean" },
+          "expression": { "$ref": "common.schema.json#/$defs/expression" },
+          "gesture": { "$ref": "common.schema.json#/$defs/gesture" },
+          "mask": { "const": "body" },
+          "root": { "const": "inPlace" }
+        },
+        "required": ["id", "path", "kind", "loop", "mask", "root"],
+        "additionalProperties": false,
+        "allOf": [
+          {
+            "if": { "properties": { "kind": { "const": "mood" } } },
+            "then": { "properties": { "expression": true }, "required": ["expression"] },
+            "else": { "properties": { "expression": false } }
+          },
+          {
+            "if": { "properties": { "kind": { "const": "gesture" } } },
+            "then": { "properties": { "gesture": true }, "required": ["gesture"] },
+            "else": { "properties": { "gesture": false } }
+          }
+        ]
+      },
+      "maxItems": 256
+    }
+  },
+  "required": ["schema", "clips"],
+  "additionalProperties": false
+}

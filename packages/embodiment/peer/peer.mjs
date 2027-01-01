@@ -11,7 +11,7 @@ if (port === undefined || origin.length === 0) {
   console.error('Say where to listen and which page may connect: node peer.mjs --port 18455 --origin http://127.0.0.1:18441');
   process.exit(2);
 }
-const line = readLine();
+const line = readLine('line.spoken');
 const peer = await openPeer({
   port: Number(port), origins: origin,
   onSession(session) {

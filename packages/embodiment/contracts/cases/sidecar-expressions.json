@@ -1,0 +1,23 @@
+{
+  "schema": "sidecar-expressions.schema.json",
+  "examples": ["../sample/sidecars/expressions.json"],
+  "refused": [
+    { "name": "a field that nobody knows", "by": "schema", "patch": [{ "op": "add", "path": "/more", "value": 1 }] },
+    { "name": "another version", "by": "schema", "patch": [{ "op": "replace", "path": "/schema", "value": "psfn.sidecar.expressions/2" }] },
+    { "name": "a feeling nobody knows", "by": "schema", "patch": [{ "op": "add", "path": "/aliases/envy", "value": "sad" }] },
+    { "name": "a vowel nobody knows", "by": "schema", "patch": [{ "op": "add", "path": "/vowels/uu", "value": { "oh": 1 } }] },
+    { "name": "more than all of it", "by": "schema", "patch": [{ "op": "replace", "path": "/lipsWhileTalking", "value": 1.1 }] },
+    {
+      "name": "an expression she does not have",
+      "by": "meaning",
+      "patch": [{ "op": "add", "path": "/aliases/pride", "value": "grin" }],
+      "within": "package"
+    },
+    {
+      "name": "a vowel made of nothing she has",
+      "by": "meaning",
+      "patch": [{ "op": "add", "path": "/vowels/aa", "value": { "grin": 1 } }],
+      "within": "package"
+    }
+  ]
+}

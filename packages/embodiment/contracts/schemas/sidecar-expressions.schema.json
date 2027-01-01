@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "sidecar-expressions.schema.json",
+  "title": "ExpressionsFile",
+  "description": "Which expressions of the model show a feeling or a vowel.",
+  "type": "object",
+  "properties": {
+    "schema": { "const": "psfn.sidecar.expressions/1" },
+    "aliases": {
+      "type": "object",
+      "propertyNames": { "$ref": "common.schema.json#/$defs/expression" },
+      "additionalProperties": { "$ref": "common.schema.json#/$defs/label" },
+      "maxProperties": 256
+    },
+    "vowels": {
+      "type": "object",
+      "propertyNames": { "$ref": "common.schema.json#/$defs/vowel" },
+      "additionalProperties": {
+        "type": "object",
+        "propertyNames": { "$ref": "common.schema.json#/$defs/label" },
+        "additionalProperties": { "$ref": "common.schema.json#/$defs/share" },
+        "maxProperties": 256
+      },
+      "maxProperties": 256
+    },
+    "lipsWhileTalking": { "$ref": "common.schema.json#/$defs/share" }
+  },
+  "required": ["schema", "aliases", "vowels", "lipsWhileTalking"],
+  "additionalProperties": false
+}

@@ -1,0 +1,47 @@
+{
+  "schema": "to-runtime.schema.json",
+  "examples": ["examples/to-runtime.json"],
+  "refused": [
+    { "name": "a field that nobody knows", "by": "schema", "patch": [{ "op": "add", "path": "/more", "value": 1 }] },
+    { "name": "a kind that nobody knows", "by": "schema", "patch": [{ "op": "replace", "path": "/kind", "value": "shutdown" }] },
+    { "name": "a welcome with words", "by": "schema", "patch": [{ "op": "add", "path": "/body/name", "value": "x" }] },
+    { "name": "an action that nobody knows", "by": "schema", "patch": [{ "op": "replace", "path": "/body/action", "value": "fly" }], "base": 2 },
+    { "name": "a command with a deadline", "by": "schema", "patch": [{ "op": "add", "path": "/body/deadlineMs", "value": 1 }], "base": 2 },
+    { "name": "a point too far away", "by": "schema", "patch": [{ "op": "replace", "path": "/body/target/x", "value": 101 }], "base": 3 },
+    { "name": "a point without a height", "by": "schema", "patch": [{ "op": "remove", "path": "/body/target/y" }], "base": 3 },
+    { "name": "half a millisecond", "by": "schema", "patch": [{ "op": "replace", "path": "/body/durationMs", "value": 0.5 }], "base": 2 },
+    { "name": "a weight in words", "by": "schema", "patch": [{ "op": "replace", "path": "/body/weight", "value": "1" }], "base": 4 },
+    { "name": "a third hand", "by": "schema", "patch": [{ "op": "replace", "path": "/body/hand", "value": "third" }], "base": 5 },
+    { "name": "an id with a line after it", "by": "schema", "patch": [{ "op": "replace", "path": "/body/id", "value": "a1\n" }], "base": 2 },
+    {
+      "name": "words without end",
+      "by": "schema",
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/body/text",
+          "value": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        }
+      ],
+      "base": 6
+    },
+    { "name": "an unknown vowel", "by": "schema", "patch": [{ "op": "replace", "path": "/body/cues/0/vowel", "value": "uu" }], "base": 7 },
+    { "name": "sound with a space in it", "by": "schema", "patch": [{ "op": "replace", "path": "/body/pcm", "value": "AAAA AAA" }], "base": 7 },
+    { "name": "a yes for a version", "by": "schema", "patch": [{ "op": "replace", "path": "/v", "value": true }] },
+    { "name": "the message before the first", "by": "schema", "patch": [{ "op": "replace", "path": "/seq", "value": 0 }] },
+    { "name": "a line of nothing but spaces", "by": "meaning", "patch": [{ "op": "replace", "path": "/body/text", "value": " \u3000\t" }], "base": 6 },
+    { "name": "half a sample", "by": "meaning", "patch": [{ "op": "replace", "path": "/body/pcm", "value": "AAAA" }], "base": 7 },
+    { "name": "a cue that comes later", "by": "meaning", "patch": [{ "op": "replace", "path": "/body/cues/1/at", "value": 7 }], "base": 7 },
+    { "name": "cues out of order", "by": "meaning", "patch": [{ "op": "replace", "path": "/body/cues/0/at", "value": 4 }], "base": 7 },
+    { "name": "the same cue twice", "by": "meaning", "patch": [{ "op": "replace", "path": "/body/cues/1/at", "value": 0 }], "base": 7 },
+    { "name": "a message that is missing", "by": "meaning", "patch": [{ "op": "replace", "path": "/seq", "value": 7 }] },
+    { "name": "another session", "by": "meaning", "patch": [{ "op": "replace", "path": "/session", "value": "other" }] },
+    { "name": "more than 16,384 bytes", "by": "text", "patch": [], "pad": 16385 },
+    {
+      "name": "a key that comes twice",
+      "by": "text",
+      "text": "{\"v\":1,\"session\":\"sample-session\",\"seq\":1,\"kind\":\"getState\",\"kind\":\"welcome\",\"body\":{}}"
+    },
+    { "name": "no JSON", "by": "text", "text": "{\"v\":1" }
+  ]
+}

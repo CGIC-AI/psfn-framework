@@ -1,0 +1,47 @@
+{
+  "schema": "sidecar-body.schema.json",
+  "examples": ["../sample/sidecars/body.json"],
+  "refused": [
+    { "name": "a field that nobody knows", "by": "schema", "patch": [{ "op": "add", "path": "/more", "value": 1 }] },
+    { "name": "another version", "by": "schema", "patch": [{ "op": "replace", "path": "/schema", "value": "psfn.sidecar.body/2" }] },
+    { "name": "a material that nobody knows", "by": "schema", "patch": [{ "op": "add", "path": "/materials/Glass", "value": "glass" }] },
+    { "name": "a slider that leaves out 0", "by": "schema", "patch": [{ "op": "replace", "path": "/shapes/0/min", "value": 0.2 }] },
+    { "name": "a name with a control character", "by": "schema", "patch": [{ "op": "add", "path": "/materials/a\u0007b", "value": "skin" }] },
+    {
+      "name": "two sliders of one name",
+      "by": "meaning",
+      "patch": [
+        { "op": "add", "path": "/shapes/-", "value": { "id": "twice", "morph": "a", "min": -1, "max": 1 } },
+        { "op": "add", "path": "/shapes/-", "value": { "id": "twice", "morph": "b", "min": -1, "max": 1 } }
+      ]
+    },
+    {
+      "name": "a slider without a way",
+      "by": "meaning",
+      "patch": [{ "op": "add", "path": "/shapes/-", "value": { "id": "still", "morph": "a", "min": 0, "max": 0 } }]
+    },
+    {
+      "name": "an empty box",
+      "by": "meaning",
+      "patch": [{ "op": "add", "path": "/regions/-", "value": { "id": "empty", "material": "Skin", "within": [{ "from": [0, 0, 0], "to": [1, 0, 1] }] } }]
+    },
+    {
+      "name": "a bone she does not have",
+      "by": "meaning",
+      "patch": [{ "op": "add", "path": "/attachments/-", "value": { "id": "feather", "bone": "leftWing", "local": { "p": [0, 0, 0], "q": [0, 0, 0, 1] } } }],
+      "within": "package"
+    },
+    {
+      "name": "a role for a material she does not have",
+      "by": "meaning",
+      "patch": [{ "op": "add", "path": "/materials/Cape", "value": "cloth" }],
+      "within": "package"
+    },
+    {
+      "name": "a shape key she does not have",
+      "by": "meaning",
+      "patch": [{ "op": "add", "path": "/shapes/-", "value": { "id": "taller", "morph": "no-such-key", "min": -1, "max": 1 } }],
+      "within": "package"
+    }
+  ]
+}

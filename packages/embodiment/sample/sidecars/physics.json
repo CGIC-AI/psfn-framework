@@ -30,6 +30,45 @@
       }
     },
     {
+      "id": "ears",
+      "roots": [
+        "ear-left-2",
+        "ear-right-2"
+      ],
+      "owner": "spring",
+      "stiffness": {
+        "min": 0.5,
+        "max": 2
+      },
+      "drag": {
+        "min": 0.5,
+        "max": 1.8
+      },
+      "gravity": {
+        "min": 0.25,
+        "max": 3
+      }
+    },
+    {
+      "id": "tail",
+      "roots": [
+        "tail-1"
+      ],
+      "owner": "spring",
+      "stiffness": {
+        "min": 0.5,
+        "max": 2
+      },
+      "drag": {
+        "min": 0.5,
+        "max": 1.8
+      },
+      "gravity": {
+        "min": 0.25,
+        "max": 3
+      }
+    },
+    {
       "id": "skirt",
       "roots": [
         "skirt-1-1",

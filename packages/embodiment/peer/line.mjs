@@ -134,10 +134,10 @@ function wav(samples) {
   return Buffer.concat([header, Buffer.from(samples.buffer)]);
 }
 
-/** The line as it lies in this folder. */
-export function readLine(folder = HERE) {
-  const { text, cues } = JSON.parse(readFileSync(join(folder, 'line.json'), 'utf8'));
-  const data = readFileSync(join(folder, 'line.wav')).subarray(44);
+/** A line as it lies in this folder: `line` is the calculated one, for measuring, and `line.spoken` the one in a human voice. */
+export function readLine(name = 'line') {
+  const { text, sound, cues } = JSON.parse(readFileSync(join(HERE, `${name}.json`), 'utf8'));
+  const data = readFileSync(join(HERE, sound)).subarray(44);
   return { text, cues, samples: Int16Array.from({ length: data.length / 2 }, (_, at) => data.readInt16LE(2 * at)) };
 }
 

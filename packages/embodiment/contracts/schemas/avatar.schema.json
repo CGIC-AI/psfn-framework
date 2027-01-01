@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "avatar.schema.json",
+  "title": "AvatarFile",
+  "description": "The list of contents of an avatar, avatar.json.",
+  "type": "object",
+  "properties": {
+    "id": { "$ref": "common.schema.json#/$defs/id" },
+    "version": { "const": 1 },
+    "model": { "type": "string", "maxLength": 200, "pattern": "^(?:[A-Za-z0-9_-][A-Za-z0-9._-]*/)*[A-Za-z0-9_-][A-Za-z0-9._-]*\\.(?:glb|vrm)$" },
+    "rigId": { "$ref": "common.schema.json#/$defs/id" },
+    "license": { "type": "string", "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f]{1,128}$" },
+    "files": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": { "path": { "$ref": "common.schema.json#/$defs/path" }, "sha256": { "$ref": "common.schema.json#/$defs/digest" } },
+        "required": ["path", "sha256"],
+        "additionalProperties": false
+      },
+      "maxItems": 512,
+      "minItems": 1
+    },
+    "extensions": {
+      "type": "object",
+      "properties": {
+        "body": { "type": "string", "maxLength": 200, "pattern": "^(?:[A-Za-z0-9_-][A-Za-z0-9._-]*/)*[A-Za-z0-9_-][A-Za-z0-9._-]*\\.(?:json)$" },
+        "physics": { "type": "string", "maxLength": 200, "pattern": "^(?:[A-Za-z0-9_-][A-Za-z0-9._-]*/)*[A-Za-z0-9_-][A-Za-z0-9._-]*\\.(?:json)$" },
+        "expressions": { "type": "string", "maxLength": 200, "pattern": "^(?:[A-Za-z0-9_-][A-Za-z0-9._-]*/)*[A-Za-z0-9_-][A-Za-z0-9._-]*\\.(?:json)$" },
+        "outfits": { "type": "string", "maxLength": 200, "pattern": "^(?:[A-Za-z0-9_-][A-Za-z0-9._-]*/)*[A-Za-z0-9_-][A-Za-z0-9._-]*\\.(?:json)$" },
+        "animations": { "type": "string", "maxLength": 200, "pattern": "^(?:[A-Za-z0-9_-][A-Za-z0-9._-]*/)*[A-Za-z0-9_-][A-Za-z0-9._-]*\\.(?:json)$" },
+        "behavior": { "type": "string", "maxLength": 200, "pattern": "^(?:[A-Za-z0-9_-][A-Za-z0-9._-]*/)*[A-Za-z0-9_-][A-Za-z0-9._-]*\\.(?:json)$" },
+        "senses": { "type": "string", "maxLength": 200, "pattern": "^(?:[A-Za-z0-9_-][A-Za-z0-9._-]*/)*[A-Za-z0-9_-][A-Za-z0-9._-]*\\.(?:json)$" }
+      },
+      "required": [],
+      "additionalProperties": false
+    }
+  },
+  "required": ["id", "version", "model", "rigId", "license", "files"],
+  "additionalProperties": false
+}

@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "sidecar-senses.schema.json",
+  "title": "SensesFile",
+  "description": "Where she sees, hears and can be touched.",
+  "type": "object",
+  "properties": {
+    "schema": { "const": "psfn.sidecar.senses/1" },
+    "anchors": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": { "$ref": "common.schema.json#/$defs/id" },
+          "bone": { "$ref": "common.schema.json#/$defs/id" },
+          "local": { "$ref": "common.schema.json#/$defs/transform" },
+          "sense": { "enum": ["sight", "hearing"] }
+        },
+        "required": ["id", "bone", "local", "sense"],
+        "additionalProperties": false
+      },
+      "maxItems": 256
+    },
+    "regions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": { "$ref": "common.schema.json#/$defs/id" },
+          "bone": { "$ref": "common.schema.json#/$defs/id" },
+          "local": { "$ref": "common.schema.json#/$defs/transform" },
+          "touch": { "enum": ["head", "forehead", "nose", "cheek", "lips", "chin", "ear", "shoulder", "arm", "hand", "back", "belly", "foot", "tail", "body"] },
+          "radius": { "type": "number", "minimum": 0.005, "maximum": 0.5 }
+        },
+        "required": ["id", "bone", "local", "touch", "radius"],
+        "additionalProperties": false
+      },
+      "maxItems": 256
+    }
+  },
+  "required": ["schema", "anchors", "regions"],
+  "additionalProperties": false
+}

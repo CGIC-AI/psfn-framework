@@ -10,7 +10,10 @@ const AGAIN = ['blocked', 'unreachable', 'timeout', 'busy'];
  * for each outcome, and `pauseMs` is how long it waits before it tries something again.
  */
 export async function direct(session, { line, tell = () => undefined, pauseMs = 1500 }) {
+  /** True from the moment the person wants no more until what was going on has ended. */
+  let enough = false;
   const ask = async (action, fields) => {
+    if (enough) return { status: 'cancelled', reason: 'interrupted' };
     const result = await session.ask(action, fields);
     tell([action, result.status, result.reason].filter(Boolean).join(' '));
     return result;
@@ -20,7 +23,7 @@ export async function direct(session, { line, tell = () => undefined, pauseMs = 
 
   /** Tries the targets in turn until one works, and says so when something is in the way. */
   async function insist(action, attempts) {
-    for (let turn = 0; turn < TRIES && session.open; turn += 1) {
+    for (let turn = 0; turn < TRIES && session.open && !enough; turn += 1) {
       // Asked anew each time: what she can do may have changed.
       const targets = attempts();
       if (!session.can(action) || targets.length === 0) return false;
@@ -65,10 +68,16 @@ export async function direct(session, { line, tell = () => undefined, pauseMs = 
   const WORDS = { hello: greet, sit, stand: () => ask('stand'), reach, carry };
   let busy = true;
   session.on('input', ({ text }) => {
-    const what = WORDS[text.trim().toLowerCase()];
-    if (busy || !what) { void explain(busy ? 'One moment, please.' : `You can write: ${Object.keys(WORDS).join(', ')}.`); return; }
+    const word = text.trim().toLowerCase();
+    if (word === 'stop') {
+      enough = busy;
+      session.drop();
+      return;
+    }
+    const what = WORDS[word];
+    if (busy || !what) { void explain(busy ? 'One moment, please.' : `You can write: ${[...Object.keys(WORDS), 'stop'].join(', ')}.`); return; }
     busy = true;
-    void what().finally(() => { busy = false; });
+    void what().finally(() => { busy = enough = false; });
   });
   session.on('contact', ({ phase }) => { if (phase === 'begin' && session.can('lookAt')) void ask('lookAt', { target: 'viewer', durationMs: 1500 }); });
 
@@ -79,5 +88,5 @@ export async function direct(session, { line, tell = () => undefined, pauseMs = 
   }
   if (session.can('pickUp')) await carry();
   else if (session.can('reach')) await reach();
-  busy = false;
+  busy = enough = false;
 }

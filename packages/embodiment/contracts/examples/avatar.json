@@ -1,0 +1,8 @@
+{
+  "id": "sample",
+  "version": 1,
+  "model": "figure.vrm",
+  "rigId": "psfnSample",
+  "license": "AGPL-3.0-only",
+  "files": [{ "path": "figure.vrm", "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }]
+}

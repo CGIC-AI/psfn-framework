@@ -1,0 +1,25 @@
+{
+  "snapshot": "snapshot.json",
+  "avatar": "avatar.json",
+  "scene": "scene.json",
+  "poses": { "rest": "rest.json", "raised": "pose.json" },
+  "clips": ["clip.json"],
+  "files": [
+    {
+      "ownerKind": "avatar",
+      "ownerId": "sample",
+      "path": "figure.vrm",
+      "bytes": 10572,
+      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "mayShare": true
+    },
+    {
+      "ownerKind": "scene",
+      "ownerId": "studio",
+      "path": "things/cup.glb",
+      "bytes": 2048,
+      "sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "mayShare": false
+    }
+  ]
+}

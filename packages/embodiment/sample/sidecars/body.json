@@ -3,6 +3,7 @@
   "materials": {
     "Skin": "skin",
     "Hair": "hair",
+    "Fur": "fur",
     "Clip": "metal",
     "Brows": "hair",
     "Eyes": "eye",
@@ -67,7 +68,40 @@
       }
     }
   ],
-  "joints": [],
+  "joints": [
+    {
+      "id": "earLeft1",
+      "node": "ear-left-1"
+    },
+    {
+      "id": "earRight1",
+      "node": "ear-right-1"
+    },
+    {
+      "id": "tail1",
+      "node": "tail-1"
+    },
+    {
+      "id": "tail2",
+      "node": "tail-2"
+    },
+    {
+      "id": "tail3",
+      "node": "tail-3"
+    },
+    {
+      "id": "tail4",
+      "node": "tail-4"
+    },
+    {
+      "id": "tail5",
+      "node": "tail-5"
+    },
+    {
+      "id": "tail6",
+      "node": "tail-6"
+    }
+  ],
   "regions": [
     {
       "id": "sleeves",

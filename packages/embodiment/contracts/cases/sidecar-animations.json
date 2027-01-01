@@ -1,0 +1,71 @@
+{
+  "schema": "sidecar-animations.schema.json",
+  "examples": ["../sample/sidecars/animations.json"],
+  "refused": [
+    { "name": "a field that nobody knows", "by": "schema", "patch": [{ "op": "add", "path": "/more", "value": 1 }] },
+    { "name": "another version", "by": "schema", "patch": [{ "op": "replace", "path": "/schema", "value": "psfn.sidecar.animations/2" }] },
+    { "name": "a motion that moves her face", "by": "schema", "patch": [{ "op": "replace", "path": "/clips/0/mask", "value": "face" }] },
+    { "name": "a motion that walks away", "by": "schema", "patch": [{ "op": "replace", "path": "/clips/0/root", "value": "free" }] },
+    {
+      "name": "a gesture without a name",
+      "by": "schema",
+      "patch": [
+        {
+          "op": "add",
+          "path": "/clips/-",
+          "value": { "id": "twice", "path": "motions/wave.vrma", "kind": "gesture", "loop": true, "mask": "body", "root": "inPlace" }
+        }
+      ]
+    },
+    {
+      "name": "a mood without a feeling",
+      "by": "schema",
+      "patch": [
+        {
+          "op": "add",
+          "path": "/clips/-",
+          "value": { "id": "twice", "path": "motions/wave.vrma", "kind": "mood", "loop": true, "mask": "body", "root": "inPlace" }
+        }
+      ]
+    },
+    {
+      "name": "a habit with a feeling",
+      "by": "schema",
+      "patch": [
+        {
+          "op": "add",
+          "path": "/clips/-",
+          "value": { "id": "twice", "path": "motions/wave.vrma", "kind": "idle", "loop": true, "mask": "body", "root": "inPlace", "expression": "joy" }
+        }
+      ]
+    },
+    {
+      "name": "two motions of one name",
+      "by": "meaning",
+      "patch": [
+        {
+          "op": "add",
+          "path": "/clips/-",
+          "value": { "id": "twice", "path": "motions/wave.vrma", "kind": "idle", "loop": true, "mask": "body", "root": "inPlace" }
+        },
+        {
+          "op": "add",
+          "path": "/clips/-",
+          "value": { "id": "twice", "path": "motions/wave.vrma", "kind": "idle", "loop": true, "mask": "body", "root": "inPlace" }
+        }
+      ]
+    },
+    {
+      "name": "a file that is not listed",
+      "by": "meaning",
+      "patch": [
+        {
+          "op": "add",
+          "path": "/clips/-",
+          "value": { "id": "twice", "path": "motions/none.vrma", "kind": "idle", "loop": true, "mask": "body", "root": "inPlace" }
+        }
+      ],
+      "within": "package"
+    }
+  ]
+}

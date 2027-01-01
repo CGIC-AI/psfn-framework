@@ -1,0 +1,18 @@
+{
+  "schema": "sidecar-behavior.schema.json",
+  "examples": ["../sample/sidecars/behavior.json"],
+  "refused": [
+    { "name": "a field that nobody knows", "by": "schema", "patch": [{ "op": "add", "path": "/more", "value": 1 }] },
+    { "name": "another version", "by": "schema", "patch": [{ "op": "replace", "path": "/schema", "value": "psfn.sidecar.behavior/2" }] },
+    { "name": "a look that never rests", "by": "schema", "patch": [{ "op": "replace", "path": "/eyeContact", "value": 2 }] },
+    { "name": "a gesture nobody knows", "by": "schema", "patch": [{ "op": "add", "path": "/gestures/-", "value": "fly" }] },
+    { "name": "a gesture twice", "by": "schema", "patch": [{ "op": "replace", "path": "/gestures", "value": ["wave", "wave"] }] },
+    { "name": "a motion she does not have", "by": "meaning", "patch": [{ "op": "add", "path": "/idle/dancing", "value": 1 }], "within": "package" },
+    {
+      "name": "a gesture she has no motion for",
+      "by": "meaning",
+      "patch": [{ "op": "add", "path": "/gestures/-", "value": "startle" }],
+      "within": "package"
+    }
+  ]
+}

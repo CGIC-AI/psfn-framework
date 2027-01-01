@@ -1,0 +1,90 @@
+{
+  "schema": "transfer.schema.json",
+  "examples": ["examples/transfer.json"],
+  "refused": [
+    { "name": "a field that nobody knows", "by": "schema", "patch": [{ "op": "add", "path": "/more", "value": 1 }] },
+    { "name": "another version", "by": "schema", "patch": [{ "op": "replace", "path": "/schema", "value": "psfn.transfer/2" }] },
+    {
+      "name": "a digest in capitals",
+      "by": "schema",
+      "patch": [{ "op": "replace", "path": "/snapshotHash", "value": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB" }]
+    },
+    { "name": "a path that leads out", "by": "schema", "patch": [{ "op": "replace", "path": "/files/0/path", "value": "../figure.vrm" }] },
+    { "name": "a path of another system", "by": "schema", "patch": [{ "op": "replace", "path": "/files/0/path", "value": "C:\\figure.vrm" }] },
+    { "name": "a program", "by": "schema", "patch": [{ "op": "replace", "path": "/files/0/path", "value": "setup.js" }] },
+    { "name": "a grant of its own", "by": "schema", "patch": [{ "op": "add", "path": "/files/0/mayShare", "value": true }] },
+    { "name": "a file that is too large", "by": "schema", "patch": [{ "op": "replace", "path": "/files/0/bytes", "value": 134217729 }] },
+    { "name": "a missing file that is not", "by": "schema", "patch": [{ "op": "replace", "path": "/files/1/missing", "value": false }] },
+    { "name": "the revision before the first", "by": "schema", "patch": [{ "op": "replace", "path": "/revision", "value": 0 }] },
+    { "name": "two avatars", "by": "meaning", "patch": [{ "op": "replace", "path": "/documents/2/kind", "value": "avatar" }] },
+    { "name": "no room", "by": "meaning", "patch": [{ "op": "remove", "path": "/documents/1" }] },
+    {
+      "name": "the same document twice",
+      "by": "meaning",
+      "patch": [
+        {
+          "op": "add",
+          "path": "/documents/-",
+          "value": { "kind": "pose", "id": "raised", "sha256": "0000000000000000000000000000000000000000000000000000000000000000" }
+        }
+      ]
+    },
+    {
+      "name": "two paths that are one on some disks",
+      "by": "meaning",
+      "patch": [
+        {
+          "op": "add",
+          "path": "/files/-",
+          "value": {
+            "ownerKind": "avatar",
+            "ownerId": "sample",
+            "path": "Figure.vrm",
+            "bytes": 10572,
+            "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          }
+        }
+      ]
+    },
+    {
+      "name": "the same bytes with two lengths",
+      "by": "meaning",
+      "patch": [
+        {
+          "op": "add",
+          "path": "/files/-",
+          "value": {
+            "ownerKind": "avatar",
+            "ownerId": "sample",
+            "path": "b.vrm",
+            "bytes": 1,
+            "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          }
+        }
+      ]
+    },
+    {
+      "name": "the same bytes here and missing",
+      "by": "meaning",
+      "patch": [
+        {
+          "op": "add",
+          "path": "/files/-",
+          "value": {
+            "ownerKind": "avatar",
+            "ownerId": "sample",
+            "path": "b.vrm",
+            "bytes": 10572,
+            "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "missing": true
+          }
+        }
+      ]
+    },
+    {
+      "name": "a key that comes twice",
+      "by": "text",
+      "text": "{\"schema\":\"psfn.transfer/1\",\"worldId\":\"home\",\"worldId\":\"other\",\"revision\":1,\"snapshotHash\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"documents\":[{\"kind\":\"avatar\",\"id\":\"a\",\"sha256\":\"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\"},{\"kind\":\"scene\",\"id\":\"b\",\"sha256\":\"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\"}],\"files\":[]}"
+    }
+  ]
+}

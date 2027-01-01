@@ -1,0 +1,52 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "snapshot.schema.json",
+  "title": "SnapshotFile",
+  "description": "How a world is right now. Nothing of a conversation has a place in it.",
+  "type": "object",
+  "properties": {
+    "schema": { "const": "psfn.snapshot/2" },
+    "avatar": { "$ref": "common.schema.json#/$defs/id" },
+    "scene": { "$ref": "common.schema.json#/$defs/id" },
+    "name": { "$ref": "common.schema.json#/$defs/name" },
+    "root": { "$ref": "common.schema.json#/$defs/transform" },
+    "posture": { "enum": ["standing", "seated"] },
+    "seat": { "$ref": "common.schema.json#/$defs/id" },
+    "pose": { "$ref": "common.schema.json#/$defs/id" },
+    "garments": { "type": "array", "items": { "$ref": "common.schema.json#/$defs/id" }, "maxItems": 32, "uniqueItems": true },
+    "shape": {
+      "type": "object",
+      "propertyNames": { "$ref": "common.schema.json#/$defs/id" },
+      "additionalProperties": { "type": "number", "minimum": -1, "maximum": 1 },
+      "maxProperties": 64
+    },
+    "props": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": { "id": { "$ref": "common.schema.json#/$defs/id" }, "world": { "$ref": "common.schema.json#/$defs/transform" } },
+        "required": ["id", "world"],
+        "additionalProperties": false
+      },
+      "maxItems": 128
+    },
+    "activity": {
+      "type": "object",
+      "properties": { "clip": { "$ref": "common.schema.json#/$defs/id" }, "until": { "$ref": "common.schema.json#/$defs/time" }, "of": { "const": "avatar" } },
+      "required": ["clip", "until"],
+      "additionalProperties": false
+    },
+    "looks": {
+      "type": "object",
+      "propertyNames": { "$ref": "common.schema.json#/$defs/id" },
+      "additionalProperties": { "$ref": "look.schema.json" },
+      "maxProperties": 64
+    },
+    "springs": { "$ref": "common.schema.json#/$defs/springs" }
+  },
+  "required": ["schema", "avatar", "scene", "root", "posture", "garments", "shape", "props"],
+  "additionalProperties": false,
+  "if": { "properties": { "posture": { "const": "seated" } } },
+  "then": { "properties": { "seat": true }, "required": ["seat"] },
+  "else": { "properties": { "seat": false } }
+}

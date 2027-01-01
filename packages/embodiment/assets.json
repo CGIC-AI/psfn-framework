@@ -1,0 +1,107 @@
+{
+  "schema": "psfn.assets/1",
+  "grants": {
+    "figure": {
+      "creator": "PSFN contributors",
+      "origin": "Calculated by packages/embodiment/sample/make-figure.mjs. Nothing of anybody else went into it.",
+      "license": "AGPL-3.0-only",
+      "uses": "Everyone may use and change it, also commercially, with credit to PSFN contributors. The metadata of the VRM excludes violent, sexual, political, religious and antisocial uses.",
+      "redistribution": "Allowed under the same license, also changed."
+    },
+    "room": {
+      "creator": "PSFN contributors",
+      "origin": "Modelled, painted and lit by companion-ui/scripts/build_apartment.py in Blender, which reads no other file.",
+      "license": "AGPL-3.0-only",
+      "uses": "Every use that the license allows.",
+      "redistribution": "Allowed under the same license, also changed."
+    },
+    "physics": {
+      "creator": "PSFN contributors",
+      "origin": "Compiled by companion-ui/scripts/build-physics.mjs from companion-ui/physics, which needs no other library.",
+      "license": "AGPL-3.0-only",
+      "uses": "Every use that the license allows.",
+      "redistribution": "Allowed under the same license, also changed."
+    },
+    "icon": {
+      "creator": "PSFN contributors",
+      "origin": "Drawn as SVG for this project: app/public/icon.svg and demo/icon.svg. The other sizes and the icons of the desktop program were made from these.",
+      "license": "AGPL-3.0-only",
+      "uses": "Every use that the license allows.",
+      "redistribution": "Allowed under the same license, also changed."
+    },
+    "picture": {
+      "creator": "PSFN contributors",
+      "origin": "The sample figure, taken by packages/embodiment/tools/start-picture.mjs.",
+      "license": "AGPL-3.0-only",
+      "uses": "Every use that the license allows, with credit to PSFN contributors.",
+      "redistribution": "Allowed under the same license, also changed."
+    },
+    "calculatedLine": {
+      "creator": "PSFN contributors",
+      "origin": "Calculated by packages/embodiment/peer/line.mjs. No recording and no speech service was used.",
+      "license": "AGPL-3.0-only",
+      "uses": "Every use that the license allows.",
+      "redistribution": "Allowed under the same license, also changed."
+    },
+    "spokenLine": {
+      "creator": "PSFN contributors, with Piper and its voice en_US-ljspeech-high",
+      "origin": "Synthesised by packages/embodiment/peer/spoken. The voice was trained from nothing on LJ Speech by Linda Johnson for LibriVox and Keith Ito, which is in the public domain (https://keithito.com/LJ-Speech-Dataset/). The voice comes from https://huggingface.co/rhasspy/piper-voices, whose license is MIT, and its card names no other source. Piper 1.9.3 is under the GPL-3.0-or-later and is not part of this repository.",
+      "license": "AGPL-3.0-only",
+      "uses": "Every use that the license allows. Neither the voice nor the recordings ask for more.",
+      "redistribution": "Allowed under the same license, also changed."
+    }
+  },
+  "files": [
+    {"path":"companion-ui/src/lib/embodiment/physics/solver.wasm","grant":"physics","sha256":"37b54810e2c87d3cecce0a56854d88bce44cb29afe2dafca49d3f317d45b3341"},
+    {"path":"companion-ui/src/lib/embodiment/room/apartment.glb","grant":"room","sha256":"8c23d440a640a1148c8631d0aa1667c5976fcda5167ae818631caca645127a07"},
+    {"path":"companion-ui/src/lib/embodiment/room/light-high-sun.webp","grant":"room","sha256":"94dd374973ca50c078cdfb91330c530cce128b9aeb9989663bc0b740256e8684"},
+    {"path":"companion-ui/src/lib/embodiment/room/light-lamp.webp","grant":"room","sha256":"6c0a6aa8bc4fe171fc0d558d2cc083f59c1d39bbe068f8ba0ea35a9e5ad648c9"},
+    {"path":"companion-ui/src/lib/embodiment/room/light-low-sun.webp","grant":"room","sha256":"b48907b27964fcf4bd8a6a7b0374de4b2b0b07547803b23fd115d5adb9541e38"},
+    {"path":"companion-ui/src/lib/embodiment/room/light-pendant.webp","grant":"room","sha256":"b081617356c034cc2afa2d439dda2b9e94ebe554a5138895d5c98412ae7548e1"},
+    {"path":"companion-ui/src/lib/embodiment/room/light-sky.webp","grant":"room","sha256":"710df475fc4c9e4a50dbcf05351becd611512f36e418b750bb41fd3ed06fb9ca"},
+    {"path":"companion-ui/src/lib/embodiment/room/surface.webp","grant":"room","sha256":"211e1075afb3eb5f68e9d869bb013c8c240a3407407e283250028881c65590b4"},
+    {"path":"packages/embodiment/app/public/icon-180.png","grant":"icon","sha256":"2aa9861acd5d3e7cd783045b5516d5dbcfb19daade01f7f4bf633f236f0d65a0"},
+    {"path":"packages/embodiment/app/public/icon-192.png","grant":"icon","sha256":"f1c3810b8650a3c8118c5425b64191d34f174e35705f1049feb5f100af29201a"},
+    {"path":"packages/embodiment/app/public/icon-512.png","grant":"icon","sha256":"89eb833a78550615843ad2b38ae1b23c8b4f3f3bea8f0675515f4827699b8a4d"},
+    {"path":"packages/embodiment/app/public/icon.svg","grant":"icon","sha256":"2c623b69fee50dcd77dace1ea60c017c4b7bcea732f1b5850f58feda255231f3"},
+    {"path":"packages/embodiment/app/src/start.webp","grant":"picture","sha256":"f624ca7da7d612989915131ca4a50c0fcac263282d5da66e38e7e8c9d503f898","shows":{"packages/embodiment/sample/figure.vrm":"d5f4d16a22b5e12b5bcd35a4c5d50b7aa2a7197a76f6130a9924ccd43b70ba8b"}},
+    {"path":"packages/embodiment/demo/icon.svg","grant":"icon","sha256":"7edf95d41b9093631d9845af876030425aeea1afb4fd734a99775a7d99e8d758"},
+    {"path":"packages/embodiment/desktop/icons/128x128.png","grant":"icon","sha256":"ba39cfd4e768fe851cac408a96df5d28d58dc8297d0808e3c4a7e92b2f41566b"},
+    {"path":"packages/embodiment/desktop/icons/128x128@2x.png","grant":"icon","sha256":"a5f1c345e596334666593b8a56e59aa3711c7bdd083b134eb2ee3e79fac7557e"},
+    {"path":"packages/embodiment/desktop/icons/32x32.png","grant":"icon","sha256":"c756390bdc248911b72b741faa0172fd5cf6e23aa78f1156a4fd39ec041acfbe"},
+    {"path":"packages/embodiment/desktop/icons/icon.icns","grant":"icon","sha256":"0fd58da93af5b82159a1e69ad184fc638f2825305d24d3134bd1a97fd57a055d"},
+    {"path":"packages/embodiment/desktop/icons/icon.ico","grant":"icon","sha256":"b7ccb92a15eb28b807e5da7a7bd6038184d0d017377a07433677d88622704d9b"},
+    {"path":"packages/embodiment/peer/line.json","grant":"calculatedLine","sha256":"f98bfbc8281b5f424d3326095ee5d867990ed7f6d3763d47ab5dae9df95a4a65"},
+    {"path":"packages/embodiment/peer/line.spoken.json","grant":"spokenLine","sha256":"07db07addd5d675011e62499c266265d5bc8effd3f6aaef42f1ecc62bd4680c0"},
+    {"path":"packages/embodiment/peer/line.spoken.wav","grant":"spokenLine","sha256":"5637684a768ccc81ff888f5ad676c8cb20f3d21d9cc90d5b4d0eb8edb1a4826c"},
+    {"path":"packages/embodiment/peer/line.wav","grant":"calculatedLine","sha256":"3e5b34b157a965fd7bbaa2f7450ec75905d557e56c3b3a2b1296dae8a03ab152"},
+    {"path":"packages/embodiment/sample/avatar.json","grant":"figure","sha256":"4995976d5216f3df1e8af016c969f016f6bd119ec991cb265dd451a084343e08"},
+    {"path":"packages/embodiment/sample/figure.vrm","grant":"figure","sha256":"d5f4d16a22b5e12b5bcd35a4c5d50b7aa2a7197a76f6130a9924ccd43b70ba8b"},
+    {"path":"packages/embodiment/sample/garments/dungarees.glb","grant":"figure","sha256":"c9068d09d2cb73d2c3e569a3b1873a4a1b9f7fda35f6b499fadd5ee75af70bd0"},
+    {"path":"packages/embodiment/sample/garments/jacket.glb","grant":"figure","sha256":"09f63beb98c652606f567578245c7d20ba53b1d293321bbd3a99dab8d2a838c4"},
+    {"path":"packages/embodiment/sample/manifest.json","grant":"figure","sha256":"0a1872b0c972c4c75b78da2962822fb14bd504a71d7769d9488144db391ff346"},
+    {"path":"packages/embodiment/sample/motions/breathing.vrma","grant":"figure","sha256":"73ad79330d578596cd5d49de04f5aa31fcb11c7c3a0e38704b8b5d23a30536f6"},
+    {"path":"packages/embodiment/sample/motions/celebrate.vrma","grant":"figure","sha256":"6204a3eb291aeb598d81551f398cbef2463039b05ea8138be7c4268976c5fc66"},
+    {"path":"packages/embodiment/sample/motions/downcast.vrma","grant":"figure","sha256":"38f81f5e14a9e964954999a6b095f7bfc28e38d85d4414c95e4c07970a26115b"},
+    {"path":"packages/embodiment/sample/motions/hands-folded.vrma","grant":"figure","sha256":"d7fe9a9fb086fb5fbbf2923f28d2cf1b148da6b61b1370eaaee756017ee7800b"},
+    {"path":"packages/embodiment/sample/motions/listening.vrma","grant":"figure","sha256":"3d51351c9e7473be001d084bea3dce3c72be1d35a2d3e9537920af35a0eb2363"},
+    {"path":"packages/embodiment/sample/motions/offer.vrma","grant":"figure","sha256":"689f6fb365591f06b05851215f398d2641ace9ca85bddde190e1d53c307533fb"},
+    {"path":"packages/embodiment/sample/motions/quiet-joy.vrma","grant":"figure","sha256":"7c8c7baf931f56faca44d8be95a0807fdd5e207dfd4ad9e621c817de1019bf45"},
+    {"path":"packages/embodiment/sample/motions/rise-on-toes.vrma","grant":"figure","sha256":"996eea4df2d6f65e78153ef266e7584a3b98ab2f8ad5bfc95f4185f3191a3198"},
+    {"path":"packages/embodiment/sample/motions/shrug.vrma","grant":"figure","sha256":"d5ad7bca54723137ff5d369b617eb79a37a085704d6a3d0b6043f10166ad854d"},
+    {"path":"packages/embodiment/sample/motions/talking.vrma","grant":"figure","sha256":"996e3b0d1781a20171ddddbce19f97c7a11bce346388042bf7c23d749a42731f"},
+    {"path":"packages/embodiment/sample/motions/thanks.vrma","grant":"figure","sha256":"8ea4ee479429e92ca3c922a3f44a9446b3364f57d9b2e828d11a36c9ecb4f17b"},
+    {"path":"packages/embodiment/sample/motions/thinking.vrma","grant":"figure","sha256":"41447748e697e4375fde25d9d4c87be3e2ef2d3d76dcc0f2c717af17a8876595"},
+    {"path":"packages/embodiment/sample/motions/wave.vrma","grant":"figure","sha256":"479b31b2813d1c57f35c04d6cdd9048b014d88a1be213d43398e17965bbc3aff"},
+    {"path":"packages/embodiment/sample/sidecars/animations.json","grant":"figure","sha256":"1246712125d5106f3aaada45832c46752b41879aa31c1a5014a299e5de15e025"},
+    {"path":"packages/embodiment/sample/sidecars/behavior.json","grant":"figure","sha256":"73dc91aaa8aa371b230df881f6182fdffe1766409f2f6cf6256d4341b6dfaf14"},
+    {"path":"packages/embodiment/sample/sidecars/body.json","grant":"figure","sha256":"a4a784ee660d844a2710d01bbf08332eeab5140daf2820a70722430508b306d4"},
+    {"path":"packages/embodiment/sample/sidecars/expressions.json","grant":"figure","sha256":"757c0ec5d8a0490d3cc879579e2b86951ad2548c56f0830af3368a3e3dc65069"},
+    {"path":"packages/embodiment/sample/sidecars/outfits.json","grant":"figure","sha256":"6035bebfc35e411156e227ad7abcdd92b52bb44e2062ca88d0d343a7772db9e4"},
+    {"path":"packages/embodiment/sample/sidecars/physics.json","grant":"figure","sha256":"1abfbdf49f6f445b7df1c9dd6843fa90966c352c54d375b9de98a38c578f1452"},
+    {"path":"packages/embodiment/sample/sidecars/senses.json","grant":"figure","sha256":"587cdb1d9c1fb8df04a26be531635611f8361f52838184aab92bb025e7594041"},
+    {"path":"packages/embodiment/sample/sparse/avatar.json","grant":"figure","sha256":"a7cafad5ad49ce8ec364fac758d90190c0c9ac1398ffba5f76682a8e75424fe4"},
+    {"path":"packages/embodiment/sample/sparse/figure.vrm","grant":"figure","sha256":"35874f190211d69b3448cfd7f36de57520e73034ea37b3ebd1457eb1bcc98cf9"},
+    {"path":"packages/embodiment/sample/sparse/sidecars/body.json","grant":"figure","sha256":"cc82f33e9c72a4b4b039dfa9ee0b34f51095c9e01a14a5c8ff95bc8d97f8e282"}
+  ]
+}

@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "sidecar-behavior.schema.json",
+  "title": "BehaviorFile",
+  "description": "Habits of a figure.",
+  "type": "object",
+  "properties": {
+    "schema": { "const": "psfn.sidecar.behavior/1" },
+    "idle": {
+      "type": "object",
+      "propertyNames": { "$ref": "common.schema.json#/$defs/id" },
+      "additionalProperties": { "$ref": "common.schema.json#/$defs/share" },
+      "maxProperties": 256
+    },
+    "eyeContact": { "$ref": "common.schema.json#/$defs/share" },
+    "gestures": { "type": "array", "items": { "$ref": "common.schema.json#/$defs/gesture" }, "maxItems": 256, "uniqueItems": true }
+  },
+  "required": ["schema", "idle", "eyeContact", "gestures"],
+  "additionalProperties": false
+}

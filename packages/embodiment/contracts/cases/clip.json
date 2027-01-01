@@ -1,0 +1,35 @@
+{
+  "schema": "clip.schema.json",
+  "examples": ["examples/clip.json"],
+  "refused": [
+    { "name": "a field that nobody knows", "by": "schema", "patch": [{ "op": "add", "path": "/more", "value": 1 }] },
+    { "name": "another version", "by": "schema", "patch": [{ "op": "replace", "path": "/schema", "value": "psfn.clip/2" }] },
+    { "name": "no keys", "by": "schema", "patch": [{ "op": "replace", "path": "/keys", "value": [] }] },
+    { "name": "half a step", "by": "schema", "patch": [{ "op": "replace", "path": "/keys/1/tick", "value": 60.5 }] },
+    { "name": "more than a minute", "by": "schema", "patch": [{ "op": "replace", "path": "/duration", "value": 3601 }] },
+    { "name": "a pose inside instead of its name", "by": "schema", "patch": [{ "op": "replace", "path": "/keys/0/pose", "value": {} }] },
+    { "name": "a weight above 1", "by": "schema", "patch": [{ "op": "replace", "path": "/keys/0/expressions/0/weight", "value": 1.5 }] },
+    { "name": "a yes instead of a number", "by": "schema", "patch": [{ "op": "replace", "path": "/keys/0/expressions/0/weight", "value": true }] },
+    { "name": "a first key that comes late", "by": "meaning", "patch": [{ "op": "replace", "path": "/keys/0/tick", "value": 1 }] },
+    { "name": "keys out of order", "by": "meaning", "patch": [{ "op": "replace", "path": "/keys/1/tick", "value": 95 }] },
+    { "name": "a key after the end", "by": "meaning", "patch": [{ "op": "replace", "path": "/duration", "value": 89 }] },
+    { "name": "an expression twice", "by": "meaning", "patch": [{ "op": "replace", "path": "/keys/1/expressions/1/id", "value": "joy" }] },
+    {
+      "name": "a pose that the world does not have",
+      "by": "meaning",
+      "patch": [{ "op": "replace", "path": "/keys/0/pose", "value": "jump" }],
+      "within": "world"
+    },
+    {
+      "name": "something to look at that is not there",
+      "by": "meaning",
+      "patch": [{ "op": "replace", "path": "/keys/1/focus", "value": "window" }],
+      "within": "world"
+    },
+    {
+      "name": "a key that comes twice",
+      "by": "text",
+      "text": "{\"schema\":\"psfn.clip/1\",\"id\":\"greeting\",\"duration\":10,\"keys\":[{\"tick\":0,\"pose\":\"rest\",\"pose\":\"raised\",\"expressions\":[]}]}"
+    }
+  ]
+}

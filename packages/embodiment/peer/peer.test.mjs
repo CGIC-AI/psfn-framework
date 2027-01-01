@@ -1,6 +1,7 @@
 // node --test peer.test.mjs   The controller at the far end, over real sockets, with a page that is played by the test.
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
+import { readFileSync } from 'node:fs';
 import { after, test } from 'node:test';
 import { WebSocket } from 'ws';
 import { direct } from './director.mjs';
@@ -60,12 +61,47 @@ test('the line in this folder is the one that the script makes, and its cues lie
   assert.equal(kept.samples.length, made.samples.length);
   // Sines may differ in the last digit from one processor to the next.
   assert.ok(kept.samples.every((value, at) => Math.abs(value - made.samples[at]) <= 2));
-  const loudness = (at) => Math.sqrt(kept.samples.subarray(at - 240, at + 240).reduce((sum, value) => sum + value ** 2, 0) / 480);
-  for (const { at, weight } of kept.cues) {
-    if (weight >= 0.3) assert.ok(loudness(at) > 1500, `silent at ${at}`);
+  matches(kept);
+  assert.ok(kept.samples.length / RATE > 2 && Math.max(...kept.samples) < 32_000);
+});
+
+/** Open lips lie on sound, and shut ones on silence. A person swallows some vowels, so `open` is how loud they have to be. */
+function matches({ samples, cues }, open = 1500) {
+  const loudness = (at) => Math.sqrt(samples.subarray(at - 240, at + 240).reduce((sum, value) => sum + value ** 2, 0) / 480);
+  for (const { at, weight } of cues) {
+    if (weight >= 0.3) assert.ok(loudness(at) > open, `silent at ${at}`);
     if (weight === 0) assert.ok(loudness(at) < 700, `not silent at ${at}`);
   }
-  assert.ok(kept.samples.length / RATE > 2 && Math.max(...kept.samples) < 32_000);
+}
+
+test('the spoken line is heard where its cues say, and nowhere else', () => {
+  const line = readLine('line.spoken');
+  const { sounds, samples: length, rate } = JSON.parse(readFileSync(new URL('line.spoken.json', import.meta.url), 'utf8'));
+  assert.deepEqual([line.samples.length, rate], [length, RATE]);
+  matches(line, 1000);
+  assert.ok(Math.max(...line.samples) < 32_000);
+  // Every vowel has a cue between its beginning and its end, in the order of the sounds.
+  const shapes = { ə: 'ou', əʊ: 'oh', ɪ: 'ih', ʊ: 'ou', i: 'ih', u: 'ou' };
+  for (const { at, to, sound } of sounds) if (sound in shapes) assert.ok(line.cues.some(cue => cue.at >= at && cue.at < to && cue.vowel === shapes[sound]), `${sound} at ${at}`);
+  const aside = (from, to) => Math.sqrt(line.samples.subarray(from, to).reduce((sum, value) => sum + value ** 2, 0) / (to - from));
+  assert.ok(aside(15_000, 19_000) < 400, 'the pause between the sentences');
+});
+
+test('the spoken line goes out in pieces of 100 ms and arrives whole with its cues', async () => {
+  const before = sessions.length;
+  const call = await page({ capabilities: { ...CAN, sit: false, stand: false, moveTo: false, pickUp: [], place: [] }, hold: ({ mode }) => (mode === 'sound' ? 2600 : 5) });
+  await until(() => sessions.length > before);
+  const line = readLine('line.spoken');
+  await direct(sessions.at(-1), { line, pauseMs: 1 });
+  const pieces = call.heard.filter(({ kind }) => kind === 'audio').map(({ body }) => body);
+  const sizes = pieces.map(({ pcm }) => Buffer.from(pcm, 'base64').length / 2);
+  assert.ok(sizes.slice(0, -1).every(size => size === RATE / 10) && sizes.at(-1) > 0 && sizes.at(-1) <= RATE / 10, `${sizes}`);
+  assert.deepEqual(pieces.map(({ offset }) => offset), sizes.map((_, at) => at * RATE / 10));
+  assert.ok(Buffer.concat(pieces.map(({ pcm }) => Buffer.from(pcm, 'base64'))).equals(Buffer.from(line.samples.buffer)));
+  assert.deepEqual(pieces.flatMap(({ cues }) => cues), line.cues);
+  for (const { offset, cues } of pieces) for (const { at } of cues) assert.ok(at >= offset && at < offset + RATE / 10);
+  assert.equal(call.commands().find(({ mode }) => mode === 'sound').text, "Hello! It's good to see you.");
+  call.socket.close();
 });
 
 test('lets in only the right page with the right token, and each token once', async () => {

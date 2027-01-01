@@ -1,0 +1,12 @@
+{
+  "schema": "psfn.snapshot/2",
+  "avatar": "sample",
+  "scene": "studio",
+  "root": { "p": [0.4, 0, 1.1], "q": [0, 0.7071067811865476, 0, 0.7071067811865476] },
+  "posture": "standing",
+  "pose": "raised",
+  "garments": [],
+  "shape": {},
+  "props": [],
+  "activity": { "clip": "greeting", "until": 1767225600000 }
+}

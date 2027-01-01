@@ -1,0 +1,78 @@
+[
+  { "v": 1, "session": "sample-session", "seq": 1, "kind": "welcome", "body": {} },
+  { "v": 1, "session": "sample-session", "seq": 2, "kind": "getState", "body": {} },
+  {
+    "v": 1,
+    "session": "sample-session",
+    "seq": 3,
+    "kind": "command",
+    "body": { "id": "a1", "action": "lookAt", "target": "viewer", "durationMs": 2000 }
+  },
+  {
+    "v": 1,
+    "session": "sample-session",
+    "seq": 4,
+    "kind": "command",
+    "body": { "id": "a2", "action": "lookAt", "target": { "x": 0.5, "y": 1.2, "z": 1 }, "durationMs": 2000 }
+  },
+  {
+    "v": 1,
+    "session": "sample-session",
+    "seq": 5,
+    "kind": "command",
+    "body": { "id": "a3", "action": "express", "name": "joy", "weight": 0.5, "durationMs": 4000 }
+  },
+  { "v": 1, "session": "sample-session", "seq": 6, "kind": "command", "body": { "id": "a4", "action": "gesture", "name": "wave", "hand": "right" } },
+  {
+    "v": 1,
+    "session": "sample-session",
+    "seq": 7,
+    "kind": "command",
+    "body": { "id": "a5", "action": "say", "text": "Hello. \u4f60\u597d.", "mode": "sound" }
+  },
+  {
+    "v": 1,
+    "session": "sample-session",
+    "seq": 8,
+    "kind": "audio",
+    "body": {
+      "id": "a5",
+      "offset": 0,
+      "pcm": "AADoA9AHAAAY/DD4",
+      "final": false,
+      "cues": [{ "at": 0, "vowel": "aa", "weight": 1 }, { "at": 3, "vowel": "aa", "weight": 0 }]
+    }
+  },
+  {
+    "v": 1,
+    "session": "sample-session",
+    "seq": 9,
+    "kind": "audio",
+    "body": { "id": "a5", "offset": 6, "pcm": "AADoA9AHAAAY/DD4", "final": true, "cues": [] }
+  },
+  {
+    "v": 1,
+    "session": "sample-session",
+    "seq": 10,
+    "kind": "command",
+    "body": { "id": "a6", "action": "reach", "hand": "left", "target": "cupGrip", "durationMs": 1000 }
+  },
+  { "v": 1, "session": "sample-session", "seq": 11, "kind": "command", "body": { "id": "a7", "action": "moveTo", "target": "benchFront" } },
+  { "v": 1, "session": "sample-session", "seq": 12, "kind": "command", "body": { "id": "a8", "action": "sit", "target": "benchSeat" } },
+  { "v": 1, "session": "sample-session", "seq": 13, "kind": "command", "body": { "id": "a9", "action": "stand" } },
+  {
+    "v": 1,
+    "session": "sample-session",
+    "seq": 14,
+    "kind": "command",
+    "body": { "id": "a10", "action": "pickUp", "hand": "right", "target": "cupGrip" }
+  },
+  {
+    "v": 1,
+    "session": "sample-session",
+    "seq": 15,
+    "kind": "command",
+    "body": { "id": "a11", "action": "place", "hand": "right", "target": "deskPad" }
+  },
+  { "v": 1, "session": "sample-session", "seq": 16, "kind": "cancel", "body": { "id": "a11" } }
+]

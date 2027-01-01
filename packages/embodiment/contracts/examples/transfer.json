@@ -1,0 +1,28 @@
+{
+  "schema": "psfn.transfer/1",
+  "worldId": "home",
+  "revision": 3,
+  "snapshotHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "documents": [
+    { "kind": "avatar", "id": "sample", "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc" },
+    { "kind": "scene", "id": "studio", "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd" },
+    { "kind": "pose", "id": "raised", "sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee" }
+  ],
+  "files": [
+    {
+      "ownerKind": "avatar",
+      "ownerId": "sample",
+      "path": "figure.vrm",
+      "bytes": 10572,
+      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    {
+      "ownerKind": "scene",
+      "ownerId": "studio",
+      "path": "things/cup.glb",
+      "bytes": 2048,
+      "sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "missing": true
+    }
+  ]
+}

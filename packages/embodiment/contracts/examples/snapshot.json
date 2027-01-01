@@ -1,0 +1,17 @@
+{
+  "schema": "psfn.snapshot/2",
+  "avatar": "sample",
+  "scene": "studio",
+  "name": "Our flat",
+  "root": { "p": [0, 0, 0], "q": [0, 0, 0, 1] },
+  "posture": "seated",
+  "seat": "benchSeat",
+  "garments": ["jacket"],
+  "shape": { "build": 0.5 },
+  "props": [{ "id": "cup", "world": { "p": [1.54, 0.81, -0.12], "q": [0, 0, 0, 1] } }],
+  "activity": { "clip": "breathing", "until": 1767225600000, "of": "avatar" },
+  "looks": {
+    "winter": { "schema": "psfn.look/1", "rigId": "psfnSample", "garments": ["jacket"], "shape": { "build": 0.5 }, "springs": { "hair": { "drag": 1.2 } } }
+  },
+  "springs": { "hair": { "drag": 1.5 } }
+}

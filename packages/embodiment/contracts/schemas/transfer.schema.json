@@ -1,0 +1,47 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "transfer.schema.json",
+  "title": "TransferIndexFile",
+  "description": "The index.json of a world that travels as an archive.",
+  "type": "object",
+  "properties": {
+    "schema": { "const": "psfn.transfer/1" },
+    "worldId": { "$ref": "common.schema.json#/$defs/id" },
+    "revision": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+    "snapshotHash": { "$ref": "common.schema.json#/$defs/digest" },
+    "documents": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "kind": { "enum": ["avatar", "scene", "pose", "clip"] },
+          "id": { "$ref": "common.schema.json#/$defs/id" },
+          "sha256": { "$ref": "common.schema.json#/$defs/digest" }
+        },
+        "required": ["kind", "id", "sha256"],
+        "additionalProperties": false
+      },
+      "maxItems": 512,
+      "minItems": 2
+    },
+    "files": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "ownerKind": { "enum": ["avatar", "scene"] },
+          "ownerId": { "$ref": "common.schema.json#/$defs/id" },
+          "path": { "$ref": "common.schema.json#/$defs/path" },
+          "bytes": { "type": "integer", "minimum": 1, "maximum": 134217728 },
+          "sha256": { "$ref": "common.schema.json#/$defs/digest" },
+          "missing": { "const": true }
+        },
+        "required": ["ownerKind", "ownerId", "path", "bytes", "sha256"],
+        "additionalProperties": false
+      },
+      "maxItems": 512
+    }
+  },
+  "required": ["schema", "worldId", "revision", "snapshotHash", "documents", "files"],
+  "additionalProperties": false
+}

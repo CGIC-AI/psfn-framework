@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "sidecar-physics.schema.json",
+  "title": "PhysicsFile",
+  "description": "What swings, who moves it, and how far a person may change it.",
+  "type": "object",
+  "properties": {
+    "schema": { "const": "psfn.sidecar.physics/1" },
+    "chains": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": { "$ref": "common.schema.json#/$defs/id" },
+          "roots": { "type": "array", "items": { "$ref": "common.schema.json#/$defs/label" }, "maxItems": 256, "uniqueItems": true },
+          "owner": { "enum": ["spring", "cloth"] },
+          "stiffness": { "$ref": "common.schema.json#/$defs/span" },
+          "drag": { "$ref": "common.schema.json#/$defs/span" },
+          "gravity": { "$ref": "common.schema.json#/$defs/span" }
+        },
+        "required": ["id", "roots", "owner", "stiffness", "drag", "gravity"],
+        "additionalProperties": false
+      },
+      "maxItems": 256
+    }
+  },
+  "required": ["schema", "chains"],
+  "additionalProperties": false
+}

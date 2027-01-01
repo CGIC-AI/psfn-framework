@@ -1,0 +1,266 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "from-runtime.schema.json",
+  "title": "RuntimeFrameFile",
+  "description": "Everything a controller hears from her. A frame has at most 16,384 bytes.",
+  "oneOf": [
+    {
+      "type": "object",
+      "properties": {
+        "v": { "const": 1 },
+        "session": { "$ref": "common.schema.json#/$defs/word" },
+        "seq": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+        "kind": { "const": "hello" },
+        "body": {
+          "type": "object",
+          "properties": { "token": { "type": "string", "pattern": "^[!-~]{1,256}$" } },
+          "required": ["token"],
+          "additionalProperties": false
+        }
+      },
+      "required": ["v", "session", "seq", "kind", "body"],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "v": { "const": 1 },
+        "session": { "$ref": "common.schema.json#/$defs/word" },
+        "seq": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+        "kind": { "const": "ready" },
+        "body": {
+          "type": "object",
+          "properties": {
+            "capabilities": { "$ref": "#/$defs/abilities" },
+            "state": { "$ref": "#/$defs/state" },
+            "shares": { "type": "array", "items": { "enum": ["text", "contact"] }, "maxItems": 2, "uniqueItems": true }
+          },
+          "required": ["capabilities", "state", "shares"],
+          "additionalProperties": false
+        }
+      },
+      "required": ["v", "session", "seq", "kind", "body"],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "v": { "const": 1 },
+        "session": { "$ref": "common.schema.json#/$defs/word" },
+        "seq": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+        "kind": { "const": "result" },
+        "body": { "$ref": "#/$defs/result" }
+      },
+      "required": ["v", "session", "seq", "kind", "body"],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "v": { "const": 1 },
+        "session": { "$ref": "common.schema.json#/$defs/word" },
+        "seq": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+        "kind": { "const": "state" },
+        "body": { "$ref": "#/$defs/state" }
+      },
+      "required": ["v", "session", "seq", "kind", "body"],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "v": { "const": 1 },
+        "session": { "$ref": "common.schema.json#/$defs/word" },
+        "seq": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+        "kind": { "const": "input" },
+        "body": {
+          "type": "object",
+          "properties": { "text": { "type": "string", "minLength": 1, "maxLength": 1000 } },
+          "required": ["text"],
+          "additionalProperties": false
+        }
+      },
+      "required": ["v", "session", "seq", "kind", "body"],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "v": { "const": 1 },
+        "session": { "$ref": "common.schema.json#/$defs/word" },
+        "seq": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+        "kind": { "const": "contact" },
+        "body": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "phase": { "const": "begin" },
+                "source": { "$ref": "common.schema.json#/$defs/word" },
+                "region": { "$ref": "common.schema.json#/$defs/word" },
+                "tick": { "$ref": "#/$defs/tick" },
+                "intensity": { "$ref": "common.schema.json#/$defs/share" }
+              },
+              "required": ["phase", "source", "region", "tick", "intensity"],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "phase": { "const": "end" },
+                "source": { "$ref": "common.schema.json#/$defs/word" },
+                "region": { "$ref": "common.schema.json#/$defs/word" },
+                "tick": { "$ref": "#/$defs/tick" },
+                "intensity": { "$ref": "common.schema.json#/$defs/share" },
+                "durationMs": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 }
+              },
+              "required": ["phase", "source", "region", "tick", "intensity", "durationMs"],
+              "additionalProperties": false
+            }
+          ]
+        }
+      },
+      "required": ["v", "session", "seq", "kind", "body"],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "v": { "const": 1 },
+        "session": { "$ref": "common.schema.json#/$defs/word" },
+        "seq": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+        "kind": { "const": "problem" },
+        "body": {
+          "type": "object",
+          "properties": { "refSeq": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }, "reason": { "enum": ["invalid", "denied"] } },
+          "required": ["refSeq", "reason"],
+          "additionalProperties": false
+        }
+      },
+      "required": ["v", "session", "seq", "kind", "body"],
+      "additionalProperties": false
+    }
+  ],
+  "$defs": {
+    "tick": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+    "hands": { "type": "array", "items": { "enum": ["left", "right"] }, "maxItems": 2, "uniqueItems": true },
+    "abilities": {
+      "type": "object",
+      "properties": {
+        "lookAt": { "type": "array", "items": { "enum": ["viewer", "anchor", "point"] }, "maxItems": 3, "uniqueItems": true },
+        "expressions": { "type": "array", "items": { "$ref": "common.schema.json#/$defs/word" }, "maxItems": 48, "uniqueItems": true },
+        "gestures": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": { "$ref": "common.schema.json#/$defs/word" },
+              "hands": { "type": "array", "items": { "enum": ["left", "right", "both"] }, "maxItems": 3, "uniqueItems": true }
+            },
+            "required": ["name", "hands"],
+            "additionalProperties": false
+          },
+          "maxItems": 48
+        },
+        "say": { "type": "array", "items": { "enum": ["caption", "sound"] }, "maxItems": 2, "uniqueItems": true },
+        "reach": { "$ref": "#/$defs/hands" },
+        "moveTo": { "type": "boolean" },
+        "sit": { "type": "boolean" },
+        "stand": { "type": "boolean" },
+        "pickUp": { "$ref": "#/$defs/hands" },
+        "place": { "$ref": "#/$defs/hands" }
+      },
+      "required": ["lookAt", "expressions", "gestures", "say", "reach", "moveTo", "sit", "stand", "pickUp", "place"],
+      "additionalProperties": false
+    },
+    "state": {
+      "type": "object",
+      "properties": {
+        "tick": { "$ref": "#/$defs/tick" },
+        "posture": { "enum": ["standing", "walking", "changing", "seated"] },
+        "held": {
+          "type": "object",
+          "properties": { "left": { "$ref": "common.schema.json#/$defs/word" }, "right": { "$ref": "common.schema.json#/$defs/word" } },
+          "required": [],
+          "additionalProperties": false
+        },
+        "active": { "type": "array", "items": { "$ref": "common.schema.json#/$defs/word" }, "maxItems": 6, "uniqueItems": true },
+        "claimed": { "type": "array", "items": { "enum": ["base", "gaze", "face", "voice", "leftArm", "rightArm"] }, "maxItems": 6, "uniqueItems": true },
+        "stopped": { "type": "boolean" },
+        "anchors": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": { "$ref": "common.schema.json#/$defs/word", "not": { "const": "viewer" } },
+              "kind": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,15}$" }
+            },
+            "required": ["id", "kind"],
+            "additionalProperties": false
+          },
+          "maxItems": 127
+        }
+      },
+      "required": ["tick", "posture", "held", "active", "claimed", "stopped", "anchors"],
+      "additionalProperties": false
+    },
+    "result": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "id": { "$ref": "common.schema.json#/$defs/word" },
+            "tick": { "$ref": "#/$defs/tick" },
+            "status": { "enum": ["accepted", "running", "succeeded"] }
+          },
+          "required": ["id", "tick", "status"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": { "$ref": "common.schema.json#/$defs/word" },
+            "tick": { "$ref": "#/$defs/tick" },
+            "status": { "const": "rejected" },
+            "reason": { "enum": ["unsupported", "busy", "missingTarget", "audioUnavailable", "localStop"] }
+          },
+          "required": ["id", "tick", "status", "reason"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": { "$ref": "common.schema.json#/$defs/word" },
+            "tick": { "$ref": "#/$defs/tick" },
+            "status": { "const": "rejected" },
+            "reason": { "description": "The person does not allow it.", "const": "denied" }
+          },
+          "required": ["id", "tick", "status", "reason"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": { "$ref": "common.schema.json#/$defs/word" },
+            "tick": { "$ref": "#/$defs/tick" },
+            "status": { "const": "failed" },
+            "reason": { "enum": ["unsupported", "missingTarget", "blocked", "unreachable", "timeout", "audioUnavailable", "streamError"] }
+          },
+          "required": ["id", "tick", "status", "reason"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": { "$ref": "common.schema.json#/$defs/word" },
+            "tick": { "$ref": "#/$defs/tick" },
+            "status": { "const": "cancelled" },
+            "reason": { "enum": ["interrupted", "localStop", "disconnected"] }
+          },
+          "required": ["id", "tick", "status", "reason"],
+          "additionalProperties": false
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,40 @@
+{
+  "schema": "sidecar-senses.schema.json",
+  "examples": ["../sample/sidecars/senses.json"],
+  "refused": [
+    { "name": "a field that nobody knows", "by": "schema", "patch": [{ "op": "add", "path": "/more", "value": 1 }] },
+    { "name": "another version", "by": "schema", "patch": [{ "op": "replace", "path": "/schema", "value": "psfn.sidecar.senses/2" }] },
+    { "name": "a touch as large as a room", "by": "schema", "patch": [{ "op": "replace", "path": "/regions/0/radius", "value": 4 }] },
+    { "name": "a sense nobody has", "by": "schema", "patch": [{ "op": "replace", "path": "/anchors/0/sense", "value": "smell" }] },
+    { "name": "a place nobody touches", "by": "schema", "patch": [{ "op": "replace", "path": "/regions/0/touch", "value": "soul" }] },
+    {
+      "name": "two anchors of one name",
+      "by": "meaning",
+      "patch": [
+        {
+          "op": "add",
+          "path": "/anchors/-",
+          "value": { "id": "third", "bone": "head", "local": { "p": [0, 0, 0], "q": [0, 0, 0, 1] }, "sense": "hearing" }
+        },
+        {
+          "op": "add",
+          "path": "/anchors/-",
+          "value": { "id": "third", "bone": "head", "local": { "p": [0, 0, 0], "q": [0, 0, 0, 1] }, "sense": "hearing" }
+        }
+      ]
+    },
+    { "name": "a turn that is none", "by": "meaning", "patch": [{ "op": "replace", "path": "/anchors/0/local/q", "value": [0, 0, 0, 0] }] },
+    {
+      "name": "a bone she does not have",
+      "by": "meaning",
+      "patch": [
+        {
+          "op": "add",
+          "path": "/anchors/-",
+          "value": { "id": "third", "bone": "leftWing", "local": { "p": [0, 0, 0], "q": [0, 0, 0, 1] }, "sense": "hearing" }
+        }
+      ],
+      "within": "package"
+    }
+  ]
+}

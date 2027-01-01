@@ -1,0 +1,30 @@
+{
+  "schema": "psfn.scene/2",
+  "id": "studio",
+  "size": [6, 6],
+  "spawn": { "p": [0, 0, 0], "q": [0, 0, 0, 1] },
+  "objects": [
+    {
+      "id": "bench",
+      "name": "Window seat",
+      "shape": "box",
+      "size": [1.2, 0.46, 0.45],
+      "world": { "p": [0, 0.23, -1.6], "q": [0, 0, 0, 1] },
+      "mass": 0,
+      "anchors": [
+        { "id": "benchSeat", "kind": "seat", "local": { "p": [0, 0.23, 0.05], "q": [0, 0, 0, 1] } },
+        { "id": "benchFront", "kind": "approach", "local": { "p": [0, -0.23, 0.62], "q": [0, 0, 0, 1] } }
+      ]
+    },
+    {
+      "id": "cup",
+      "name": "\u6211\u7684\u676f\u5b50",
+      "shape": "cylinder",
+      "size": [0.08, 0.1, 0.08],
+      "world": { "p": [1.54, 0.81, 0.12], "q": [0, 0.7071067811865476, 0, 0.7071067811865476] },
+      "mass": 0.25,
+      "asset": "things/cup.glb",
+      "anchors": [{ "id": "cupGrip", "kind": "grip", "local": { "p": [0, 0, -0.04], "q": [0, 0, 0, 1] } }]
+    }
+  ]
+}

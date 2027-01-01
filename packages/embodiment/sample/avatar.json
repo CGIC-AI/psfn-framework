@@ -7,7 +7,7 @@
   "files": [
     {
       "path": "figure.vrm",
-      "sha256": "db31dc62ee61486bb87810156c2c3ca1e199126ca938a43d658fc933c4f36ecc"
+      "sha256": "d5f4d16a22b5e12b5bcd35a4c5d50b7aa2a7197a76f6130a9924ccd43b70ba8b"
     },
     {
       "path": "motions/breathing.vrma",
@@ -63,19 +63,19 @@
     },
     {
       "path": "garments/jacket.glb",
-      "sha256": "72121408c7be1d46e625d974f075f644619895c0d61e14662836a0f49a09b32d"
+      "sha256": "09f63beb98c652606f567578245c7d20ba53b1d293321bbd3a99dab8d2a838c4"
     },
     {
       "path": "garments/dungarees.glb",
-      "sha256": "b796aa0508776568fb11272127294886badf412a193b80a31557c54fda30f20e"
+      "sha256": "c9068d09d2cb73d2c3e569a3b1873a4a1b9f7fda35f6b499fadd5ee75af70bd0"
     },
     {
       "path": "sidecars/body.json",
-      "sha256": "00caaa7058ed8098becab8ccf52f19bb24ff53db737191536666d06b42e84890"
+      "sha256": "a4a784ee660d844a2710d01bbf08332eeab5140daf2820a70722430508b306d4"
     },
     {
       "path": "sidecars/physics.json",
-      "sha256": "3b18841a0bd57c074ec1c5a92fd314eaefca23e7275244602fc5a2a088d6cf6c"
+      "sha256": "1abfbdf49f6f445b7df1c9dd6843fa90966c352c54d375b9de98a38c578f1452"
     },
     {
       "path": "sidecars/expressions.json",
@@ -95,7 +95,7 @@
     },
     {
       "path": "sidecars/senses.json",
-      "sha256": "3c98ebc1c72126e1a0077b09dc5ce58805d6582def4c9517f7f88163165dfed5"
+      "sha256": "587cdb1d9c1fb8df04a26be531635611f8361f52838184aab92bb025e7594041"
     }
   ],
   "extensions": {

@@ -1,0 +1,63 @@
+{
+  "schema": "sidecar-outfits.schema.json",
+  "examples": ["../sample/sidecars/outfits.json"],
+  "refused": [
+    { "name": "a field that nobody knows", "by": "schema", "patch": [{ "op": "add", "path": "/more", "value": 1 }] },
+    { "name": "another version", "by": "schema", "patch": [{ "op": "replace", "path": "/schema", "value": "psfn.sidecar.outfits/2" }] },
+    { "name": "a garment in no slot", "by": "schema", "patch": [{ "op": "replace", "path": "/garments/0/slot", "value": "tail" }] },
+    {
+      "name": "a garment outside of the package",
+      "by": "schema",
+      "patch": [{ "op": "replace", "path": "/garments/0/path", "value": "../jacket.glb" }]
+    },
+    { "name": "a garment that is a picture", "by": "schema", "patch": [{ "op": "replace", "path": "/garments/0/path", "value": "jacket.png" }] },
+    {
+      "name": "two garments of one name",
+      "by": "meaning",
+      "patch": [
+        {
+          "op": "add",
+          "path": "/garments/-",
+          "value": { "id": "twice", "slot": "head", "path": "garments/jacket.glb", "rigs": ["psfnSample"], "covers": [], "shapes": {}, "materials": {} }
+        },
+        {
+          "op": "add",
+          "path": "/garments/-",
+          "value": { "id": "twice", "slot": "head", "path": "garments/jacket.glb", "rigs": ["psfnSample"], "covers": [], "shapes": {}, "materials": {} }
+        }
+      ]
+    },
+    {
+      "name": "two presets of one name",
+      "by": "meaning",
+      "patch": [
+        { "op": "add", "path": "/presets/-", "value": { "id": "twice", "garments": [], "shape": {} } },
+        { "op": "add", "path": "/presets/-", "value": { "id": "twice", "garments": [], "shape": {} } }
+      ]
+    },
+    {
+      "name": "a garment in a preset that is not there",
+      "by": "meaning",
+      "patch": [{ "op": "add", "path": "/presets/-", "value": { "id": "more", "garments": ["cape"], "shape": {} } }],
+      "within": "package"
+    },
+    {
+      "name": "a region that is not there",
+      "by": "meaning",
+      "patch": [{ "op": "add", "path": "/garments/0/covers/-", "value": "wings" }],
+      "within": "package"
+    },
+    {
+      "name": "a garment for somebody else",
+      "by": "meaning",
+      "patch": [{ "op": "replace", "path": "/garments/0/rigs", "value": ["otherRig"] }],
+      "within": "package"
+    },
+    {
+      "name": "a slider that is not there",
+      "by": "meaning",
+      "patch": [{ "op": "add", "path": "/presets/-", "value": { "id": "more", "garments": [], "shape": { "wings": 1 } } }],
+      "within": "package"
+    }
+  ]
+}

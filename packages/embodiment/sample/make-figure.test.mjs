@@ -1,7 +1,11 @@
 // node --test make-figure.test.mjs
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { test } from 'node:test';
+import { inflateSync } from 'node:zlib';
+import { PHONE, slipsOf, weigh } from '../tools/rules.mjs';
 import { makeSample } from './make-figure.mjs';
 import { LIBRARY, posesOf } from './figure/motions.mjs';
 import { placeOf } from './figure/skeleton.mjs';
@@ -41,10 +45,17 @@ test('a second run makes the same bytes', () => {
   for (const [name, bytes] of files) assert.equal(hash(again.get(name)), hash(bytes), name);
 });
 
+test('the files in this folder are the ones that the scripts make, byte for byte', () => {
+  for (const [name, bytes] of files) assert.ok(readFileSync(join(import.meta.dirname, name)).equals(bytes), `${name} is another: run "npm run sample"`);
+  const made = ['motions', 'garments', 'sidecars', 'sparse'].flatMap(folder => readdirSync(join(import.meta.dirname, folder), { recursive: true, withFileTypes: true })
+    .filter(one => one.isFile()).map(one => join(one.parentPath, one.name).slice(import.meta.dirname.length + 1)));
+  assert.deepEqual(made.filter(name => !files.has(name)), []);
+});
+
 test('the files stay small', () => {
-  assert.ok(figure.length < 4 * 1024 * 1024, `${figure.length} bytes`);
-  for (const garment of ['jacket', 'dungarees']) assert.ok(files.get(`garments/${garment}.glb`).length < 1024 * 1024, garment);
-  assert.ok([...files.values()].reduce((sum, { length }) => sum + length, 0) < 9 * 1024 * 1024);
+  assert.ok(figure.length < 2 * 1024 * 1024, `${figure.length} bytes`);
+  for (const garment of ['jacket', 'dungarees']) assert.ok(files.get(`garments/${garment}.glb`).length < 256 * 1024, garment);
+  assert.ok([...files.values()].reduce((sum, { length }) => sum + length, 0) < 4 * 1024 * 1024);
 });
 
 test('she stands on the ground, 1.55 m tall, with her arms spread', () => {
@@ -173,5 +184,103 @@ test('clothes bring their own short skeleton, in another order than hers, with e
       const shares = numbers(part.attributes.WEIGHTS_0);
       for (let at = 0; at < shares.length; at += 4) assert.ok(Math.abs(shares[at] + shares[at + 1] + shares[at + 2] + shares[at + 3] - 1) < 1e-6);
     }
+  }
+});
+
+/** The picture of a material, as the colour from 0 to 255 at a place on it. */
+function pictureOf(name) {
+  const { pbrMetallicRoughness: { baseColorTexture } } = document.materials.find(material => material.name === name);
+  const { byteOffset, byteLength } = document.bufferViews[document.images[document.textures[baseColorTexture.index].source].bufferView];
+  const from = 28 + figure.readUInt32LE(12) + byteOffset;
+  const png = figure.subarray(from, from + byteLength);
+  const [width, height] = [png.readUInt32BE(16), png.readUInt32BE(20)];
+  const rows = inflateSync(png.subarray(41, 41 + png.readUInt32BE(33)));
+  return ([u, v]) => { const at = Math.min(height - 1, Math.floor(v * height)) * (width * 3 + 1) + 1 + Math.min(width - 1, Math.floor(u * width)) * 3; return [...rows.subarray(at, at + 3)]; };
+}
+/** The points of a piece as [place, place on its picture]. */
+function pointsOf(name) {
+  const { attributes } = primitives.find(primitive => nameOf(primitive) === name);
+  const [places, uvs] = [read(attributes.POSITION), attributes.TEXCOORD_0 === undefined ? [] : read(attributes.TEXCOORD_0)];
+  return Array.from({ length: places.length / 3 }, (_, at) => [places.slice(at * 3, at * 3 + 3), uvs.slice(at * 2, at * 2 + 2)]);
+}
+
+test('one look from the front says which side is which: stripes on her left wrist, clips on her left, a nose and two pupils', () => {
+  const knit = pictureOf('Knit');
+  const teal = way => pointsOf('Knit').filter(([[x]]) => x * way > 0.47).filter(([, uv]) => { const [red, green] = knit(uv); return green > red + 40; }).length;
+  assert.ok(placeOf('leftHand')[0] > 0);
+  assert.ok(teal(1) > 10, `${teal(1)} teal points at +X`);
+  assert.equal(teal(-1), 0);
+  assert.ok(pointsOf('Clip').every(([[x]]) => x > 0.05));
+  // The nose stands out from the middle of the face, between the eyes and the mouth.
+  const face = pointsOf('Skin').map(([place]) => place).filter(([, y]) => y > 1.3 && y < 1.335);
+  const front = (from, to) => Math.max(...face.filter(([x]) => Math.abs(x) >= from && Math.abs(x) < to).map(([, , z]) => z));
+  assert.ok(front(0, 0.006) > front(0.018, 0.03) + 0.005, `${front(0, 0.006)} against ${front(0.018, 0.03)}`);
+  const eyes = pictureOf('Eyes');
+  for (const way of [1, -1]) {
+    const mine = pointsOf('Eyes').filter(([[x]]) => x * way > 0);
+    const [, pupil] = mine.reduce((most, one) => (one[0][2] > most[0][2] ? one : most));
+    assert.ok(Math.max(...eyes(pupil)) < 60, `pupil ${eyes(pupil)}`);
+    assert.ok(mine.some(([, uv]) => Math.min(...eyes(uv)) > 180), 'the white of the eye');
+  }
+});
+
+test('ears grow on her head and a tail on her hips, each on a chain of springs that is kept out of body and legs', () => {
+  const numberOf = name => document.nodes.findIndex(node => node.name === name);
+  const parentOf = name => document.nodes.findIndex(({ children }) => children?.includes(numberOf(name)));
+  const bone = name => vrm.humanoid.humanBones[name].node;
+  for (const side of ['left', 'right']) {
+    assert.equal(parentOf(`ear-${side}-1`), bone('head'));
+    assert.deepEqual(springs.springs.find(({ name }) => name === `ear-${side}-1`).joints.map(({ node }) => document.nodes[node].name), [`ear-${side}-2`, `ear-${side}-3`]);
+  }
+  assert.equal(parentOf('tail-1'), bone('hips'));
+  const tail = springs.springs.find(({ name }) => name === 'tail-1');
+  assert.deepEqual(tail.joints.map(({ node }) => document.nodes[node].name), Array.from({ length: 7 }, (_, at) => `tail-${at + 1}`));
+  const solid = tail.colliderGroups.flatMap(group => springs.colliderGroups[group].colliders).map(one => springs.colliders[one].node);
+  for (const part of ['hips', 'leftUpperLeg', 'rightUpperLeg']) assert.ok(solid.includes(bone(part)), part);
+  assert.ok(tail.joints.slice(0, -1).every(({ hitRadius }) => hitRadius > 0.02));
+
+  // Her fur lies where these bones are: ears above her head, the tail behind her and not through the ground.
+  const fur = pointsOf('Fur').map(([place]) => place);
+  const ears = fur.filter(([, y]) => y > 1.3);
+  assert.ok(ears.some(([x, y]) => x > 0.05 && y > 1.55) && ears.some(([x, y]) => x < -0.05 && y > 1.55));
+  const behind = fur.filter(([, y]) => y < 1.3);
+  assert.ok(Math.min(...behind.map(([, , z]) => z)) < -0.3 && Math.min(...behind.map(([, y]) => y)) > 0.3);
+
+  const { bones, poses, schema } = document.extras.psfnCompanion;
+  assert.equal(schema, 'psfn.companion-motion/1');
+  for (const [name, { node }] of Object.entries(bones)) assert.equal(document.nodes[node].name, name);
+  for (const pose of Object.values(poses)) for (const [name, turn] of Object.entries(pose)) { assert.ok(name in bones, name); assert.ok(Math.abs(Math.hypot(...turn) - 1) < 1e-5); }
+  for (const feeling of ['joy', 'sadness', 'fear', 'anger', 'surprise', 'love', 'excitement']) assert.ok('tail-1' in poses[feeling] && 'ear-left-1' in poses[feeling], feeling);
+  assert.ok(!('neutral' in poses));
+  const { joints } = JSON.parse(files.get('sidecars/body.json'));
+  assert.deepEqual(joints.map(({ node }) => node).sort(), Object.keys(bones).sort());
+});
+
+test('the metadata says who made her and that she may be used, changed and passed on', () => {
+  for (const { meta } of [vrm, sparse.document.extensions.VRMC_vrm]) {
+    assert.match(meta.name, /^PSFN sample figure/u);
+    assert.deepEqual(meta.authors, ['PSFN contributors']);
+    assert.match(meta.licenseUrl, /^https:\/\/vrm\.dev\//u);
+    assert.match(meta.otherLicenseUrl, /agpl-3\.0/u);
+    assert.deepEqual([meta.avatarPermission, meta.commercialUsage, meta.allowRedistribution, meta.modification, meta.creditNotation],
+      ['everyone', 'corporation', true, 'allowModificationRedistribution', 'required']);
+    for (const no of ['allowExcessivelyViolentUsage', 'allowExcessivelySexualUsage', 'allowAntisocialOrHateUsage', 'allowPoliticalOrReligiousUsage']) assert.equal(meta[no], false, no);
+  }
+});
+
+test('a phone can draw both figures with everything they wear, and nothing of the export has to be put right', () => {
+  const bufferOf = bytes => new Uint8Array(bytes).buffer;
+  const sidecars = Object.fromEntries(['outfits', 'body'].map(name => [name, JSON.parse(files.get(`sidecars/${name}.json`))]));
+  const garments = new Map(sidecars.outfits.garments.map(({ id, path }) => [id, bufferOf(files.get(path))]));
+  const sizeOf = bytes => { const view = new DataView(bytes.buffer, bytes.byteOffset); return [view.getUint32(16), view.getUint32(20)]; };
+  for (const [model, worn, about] of [[figure, garments, sidecars], [files.get('sparse/figure.vrm'), new Map(), {}]]) {
+    const { outfits, side } = weigh(bufferOf(model), worn, about, sizeOf);
+    assert.equal(outfits.length, worn.size === 0 ? 1 : 4);
+    assert.ok(outfits[0].triangles <= PHONE.triangles, `${outfits[0].wears}: ${outfits[0].triangles}`);
+    assert.ok(side > 0 && side <= PHONE.side);
+    assert.deepEqual(slipsOf(bufferOf(model)), []);
+  }
+  for (const one of [document, sparse.document, ...clothes.map(({ document: cloth }) => cloth)]) for (const { primitives: parts } of one.meshes) for (const { attributes } of parts) {
+    assert.ok(!('JOINTS_1' in attributes), 'more than four bones');
   }
 });

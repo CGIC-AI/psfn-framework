@@ -1,0 +1,63 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "sidecar-outfits.schema.json",
+  "title": "OutfitsFile",
+  "description": "Clothes that were made for a figure, and what goes together.",
+  "type": "object",
+  "properties": {
+    "schema": { "const": "psfn.sidecar.outfits/1" },
+    "garments": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": { "$ref": "common.schema.json#/$defs/id" },
+          "slot": { "enum": ["outer", "top", "legs", "feet", "head", "hands"] },
+          "path": { "type": "string", "maxLength": 200, "pattern": "^(?:[A-Za-z0-9_-][A-Za-z0-9._-]*/)*[A-Za-z0-9_-][A-Za-z0-9._-]*\\.(?:glb)$" },
+          "rigs": { "type": "array", "items": { "$ref": "common.schema.json#/$defs/id" }, "maxItems": 256, "uniqueItems": true },
+          "covers": { "type": "array", "items": { "$ref": "common.schema.json#/$defs/id" }, "maxItems": 256, "uniqueItems": true },
+          "shapes": {
+            "type": "object",
+            "propertyNames": { "$ref": "common.schema.json#/$defs/id" },
+            "additionalProperties": {
+              "type": "object",
+              "properties": {
+                "min": { "type": "number", "minimum": -1, "maximum": 0 },
+                "max": { "type": "number", "minimum": 0, "maximum": 1 },
+                "morph": { "$ref": "common.schema.json#/$defs/label" }
+              },
+              "required": ["min", "max"],
+              "additionalProperties": false
+            },
+            "maxProperties": 256
+          },
+          "materials": {
+            "type": "object",
+            "propertyNames": { "$ref": "common.schema.json#/$defs/label" },
+            "additionalProperties": { "$ref": "common.schema.json#/$defs/role" },
+            "maxProperties": 256
+          }
+        },
+        "required": ["id", "slot", "path", "rigs", "covers", "shapes", "materials"],
+        "additionalProperties": false
+      },
+      "maxItems": 256
+    },
+    "presets": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": { "$ref": "common.schema.json#/$defs/id" },
+          "garments": { "type": "array", "items": { "$ref": "common.schema.json#/$defs/id" }, "maxItems": 256, "uniqueItems": true },
+          "shape": { "$ref": "common.schema.json#/$defs/shape" }
+        },
+        "required": ["id", "garments", "shape"],
+        "additionalProperties": false
+      },
+      "maxItems": 256
+    }
+  },
+  "required": ["schema", "garments", "presets"],
+  "additionalProperties": false
+}

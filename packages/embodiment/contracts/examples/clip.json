@@ -1,0 +1,10 @@
+{
+  "schema": "psfn.clip/1",
+  "id": "greeting",
+  "duration": 120,
+  "keys": [
+    { "tick": 0, "pose": "rest", "focus": "viewer", "expressions": [{ "id": "joy", "weight": 0.2 }] },
+    { "tick": 60, "pose": "raised", "focus": "cupGrip", "expressions": [{ "id": "joy", "weight": 1 }, { "id": "surprise", "weight": 0.5 }] },
+    { "tick": 90, "pose": "rest", "expressions": [] }
+  ]
+}

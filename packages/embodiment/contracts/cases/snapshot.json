@@ -1,0 +1,40 @@
+{
+  "schema": "snapshot.schema.json",
+  "examples": ["examples/snapshot.json", "examples/standing.json"],
+  "refused": [
+    { "name": "a field that nobody knows", "by": "schema", "patch": [{ "op": "add", "path": "/more", "value": 1 }] },
+    { "name": "a transcript", "by": "schema", "patch": [{ "op": "add", "path": "/transcript", "value": ["Hello"] }] },
+    { "name": "a token", "by": "schema", "patch": [{ "op": "add", "path": "/token", "value": "one-use-only" }] },
+    { "name": "a speed", "by": "schema", "patch": [{ "op": "add", "path": "/props/0/velocity", "value": [0, 0, 0] }] },
+    { "name": "another version", "by": "schema", "patch": [{ "op": "replace", "path": "/schema", "value": "psfn.snapshot/3" }] },
+    { "name": "no seat while she sits", "by": "schema", "patch": [{ "op": "remove", "path": "/seat" }] },
+    { "name": "a seat while she stands", "by": "schema", "patch": [{ "op": "add", "path": "/seat", "value": "benchSeat" }], "base": 1 },
+    { "name": "the middle of a step", "by": "schema", "patch": [{ "op": "replace", "path": "/posture", "value": "walking" }] },
+    { "name": "a garment twice", "by": "schema", "patch": [{ "op": "add", "path": "/garments/-", "value": "jacket" }] },
+    { "name": "a slider beyond its end", "by": "schema", "patch": [{ "op": "replace", "path": "/shape/build", "value": 1.5 }] },
+    { "name": "a name over two lines", "by": "schema", "patch": [{ "op": "replace", "path": "/name", "value": "Our\nflat" }] },
+    { "name": "a look without a rig", "by": "schema", "patch": [{ "op": "remove", "path": "/looks/winter/rigId" }] },
+    { "name": "a spring that goes wild", "by": "schema", "patch": [{ "op": "replace", "path": "/springs/hair/drag", "value": 40 }] },
+    { "name": "an activity of somebody else", "by": "schema", "patch": [{ "op": "replace", "path": "/activity/of", "value": "scene" }] },
+    {
+      "name": "the same thing in two places",
+      "by": "meaning",
+      "patch": [{ "op": "add", "path": "/props/-", "value": { "id": "cup", "world": { "p": [0, 0, 0], "q": [0, 0, 0, 1] } } }]
+    },
+    { "name": "a root that is turned by nothing", "by": "meaning", "patch": [{ "op": "replace", "path": "/root/q", "value": [0, 0, 0, 0] }] },
+    { "name": "another avatar", "by": "meaning", "patch": [{ "op": "replace", "path": "/avatar", "value": "other" }], "within": "world" },
+    { "name": "a seat that is a way", "by": "meaning", "patch": [{ "op": "replace", "path": "/seat", "value": "benchFront" }], "within": "world" },
+    {
+      "name": "furniture that was carried away",
+      "by": "meaning",
+      "patch": [{ "op": "replace", "path": "/props/0/id", "value": "bench" }],
+      "within": "world"
+    },
+    { "name": "a motion that the world does not have", "by": "meaning", "patch": [{ "op": "remove", "path": "/activity/of" }], "within": "world" },
+    {
+      "name": "a key that comes twice",
+      "by": "text",
+      "text": "{\"schema\":\"psfn.snapshot/2\",\"avatar\":\"sample\",\"scene\":\"studio\",\"root\":{\"p\":[0,0,0],\"q\":[0,0,0,1]},\"posture\":\"standing\",\"garments\":[],\"shape\":{\"build\":1,\"build\":0},\"props\":[]}"
+    }
+  ]
+}

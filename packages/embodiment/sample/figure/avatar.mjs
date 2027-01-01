@@ -1,5 +1,6 @@
 /** What the packages of both figures say about them beside the models: their lists of contents and their sidecars. */
 import { createHash } from 'node:crypto';
+import { CONTROLS } from './fur.mjs';
 import { ROLES } from './model.mjs';
 
 const LICENSE = 'AGPL-3.0-only';
@@ -28,13 +29,15 @@ const sidecars = motions => ({
   body: {
     schema: 'psfn.sidecar.body/1', materials: ROLES,
     attachments: [fixed('brooch', 'upperChest', [0.045, 0.02, 0.085]), fixed('leftPalm', 'leftHand', [0.05, -0.014, 0]), fixed('rightPalm', 'rightHand', [-0.05, -0.014, 0])],
-    joints: [], regions: REGIONS,
+    joints: CONTROLS.map(node => ({ id: node.replaceAll(/-(\w)/gu, (_, letter) => letter.toUpperCase()), node })), regions: REGIONS,
     shapes: Object.keys(shapes).map(id => ({ id, morph: id, ...range })),
   },
   physics: {
     schema: 'psfn.sidecar.physics/1',
     chains: [
       { id: 'hair', roots: [...Array.from({ length: 7 }, (_, at) => `lock-${at + 1}-1`), 'front-1-1', 'front-2-1', 'tuft-1'], owner: 'spring', ...swing },
+      { id: 'ears', roots: ['ear-left-2', 'ear-right-2'], owner: 'spring', ...swing },
+      { id: 'tail', roots: ['tail-1'], owner: 'spring', ...swing },
       { id: 'skirt', roots: Array.from({ length: 12 }, (_, at) => `skirt-${at + 1}-1`), owner: 'cloth', ...swing },
     ],
   },
@@ -60,7 +63,7 @@ const sidecars = motions => ({
     schema: 'psfn.sidecar.senses/1',
     anchors: [
       { ...fixed('eyes', 'head', [0, 0.098, 0.1]), sense: 'sight' },
-      { ...fixed('leftEar', 'head', [0.1, 0.09, -0.01]), sense: 'hearing' }, { ...fixed('rightEar', 'head', [-0.1, 0.09, -0.01]), sense: 'hearing' },
+      { ...fixed('leftEar', 'head', [0.1, 0.27, -0.005]), sense: 'hearing' }, { ...fixed('rightEar', 'head', [-0.1, 0.27, -0.005]), sense: 'hearing' },
     ],
     regions: [
       { ...fixed('crown', 'head', [0, 0.17, -0.01]), touch: 'head', radius: 0.11 },
@@ -82,5 +85,5 @@ function packed(id, rigId, files, extensions) {
 export const makePackage = (files, motions) => packed('sampleFigure', RIG, files, sidecars(motions));
 /** The other one has only a body to speak of. The rest an engine has to find out, or do without. */
 export const makeSparsePackage = model => packed('sampleFigureSparse', `${RIG}Sparse`, [['figure.vrm', model]], {
-  body: { schema: 'psfn.sidecar.body/1', materials: ROLES, attachments: [], joints: [], regions: [], shapes: [] },
+  body: { schema: 'psfn.sidecar.body/1', materials: Object.fromEntries(Object.entries(ROLES).filter(([name]) => name !== 'Fur')), attachments: [], joints: [], regions: [], shapes: [] },
 }).map(([path, bytes]) => [`sparse/${path}`, bytes]);

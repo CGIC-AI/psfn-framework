@@ -1,0 +1,71 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "pose.schema.json",
+  "title": "PoseFile",
+  "description": "How she holds herself. It names no rig, because it fits every figure with the bones of VRM.",
+  "type": "object",
+  "properties": {
+    "schema": { "const": "psfn.pose/1" },
+    "height": { "type": "number", "minimum": 0.01, "maximum": 100 },
+    "rig": {
+      "description": "For what kind of figure it was made. It may fit others as well.",
+      "type": "string",
+      "pattern": "^[A-Za-z+]{1,300}(?:/[0-9]{1,4}){1,16}$"
+    },
+    "hips": {
+      "type": "array",
+      "prefixItems": [
+        { "type": "number", "minimum": -1000, "maximum": 1000 },
+        { "type": "number", "minimum": -1000, "maximum": 1000 },
+        { "type": "number", "minimum": -1000, "maximum": 1000 }
+      ],
+      "items": false,
+      "minItems": 3,
+      "maxItems": 3
+    },
+    "bones": {
+      "type": "object",
+      "propertyNames": { "$ref": "#/$defs/bone" },
+      "additionalProperties": { "$ref": "common.schema.json#/$defs/turn" },
+      "maxProperties": 52
+    },
+    "pins": { "type": "array", "items": { "$ref": "#/$defs/pin" }, "maxItems": 6 }
+  },
+  "required": ["schema", "height", "hips", "bones", "pins"],
+  "additionalProperties": false,
+  "$defs": {
+    "bone": {
+      "enum": [
+        "hips", "spine", "chest", "upperChest", "neck", "head", "leftUpperLeg", "rightUpperLeg", "leftLowerLeg", "rightLowerLeg", "leftFoot",
+        "rightFoot", "leftToes", "rightToes", "leftShoulder", "rightShoulder", "leftUpperArm", "rightUpperArm", "leftLowerArm", "rightLowerArm",
+        "leftHand", "rightHand", "leftThumbMetacarpal", "rightThumbMetacarpal", "leftThumbProximal", "rightThumbProximal", "leftThumbDistal",
+        "rightThumbDistal", "leftIndexProximal", "rightIndexProximal", "leftIndexIntermediate", "rightIndexIntermediate", "leftIndexDistal",
+        "rightIndexDistal", "leftMiddleProximal", "rightMiddleProximal", "leftMiddleIntermediate", "rightMiddleIntermediate", "leftMiddleDistal",
+        "rightMiddleDistal", "leftRingProximal", "rightRingProximal", "leftRingIntermediate", "rightRingIntermediate", "leftRingDistal",
+        "rightRingDistal", "leftLittleProximal", "rightLittleProximal", "leftLittleIntermediate", "rightLittleIntermediate", "leftLittleDistal",
+        "rightLittleDistal"
+      ]
+    },
+    "pin": {
+      "type": "object",
+      "properties": {
+        "effector": { "enum": ["leftHand", "rightHand", "leftFoot", "rightFoot", "hips", "head"] },
+        "at": {
+          "type": "array",
+          "prefixItems": [
+            { "type": "number", "minimum": -1000, "maximum": 1000 },
+            { "type": "number", "minimum": -1000, "maximum": 1000 },
+            { "type": "number", "minimum": -1000, "maximum": 1000 }
+          ],
+          "items": false,
+          "minItems": 3,
+          "maxItems": 3
+        },
+        "turn": { "$ref": "common.schema.json#/$defs/turn" },
+        "frame": { "const": "world" }
+      },
+      "required": ["effector", "at"],
+      "additionalProperties": false
+    }
+  }
+}

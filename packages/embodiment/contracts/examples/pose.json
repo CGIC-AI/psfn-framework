@@ -1,0 +1,8 @@
+{
+  "schema": "psfn.pose/1",
+  "height": 0.9,
+  "rig": "chest+neck/12/34",
+  "hips": [0, 0, 0],
+  "bones": { "rightUpperArm": [0, 0, 0.8414709848078965, 0.5403023058681398] },
+  "pins": [{ "effector": "leftFoot", "at": [0.1, 0.08, 0], "turn": [0, 0, 0, 1] }, { "effector": "rightHand", "at": [1.2, 1, 0.4], "frame": "world" }]
+}

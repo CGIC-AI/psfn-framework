@@ -1,0 +1,59 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "scene.schema.json",
+  "title": "SceneFile",
+  "description": "A room and the things in it.",
+  "type": "object",
+  "properties": {
+    "schema": { "const": "psfn.scene/2" },
+    "id": { "$ref": "common.schema.json#/$defs/id" },
+    "size": {
+      "type": "array",
+      "prefixItems": [{ "type": "number", "minimum": 1, "maximum": 50 }, { "type": "number", "minimum": 1, "maximum": 50 }],
+      "items": false,
+      "minItems": 2,
+      "maxItems": 2
+    },
+    "spawn": { "$ref": "common.schema.json#/$defs/transform" },
+    "objects": { "type": "array", "items": { "$ref": "#/$defs/object" }, "maxItems": 128 }
+  },
+  "required": ["schema", "id", "size", "spawn", "objects"],
+  "additionalProperties": false,
+  "$defs": {
+    "object": {
+      "type": "object",
+      "properties": {
+        "id": { "$ref": "common.schema.json#/$defs/id" },
+        "name": { "$ref": "common.schema.json#/$defs/name" },
+        "shape": { "enum": ["box", "cylinder"] },
+        "size": {
+          "type": "array",
+          "prefixItems": [
+            { "type": "number", "minimum": 0.005, "maximum": 50 },
+            { "type": "number", "minimum": 0.005, "maximum": 50 },
+            { "type": "number", "minimum": 0.005, "maximum": 50 }
+          ],
+          "items": false,
+          "minItems": 3,
+          "maxItems": 3
+        },
+        "world": { "$ref": "common.schema.json#/$defs/transform" },
+        "mass": { "type": "number", "minimum": 0, "maximum": 1000 },
+        "asset": { "type": "string", "pattern": "^(?!.*(?:^|/)\\.{1,2}(?:/|$))[A-Za-z0-9][A-Za-z0-9._/-]{0,199}\\.glb$" },
+        "anchors": { "type": "array", "items": { "$ref": "#/$defs/anchor" }, "maxItems": 127 }
+      },
+      "required": ["id", "shape", "size", "world", "mass", "anchors"],
+      "additionalProperties": false
+    },
+    "anchor": {
+      "type": "object",
+      "properties": {
+        "id": { "$ref": "common.schema.json#/$defs/id" },
+        "kind": { "enum": ["approach", "seat", "surface", "grip", "focus"] },
+        "local": { "$ref": "common.schema.json#/$defs/transform" }
+      },
+      "required": ["id", "kind", "local"],
+      "additionalProperties": false
+    }
+  }
+}

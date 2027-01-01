@@ -1,0 +1,224 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "to-runtime.schema.json",
+  "title": "ControllerFrameFile",
+  "description": "Everything a controller may send to her. A frame has at most 16,384 bytes.",
+  "oneOf": [
+    {
+      "type": "object",
+      "properties": {
+        "v": { "const": 1 },
+        "session": { "$ref": "common.schema.json#/$defs/word" },
+        "seq": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+        "kind": { "const": "welcome" },
+        "body": { "type": "object", "maxProperties": 0, "additionalProperties": false }
+      },
+      "required": ["v", "session", "seq", "kind", "body"],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "v": { "const": 1 },
+        "session": { "$ref": "common.schema.json#/$defs/word" },
+        "seq": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+        "kind": { "const": "getState" },
+        "body": { "type": "object", "maxProperties": 0, "additionalProperties": false }
+      },
+      "required": ["v", "session", "seq", "kind", "body"],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "v": { "const": 1 },
+        "session": { "$ref": "common.schema.json#/$defs/word" },
+        "seq": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+        "kind": { "const": "command" },
+        "body": { "$ref": "#/$defs/command" }
+      },
+      "required": ["v", "session", "seq", "kind", "body"],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "v": { "const": 1 },
+        "session": { "$ref": "common.schema.json#/$defs/word" },
+        "seq": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+        "kind": { "const": "cancel" },
+        "body": { "type": "object", "properties": { "id": { "$ref": "common.schema.json#/$defs/word" } }, "required": ["id"], "additionalProperties": false }
+      },
+      "required": ["v", "session", "seq", "kind", "body"],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "v": { "const": 1 },
+        "session": { "$ref": "common.schema.json#/$defs/word" },
+        "seq": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+        "kind": { "const": "audio" },
+        "body": {
+          "type": "object",
+          "properties": {
+            "id": { "$ref": "common.schema.json#/$defs/word" },
+            "offset": { "type": "integer", "minimum": 0, "maximum": 1439999 },
+            "pcm": {
+              "description": "Mono, 16 bits, little endian, 24,000 samples a second, at most 2400 of them.",
+              "type": "string",
+              "minLength": 4,
+              "maxLength": 6400,
+              "pattern": "^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/][AQgw]==|[A-Za-z0-9+/]{2}[AEIMQUYcgkosw048]=)?$"
+            },
+            "final": { "type": "boolean" },
+            "cues": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "at": { "type": "integer", "minimum": 0, "maximum": 1439999 },
+                  "vowel": { "$ref": "common.schema.json#/$defs/vowel" },
+                  "weight": { "$ref": "common.schema.json#/$defs/share" }
+                },
+                "required": ["at", "vowel", "weight"],
+                "additionalProperties": false
+              },
+              "maxItems": 8192
+            }
+          },
+          "required": ["id", "offset", "pcm", "final", "cues"],
+          "additionalProperties": false
+        }
+      },
+      "required": ["v", "session", "seq", "kind", "body"],
+      "additionalProperties": false
+    }
+  ],
+  "$defs": {
+    "hand": { "enum": ["left", "right"] },
+    "gestureHand": { "enum": ["left", "right", "both"] },
+    "text": { "type": "string", "minLength": 1, "maxLength": 1000 },
+    "target": {
+      "description": "viewer, the id of an anchor, or a point in metres.",
+      "oneOf": [
+        { "$ref": "common.schema.json#/$defs/word" },
+        {
+          "type": "object",
+          "properties": {
+            "x": { "type": "number", "minimum": -100, "maximum": 100 },
+            "y": { "type": "number", "minimum": -100, "maximum": 100 },
+            "z": { "type": "number", "minimum": -100, "maximum": 100 }
+          },
+          "required": ["x", "y", "z"],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "command": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "id": { "$ref": "common.schema.json#/$defs/word" },
+            "action": { "const": "lookAt" },
+            "target": { "$ref": "#/$defs/target" },
+            "durationMs": { "type": "integer", "minimum": 1, "maximum": 60000 }
+          },
+          "required": ["id", "action", "target", "durationMs"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": { "$ref": "common.schema.json#/$defs/word" },
+            "action": { "const": "express" },
+            "name": { "$ref": "common.schema.json#/$defs/word" },
+            "weight": { "$ref": "common.schema.json#/$defs/share" },
+            "durationMs": { "type": "integer", "minimum": 1, "maximum": 60000 }
+          },
+          "required": ["id", "action", "name", "weight", "durationMs"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": { "$ref": "common.schema.json#/$defs/word" },
+            "action": { "const": "gesture" },
+            "name": { "$ref": "common.schema.json#/$defs/word" },
+            "hand": { "$ref": "#/$defs/gestureHand" }
+          },
+          "required": ["id", "action", "name", "hand"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": { "$ref": "common.schema.json#/$defs/word" },
+            "action": { "const": "say" },
+            "text": { "$ref": "#/$defs/text" },
+            "mode": { "enum": ["caption", "sound"] }
+          },
+          "required": ["id", "action", "text", "mode"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": { "$ref": "common.schema.json#/$defs/word" },
+            "action": { "const": "reach" },
+            "hand": { "$ref": "#/$defs/hand" },
+            "target": { "$ref": "#/$defs/target" },
+            "durationMs": { "type": "integer", "minimum": 1, "maximum": 60000 }
+          },
+          "required": ["id", "action", "hand", "target", "durationMs"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": { "$ref": "common.schema.json#/$defs/word" },
+            "action": { "const": "moveTo" },
+            "target": { "$ref": "common.schema.json#/$defs/word" }
+          },
+          "required": ["id", "action", "target"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": { "id": { "$ref": "common.schema.json#/$defs/word" }, "action": { "const": "sit" }, "target": { "$ref": "common.schema.json#/$defs/word" } },
+          "required": ["id", "action", "target"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": { "id": { "$ref": "common.schema.json#/$defs/word" }, "action": { "const": "stand" } },
+          "required": ["id", "action"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": { "$ref": "common.schema.json#/$defs/word" },
+            "action": { "const": "pickUp" },
+            "hand": { "$ref": "#/$defs/hand" },
+            "target": { "$ref": "common.schema.json#/$defs/word" }
+          },
+          "required": ["id", "action", "hand", "target"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": { "$ref": "common.schema.json#/$defs/word" },
+            "action": { "const": "place" },
+            "hand": { "$ref": "#/$defs/hand" },
+            "target": { "$ref": "common.schema.json#/$defs/word" }
+          },
+          "required": ["id", "action", "hand", "target"],
+          "additionalProperties": false
+        }
+      ]
+    }
+  }
+}

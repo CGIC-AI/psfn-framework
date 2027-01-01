@@ -1,0 +1,24 @@
+{
+  "schema": "look.schema.json",
+  "examples": ["examples/look.json"],
+  "refused": [
+    { "name": "a field that nobody knows", "by": "schema", "patch": [{ "op": "add", "path": "/more", "value": 1 }] },
+    { "name": "another version", "by": "schema", "patch": [{ "op": "replace", "path": "/schema", "value": "psfn.look/2" }] },
+    { "name": "a garment twice", "by": "schema", "patch": [{ "op": "add", "path": "/garments/-", "value": "jacket" }] },
+    { "name": "a slider beyond its end", "by": "schema", "patch": [{ "op": "replace", "path": "/shape/build", "value": 3 }] },
+    { "name": "a spring that weighs something", "by": "schema", "patch": [{ "op": "add", "path": "/springs/hair/mass", "value": 1 }] },
+    { "name": "no rig", "by": "schema", "patch": [{ "op": "remove", "path": "/rigId" }] },
+    {
+      "name": "a garment she does not have",
+      "by": "meaning",
+      "patch": [{ "op": "add", "path": "/garments/-", "value": "cape" }],
+      "within": "package"
+    },
+    { "name": "a slider she does not have", "by": "meaning", "patch": [{ "op": "add", "path": "/shape/wings", "value": 0.5 }], "within": "package" },
+    {
+      "name": "a key that comes twice",
+      "by": "text",
+      "text": "{\"schema\":\"psfn.look/1\",\"rigId\":\"psfnSample\",\"garments\":[],\"shape\":{},\"springs\":{},\"springs\":{}}"
+    }
+  ]
+}

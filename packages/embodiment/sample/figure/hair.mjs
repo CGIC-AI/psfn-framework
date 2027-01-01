@@ -7,7 +7,7 @@ import { skull } from './head.mjs';
 
 const MIDDLE = [0, CHIN + 0.14, -0.01];
 /** A place on her skull: `way` degrees around her (0 in front, 90 on her left), `up` degrees above the middle, `off` metres above the skin. */
-function onSkull(way, up, off) {
+export function onSkull(way, up, off) {
   const [a, b] = [way * Math.PI / 180, up * Math.PI / 180];
   const ray = [Math.sin(a) * Math.cos(b), Math.sin(b), Math.cos(a) * Math.cos(b)];
   let [low, high] = [0.02, 0.2];

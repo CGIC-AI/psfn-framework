@@ -1,0 +1,1 @@
+{ "schema": "psfn.look/1", "rigId": "psfnSample", "garments": ["jacket"], "shape": { "build": 0.5 }, "springs": { "hair": { "stiffness": 0.9, "gravity": 1.1, "drag": 1.2 } } }

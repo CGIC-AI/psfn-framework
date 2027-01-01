@@ -1,0 +1,24 @@
+{
+  "schema": "pose.schema.json",
+  "examples": ["examples/pose.json", "examples/rest.json"],
+  "refused": [
+    { "name": "a field that nobody knows", "by": "schema", "patch": [{ "op": "add", "path": "/more", "value": 1 }] },
+    { "name": "another version", "by": "schema", "patch": [{ "op": "replace", "path": "/schema", "value": "psfn.pose/2" }] },
+    { "name": "a bone that nobody has", "by": "schema", "patch": [{ "op": "add", "path": "/bones/leftWing", "value": [0, 0, 0, 1] }] },
+    { "name": "her eyes", "by": "schema", "patch": [{ "op": "add", "path": "/bones/leftEye", "value": [0, 0, 0, 1] }] },
+    { "name": "a rig in words", "by": "schema", "patch": [{ "op": "replace", "path": "/rig", "value": "somebody tall" }] },
+    { "name": "no height", "by": "schema", "patch": [{ "op": "replace", "path": "/height", "value": 0 }] },
+    { "name": "a pin in an unknown frame", "by": "schema", "patch": [{ "op": "replace", "path": "/pins/1/frame", "value": "sky" }] },
+    { "name": "a pin with a speed", "by": "schema", "patch": [{ "op": "add", "path": "/pins/0/velocity", "value": [0, 0, 0] }] },
+    { "name": "a turn of three numbers", "by": "schema", "patch": [{ "op": "replace", "path": "/pins/0/turn", "value": [0, 0, 0] }] },
+    { "name": "a turn that is too long", "by": "meaning", "patch": [{ "op": "replace", "path": "/bones/rightUpperArm", "value": [0, 0, 1, 1] }] },
+    { "name": "two pins on one hand", "by": "meaning", "patch": [{ "op": "replace", "path": "/pins/0/effector", "value": "rightHand" }] },
+    { "name": "hips that have left her", "by": "meaning", "patch": [{ "op": "replace", "path": "/hips", "value": [0, 9.5, 0] }] },
+    { "name": "a pin outside of every room", "by": "meaning", "patch": [{ "op": "replace", "path": "/pins/1/at", "value": [60, 0, 0] }] },
+    {
+      "name": "a key that comes twice",
+      "by": "text",
+      "text": "{\"schema\":\"psfn.pose/1\",\"height\":1,\"height\":0.9,\"hips\":[0,0,0],\"bones\":{},\"pins\":[]}"
+    }
+  ]
+}

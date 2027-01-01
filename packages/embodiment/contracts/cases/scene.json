@@ -1,0 +1,30 @@
+{
+  "schema": "scene.schema.json",
+  "examples": ["examples/scene.json"],
+  "refused": [
+    { "name": "a field that nobody knows", "by": "schema", "patch": [{ "op": "add", "path": "/more", "value": 1 }] },
+    { "name": "another version", "by": "schema", "patch": [{ "op": "replace", "path": "/schema", "value": "psfn.scene/3" }] },
+    { "name": "a room without a floor", "by": "schema", "patch": [{ "op": "replace", "path": "/size/0", "value": 0 }] },
+    { "name": "an unknown kind of anchor", "by": "schema", "patch": [{ "op": "replace", "path": "/objects/0/anchors/0/kind", "value": "bed" }] },
+    { "name": "a name that ends in a space", "by": "schema", "patch": [{ "op": "replace", "path": "/objects/0/name", "value": "Window " }] },
+    { "name": "an id with a line after it", "by": "schema", "patch": [{ "op": "replace", "path": "/id", "value": "studio\n" }] },
+    { "name": "something called viewer", "by": "schema", "patch": [{ "op": "replace", "path": "/objects/1/id", "value": "viewer" }] },
+    { "name": "a file outside of the room", "by": "schema", "patch": [{ "op": "replace", "path": "/objects/1/asset", "value": "../cup.glb" }] },
+    { "name": "a mass in words", "by": "schema", "patch": [{ "op": "replace", "path": "/objects/1/mass", "value": "0.25" }] },
+    { "name": "a thing with a speed", "by": "schema", "patch": [{ "op": "add", "path": "/objects/1/velocity", "value": [0, 0, 0] }] },
+    { "name": "a turn that is none", "by": "meaning", "patch": [{ "op": "replace", "path": "/spawn/q", "value": [0, 0, 0, 0.5] }] },
+    { "name": "two things of one name", "by": "meaning", "patch": [{ "op": "replace", "path": "/objects/1/id", "value": "bench" }] },
+    {
+      "name": "an anchor that is called like a thing",
+      "by": "meaning",
+      "patch": [{ "op": "replace", "path": "/objects/1/anchors/0/id", "value": "bench" }]
+    },
+    { "name": "a seat without a way to it", "by": "meaning", "patch": [{ "op": "remove", "path": "/objects/0/anchors/1" }] },
+    { "name": "an oval cylinder", "by": "meaning", "patch": [{ "op": "replace", "path": "/objects/1/size/2", "value": 0.2 }] },
+    {
+      "name": "a key that comes twice",
+      "by": "text",
+      "text": "{\"schema\":\"psfn.scene/2\",\"schema\":\"psfn.scene/2\",\"id\":\"studio\",\"size\":[6,6],\"spawn\":{\"p\":[0,0,0],\"q\":[0,0,0,1]},\"objects\":[]}"
+    }
+  ]
+}

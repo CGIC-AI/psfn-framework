@@ -1,0 +1,60 @@
+{
+  "schema": "sidecar-physics.schema.json",
+  "examples": ["../sample/sidecars/physics.json"],
+  "refused": [
+    { "name": "a field that nobody knows", "by": "schema", "patch": [{ "op": "add", "path": "/more", "value": 1 }] },
+    { "name": "another version", "by": "schema", "patch": [{ "op": "replace", "path": "/schema", "value": "psfn.sidecar.physics/2" }] },
+    { "name": "a spring that goes wild", "by": "schema", "patch": [{ "op": "replace", "path": "/chains/0/stiffness/max", "value": 40 }] },
+    { "name": "a range without 1", "by": "schema", "patch": [{ "op": "replace", "path": "/chains/0/drag/min", "value": 1.2 }] },
+    { "name": "somebody else who moves it", "by": "schema", "patch": [{ "op": "replace", "path": "/chains/0/owner", "value": "wind" }] },
+    {
+      "name": "two chains of one name",
+      "by": "meaning",
+      "patch": [
+        {
+          "op": "add",
+          "path": "/chains/-",
+          "value": {
+            "id": "twice",
+            "roots": ["a"],
+            "owner": "spring",
+            "stiffness": { "min": 1, "max": 1 },
+            "drag": { "min": 1, "max": 1 },
+            "gravity": { "min": 1, "max": 1 }
+          }
+        },
+        {
+          "op": "add",
+          "path": "/chains/-",
+          "value": {
+            "id": "twice",
+            "roots": ["b"],
+            "owner": "spring",
+            "stiffness": { "min": 1, "max": 1 },
+            "drag": { "min": 1, "max": 1 },
+            "gravity": { "min": 1, "max": 1 }
+          }
+        }
+      ]
+    },
+    {
+      "name": "a joint that does not swing",
+      "by": "meaning",
+      "patch": [
+        {
+          "op": "add",
+          "path": "/chains/-",
+          "value": {
+            "id": "stiff",
+            "roots": ["hips"],
+            "owner": "spring",
+            "stiffness": { "min": 1, "max": 1 },
+            "drag": { "min": 1, "max": 1 },
+            "gravity": { "min": 1, "max": 1 }
+          }
+        }
+      ],
+      "within": "package"
+    }
+  ]
+}

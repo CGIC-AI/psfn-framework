@@ -1,0 +1,81 @@
+[
+  { "v": 1, "session": "sample-session", "seq": 1, "kind": "hello", "body": { "token": "one-use-only" } },
+  {
+    "v": 1,
+    "session": "sample-session",
+    "seq": 2,
+    "kind": "ready",
+    "body": {
+      "capabilities": {
+        "lookAt": ["viewer", "anchor", "point"],
+        "expressions": ["joy", "surprise"],
+        "gestures": [{ "name": "celebrate", "hands": ["both"] }, { "name": "wave", "hands": ["left", "right"] }],
+        "say": ["caption", "sound"],
+        "reach": ["left", "right"],
+        "moveTo": true,
+        "sit": true,
+        "stand": true,
+        "pickUp": ["left", "right"],
+        "place": ["left", "right"]
+      },
+      "state": {
+        "tick": 120,
+        "posture": "standing",
+        "held": {},
+        "active": ["a1"],
+        "claimed": ["gaze"],
+        "stopped": false,
+        "anchors": [{ "id": "benchSeat", "kind": "seat" }, { "id": "cupGrip", "kind": "grip" }]
+      },
+      "shares": ["text", "contact"]
+    }
+  },
+  { "v": 1, "session": "sample-session", "seq": 3, "kind": "result", "body": { "id": "a1", "tick": 121, "status": "accepted" } },
+  { "v": 1, "session": "sample-session", "seq": 4, "kind": "result", "body": { "id": "a2", "tick": 122, "status": "rejected", "reason": "busy" } },
+  { "v": 1, "session": "sample-session", "seq": 5, "kind": "result", "body": { "id": "a3", "tick": 122, "status": "rejected", "reason": "denied" } },
+  {
+    "v": 1,
+    "session": "sample-session",
+    "seq": 6,
+    "kind": "result",
+    "body": { "id": "a4", "tick": 200, "status": "failed", "reason": "unreachable" }
+  },
+  {
+    "v": 1,
+    "session": "sample-session",
+    "seq": 7,
+    "kind": "result",
+    "body": { "id": "a5", "tick": 210, "status": "cancelled", "reason": "interrupted" }
+  },
+  {
+    "v": 1,
+    "session": "sample-session",
+    "seq": 8,
+    "kind": "state",
+    "body": {
+      "tick": 120,
+      "posture": "seated",
+      "held": { "right": "cup" },
+      "active": ["a1"],
+      "claimed": ["gaze"],
+      "stopped": false,
+      "anchors": [{ "id": "benchSeat", "kind": "seat" }, { "id": "cupGrip", "kind": "grip" }]
+    }
+  },
+  { "v": 1, "session": "sample-session", "seq": 9, "kind": "input", "body": { "text": "Would you sit down?" } },
+  {
+    "v": 1,
+    "session": "sample-session",
+    "seq": 10,
+    "kind": "contact",
+    "body": { "phase": "begin", "source": "userRight", "region": "hand", "tick": 300, "intensity": 0.4 }
+  },
+  {
+    "v": 1,
+    "session": "sample-session",
+    "seq": 11,
+    "kind": "contact",
+    "body": { "phase": "end", "source": "userRight", "region": "hand", "tick": 330, "intensity": 0.7, "durationMs": 500 }
+  },
+  { "v": 1, "session": "sample-session", "seq": 12, "kind": "problem", "body": { "refSeq": 9, "reason": "invalid" } }
+]

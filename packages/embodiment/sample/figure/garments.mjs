@@ -7,7 +7,8 @@ import { ball, both, limb, skinOf, union, without } from './field.mjs';
 import { Pack } from './glb.mjs';
 import { clamp, colour, lerp, smoothstep } from './math.mjs';
 import { dress, joined, mirrored } from './part.mjs';
-import { blend, HUMAN, lowerBody, shares, upperBody } from './skeleton.mjs';
+import { reduced } from './reduce.mjs';
+import { blend, HUMAN, lowerBody, placeOf, shares, upperBody } from './skeleton.mjs';
 import { SHAPES } from './shapes.mjs';
 import { geometryOf, keyed, movesOf, palette, skeletonOf } from './surface.mjs';
 
@@ -101,6 +102,8 @@ const GARMENTS = {
     Buttons: { part: dress(shown(skinOf(studs, [0.04, 1.06, 0], [0.065, 1.09, 0.13], 0.002), jumper, 0.002), { weights: upperBody }), color: BRASS, metallic: 0.9, rough: 0.35 },
   }),
 };
+/** The most triangles of each part. */
+const MOST = { Jacket: 4200, Denim: 4600, Buttons: 260 };
 
 /** One garment as a binary glTF. Its skeleton holds only the bones it needs, in an order of its own. */
 export function makeGarment(name) {
@@ -108,6 +111,7 @@ export function makeGarment(name) {
   const colours = palette(pack);
   const parts = Object.entries(GARMENTS[name]());
   if (name === 'dungarees') parts[1][1].part = joined(parts[1][1].part, mirrored(parts[1][1].part));
+  for (const [material, one] of parts) one.part = reduced(one.part, MOST[material], { placeOf });
   const parents = new Map(HUMAN.map(([bone, parent]) => [bone, parent]));
   const used = new Set();
   for (const [, { part }] of parts) for (const list of part.weights) for (const [bone] of list) for (let at = bone; at; at = parents.get(at)) used.add(at);

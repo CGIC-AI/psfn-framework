@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "look.schema.json",
+  "title": "LookFile",
+  "description": "How a person has dressed and shaped her.",
+  "type": "object",
+  "properties": {
+    "schema": { "const": "psfn.look/1" },
+    "rigId": { "$ref": "common.schema.json#/$defs/id" },
+    "garments": { "type": "array", "items": { "$ref": "common.schema.json#/$defs/id" }, "maxItems": 256, "uniqueItems": true },
+    "shape": { "$ref": "common.schema.json#/$defs/shape" },
+    "springs": { "$ref": "common.schema.json#/$defs/springs" }
+  },
+  "required": ["schema", "rigId", "garments", "shape", "springs"],
+  "additionalProperties": false
+}

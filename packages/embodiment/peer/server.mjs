@@ -86,6 +86,9 @@ class Session extends EventEmitter {
 
   cancel(id) { this.#send('cancel', { id }); }
 
+  /** Takes back everything that has not ended yet. Each of them still ends with a result. */
+  drop() { for (const id of this.#asked.keys()) this.cancel(id); }
+
   state() {
     if (!this.open) return Promise.resolve(null);
     return new Promise((answer) => { this.#questions.push(answer); this.#send('getState', {}); });

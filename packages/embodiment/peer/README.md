@@ -16,7 +16,9 @@ action ended, and never the token it was given, nor text or sound.
 | --- | --- |
 | `server.mjs` | The protocol: who gets in, numbering, limits, sending sound a little before it is due |
 | `director.mjs` | What it does: each step waits for the outcome of the one before, and only uses what `ready` offers |
-| `line.mjs` | Calculates the test line `line.wav` and `line.json`, which says which vowel is heard at which sample |
+| `line.mjs` | Calculates the test line `line.wav` and `line.json`, which says which vowel is heard at which sample. Its timing is exact, so the mouth is measured with it |
+| `line.spoken.wav`, `line.spoken.json` | The line the controller says, in a human voice, in the same format |
+| `spoken/` | How the spoken line was made |
 | `rude.mjs` | A controller that breaks each rule on request, for tests |
 | `browser.mjs` | Checks all of it in a browser and measures when the mouth moves |
 
@@ -24,6 +26,22 @@ action ended, and never the token it was given, nor text or sound.
 node --test peer.test.mjs
 CHROME=/usr/bin/google-chrome node browser.mjs 18455
 ```
+
+## The spoken line
+
+"Hello! It's good to see you." was synthesised by [Piper](https://github.com/OHF-voice/piper1-gpl) 1.9.3 with its voice
+`en_US-ljspeech-high`. That voice was trained from nothing on [LJ Speech](https://keithito.com/LJ-Speech-Dataset/): recordings
+of public domain books for LibriVox, which are in the public domain themselves. Piper is under the GPL-3.0-or-later and the
+voice's repository under the MIT licence; neither is part of this repository, and the line may be used and passed on like it.
+
+```sh
+docker build -t spoken-line spoken        # fetches the program and the voice, and refuses another voice
+docker run --network none --name spoken-line spoken-line
+docker cp spoken-line:/out/. .
+```
+
+The cues come from the lengths that the voice itself gives each sound. Every run speaks a little differently, so listen before
+you replace the line.
 
 ## The protocol
 

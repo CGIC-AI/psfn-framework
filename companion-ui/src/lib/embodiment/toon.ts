@@ -1,4 +1,5 @@
 import { Color, MeshStandardMaterial, type IUniform, type Material } from 'three';
+import { projectIris } from './iris.js';
 
 /**
  * The painted look of anime figures, laid over the physical materials. Her textures, the shadow and the
@@ -91,14 +92,19 @@ if ( painted > 0.0 ) {
 		// The iris has colour, the white around it has none.
 		float iris = smoothstep( 0.12, 0.4, max( diffuseColor.r, max( diffuseColor.g, diffuseColor.b ) ) - min( diffuseColor.r, min( diffuseColor.g, diffuseColor.b ) ) );
 		paint += diffuseColor.rgb * iris * 0.35;
-		// Sparkles belong on the iris and the pupil. On the white they would look like a mistake.
-		float glass = 1.0 - smoothstep( 0.3, 0.55, min( diffuseColor.r, min( diffuseColor.g, diffuseColor.b ) ) );
-		vec3 mirrored = reflect( - geometryViewDir, nonPerturbedNormal );
-		paint += glass * smoothstep( 0.972, 0.984, dot( mirrored, normalize( vec3( -0.26, 0.4, 0.88 ) ) ) );
-		paint += glass * 0.5 * smoothstep( 0.99, 0.995, dot( mirrored, normalize( vec3( 0.3, -0.22, 0.92 ) ) ) );
+		#ifndef PROJECTED_IRIS
+			// Plain eye maps use colour to distinguish the iris from the white.
+			float glass = 1.0 - smoothstep( 0.3, 0.55, min( diffuseColor.r, min( diffuseColor.g, diffuseColor.b ) ) );
+			vec3 mirrored = reflect( - geometryViewDir, nonPerturbedNormal );
+			paint += glass * smoothstep( 0.972, 0.984, dot( mirrored, normalize( vec3( -0.26, 0.4, 0.88 ) ) ) );
+			paint += glass * 0.5 * smoothstep( 0.99, 0.995, dot( mirrored, normalize( vec3( 0.3, -0.22, 0.92 ) ) ) );
+		#endif
 	#endif
 	outgoingLight += paint * painted;
 }
+#ifdef PROJECTED_IRIS
+	outgoingLight += mix( 0.68, 1.0, painted ) * irisReflection( irisSample, geometryViewDir, nonPerturbedNormal );
+#endif
 `;
 
 /** What all materials of the stage share: how far the painted look is on, and the light behind her. */
@@ -111,28 +117,32 @@ export function createPaintBox(): PaintBox {
   return { painted: { value: 1 }, rimColor: { value: new Color(1, 1, 1) } };
 }
 
-/** Teaches a material the painted look; `painted` at 0 leaves it exactly as it was. */
-export function paint(material: Material, role: string | undefined, box: PaintBox): void {
+/** Layer the painted look over the material. An authored iris also works in Natural mode. */
+export function paint(material: Material, role: string | undefined, box: PaintBox, irisCoordinates = false): void {
   if (!(material instanceof MeshStandardMaterial)) return;
   const { shade, edge, bleed = [1, 1, 1], rim, gloss, lift = 1, extra, portraitStep = 0.2 } =
     role && Object.hasOwn(PAINTS, role) ? PAINTS[role]! : PLAIN;
   const portrait = material.userData.psfnShading === 'portrait';
+  const radius: unknown = material.userData.psfnIrisRadius;
+  const iris = role === 'eye' && irisCoordinates && material.map && typeof radius === 'number'
+    && radius > 0 && radius <= 0.4 ? radius : 0;
   // Keep the soft reflections in skin. A little less room light in the
   // shadows leaves the direction of the key visible on skin and fabric.
   const bounce = new Color(...shade);
   if (portrait && (role === 'skin' || role === 'cloth')) bounce.multiplyScalar(0.89);
   const own: Record<string, IUniform> = {
-    stepWeight: { value: portrait ? portraitStep : 1 },
+    stepWeight: { value: iris ? 0.28 : portrait ? portraitStep : 1 },
     gloss: { value: portrait && role === 'skin' ? 0.94 : gloss },
     shade: { value: bounce }, edge: { value: [...edge] }, bleed: { value: [...bleed] }, rim: { value: rim }, lift: { value: lift },
   };
   material.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, own, box);
+    if (iris) projectIris(shader, iris);
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <lights_physical_pars_fragment>', `#include <lights_physical_pars_fragment>\n${LIGHT}`)
       .replace('#include <lights_physical_fragment>', `diffuseColor.rgb = mix( diffuseColor.rgb, pow( max( diffuseColor.rgb, 0.0 ), vec3( lift ) ), painted );\n#include <lights_physical_fragment>\n\tbroadNormal = normalize( mix( nonPerturbedNormal, normal, 0.35 ) );`)
       .replace('#include <lights_fragment_end>', `#include <lights_fragment_end>\n\treflectedLight.indirectDiffuse *= mix( vec3( 1.0 ), shade, painted );\n\treflectedLight.indirectSpecular *= mix( 1.0, gloss, painted );\n\t#ifdef USE_CLEARCOAT\n\t\tclearcoatSpecularIndirect *= mix( 1.0, gloss, painted );\n\t#endif`)
       .replace('#include <opaque_fragment>', `${extra ? `#define PAINT_${extra}\n` : ''}${FINISH}\n#include <opaque_fragment>`);
   };
-  material.customProgramCacheKey = () => `painted ${extra ?? ''}`;
+  material.customProgramCacheKey = () => `painted ${extra ?? ''}${iris ? ' iris' : ''}`;
 }

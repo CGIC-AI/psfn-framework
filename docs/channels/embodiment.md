@@ -375,6 +375,20 @@ This keeps the gradients across cheeks, locks and fabric while preserving
 painted edges and eye highlights. Natural mode and unmarked surfaces keep
 their usual lighting.
 
+To keep the iris visible in profile, use the `eye` role and set
+`material.extras.psfnIrisRadius` to the radius in texture coordinates, greater
+than zero and at most 0.4. Centre the disc at (0.5, 0.5) and leave sclera
+around it out to 1.2 times the radius. The colour and roughness maps use the
+same projection in Anime and Natural modes.
+
+Give every primitive sharing this material a `_PSFN_IRIS` float VEC4 for each
+vertex. XYZ is the position relative to the centre of a shallow ellipsoid,
+divided componentwise by its radii. In the bind pose, +Y points up and +Z
+faces the viewer. W holds the depth radius divided by the horizontal radius,
+positive on the model’s left eye and negative on the right. The projection
+follows the eye bone. Keep the original UVs for other viewers. Companion
+uses them when the radius, colour map or vertex data is missing.
+
 **Photo and Selfie.** In the app, open **Avatar → Room and light** (the lamp).
 In Garden Presence, open **Photos**. Choose a starting frame.
 

@@ -1,4 +1,4 @@
-import { Mesh, MeshStandardMaterial, type ShaderMaterial, type WebGLRenderer } from 'three';
+import { Float32BufferAttribute, Group, Mesh, MeshStandardMaterial, ShaderLib, Texture, type ShaderMaterial, type WebGLRenderer } from 'three';
 import { describe, expect, it, vi } from 'vitest';
 import { createStudioWall } from './backdrop.js';
 import { Studio } from './studio.js';
@@ -78,5 +78,64 @@ describe('a change of light', () => {
     studio.set({ look: 'natural' });
     studio.advance(1);
     expect(portrait.painted!.value).toBe(0);
+  });
+
+  it('projects pigment and gloss together on an opted-in eye in both looks', () => {
+    const renderer = { shadowMap: {}, capabilities: { getMaxAnisotropy: () => 1 } } as WebGLRenderer;
+    const studio = new Studio(renderer, { look: 'anime', backdrop: 'studio', light: 'day' }, createStudioWall());
+    const material = new MeshStandardMaterial({ map: new Texture() });
+    material.userData = { psfnMaterialRole: 'eye', psfnIrisRadius: 0.18 };
+    const eye = new Mesh(undefined, material);
+    eye.geometry.setAttribute('position', new Float32BufferAttribute([0, 0, 1], 3));
+    eye.geometry.setAttribute('_psfn_iris', new Float32BufferAttribute([0, 0, 1, 0.4], 4));
+    studio.dress(eye, {});
+    expect(material.customProgramCacheKey()).toBe('painted EYE iris');
+    const shader = { ...ShaderLib.standard, uniforms: {} } as Parameters<typeof material.onBeforeCompile>[0];
+    material.onBeforeCompile(shader, renderer);
+    expect(shader.vertexShader).toContain('eyeFrame *= mat3( skinMatrix )');
+    expect(shader.fragmentShader).toContain('#define PROJECTED_IRIS');
+    expect(shader.fragmentShader).toContain('irisReflection( irisSample');
+    expect(shader.fragmentShader).toContain('#define vMapUv irisSample');
+    expect(shader.uniforms.stepWeight!.value).toBeLessThan(0.5);
+    expect(shader.fragmentShader).toContain('#define vRoughnessMapUv irisSample');
+    expect(shader.uniforms.irisRadius!.value).toBe(0.18);
+    studio.set({ look: 'natural' });
+    studio.advance(1);
+    expect(shader.uniforms.painted!.value).toBe(0);
+    expect(shader.uniforms.irisRadius!.value).toBe(0.18);
+    const group = new Group();
+    group.add(eye, new Mesh(undefined, material));
+    studio.dress(group, {});
+    expect(material.customProgramCacheKey()).toBe('painted EYE');
+    for (const bad of [-0.1, 0, 0.41, Infinity, NaN, '0.12', undefined]) {
+      material.userData.psfnIrisRadius = bad;
+      studio.dress(eye, {});
+      expect(material.customProgramCacheKey()).toBe('painted EYE');
+    }
+  });
+
+  it('keeps the original UVs for incomplete primitive data, missing maps and non-eye roles', () => {
+    const renderer = { shadowMap: {}, capabilities: { getMaxAnisotropy: () => 1 } } as WebGLRenderer;
+    const studio = new Studio(renderer, { look: 'anime', backdrop: 'studio', light: 'day' }, createStudioWall());
+    const mat = new MeshStandardMaterial({ map: new Texture() });
+    mat.name = 'disc';
+    mat.userData = { psfnMaterialRole: 'eye', psfnIrisRadius: 0.16 };
+    const eye = new Mesh(undefined, mat);
+    eye.geometry.setAttribute('position', new Float32BufferAttribute([0, 0, 1], 3));
+    for (const coords of [new Float32BufferAttribute([0, 0, 1], 3), new Float32BufferAttribute(new Float32Array(8), 4)]) {
+      eye.geometry.setAttribute('_psfn_iris', coords);
+      studio.dress(eye, {});
+      expect(mat.customProgramCacheKey()).toBe('painted EYE');
+    }
+    eye.geometry.setAttribute('_psfn_iris', new Float32BufferAttribute([0, 0, 1, -0.3], 4));
+    studio.dress(eye, { disc: 'skin' });
+    expect(mat.customProgramCacheKey()).not.toContain('iris');
+    mat.map = null;
+    studio.dress(eye, {});
+    const shader = { ...ShaderLib.standard, uniforms: {} } as Parameters<typeof mat.onBeforeCompile>[0];
+    mat.onBeforeCompile(shader, renderer);
+    expect(shader.vertexShader).not.toContain('_psfn_iris');
+    expect(shader.fragmentShader).not.toContain('#define PROJECTED_IRIS');
+    expect(shader.uniforms.irisRadius).toBeUndefined();
   });
 });

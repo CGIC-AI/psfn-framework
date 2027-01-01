@@ -459,14 +459,15 @@ describe('Companion', () => {
       expect(tilted(vrm)).toBeCloseTo(rest, 3);
     });
 
-    it('has no hand where the finger has slid off her, and none after she is gone', async () => {
+    it('no longer leans into a finger that has slid off her, but keeps it for loose cloth and hair until she is gone', async () => {
       const { vrm, companion } = await open();
       run(companion, 0.5);
       companion.feel(handAt(vrm, 0.05));
       expect(companion.hand).toBeInstanceOf(Ray);
-      companion.feel(handAt(vrm, 0.8));
-      expect(companion.hand).toBeNull();
-      companion.feel(handAt(vrm, 0.05));
+      const rest = tilted(vrm);
+      hold(companion, handAt(vrm, 0.8), 1);
+      expect(Math.abs(tilted(vrm) - rest)).toBeLessThan(0.5);
+      expect(companion.hand).toBeInstanceOf(Ray);
       companion.dispose();
       expect(companion.hand).toBeNull();
     });

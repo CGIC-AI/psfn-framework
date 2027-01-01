@@ -1,4 +1,5 @@
 //! One piece of clothing. Its points follow the skin where it sits tight, and fall, swing and crease where it is loose.
+use crate::surface::along;
 use crate::capsules::Capsule;
 use crate::links::{Link, Links};
 use crate::math::*;
@@ -52,6 +53,8 @@ pub struct Cloth {
     /// `w` is the inverse mass; 0 holds a point to its goal. Eight spare points follow for the links.
     pos: Vec<V>,
     speed: Vec<V>,
+    /// How far from its goal each point hung when no hand was on her.
+    hung: Vec<V>,
     links: Links,
     tethers: Vec<(u32, u32, f32)>,
     free: Vec<u32>,
@@ -129,7 +132,7 @@ impl Cloth {
             held: rest.clone(),
             frames: vec![Frame::zero(); count],
             from: rest.clone(), goal: rest.clone(), normal: vec![all(0.0); count],
-            speed: vec![all(0.0); count],
+            speed: vec![all(0.0); count], hung: vec![all(0.0); count],
             links: Links::new(&links, count as u32),
             free: (0..count as u32).filter(|&point| !held[point as usize]).collect(),
             flat: vec![all(0.0); count], turned: vec![all(0.0); count], shown: rest.clone(),
@@ -142,8 +145,15 @@ impl Cloth {
 
     pub fn reset(&mut self) { self.fresh = true; }
 
+    /// How far along a ray a hand meets this cloth. It stops where the cloth hung before the hand came: a hand
+    /// that followed the cloth it pushes would push it ever further.
+    pub fn meets(&self, from: V, way: V) -> Option<f32> {
+        (0..self.goal.len()).filter(|&point| along(from, way, self.pos[point], 0.02).is_some())
+            .map(|point| dot(sub(add(self.goal[point], self.hung[point]), from), way)).filter(|&far| far > 0.0).reduce(f32::min)
+    }
+
     /// Moves the cloth on by `dt` and returns how far, in metres, the point that moved most over the body went.
-    pub fn step(&mut self, world: &World, tissue: Option<&Tissue>, dt: f32, substeps: u32) -> f32 {
+    pub fn step(&mut self, world: &World, tissue: Option<&Tissue>, dt: f32, substeps: u32, touched: bool) -> f32 {
         core::mem::swap(&mut self.from, &mut self.goal);
         let mut furthest = 0.0f32;
         for point in 0..self.goal.len() {
@@ -168,6 +178,7 @@ impl Cloth {
         if dt > 0.0 { self.simulate(world, dt, substeps); }
         for point in 0..self.goal.len() {
             if w(self.pos[point]) == 0.0 { self.pos[point] = with_w(self.goal[point], 0.0); }
+            if !touched { self.hung[point] = sub(self.pos[point], self.goal[point]); }
         }
         self.show()
     }

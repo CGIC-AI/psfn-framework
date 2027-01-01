@@ -111,8 +111,12 @@ impl Touch {
     /// Finds the hand's place on what was drawn last. Returns it as one more limb.
     fn advance(&mut self, surface: Option<&Surface>, parts: &[Part], dt: f32) -> Capsule {
         let met = self.ray.and_then(|(from, way)| {
-            let hair = parts.iter().filter_map(|part| match part { Part::Drape(drape) => drape.meets(from, way), _ => None });
-            surface.and_then(|surface| surface.meets(from, way)).into_iter().chain(hair).reduce(f32::min).map(|far| (add(from, scale(way, far)), way))
+            let loose = parts.iter().filter_map(|part| match part {
+                Part::Drape(drape) => drape.meets(from, way),
+                Part::Cloth(cloth) => cloth.meets(from, way),
+                Part::Flesh(_) => None,
+            });
+            surface.and_then(|surface| surface.meets(from, way)).into_iter().chain(loose).reduce(f32::min).map(|far| (add(from, scale(way, far)), way))
         });
         let goal = if let Some((at, way)) = met {
             let share = if self.hand.there < 0.01 { 1.0 } else { 1.0 - (-dt / FOLLOWS).exp() };
@@ -276,7 +280,7 @@ pub extern "C" fn step(scene: &mut Scene, dt: f32) -> f32 {
     if let Some(surface) = surface { surface.update(world, tissue.as_ref()); }
     parts.iter_mut().map(|part| match part {
         Part::Drape(drape) => drape.step(world, surface.as_ref(), hand),
-        Part::Cloth(cloth) => cloth.step(world, tissue.as_ref(), dt, substeps),
+        Part::Cloth(cloth) => cloth.step(world, tissue.as_ref(), dt, substeps, hand.is_some()),
         Part::Flesh(flesh) => tissue.as_ref().map_or(0.0, |tissue| flesh.show(world, tissue)),
     }).fold(0.0, f32::max)
 }

@@ -346,8 +346,9 @@ still there first. Ears and a tail can be touched only on a model that has them
 `touch.ts` finds the place, `lib/touch-gestures.ts` makes gestures of fingers and
 `lib/touch-reactions.ts` holds her first answers. She answers while the stroke goes on;
 one message follows when it is over. In every quality the stage keeps
-`Companion.hand`, the ray through the finger on her, up to date for each frame. It is
-null while no finger is on her. Her head leans into it, but not with reduced motion or in
+`Companion.hand`, the ray through the finger that took hold of her, up to date for each
+frame, also where it has slid onto loose cloth or hair beside her. It is null once the
+finger has let go. Her head leans into it, but not with reduced motion or in
 a photo pose.
 
 #### Physics in the Ultra quality

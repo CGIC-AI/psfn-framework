@@ -119,10 +119,10 @@ export class Companion {
     return touchedRegion(ray, this.vrm, this.figure.crown - this.restingHead.y, this.accessories.spots);
   }
 
-  /** The finger on her, for every frame anew; one that has slid off her is in the air. */
+  /** The finger that took hold of her, for every frame anew. Beside her body it may still lie on loose cloth or hair. */
   feel(ray: Ray | null): void {
     this.handOn = ray && this.touched(ray);
-    this.hand = this.handOn && ray;
+    this.hand = ray;
   }
 
   /** Poses her for the next frame. `eye` is where the person watching looks from. */

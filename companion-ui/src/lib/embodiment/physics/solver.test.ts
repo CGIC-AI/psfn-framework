@@ -154,6 +154,23 @@ describe('Solver', () => {
     expect(shown(solver)(front)[2]).toBeCloseTo(before, 3);
   });
 
+  it('pushes hanging cloth back under a hand, no further the longer it stays, and lets it swing back', async () => {
+    const lying = sheet();
+    const hanging = { ...lying, positions: lying.positions.map((_, at) => (at % 3 === 1 ? 1 - lying.positions[at + 1]! : at % 3 === 2 ? 0 : lying.positions[at]!)) };
+    const solver = await Solver.start(module, figure([hanging]));
+    const touch = [0, 0.6, 1, 0, 0, -1] as const;
+    const pressed = 8 * SIDE + 5;
+    const after = (steps: number, hand: typeof touch | null): number => {
+      for (let count = 0; count < steps; count += 1) solver.step(STANDING, NOWHERE, STEP, false, hand);
+      return shown(solver)(pressed)[2];
+    };
+    expect(after(60, null)).toBeCloseTo(0, 2);
+    const soon = after(60, touch);
+    expect(soon).toBeLessThan(-0.01);
+    expect(after(240, touch)).toBeGreaterThan(soon - 0.02);
+    expect(Math.abs(after(300, null))).toBeLessThan(0.01);
+  });
+
   it('refuses a garment that points at vertices it does not have', async () => {
     const broken = sheet();
     broken.cloth!.index[0] = 5000;

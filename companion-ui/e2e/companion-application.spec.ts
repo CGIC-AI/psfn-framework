@@ -482,7 +482,7 @@ test('a chosen model and its outfit survive reopening without caching the whole 
   expect(downloads()).toHaveLength(6);
 });
 
-test('keeps wardrobe choices and incoming requests within reach together', async ({ page }) => {
+test('keeps wardrobe and lighting choices within reach alongside incoming requests', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   const avatar = keptAvatar(true);
   await page.route('**/v1/companions/*/avatar/**', route => avatar.answer(route));
@@ -514,6 +514,12 @@ test('keeps wardrobe choices and incoming requests within reach together', async
   }
   await shirt.click();
   await expect(shirt).toHaveAttribute('aria-pressed', 'true');
+  await page.getByRole('button', { name: 'Wardrobe', exact: true }).click();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole('button', { name: 'Room and light', exact: true }).click();
+  const natural = page.getByRole('dialog', { name: 'Room and light' }).getByRole('button', { name: 'Natural' });
+  await natural.click({ timeout: 5000 });
+  await expect(natural).toHaveAttribute('aria-pressed', 'true');
   await deny.click();
   await expect(notices.getByText('Denied', { exact: true })).toBeVisible();
 });

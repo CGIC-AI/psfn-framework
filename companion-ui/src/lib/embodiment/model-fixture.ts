@@ -68,7 +68,18 @@ const BONES: readonly Bone[] = [
   ['rightUpperArm', 'chest', -.2, .1, 0], ['rightLowerArm', 'rightUpperArm', -.3, 0, 0], ['rightHand', 'rightLowerArm', -.25, 0, 0],
   ['leftUpperLeg', 'hips', .1, -.1, 0], ['leftLowerLeg', 'leftUpperLeg', 0, -.4, 0], ['leftFoot', 'leftLowerLeg', 0, -.4, 0],
   ['rightUpperLeg', 'hips', -.1, -.1, 0], ['rightLowerLeg', 'rightUpperLeg', 0, -.4, 0], ['rightFoot', 'rightLowerLeg', 0, -.4, 0],
+  ...(['left', 'right'] as const).flatMap((side) => {
+    const out = side === 'left' ? 1 : -1;
+    return [
+      ['ThumbMetacarpal', 'ThumbProximal', 'ThumbDistal'],
+      ...['Index', 'Middle', 'Ring', 'Little'].map(finger => ['Proximal', 'Intermediate', 'Distal'].map(joint => `${finger}${joint}`)),
+    ].flatMap((joints, at) => joints.map((joint, depth): Bone => depth === 0
+      ? [`${side}${joint}`, `${side}Hand`, out * .08, 0, .04 - at * .02] : [`${side}${joint}`, `${side}${joints[depth - 1]}`, out * .025, 0, 0]));
+  }),
 ];
+/** VRM 0 counts the joints of a thumb from another one. */
+const OLD_NAMES: Readonly<Record<string, string>> = { ThumbMetacarpal: 'ThumbProximal', ThumbProximal: 'ThumbIntermediate' };
+const oldName = (bone: string): string => bone.replace(/Thumb(?:Metacarpal|Proximal)$/u, name => OLD_NAMES[name]!);
 /** An ear that only poses, and a tail that also swings. */
 const EXTRAS: readonly Bone[] = [
   ['ear', 'head', .08, .15, 0], ['tail', 'hips', 0, 0, -.1], ['tail-mid', 'tail', 0, -.2, 0], ['tail-tip', 'tail-mid', 0, -.2, 0],
@@ -92,7 +103,7 @@ export function humanoidModel(version: '0' | '1'): ArrayBuffer {
   const extension = version === '0' ? 'VRM' : 'VRMC_vrm';
   const description = version === '0' ? {
     specVersion: '0.0', meta: { title: 'Fixture', author: 'Fixture', licenseName: 'CC0' },
-    humanoid: { humanBones: bones.map(([bone], index) => ({ bone, node: index + 1 })) },
+    humanoid: { humanBones: bones.map(([bone], index) => ({ bone: oldName(bone), node: index + 1 })) },
   } : {
     specVersion: '1.0', meta: META,
     humanoid: { humanBones: Object.fromEntries(bones.map(([bone], index) => [bone, { node: index + 1 }])) },
@@ -187,21 +198,24 @@ const rigChildren = (node: object | undefined): number[] => (node as { children:
 
 /**
  * A VRM animation that raises the right arm by `lift` radians and lowers it again. All the while the body is `rise`
- * higher and `forward` further to the front than it stands at rest, and at half time `hop` higher still.
+ * higher and `forward` further to the front than it stands at rest, and at half time `hop` higher still. `grip` is how
+ * many radians the right forefinger bends meanwhile.
  */
-export function motionFile({ seconds = 1, lift = 1, rise = 0, hop = 0, forward = 0 } = {}): ArrayBuffer {
+export function motionFile({ seconds = 1, lift = 1, rise = 0, hop = 0, forward = 0, grip = 0 } = {}): ArrayBuffer {
   const pack = packer();
   const times = pack.add([0, seconds / 2, seconds], 'SCALAR', { min: [0], max: [seconds] });
   const turn = [0, 0, -Math.sin(lift / 2), Math.cos(lift / 2)];
   const rotation = pack.add([0, 0, 0, 1, ...turn, 0, 0, 0, 1], 'VEC4');
+  const bent = pack.add([0, 0, 0, 1, 0, 0, Math.sin(grip / 2), Math.cos(grip / 2), 0, 0, 0, 1], 'VEC4');
   const translation = pack.add([0, 1 + rise, forward, 0, 1 + rise + hop, forward, 0, 1 + rise, forward], 'VEC3');
   return pack.file({
     scenes: [{ nodes: [0] }], nodes: rig(BONES, 0),
     animations: [{
-      samplers: [{ input: times, output: rotation }, { input: times, output: translation }],
+      samplers: [{ input: times, output: rotation }, { input: times, output: translation }, { input: times, output: bent }],
       channels: [
         { sampler: 0, target: { node: nodeOf(BONES, 0, 'rightUpperArm'), path: 'rotation' } },
         { sampler: 1, target: { node: 0, path: 'translation' } },
+        ...(grip ? [{ sampler: 2, target: { node: nodeOf(BONES, 0, 'rightIndexProximal'), path: 'rotation' } }] : []),
       ],
     }],
     extensionsUsed: ['VRMC_vrm_animation'],

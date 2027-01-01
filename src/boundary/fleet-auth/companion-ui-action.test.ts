@@ -156,7 +156,7 @@ describe('Companion UI action target', () => {
 
   it.each([
     { kind: 'hug', region: 'tail' }, { kind: 'kiss', region: 'body' }, { kind: 'hold', region: 'head' },
-    { kind: 'petting', region: 'body' }, { kind: 'tickle' }, { region: 'knee' }, { next: [] }, { next: 'kiss' }, { next: [{ kind: 'kiss', region: 'ear', count: 1 }] },
+    { kind: 'petting', region: 'body' }, { kind: 'petting', region: 'chest' }, { kind: 'kiss', region: 'butt' }, { kind: 'tickle' }, { region: 'knee' }, { next: [] }, { next: 'kiss' }, { next: [{ kind: 'kiss', region: 'ear', count: 1 }] },
     { next: [{ kind: 'kiss', region: 'belly', count: 1, durationMs: 1 }] }, { next: Array.from({ length: 5 }, () => ({ kind: 'kiss', region: 'ear', count: 1, durationMs: 1 })) },
     { next: [{ kind: 'kiss', region: 'ear', count: 1, durationMs: 1, next: [] }] }, { kind: 'toString', region: 'head' },
     { count: 0 }, { count: 21 }, { count: 1.5 }, { count: '1' }, { durationMs: -1 }, { durationMs: 60_001 }, { note: 'words of its own' },

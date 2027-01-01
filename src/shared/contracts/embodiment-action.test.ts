@@ -13,6 +13,8 @@ import {
   EMBODIMENT_LIGHTS,
   EMBODIMENT_POSES,
   EMBODIMENT_TAILS,
+  EMBODIMENT_EYES,
+  EMBODIMENT_BLUSHES,
   parseEmbodimentAction,
 } from './embodiment-action.js';
 
@@ -30,7 +32,7 @@ const ACTION = {
 
 /** Fields that came after the first release. A screen of that release drops them. */
 const NEWER = {
-  ears: 'up', tail: 'wag', motion: 'stretch-1', backdrop: 'apartment', light: 'sunset', keepMs: 600_000,
+  ears: 'up', tail: 'wag', eyes: 'half', blush: 'deep', motion: 'stretch-1', backdrop: 'apartment', light: 'sunset', keepMs: 600_000,
 };
 
 describe('embodiment.action contract', () => {
@@ -50,6 +52,8 @@ describe('embodiment.action contract', () => {
     expect(EMBODIMENT_HOLD_MS).toEqual({ shortest: 500, longest: 30_000 });
     expect(EMBODIMENT_EARS).toEqual(['up', 'back', 'flat', 'droop', 'twitch']);
     expect(EMBODIMENT_TAILS).toEqual(['sway', 'swish', 'wag', 'curl', 'up', 'low', 'still']);
+    expect(EMBODIMENT_EYES).toEqual(['half', 'closed']);
+    expect(EMBODIMENT_BLUSHES).toEqual(['light', 'deep']);
     expect(EMBODIMENT_BACKDROPS).toEqual(['apartment', 'studio']);
     expect(EMBODIMENT_LIGHTS).toEqual(['day', 'sunset', 'evening', 'night']);
     expect(EMBODIMENT_KEEP_MS).toEqual({ shortest: 30_001, longest: 3_600_000 });
@@ -95,6 +99,8 @@ describe('embodiment.action contract', () => {
     ['a fractional hold', { ...ACTION, holdMs: 1_000.5 }],
     ['unknown ears', { ...ACTION, ears: 'sideways' }],
     ['an unknown tail', { ...ACTION, tail: 'gone' }],
+    ['unknown eyes', { ...ACTION, eyes: 'open' }],
+    ['an unknown blush', { ...ACTION, blush: 1 }],
     ['a motion that is a sentence', { ...ACTION, motion: 'private words' }],
     ['a motion that is a path', { ...ACTION, motion: '../manifest' }],
     ['an unknown backdrop', { ...ACTION, backdrop: 'picture' }],

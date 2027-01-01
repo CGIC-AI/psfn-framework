@@ -84,6 +84,16 @@ export const EMBODIMENT_TAILS = ['sway', 'swish', 'wag', 'curl', 'up', 'low', 's
 
 export type EmbodimentTail = typeof EMBODIMENT_TAILS[number];
 
+/** What she does with her eyelids. She goes on blinking over `half`, more slowly. */
+export const EMBODIMENT_EYES = ['half', 'closed'] as const;
+
+export type EmbodimentEyes = typeof EMBODIMENT_EYES[number];
+
+/** Blood in her cheeks, at least as much as her feelings bring there. */
+export const EMBODIMENT_BLUSHES = ['light', 'deep'] as const;
+
+export type EmbodimentBlush = typeof EMBODIMENT_BLUSHES[number];
+
 /** The picture behind her on the screen. It says nothing about where she or the person is. */
 export const EMBODIMENT_BACKDROPS = ['apartment', 'studio'] as const;
 
@@ -129,6 +139,8 @@ export interface EmbodimentActionPayload {
   pose?: EmbodimentPose;
   ears?: EmbodimentEars;
   tail?: EmbodimentTail;
+  eyes?: EmbodimentEyes;
+  blush?: EmbodimentBlush;
   /** The id of a motion in her avatar. A screen without it ignores it. */
   motion?: string;
   backdrop?: typeof EMBODIMENT_BACKDROPS[number];
@@ -192,6 +204,8 @@ export function parseEmbodimentAction(value: unknown): EmbodimentActionPayload {
     ...(value.pose !== undefined ? { pose: word(value.pose, 'pose', EMBODIMENT_POSES) } : {}),
     ...(value.ears !== undefined ? { ears: word(value.ears, 'ears', EMBODIMENT_EARS) } : {}),
     ...(value.tail !== undefined ? { tail: word(value.tail, 'tail', EMBODIMENT_TAILS) } : {}),
+    ...(value.eyes !== undefined ? { eyes: word(value.eyes, 'eyes', EMBODIMENT_EYES) } : {}),
+    ...(value.blush !== undefined ? { blush: word(value.blush, 'blush', EMBODIMENT_BLUSHES) } : {}),
     ...(value.motion !== undefined ? { motion: motionId(value.motion) } : {}),
     ...(value.backdrop !== undefined
       ? { backdrop: word(value.backdrop, 'backdrop', EMBODIMENT_BACKDROPS) }

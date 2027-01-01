@@ -15,13 +15,14 @@ export class Blink {
 
   now(): void { if (this.time < 0) this.time = 0; }
 
-  advance(dt: number): void {
+  /** `heavy` lids, 0 to 1, take longer on their way. */
+  advance(dt: number, heavy = 0): void {
     if (this.time < 0) {
       this.wait -= dt;
       if (this.wait <= 0) this.time = 0;
       return;
     }
-    this.time += dt;
+    this.time += dt * (1 - 0.6 * heavy);
     if (this.time < CLOSE) this.value = smoothstep(this.time / CLOSE);
     else if (this.time < CLOSE + HOLD) this.value = 1;
     else this.value = 1 - smoothstep((this.time - CLOSE - HOLD) / OPEN);

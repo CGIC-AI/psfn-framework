@@ -38,6 +38,8 @@ Everything her body does is one `embodiment.action`:
 | `pose`, optional | `mood` (the full-body posture of the expression, taken once), `listening`, `thinking`, `idle` |
 | `ears`, optional | `up`, `back`, `flat`, `droop`, `twitch` |
 | `tail`, optional | `sway`, `swish`, `wag`, `curl`, `up`, `low`, `still` |
+| `eyes`, optional | `half`, `closed`: how far her eyelids are down. Over `half` she goes on blinking, more slowly |
+| `blush`, optional | `light`, `deep`: colour in her cheeks, at least as much as the expression brings by itself |
 | `motion`, optional | The `id` of a motion in [her avatar files](#her-avatar-files) |
 | `backdrop`, optional | The picture behind her: `apartment`, `studio` |
 | `light`, optional | The light of that picture: `day`, `sunset`, `evening`, `night` |
@@ -420,7 +422,10 @@ room with the avatar. The page never requests camera frames or sends the room
 to the companion. Starting XR is a local choice each time.
 
 **Between her movements** she is never quite still, and no event is needed for
-it. She breathes, tips her head, and a small smile comes and goes. Her ears flick
+it. She breathes, tips her head, and a small smile comes and goes. Each of her hands
+settles anew every few seconds, finger by finger, and now and then ripples its
+fingers, closes softly or stretches. A motion that forms the hand itself, such as
+a fist, keeps it. Her ears flick
 and turn, and prick up while somebody talks to her. Her tail swings with how she
 feels. A looping motion gives way to the next one of its `kind` after two rounds,
 and several motions of one gesture take turns. An `idle` motion with

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   COMPANION_TOUCH_KIND_REGIONS, COMPANION_TOUCH_REGIONS, isCompanionTouchKind,
 } from '../../../src/shared/contracts/companion-relay.js';
-import { classifyAvatarGesture, DOUBLE_TAP_MS, mapAvatarInteraction } from './avatar-interactions.js';
+import { classifyAvatarGesture, DOUBLE_TAP_MS, mapAvatarInteraction, placeOf } from './avatar-interactions.js';
 import { LONG_PRESS_MS, MOVE_GESTURE_PX } from './embodiment/finger.js';
 
 const TAP = { durationMs: 80, distancePx: 0, sinceLastTapMs: DOUBLE_TAP_MS + 1 };
@@ -57,14 +57,14 @@ describe('avatar region and gesture mapping', () => {
   it('kisses wherever she can be kissed, and leaves the rest to the hand', () => {
     for (const gesture of ['tap', 'long-press', 'drag'] as const) {
       for (const region of COMPANION_TOUCH_KIND_REGIONS.kiss) expect(mapAvatarInteraction(region, gesture, true)).toBe('kiss');
-      for (const region of ['body', 'belly', 'back', 'foot'] as const) expect(mapAvatarInteraction(region, gesture, true)).toBe(mapAvatarInteraction(region, gesture));
+      for (const region of ['body', 'belly', 'back', 'foot', 'chest', 'butt'] as const) expect(mapAvatarInteraction(region, gesture, true)).toBe(mapAvatarInteraction(region, gesture));
     }
   });
 
   it('only ever means what the gateway accepts', () => {
     for (const kissing of [false, true]) for (const region of COMPANION_TOUCH_REGIONS) for (const gesture of ['tap', 'double-tap', 'long-press', 'drag'] as const) {
       const answer = mapAvatarInteraction(region, gesture, kissing);
-      if (isCompanionTouchKind(answer)) expect(COMPANION_TOUCH_KIND_REGIONS[answer]).toContain(region);
+      if (isCompanionTouchKind(answer)) expect(COMPANION_TOUCH_KIND_REGIONS[answer]).toContain(placeOf(answer, region));
     }
   });
 });

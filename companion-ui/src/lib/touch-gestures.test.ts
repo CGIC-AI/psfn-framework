@@ -94,6 +94,22 @@ describe('a finger on her', () => {
     expect(send).not.toHaveBeenCalled();
   });
 
+  it.each(['chest', 'butt'] as const)('pokes her %s for her attention, holds her when it stays, and never strokes there', (region) => {
+    const { send, pointer, down, wait, tap } = open();
+    tap(region);
+    wait(DOUBLE_TAP_MS);
+    expect(send).toHaveBeenLastCalledWith({ kind: 'poke', region, durationMs: 60 });
+    down(region);
+    wait(1_000);
+    pointer('pointerup');
+    expect(send).toHaveBeenLastCalledWith({ kind: 'hug', region: 'body', durationMs: 1_000 });
+    down(region);
+    pointer('pointermove', 140);
+    wait(1_000);
+    pointer('pointerup', 140);
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
   it('on a cheek is a poke once, and a kiss twice, but never both', () => {
     const { send, tap, wait } = open();
     tap('cheek');

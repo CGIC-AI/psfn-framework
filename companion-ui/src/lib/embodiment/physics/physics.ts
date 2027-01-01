@@ -264,7 +264,9 @@ function shapeOf(vrm: VRM, mesh: SkinnedMesh, { garment, hair }: { garment?: Gar
   };
 }
 
-/** How much each vertex belongs to the areas of a plan. */
+const OF_A_HAND = /Hand|Thumb|Index|Middle|Ring|Little/u;
+
+/** How much each vertex belongs to the areas of a plan. What a hand carries keeps to it, as a glove does: between thumb and palm no loose cloth finds its place. */
 function shareOf(vrm: VRM, mesh: SkinnedMesh, areas: readonly LooseArea[], see?: (vertex: number, point: Vector3, share: number) => void): Float32Array<ArrayBuffer> {
   const { geometry: { attributes: { position, skinIndex, skinWeight } }, skeleton: { bones } } = mesh;
   if (!position || !skinIndex || !skinWeight) throw new Error('A mesh with physics needs a skin.');
@@ -279,6 +281,8 @@ function shareOf(vrm: VRM, mesh: SkinnedMesh, areas: readonly LooseArea[], see?:
     }));
     return [{ ...area, origin: bone.getWorldPosition(new Vector3()), way: new Vector3(...area.along).normalize(), under }];
   });
+  const hands = new Set(Object.entries(vrm.humanoid.humanBones).flatMap(([name, { node }]) => OF_A_HAND.test(name) ? [node] : []));
+  const gloved = carrier.map(bone => bone !== null && hands.has(bone));
   const point = new Vector3();
   const shares = new Float32Array(position.count);
   for (let vertex = 0; vertex < position.count; vertex += 1) {
@@ -289,7 +293,9 @@ function shareOf(vrm: VRM, mesh: SkinnedMesh, areas: readonly LooseArea[], see?:
       const mine = !only || [0, 1, 2, 3].reduce((sum, lane) => sum + (under.has(skinIndex.getComponent(vertex, lane)) ? skinWeight.getComponent(vertex, lane) : 0), 0) > 0.5;
       if (mine && share > shares[vertex]!) shares[vertex] = share;
     }
-    const mine = shares[vertex]!;
+    let held = 0;
+    for (let lane = 0; lane < 4; lane += 1) if (gloved[skinIndex.getComponent(vertex, lane)]) held += skinWeight.getComponent(vertex, lane);
+    const mine = shares[vertex]! *= 1 - smoothstep(held / 0.5);
     if (mine) see?.(vertex, point, mine);
   }
   return shares;

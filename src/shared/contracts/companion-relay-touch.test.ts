@@ -41,6 +41,8 @@ describe('describing a touch', () => {
     ['poke', 'nose', 1, 40, 'Your Partner boops your nose.'],
     ['poke', 'shoulder', 2, 400, 'Your Partner taps you on the shoulder twice.'],
     ['poke', 'belly', 20, 9_000, 'Your Partner pokes your belly twenty times.'],
+    ['poke', 'butt', 1, 60, 'Your Partner playfully pokes your butt to get your attention.'],
+    ['poke', 'chest', 2, 400, 'Your Partner playfully pokes your boobs twice to get your attention.'],
   ])('%s on the %s, %i times in %i ms', (kind, region, count, durationMs, words) => {
     expect(describeCompanionTouch({ kind, region, count, durationMs })).toBe(words);
   });
@@ -52,6 +54,11 @@ describe('describing a touch', () => {
       }
     }
   });
+});
+
+it('knows no touch of her chest and butt but a poke', () => {
+  const kindsFor = (region: CompanionTouch['region']) => COMPANION_TOUCH_STIMULUS_KINDS.filter(kind => (COMPANION_TOUCH_KIND_REGIONS[kind] as readonly string[]).includes(region));
+  expect([kindsFor('chest'), kindsFor('butt')]).toEqual([['poke'], ['poke']]);
 });
 
 it('tells several touches in one sentence, in their order', () => {

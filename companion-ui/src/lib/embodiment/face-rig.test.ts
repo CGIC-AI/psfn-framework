@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import type { Mesh } from 'three';
 import type { VRM } from '@pixiv/three-vrm';
 import type { EmbodimentExpression } from '../../../../src/shared/contracts/embodiment-action.js';
-import { FaceRig } from './face-rig.js';
+import { FaceRig, parseLidPlan } from './face-rig.js';
 import { loadModel } from './load-model.js';
 import { companionModel, FACE } from './model-fixture.js';
 import { Mouth } from './mouth.js';
@@ -63,6 +63,20 @@ describe('FaceRig', () => {
     expect(pose(rig, { grief: 1 }, 1).lids).toBeCloseTo(-0.02, 5);
     expect(pose(rig, { grief: 0.5 }, 1).lids).toBeCloseTo(-0.02, 5);
   });
+
+  it('closes eyes all the way whose shape stops short, and steps back with them under the lids', async () => {
+    await open();
+    const eye = vrm.humanoid.getRawBoneNode('leftEye')!;
+    const rest = eye.position.clone();
+    const rig = new FaceRig(vrm, parseLidPlan({ psfnFace: { schema: 'psfn.face/1', closed: 1.35, sink: 0.0075 } }));
+    expect(pose(rig, {}, 1).lids).toBeCloseTo(-0.02 * 1.35, 5);
+    expect(eye.position.z).toBeCloseTo(rest.z - 0.0075, 5);
+    expect(pose(rig, {}).lids).toBeCloseTo(0, 5);
+    expect(eye.position.distanceTo(rest)).toBeLessThan(1e-6);
+  });
+
+  it.each([undefined, { psfnFace: { schema: 'another/1', closed: 2, sink: 0.01 } }, { psfnFace: { schema: 'psfn.face/1', closed: 'far', sink: -1 } }])(
+    'takes the eyes as they are modelled for %j', (extras) => { expect(parseLidPlan(extras)).toEqual({ closed: 1, sink: 0 }); });
 
   it('falls back to the VRM presets for a model without her moods', async () => {
     const rig = await open(false);

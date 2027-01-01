@@ -42,6 +42,8 @@ export interface StageOptions {
   readonly features?: Partial<HifiFeatures>;
   /** She was touched. Says whether the stroke is hers; otherwise it turns the view. */
   readonly onTouch?: (region: BodyRegion, event: PointerEvent) => KeepStroke;
+  /** The mouse is over another part of her, or over none any more. */
+  readonly onHover?: (region: BodyRegion | null) => void;
   /** Another part of her is in the picture than before, or it has become a still one or a moving one. */
   readonly onFramed?: (framing: StageFraming) => void;
   /** The graphics card took the picture away (true) or gave it back (false). */
@@ -157,6 +159,19 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
     settled() { view.turnable = false; },
     released() { performer?.companion?.feel(null); },
   });
+  /** Where the mouse has gone since the last picture, and the part of her that it was over. */
+  let mouse: PointerEvent | 'gone' | null = null;
+  let hovered: BodyRegion | null = null;
+  if (options.onHover) {
+    canvas.addEventListener('pointermove', (event) => { if (event.pointerType === 'mouse' && event.buttons === 0) mouse = event; }, { signal: ended });
+    canvas.addEventListener('pointerleave', (event) => { if (event.buttons === 0) mouse = 'gone'; }, { signal: ended });
+  }
+  function hover(companion: Companion | null): void {
+    if (!mouse) return;
+    const next = mouse === 'gone' || live.view ? null : companion?.touched(cast(mouse).ray) ?? null;
+    mouse = null;
+    if (next !== hovered) options.onHover?.(hovered = next);
+  }
   let headsetBusy = false;
   let floorTap: PointerEvent | null = null;
   let roomMode: RoomMode | undefined;
@@ -245,6 +260,7 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
     const calm = still || lessMotion.matches;
     // She moves under the finger, and the camera does too.
     if (hand.at) companion?.feel(cast(hand.at).ray);
+    hover(companion);
     // A still picture is hardly ever drawn, so it needs no saving; and another size would empty it.
     if (!calm && governor.frame(elapsed)) sharpen(governor);
     const room = live.view;
@@ -375,8 +391,10 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
         root, companion, figure, dispose,
         governor: new PictureGovernor(deviceClass),
         advance(dt, eye, calm, stride) {
-          if (companion) companion.advance(dt, eye, calm, stride);
-          else if (!calm) mixer.update(dt);
+          if (companion) {
+            companion.advance(dt, eye, calm, stride);
+            studio.blush = companion.blush;
+          } else if (!calm) mixer.update(dt);
         },
       };
     } catch (error) {

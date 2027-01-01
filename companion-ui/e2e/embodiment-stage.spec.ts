@@ -117,7 +117,10 @@ test('does not lean into a hand where touch is not offered', async ({ page }) =>
   await page.evaluate(() => { let asked = 0; Math.random = () => 0.99 + (asked += 1) * 1e-9; });
   const touch = await page.evaluateHandle(() => {
     const touched: string[] = [];
-    return { ...window.fixture.open({ onTouch: (region) => { touched.push(region); return false; } }), touched };
+    const hovered: (string | null)[] = [];
+    return { ...window.fixture.open({
+      onTouch: (region) => { touched.push(region); return false; }, onHover: (region) => { hovered.push(region); },
+    }), touched, hovered };
   });
   await touch.evaluate(async ({ stage }) => {
     stage.setShot('face');
@@ -128,14 +131,19 @@ test('does not lean into a hand where touch is not offered', async ({ page }) =>
   await page.waitForTimeout(1000);
   const before = await across();
   await page.mouse.move(box.x + box.width * 0.6, box.y + box.height * 0.42);
+  await page.waitForTimeout(300);
   await page.mouse.down();
   await page.waitForTimeout(1500);
   const held = await across();
   await page.mouse.up();
+  await page.mouse.move(box.x + 2, box.y + 2);
+  await page.waitForTimeout(300);
+  const hovered = await touch.evaluate(({ hovered }) => hovered);
   const touched = await touch.evaluate(({ stage, touched }) => { stage.dispose(); return touched; });
 
   expect(Math.abs(held - before)).toBeLessThan(0.002);
   expect(touched).toEqual(['cheek']);
+  expect(hovered).toEqual(['cheek', null]);
   expect(complaints).toEqual([]);
 });
 

@@ -39,6 +39,8 @@ const PLACES: Readonly<Partial<Record<TouchAnswer, Readonly<Partial<Record<Touch
     belly: { expression: 'amusement', intensity: 0.8 },
     foot: { expression: 'amusement', intensity: 0.8 },
     tail: { intensity: 0.75, ears: 'back', tail: 'up' },
+    chest: { intensity: 0.7, ears: 'back', tail: 'swish', blush: 'deep' },
+    butt: { intensity: 0.8, ears: 'up', tail: 'up', blush: 'deep' },
   },
   petting: {
     nose: { expression: 'amusement', intensity: 0.5, tail: 'sway' },
@@ -57,7 +59,7 @@ const PLACES: Readonly<Partial<Record<TouchAnswer, Readonly<Partial<Record<Touch
     head: { expression: 'caring', intensity: 0.8, ears: 'flat', tail: 'curl' },
     forehead: { expression: 'caring', intensity: 0.9, ears: 'flat', tail: 'curl' },
     nose: { expression: 'amusement', intensity: 0.8, ears: 'twitch', tail: 'wag' },
-    lips: { expression: 'love', intensity: 1, tail: 'curl' },
+    lips: { expression: 'love', intensity: 1, tail: 'curl', eyes: 'closed', blush: 'light' },
     ear: { ears: 'twitch', tail: 'curl' },
     hand: { intensity: 0.65, tail: 'sway' },
   },
@@ -69,7 +71,7 @@ export function touchReaction({ kind, region, durationMs = 0, again = false }: F
   const melts = durationMs >= MELTS_MS && (kind === 'petting' || kind === 'hold' || kind === 'kiss' || kind === 'headpat') && region !== 'foot';
   return {
     ...reaction,
-    ...melts && { expression: 'love', intensity: Math.min(1, (reaction.intensity ?? 0.5) + 0.3), tail: 'curl' },
+    ...melts && { expression: 'love', intensity: Math.min(1, (reaction.intensity ?? 0.5) + 0.3), tail: 'curl', eyes: reaction.eyes ?? 'half' },
     ...again && { pose: undefined, ...reaction.ears === 'twitch' && { ears: 'flat' } },
   };
 }

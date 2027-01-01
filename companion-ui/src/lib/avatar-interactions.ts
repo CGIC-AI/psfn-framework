@@ -33,16 +33,23 @@ const MEANINGS: Readonly<Record<TouchRegion, Meanings>> = {
   hand: { tap: 'poke', 'double-tap': 'kiss', 'long-press': 'hold', drag: 'petting' },
   back: { tap: 'poke', 'long-press': 'hold', drag: 'petting' },
   belly: { tap: 'poke', 'long-press': 'hold', drag: 'petting' },
+  chest: { tap: 'poke', 'long-press': 'hug' },
+  butt: { tap: 'poke', 'long-press': 'hug' },
   body: { tap: 'glance', 'long-press': 'hug' },
 };
 /** With kisses instead of hands. Where nobody is kissed, a hand stays a hand. */
 const KISSES: Meanings = { tap: 'kiss', 'long-press': 'kiss', drag: 'kiss' };
+/** What a finger there stands for. */
+export const touchesWith = (region: TouchRegion, kissing: boolean): 'hand' | 'lips' =>
+  kissing && COMPANION_TOUCH_KIND_REGIONS.kiss.includes(region) ? 'lips' : 'hand';
 const meaningsOf = (region: TouchRegion, kissing: boolean): Meanings =>
-  kissing && COMPANION_TOUCH_KIND_REGIONS.kiss.includes(region) ? KISSES : MEANINGS[region];
+  touchesWith(region, kissing) === 'lips' ? KISSES : MEANINGS[region];
 
+/** Where that answer takes place. Arms go around all of her, wherever the finger was. */
+export const placeOf = (answer: TouchAnswer, region: TouchRegion): TouchRegion => answer === 'hug' ? 'body' : region;
 /** These are where people take hold of the picture, so a finger there is hers only once it has lain still. */
-export const turnsTheView = (region: TouchRegion): boolean =>
-  region === 'body' || region === 'hand' || region === 'arm' || region === 'shoulder' || region === 'back' || region === 'belly' || region === 'foot';
+const HANDLES: readonly TouchRegion[] = ['body', 'hand', 'arm', 'shoulder', 'chest', 'back', 'belly', 'butt', 'foot'];
+export const turnsTheView = (region: TouchRegion): boolean => HANDLES.includes(region);
 
 /** Port of the Hub Device Studio gesture priority and thresholds. */
 export function classifyAvatarGesture(sample: AvatarGestureSample, region: TouchRegion, kissing = false): AvatarGesture {

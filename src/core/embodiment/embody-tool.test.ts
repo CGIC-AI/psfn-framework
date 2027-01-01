@@ -69,6 +69,12 @@ describe('embody tool', () => {
     expect(remembered(text)).toMatch(/^\[body movement\] amusement at 0\.8, its posture once, gesture laugh, /);
   });
 
+  it('lowers her eyelids and lets her blush', async () => {
+    const { text } = await embody({ eyes: 'half', blush: 'deep', hold_seconds: 5 });
+    expect(shown).toEqual([expect.objectContaining({ eyes: 'half', blush: 'deep' })]);
+    expect(text).toContain('eyes half, blush deep, for 5 seconds');
+  });
+
   it('tells her how long a hold goes on that she adds something to', async () => {
     await embody({ expression: 'joy', hold_seconds: 600 });
     expect(shown[0]).toMatchObject({ holdMs: 30_000, keepMs: 600_000 });
@@ -179,7 +185,7 @@ describe('embody tool', () => {
   it('answers so briefly that later turns still know the movement', async () => {
     const everything = {
       expression: 'disappointment', intensity: 0.99, gesture: 'head_shake', gaze: 'partner', pose: 'listening',
-      ears: 'twitch', tail: 'swish', backdrop: 'apartment', light: 'evening', hold_seconds: 3_599.9,
+      ears: 'twitch', tail: 'swish', eyes: 'closed', blush: 'light', backdrop: 'apartment', light: 'evening', hold_seconds: 3_599.9,
     };
     for (const connected of [0, 1, 12]) {
       screens.mockResolvedValueOnce(connected);
@@ -191,7 +197,7 @@ describe('embody tool', () => {
     motions = [motion(LONGEST_NAME)];
     const long = await embody({ ...everything, motion: LONGEST_NAME });
     expect(shown.at(-1)).toMatchObject({ motion: LONGEST_NAME });
-    expect(remembered(long.text)).toContain('tail swish, a motion, for 3599.9 seconds');
+    expect(remembered(long.text)).toContain('tail swish, eyes closed, blush light, a motion, for 3599.9 seconds');
   });
 
   it('says that a mood posture is taken once and only her face keeps the expression', () => {
@@ -204,7 +210,7 @@ describe('embody tool', () => {
 
     expect(details).toMatchObject({ isError: true, errorClass: 'invalid_input' });
     expect(text).toContain(
-      'expression, intensity, gesture, gaze, pose, ears, tail, motion, backdrop, light, hold_seconds',
+      'expression, intensity, gesture, gaze, pose, ears, tail, eyes, blush, motion, backdrop, light, hold_seconds',
     );
     expect(shown).toEqual([]);
     expect(screens).not.toHaveBeenCalled();
@@ -217,6 +223,8 @@ describe('embody tool', () => {
     ['an unknown pose', { pose: 'sitting' }],
     ['unknown ears', { ears: 'round' }],
     ['an unknown tail', { tail: 'none' }],
+    ['unknown eyes', { eyes: 'open' }],
+    ['an unknown blush', { blush: 'green' }],
     ['a backdrop that only a person can pick', { backdrop: 'picture' }],
     ['an unknown light', { light: 'dawn' }],
     ['more than full intensity', { expression: 'joy', intensity: 1.5 }],

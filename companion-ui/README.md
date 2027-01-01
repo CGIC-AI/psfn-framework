@@ -338,12 +338,13 @@ from anybody else.
 | lips | a glance | `kiss` | `petting` | `petting` |
 | tail, foot | `poke` | | `petting` | `petting` |
 | shoulder, arm, hand, back, belly | `poke` | hand: `kiss` | `hold` | `petting` |
+| chest, butt | `poke` | | `hug`, of her `body` | |
 | body | a glance | | `hug` | |
 
 The switch beside her turns a finger into a kiss: a tap is a quick one, and a finger that
-stays or strokes a long one. Where nobody is kissed (back, belly, foot, body) it remains a
-hand. A glance is no message. Dragging from her body, a shoulder, an arm, a hand, her
-back, belly or a foot turns the view, unless the finger has lain still there first. Ears
+stays or strokes a long one. Where nobody is kissed (chest, back, belly, butt, foot, body) it remains a
+hand, and the mouse over her shows which of the two it is (`styles/touch-cursors.css`). A glance is no message. Dragging from her body, a shoulder, an arm, a hand, her
+chest, back, belly, butt or a foot turns the view, unless the finger has lain still there first. Ears
 and a tail can be touched only on a model that has them (`psfnCompanion` in the glTF
 extras). Her first answer depends on the place, and grows warmer when a touch goes on.
 
@@ -355,6 +356,24 @@ touches in a row. In every quality the stage keeps
 frame, also where it has slid onto loose cloth or hair beside her. It is null once the
 finger has let go. Her head leans into it, but not with reduced motion or in
 a photo pose.
+
+#### Hands, cheeks and eyelids
+
+The motions open and close all fingers as one. `hands.ts` lets each of them live by itself: every few seconds a
+hand comes to rest in another way, and now and then it ripples, stretches or rubs its fingers. A motion that forms the
+hand on purpose, one that bends a finger by more than about 30 degrees, keeps its shape. Who holds her hand feels
+it close. Nothing of this moves with reduced motion or in a photo pose.
+
+`cheeks.ts` holds the blush and the heavy lids. Some feelings bring either by themselves, a touch may, and she can
+ask for them with `embody`. Blink shapes often stop short of closed, so a model may say how far its own has to go
+(glTF extras; without them the shape is used as it is):
+
+```json
+{ "psfnFace": { "schema": "psfn.face/1", "closed": 1.35, "sink": 0.0075 } }
+```
+
+`closed` (1 to 2) multiplies the shape, and `sink` (up to 0.01) is how many metres the eyes step back under the lids,
+so that they do not show through.
 
 #### Physics in the Ultra quality
 

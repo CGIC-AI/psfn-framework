@@ -1,7 +1,8 @@
-import { Float32BufferAttribute, type BufferAttribute, type BufferGeometry, type InterleavedBufferAttribute, type Mesh } from 'three';
+import { Float32BufferAttribute, Quaternion, Vector3, type BufferAttribute, type BufferGeometry, type InterleavedBufferAttribute, type Mesh, type Object3D } from 'three';
 import { VRMExpression, VRMExpressionMorphTargetBind, type VRM } from '@pixiv/three-vrm';
 import type { EmbodimentExpression } from '../../../../src/shared/contracts/embodiment-action.js';
 import { clamp, smoothstep } from './ease.js';
+import { asObject } from './json.js';
 import type { Mouth } from './mouth.js';
 
 const VISEMES = ['aa', 'ih', 'ou', 'ee', 'oh'] as const;
@@ -28,6 +29,22 @@ interface Feature {
   weight: number;
 }
 
+/** What a file says about its eyelids (glTF extras `psfnFace`), where the blink shape alone does not close the eyes. */
+export interface LidPlan {
+  /** How many times the blink shape goes into closed eyes. */
+  readonly closed: number;
+  /** Metres the eyes step back under closed lids. A shape moves straight, so a lid would cut through a round eye. */
+  readonly sink: number;
+}
+
+export function parseLidPlan(extras: unknown): LidPlan {
+  const plan = asObject(asObject(extras)?.psfnFace);
+  const within = (value: unknown, low: number, high: number): number => typeof value === 'number' && Number.isFinite(value) ? clamp(value, low, high) : low;
+  return plan?.schema === 'psfn.face/1' ? { closed: within(plan.closed, 1, 2), sink: within(plan.sink, 0, 0.01) } : { closed: 1, sink: 0 };
+}
+
+interface SinkingEye { readonly bone: Object3D; readonly rest: Vector3; readonly back: Vector3 }
+
 /**
  * Lets a feeling, speech and the eyelids share one face.
  *
@@ -41,9 +58,28 @@ export class FaceRig {
   private readonly split = new Map<BufferGeometry, Map<number, number | null>>();
   private readonly blinks: readonly string[];
 
-  constructor(private readonly vrm: VRM) {
+  private readonly eyes: readonly SinkingEye[];
+
+  /** She has to stand at rest. */
+  constructor(private readonly vrm: VRM, { closed, sink }: LidPlan = parseLidPlan(null)) {
     const manager = vrm.expressionManager;
     this.blinks = manager?.getExpression('blink') ? ['blink'] : ['blinkLeft', 'blinkRight'];
+    for (const name of closed > 1 ? this.blinks : []) {
+      const blink = manager?.getExpression(name);
+      for (const bind of this.binds(blink)) {
+        const { primitives, index, weight } = bind;
+        blink?.deleteBind(bind);
+        blink?.addBind(new VRMExpressionMorphTargetBind({ primitives, index, weight: weight * closed }));
+      }
+    }
+    this.eyes = sink === 0 ? [] : (['leftEye', 'rightEye'] as const).flatMap((name) => {
+      const bone = vrm.humanoid.getRawBoneNode(name);
+      const head = vrm.humanoid.getNormalizedBoneNode('head');
+      if (!bone?.parent || !head) return [];
+      const back = new Vector3(0, 0, vrm.meta.metaVersion === '0' ? sink : -sink)
+        .applyQuaternion(head.getWorldQuaternion(new Quaternion())).applyQuaternion(bone.parent.getWorldQuaternion(new Quaternion()).invert());
+      return [{ bone, rest: bone.position.clone(), back }];
+    });
     for (const mood of Object.keys(PRESETS) as EmbodimentExpression[]) {
       const [name] = this.nameOf(mood) ?? [];
       const face = name === undefined || this.features.has(name) ? null : manager?.getExpression(name);
@@ -77,6 +113,8 @@ export class FaceRig {
     }
     for (const name of VISEMES) manager.setValue(name, mouth.shape[name]);
     for (const name of this.blinks) manager.setValue(name, lids * (1 - Math.min(1, closed)));
+    const under = smoothstep((Math.max(lids, closed) - 0.55) / 0.35);
+    for (const { bone, rest, back } of this.eyes) bone.position.copy(rest).addScaledVector(back, under);
   }
 
   /** The expression that shows a feeling on this model, and how strongly. */
@@ -98,10 +136,10 @@ export class FaceRig {
         for (const mesh of blink.primitives) {
           const lid = mesh.geometry.morphAttributes.position?.[blink.index];
           if (!lid) continue;
-          for (let index = 0; index < lid.count; index += 1) whole += lengthSquared(lid, index);
+          for (let index = 0; index < lid.count; index += 1) whole += blink.weight ** 2 * lengthSquared(lid, index);
           for (const bind of this.binds(face)) {
             const shape = bind.primitives.includes(mesh) ? mesh.geometry.morphAttributes.position?.[bind.index] : undefined;
-            for (let index = 0; shape && index < lid.count; index += 1) shared += bind.weight * dot(shape, lid, index);
+            for (let index = 0; shape && index < lid.count; index += 1) shared += bind.weight * blink.weight * dot(shape, lid, index);
           }
         }
       }

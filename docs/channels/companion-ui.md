@@ -470,14 +470,14 @@ pair is refused, here and on `POST /v1/companion/stimuli`:
 | Kind | Region |
 | --- | --- |
 | `headpat` | `head` |
-| `petting` | every region but `body` |
+| `petting` | every region but `chest`, `butt` and `body` |
 | `hug` | `body` |
 | `kiss` | `head`, `forehead`, `nose`, `cheek`, `lips`, `chin`, `ear`, `shoulder`, `arm`, `hand`, `tail` |
 | `hold` | `forehead`, `cheek`, `shoulder`, `arm`, `hand`, `back`, `belly` |
 | `poke` | every region but `head`, `lips` and `body` |
 
 The regions are `head`, `forehead`, `nose`, `cheek`, `lips`, `chin`, `ear`, `shoulder`,
-`arm`, `hand`, `back`, `belly`, `foot`, `tail` and `body`. Touches that followed each
+`arm`, `hand`, `chest`, `back`, `belly`, `butt`, `foot`, `tail` and `body`. Touches that followed each
 other come as one message, because each message of its own would interrupt her answer
 to the one before: the body is then the first touch and `next`, a list of one to four
 more with the same four fields. `POST /v1/companion/stimuli` takes one touch only.

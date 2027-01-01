@@ -1,4 +1,5 @@
 import { Color, MeshStandardMaterial, type IUniform, type Material } from 'three';
+import { BLUSHING } from './cheeks.js';
 
 /**
  * The painted look of anime figures, laid over the physical materials. Her textures, the shadow and the
@@ -22,12 +23,12 @@ interface Paint {
   readonly gloss: number;
   /** Below 1 the dark parts of the texture come closer to the bright ones, as in a drawing. */
   readonly lift?: number;
-  readonly extra?: 'HAIR' | 'EYE';
+  readonly extra?: 'HAIR' | 'EYE' | 'SKIN';
 }
 
 const PLAIN: Paint = { shade: [0.86, 0.84, 0.9], edge: [0.1, 0.3], rim: 0.35, gloss: 0.8 };
 const PAINTS: Readonly<Record<string, Paint>> = {
-  skin: { shade: [0.97, 0.91, 0.91], edge: [0.05, 0.38], bleed: [1.22, 1, 0.95], rim: 0.3, gloss: 0.7 },
+  skin: { shade: [0.97, 0.91, 0.91], edge: [0.05, 0.38], bleed: [1.22, 1, 0.95], rim: 0.3, gloss: 0.7, extra: 'SKIN' },
   hair: { shade: [0.74, 0.78, 1], edge: [0.12, 0.3], rim: 0.5, gloss: 0.15, lift: 0.7, extra: 'HAIR' },
   fur: { shade: [0.9, 0.88, 0.97], edge: [0.05, 0.4], rim: 0.4, gloss: 0.4, lift: 0.7 },
   cloth: { shade: [0.92, 0.84, 0.82], edge: [0.12, 0.32], rim: 0.3, gloss: 0.6 },
@@ -88,14 +89,18 @@ if ( painted > 0.0 ) {
 }
 `;
 
-/** What all materials of the stage share: how far the painted look is on, and the light behind her. */
+/** Blood under the skin takes green and blue out of it, whatever the light and the look. */
+const BLOOD = 'diffuseColor.rgb *= mix( vec3( 1.0 ), vec3( 1.0, 0.5, 0.53 ), blushes * blush );';
+
+/** What all materials of the stage share: how far the painted look is on, the light behind her and how much she blushes. */
 export interface PaintBox {
   readonly painted: IUniform<number>;
   readonly rimColor: IUniform<Color>;
+  readonly blush: IUniform<number>;
 }
 
 export function createPaintBox(): PaintBox {
-  return { painted: { value: 1 }, rimColor: { value: new Color(1, 1, 1) } };
+  return { painted: { value: 1 }, rimColor: { value: new Color(1, 1, 1) }, blush: { value: 0 } };
 }
 
 /** Teaches a material the painted look; `painted` at 0 leaves it exactly as it was. */
@@ -112,6 +117,14 @@ export function paint(material: Material, role: string | undefined, box: PaintBo
       .replace('#include <lights_physical_fragment>', `diffuseColor.rgb = mix( diffuseColor.rgb, pow( max( diffuseColor.rgb, 0.0 ), vec3( lift ) ), painted );\n#include <lights_physical_fragment>\n\tbroadNormal = normalize( mix( nonPerturbedNormal, normal, 0.35 ) );`)
       .replace('#include <lights_fragment_end>', `#include <lights_fragment_end>\n\treflectedLight.indirectDiffuse *= mix( vec3( 1.0 ), shade, painted );\n\treflectedLight.indirectSpecular *= mix( 1.0, gloss, painted );\n\t#ifdef USE_CLEARCOAT\n\t\tclearcoatSpecularIndirect *= mix( 1.0, gloss, painted );\n\t#endif`)
       .replace('#include <opaque_fragment>', `${extra ? `#define PAINT_${extra}\n` : ''}${FINISH}\n#include <opaque_fragment>`);
+    if (extra !== 'SKIN') return;
+    // Only her face has the attribute; everywhere else the graphics card reads 0.
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', `#include <common>\nattribute float ${BLUSHING};\nvarying float blushes;`)
+      .replace('#include <begin_vertex>', `#include <begin_vertex>\n\tblushes = ${BLUSHING};`);
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\nuniform float blush;\nvarying float blushes;')
+      .replace('#include <map_fragment>', `#include <map_fragment>\n\t${BLOOD}`);
   };
   material.customProgramCacheKey = () => `painted ${extra ?? ''}`;
 }

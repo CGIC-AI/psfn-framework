@@ -3,8 +3,10 @@ import type { Static } from '@sinclair/typebox';
 import type { SubstrateAgentTool } from '../../boundary/pi-agent/index.js';
 import {
   EMBODIMENT_BACKDROPS,
+  EMBODIMENT_BLUSHES,
   EMBODIMENT_EARS,
   EMBODIMENT_EXPRESSIONS,
+  EMBODIMENT_EYES,
   EMBODIMENT_GAZES,
   EMBODIMENT_GESTURES,
   EMBODIMENT_HOLD_MS,
@@ -45,6 +47,8 @@ const EMBODY_PARAMETERS = Type.Object({
   pose: oneOf(EMBODIMENT_POSES, 'How you hold your whole body. mood is the posture of your expression, taken once; your face keeps the expression.'),
   ears: oneOf(EMBODIMENT_EARS, 'What your ears do. twitch happens once.'),
   tail: oneOf(EMBODIMENT_TAILS, 'What your tail does.'),
+  eyes: oneOf(EMBODIMENT_EYES, 'How far your eyelids are down. half is sleepy, dreamy or teasing.'),
+  blush: oneOf(EMBODIMENT_BLUSHES, 'Colour in your cheeks. Some feelings bring it by themselves.'),
   motion: Type.Optional(Type.String({
     description: 'One of your own motions, by its name. Most play once. One that goes on lasts only as long as you hold it, so give it hold_seconds.',
   })),
@@ -69,7 +73,7 @@ function describeMovement(action: EmbodimentActionPayload, brief: boolean): stri
   return [
     `${action.expression} at ${action.intensity}`,
     ...(takesPosture ? ['its posture once'] : []),
-    ...wordsOf(action, 'gesture', 'gaze', ...(takesPosture ? [] : ['pose' as const]), 'ears', 'tail'),
+    ...wordsOf(action, 'gesture', 'gaze', ...(takesPosture ? [] : ['pose' as const]), 'ears', 'tail', 'eyes', 'blush'),
     ...(brief && action.motion ? ['a motion'] : wordsOf(action, 'motion')),
     action.provenance === 'automatic'
       ? 'as you feel it, and hold nothing any more'
@@ -81,7 +85,8 @@ function describeMovement(action: EmbodimentActionPayload, brief: boolean): stri
  * Claims only what the gateway knows: that a screen was connected, not that anyone looked. It may belong to
  * somebody other than the person she is with, so she learns nothing else about it.
  */
-function describeScreens(connected: number | null): string {
+function describeScreens(connected: number | null, brief: boolean): string {
+  if (brief) return connected === null ? 'Whether a screen was connected is not known.' : `Screens connected at that moment: ${connected}.`;
   if (connected === null) return 'Whether a screen was connected at that moment could not be checked.';
   if (connected === 0) return 'No screen that follows embody was connected at that moment, so nobody could see it.';
   return connected === 1
@@ -105,9 +110,9 @@ export function createEmbodyTool({ body, motions, screens }: {
       log.warn('Could not ask the gateway how many screens show her body', { error: toErrorMessage(error) });
     }
     const sentence = (brief: boolean): string =>
-      `${BODY_MOVEMENT_LEAD}${describe(brief)}. ${describeScreens(connected)}`;
+      `${BODY_MOVEMENT_LEAD}${describe(brief)}. ${describeScreens(connected, brief)}`;
     const whole = sentence(false);
-    // Later turns and her memory read only an answer that is kept as it is. One with the long name of a motion is not.
+    // Later turns and her memory read only an answer that is kept as it is. One with the long name of a motion, or with all she can do at once, is not.
     const isKept = deriveToolObservationContextShape(whole).displayMode === 'full';
     return textResult(isKept ? whole : sentence(true));
   }
@@ -160,7 +165,7 @@ export function createEmbodyTool({ body, motions, screens }: {
       const picture = wordsOf(shown, 'backdrop', 'light').join(', ');
       return await tell(brief => [
         ...(holds ? [describeMovement(shown, brief)] : []),
-        ...(picture ? [`a new picture behind you: ${picture}`] : []),
+        ...(picture ? [brief ? 'a new picture behind you' : `a new picture behind you: ${picture}`] : []),
       ].join(', and '));
     },
   };

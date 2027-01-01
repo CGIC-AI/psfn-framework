@@ -1,6 +1,6 @@
 import { COMPANION_TOUCH_LIMITS, isCompanionTouchKind } from '../../../src/shared/contracts/companion-relay.js';
 import {
-  classifyAvatarGesture, DOUBLE_TAP_MS, mapAvatarInteraction, turnsTheView, type TouchAnswer,
+  classifyAvatarGesture, DOUBLE_TAP_MS, mapAvatarInteraction, placeOf, turnsTheView, type TouchAnswer,
 } from './avatar-interactions.js';
 import { Finger, LONG_PRESS_MS, MOVE_GESTURE_PX, type KeepStroke } from './embodiment/finger.js';
 import type { TouchInteractionInput, TouchRegion } from './touch-interactions.js';
@@ -127,7 +127,7 @@ export class TouchGestures {
       return;
     }
     this.tell.answer({ kind: answer, region, durationMs, again: answer === live }, { clientX, clientY });
-    if (isCompanionTouchKind(answer)) this.tell.send({ kind: answer, region, durationMs });
+    if (isCompanionTouchKind(answer)) this.tell.send({ kind: answer, region: placeOf(answer, region), durationMs });
   }
 
   private tellPoke(): void {

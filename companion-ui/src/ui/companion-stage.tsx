@@ -22,7 +22,7 @@ type Status = { readonly phase: 'loading'; readonly percent: number }
 
 /** Her body on the page: loads the stage when it is needed and hands on what the conversation knows. */
 export function CompanionStage({
-  hud = false, avatar, label, active, animated, scene, picture, turn, movements, touch, voice, onScene, onPicture, onShown, onFramed, onTouch, onRoomActive, onOtherAppearance,
+  hud = false, avatar, label, active, animated, scene, picture, turn, movements, touch, voice, onScene, onPicture, onShown, onFramed, onTouch, onHover, onRoomActive, onOtherAppearance,
 }: {
   hud?: boolean;
   /** Her own avatar, or a file chosen on this device. */
@@ -48,12 +48,14 @@ export function CompanionStage({
   onFramed: (framing: StageFraming) => void;
   /** Says whether the stroke is hers; otherwise it turns the view. */
   onTouch: (region: BodyRegion, event: PointerEvent) => KeepStroke;
+  /** The mouse is over this part of her now, or over none. */
+  onHover?: (region: BodyRegion | null) => void;
   onRoomActive?: ((active: boolean) => void) | undefined;
   onOtherAppearance: () => void;
 }) {
   const frameRef = useRef<HTMLDivElement>(null);
-  const tell = useRef({ onFramed, onTouch, onRoomActive, onOtherAppearance });
-  tell.current = { onFramed, onTouch, onRoomActive, onOtherAppearance };
+  const tell = useRef({ onFramed, onTouch, onHover, onRoomActive, onOtherAppearance });
+  tell.current = { onFramed, onTouch, onHover, onRoomActive, onOtherAppearance };
   const [stage, setStage] = useState<EmbodimentStage | null>(null);
   const [status, setStatus] = useState<Status>({ phase: 'loading', percent: 0 });
   const [live, setLive] = useState<LiveRoomState | null>(null);
@@ -98,6 +100,7 @@ export function CompanionStage({
       created = createEmbodimentStage(canvas, {
         quality, hud,
         onTouch: (region, event) => tell.current.onTouch(region, event),
+        onHover: (region) => { tell.current.onHover?.(region); },
         onFramed: (next) => { tell.current.onFramed(next); },
         onInterrupted: (now) => {
           interrupted = now;

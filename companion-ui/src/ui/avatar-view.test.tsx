@@ -232,6 +232,17 @@ describe('touching her 3D body', () => {
     expect(onInteraction).toHaveBeenCalledExactlyOnceWith({ kind: 'kiss', region: 'cheek', durationMs: 0 });
   });
 
+  it('shows whether the mouse over her is a hand or lips, and nothing beside her', () => {
+    const { container, getByRole } = renderBody();
+    const stage = container.querySelector<HTMLElement>('.avatar-stage')!;
+    const over = (region: TouchRegion | null) => { act(() => { body().onHover!(region); }); return stage.dataset.touchesWith; };
+    expect([over('ear'), over('butt'), over(null)]).toEqual(['hand', 'hand', undefined]);
+    over('ear');
+    fireEvent.click(getByRole('button', { name: 'Kiss instead of touch' }));
+    expect(stage.dataset.touchesWith).toBe('lips');
+    expect(over('butt')).toBe('hand');
+  });
+
   it('answers a tap on the head and a stroke over it, without turning the view', () => {
     const { touch, then, onInteraction, getByRole } = renderBody();
     expect(touch('head')).toBe(true);

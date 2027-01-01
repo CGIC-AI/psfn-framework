@@ -26,6 +26,8 @@ export class Poise {
   tilt = 0;
   /** A hint of a smile, 0 to 1, while nothing else is on her face. */
   smile = 0;
+  /** How much faster than at rest her feelings make her breathe. */
+  haste = 1;
   private phase = 0;
   private tiltGoal = 0;
   private tiltLeft = 1.5;
@@ -44,6 +46,7 @@ export class Poise {
       if (ASKING.includes(mood)) asking += weight;
       feeling += weight;
     }
+    this.haste = haste;
     this.phase = (this.phase + dt * BREATHS * haste) % 1;
     // Breathing in takes less time than breathing out, and there is a little rest at the end.
     const filled = this.phase < 0.4 ? this.phase / 0.4 : Math.max(0, 1 - (this.phase - 0.4) / 0.52);

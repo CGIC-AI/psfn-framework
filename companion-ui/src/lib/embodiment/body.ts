@@ -4,13 +4,33 @@ import {
 } from 'three';
 import { VRMLookAtExpressionApplier, type VRM, type VRMHumanBoneName } from '@pixiv/three-vrm';
 import type { MotionLayer } from './director.js';
+import { smoothstep } from './ease.js';
 import type { Figure } from './framing.js';
 import type { Look } from './gaze.js';
+import { SIDES, type Hands, type Side } from './hands.js';
 import { HEAD_RADIUS } from './touch.js';
 
 const NECK_SHARE = 0.35;
+/** The joints of each finger from the thumb to the little one, and how much of its bend each of them takes. */
+const JOINTS = [
+  [['ThumbMetacarpal', 0.35], ['ThumbProximal', 0.7], ['ThumbDistal', 1]],
+  ...(['Index', 'Middle', 'Ring', 'Little'] as const).map(finger =>
+    [[`${finger}Proximal`, 0.8], [`${finger}Intermediate`, 1], [`${finger}Distal`, 0.6]] as const),
+] as const;
+/**
+ * Degrees a resting thumb turns across the palm and down towards it, joint by joint. The motions tilt the left and the
+ * right one in opposite ways and keep them straight, so a hand that is free gets this instead.
+ */
+const THUMB_RESTS = [[14, 6], [14, 6], [20, 4]] as const;
+/** How far each of them goes to the side of the thumb when they spread. */
+const SPREADS = [0.8, 1, 0.25, -0.5, -1.25] as const;
+const ofHand = (side: Side): VRMHumanBoneName[] => JOINTS.flatMap(joints => joints.map(([joint]): VRMHumanBoneName => `${side}${joint}`));
 /** Bones that turn on top of what the motion gave them. */
-const TURNED = ['chest', 'upperChest', 'leftShoulder', 'rightShoulder', 'neck', 'head', 'leftEye', 'rightEye'] as const;
+const TURNED: readonly VRMHumanBoneName[] = [
+  'chest', 'upperChest', 'leftShoulder', 'rightShoulder', 'neck', 'head', 'leftEye', 'rightEye', 'leftHand', 'rightHand', ...SIDES.flatMap(ofHand),
+];
+/** A motion that bends a finger by so many degrees only opens and closes the hand; with so many more it has formed it on purpose. */
+const SHAPED = { from: 10, over: 40 } as const;
 /** Degrees between empty and full lungs: the chest rises, the shoulders go along, and the head stays level. */
 const BREATH = { chest: -1.1, shoulders: 1.5, neck: 0.9 } as const;
 const STANDS_ON = ['leftFoot', 'leftToes', 'rightFoot', 'rightToes'] as const;
@@ -28,7 +48,10 @@ export class Body {
   private readonly mixer: AnimationMixer;
   private readonly clips = new Map<string, AnimationClip>();
   private readonly playing = new Map<string, AnimationAction>();
-  private readonly turned = new Map<typeof TURNED[number], Turned>();
+  /** How much of its own life each hand keeps during a motion, 0 to 1, and during this frame's mixture of them. */
+  private readonly freedom = new Map<string, Readonly<Record<Side, number>>>();
+  private readonly free: Record<Side, number> = { left: 1, right: 1 };
+  private readonly turned = new Map<VRMHumanBoneName, Turned>();
   /** A VRM 0 model looks down its negative z axis, which flips every turn except the one around y. */
   private readonly front: 1 | -1;
   private readonly eyesInHead: Vector3;
@@ -61,6 +84,18 @@ export class Body {
   addClip(id: string, clip: AnimationClip): void {
     this.bringToGround(clip);
     this.clips.set(id, clip);
+    this.freedom.set(id, { left: this.freedomIn(clip, 'left'), right: this.freedomIn(clip, 'right') });
+  }
+
+  private freedomIn({ tracks }: AnimationClip, side: Side): number {
+    const fingers = new Set(ofHand(side).map(name => `${this.vrm.humanoid.getNormalizedBoneNode(name)?.name}.quaternion`));
+    let most = 0;
+    for (const { name, values } of tracks) {
+      if (!fingers.has(name)) continue;
+      const first = new Quaternion().fromArray(values);
+      for (let at = 4; at < values.length; at += 4) most = Math.max(most, first.angleTo(new Quaternion().fromArray(values, at)));
+    }
+    return 1 - smoothstep((MathUtils.radToDeg(most) - SHAPED.from) / SHAPED.over);
   }
 
   /** Motions are made on other legs, on which she would hover or sink. Her own soles reach the ground once in each. */
@@ -86,6 +121,7 @@ export class Body {
     // The mixer writes a bone only when its value changes, so last frame's turns have to go first.
     for (const { bone, base } of this.turned.values()) bone.quaternion.copy(base);
     const wanted = new Set<string>();
+    for (const side of SIDES) this.free[side] = layers.reduce((sum, { motion, weight }) => sum + weight * (this.freedom.get(motion.id)?.[side] ?? 1), 0);
     for (const { motion, slot, time, weight } of layers) {
       const key = `${motion.id} ${slot}`;
       const action = this.playing.get(key) ?? this.start(key, motion.id, slot);
@@ -143,6 +179,40 @@ export class Body {
     this.turn('neck', 0, BREATH.neck * share);
   }
 
+  /** Lets her hands live, as far as the motions leave them free. */
+  moveHands(hands: Hands): void {
+    for (const side of SIDES) {
+      const free = this.free[side];
+      if (free < 0.01) continue;
+      // The palm looks down and the fingers point away from her when she stands with her arms spread.
+      const out = side === 'left' ? 1 : -1;
+      const { fingers, wrist } = hands.pose(side);
+      this.turn(`${side}Hand`, wrist.turn * free, 0, wrist.bend * free * out);
+      JOINTS.forEach((joints, at) => {
+        const { curl, spread } = fingers[at]!;
+        joints.forEach(([joint, share], depth) => {
+          const aside = depth === 0 ? -out * spread * SPREADS[at]! * free : 0;
+          const bend = curl * share * free * out;
+          // A thumb bends across the palm, the others towards it.
+          if (at === 0) {
+            const [across, down] = THUMB_RESTS[depth]!;
+            this.turned.get(`${side}${joint}`)?.bone.quaternion.slerp(new Quaternion(), free);
+            this.turn(`${side}${joint}`, across * out * free + bend + aside, (down + curl * share * 0.3) * free);
+          } else this.turn(`${side}${joint}`, aside, 0, bend);
+        });
+      });
+    }
+  }
+
+  /** The hand that a ray passes more closely. */
+  handNear(ray: Ray): Side {
+    const [left, right] = SIDES.map((side) => {
+      const place = this.vrm.humanoid.getRawBoneNode(`${side}Hand`)?.getWorldPosition(new Vector3());
+      return place ? ray.distanceSqToPoint(place) : Infinity;
+    });
+    return left! <= right! ? 'left' : 'right';
+  }
+
   /** `distance` is how far away the thing is that she looks at: near things bring the eyes together. */
   turnEyes({ yaw, pitch }: Look, distance: number): void {
     const { lookAt } = this.vrm;
@@ -156,7 +226,7 @@ export class Body {
     this.turn('rightEye', yaw + inward, pitch);
   }
 
-  private turn(name: typeof TURNED[number], yaw: number, pitch: number, roll = 0): void {
+  private turn(name: VRMHumanBoneName, yaw: number, pitch: number, roll = 0): void {
     const [x, y, z] = [pitch * this.front, yaw, -roll * this.front].map(MathUtils.degToRad) as [number, number, number];
     this.turned.get(name)?.bone.quaternion.multiply(new Quaternion().setFromEuler(new Euler(x, y, z, 'YXZ')));
   }

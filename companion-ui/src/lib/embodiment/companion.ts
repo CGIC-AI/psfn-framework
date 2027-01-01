@@ -3,13 +3,15 @@ import type { VRM, VRMHumanBoneName, VRMSpringBoneColliderGroup, VRMSpringBoneJo
 import { Accessories } from './accessories.js';
 import type { EmbodimentActionPayload } from '../../../../src/shared/contracts/embodiment-action.js';
 import { Blink } from './blink.js';
+import { Flush, markCheeks } from './cheeks.js';
 import { Walk, type Stride } from './walk.js';
 import { Body, standingClip } from './body.js';
 import { Director, type MotionInfo, type Reaction, type TurnState } from './director.js';
 import { clamp } from './ease.js';
-import { FaceRig } from './face-rig.js';
+import { FaceRig, parseLidPlan, type LidPlan } from './face-rig.js';
 import type { Figure } from './framing.js';
 import { Gaze } from './gaze.js';
+import { Hands } from './hands.js';
 import { Lean } from './lean.js';
 import { loadMotion, type LoadedModel } from './load-model.js';
 import { AvatarModelError } from './model-file.js';
@@ -43,7 +45,9 @@ export class Companion {
   private readonly director = new Director();
   private readonly gaze = new Gaze();
   private readonly blink = new Blink();
+  private readonly flush = new Flush();
   private readonly poise = new Poise();
+  private readonly hands = new Hands();
   private readonly face: FaceRig;
   private readonly body: Body;
   private readonly walk: Walk;
@@ -53,13 +57,14 @@ export class Companion {
   /** The time she has reached, in milliseconds since 1970. */
   private clock = Date.now();
 
-  private constructor(private readonly vrm: VRM, private readonly accessories: Accessories, readonly physics: Physics | null) {
+  private constructor(private readonly vrm: VRM, private readonly accessories: Accessories, readonly physics: Physics | null, lids: LidPlan) {
     this.figure = measure(vrm.scene, vrm);
     this.restingHead = this.headPlace();
     this.springs = [...vrm.springBoneManager?.joints ?? []].map(joint => [joint, joint.colliderGroups]);
     this.walk = new Walk(vrm);
     this.body = new Body(vrm, this.figure);
-    this.face = new FaceRig(vrm);
+    this.face = new FaceRig(vrm, lids);
+    markCheeks(vrm);
     const standing = standingClip(vrm);
     const rest = { id: STANDING, kind: 'idle', loop: true, duration: standing.duration } as const;
     const cheer = { ...rest, id: '@photo-cheer' };
@@ -77,7 +82,7 @@ export class Companion {
       console.error('The physics could not be started; everything follows the bones.', error);
       return null;
     });
-    return new Companion(vrm, accessories, simulated);
+    return new Companion(vrm, accessories, simulated, parseLidPlan(gltf.parser.json.extras));
   }
 
   /** Learns motions one after the other; she can use each of them as soon as it is read. */
@@ -123,6 +128,7 @@ export class Companion {
   feel(ray: Ray | null): void {
     this.handOn = ray && this.touched(ray);
     this.hand = ray;
+    this.hands.hold(ray && this.handOn === 'hand' ? this.body.handNear(ray) : null);
   }
 
   /** Poses her for the next frame. `eye` is where the person watching looks from. */
@@ -140,7 +146,7 @@ export class Companion {
   }
 
   private move(dt: number, eye: Vector3, still: boolean, stride?: Stride): void {
-    const { body, director, gaze, blink, mouth, poise } = this;
+    const { body, director, gaze, blink, flush, mouth, poise, hands } = this;
     director.advance(dt, still);
     mouth.advance(dt);
     this.walk.restore();
@@ -151,12 +157,15 @@ export class Companion {
     if (!still && !pose) {
       poise.advance(dt, director.state, moods);
       body.breathe(poise.breath);
+      hands.advance(dt, director.state, poise.haste);
+      body.moveHands(hands);
     }
+    flush.advance(dt, moods, director.face);
     const partner = body.lookTo(eye);
     if (still || pose) { gaze.rest(partner); blink.rest(); }
     else {
       if (gaze.advance(dt, director.gaze, director.state, partner)) blink.now();
-      blink.advance(dt);
+      blink.advance(dt, flush.lids);
     }
     const { lean } = this;
     if (still || pose) lean.rest();
@@ -172,15 +181,18 @@ export class Companion {
     const smile = pose ? 1 : still ? 0 : poise.smile;
     const face = smile < 0.01 ? moods : new Map(moods).set(HINT.mood, (moods.get(HINT.mood) ?? 0) + smile * HINT.share);
     // The upper lid follows an eye that looks down.
-    this.face.apply(face, mouth, Math.max(blink.value, clamp(eyes.pitch / 11, 0, 1) * 0.25));
+    this.face.apply(face, mouth, Math.max(blink.value, flush.lids, clamp(eyes.pitch / 11, 0, 1) * 0.25));
     this.accessories.apply(moods, dt, still, director.state, director.wish);
     // Hair that fell over a shoulder while she bent down would stay there. It slips past as she rises.
     for (const [joint, obstacles] of this.springs) joint.colliderGroups = director.recovering ? [] : obstacles;
     this.vrm.update(dt);
   }
 
+  /** How much she blushes, 0 to 1. */
+  get blush(): number { return this.flush.blush; }
+
   /** True while face, ears and tail are on their way from one expression to another. */
-  get expressing(): boolean { return this.director.moods.moving || this.mouth.open > 0 || this.accessories.moving; }
+  get expressing(): boolean { return this.director.moods.moving || this.mouth.open > 0 || this.accessories.moving || this.flush.moving; }
 
   /** How far she has carried her head from where it is when she stands upright. */
   get headMoved(): Vector3 { return this.headPlace().sub(this.restingHead); }

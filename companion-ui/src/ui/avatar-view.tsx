@@ -11,7 +11,7 @@ import { Hand, Heart } from 'lucide-react';
 import type { TurnState } from '../lib/embodiment/director.js';
 import type { ArrivedMovement } from '../lib/embodiment/movements.js';
 import type { StageFraming, StageScene } from '../lib/embodiment/scene.js';
-import type { TouchAnswer } from '../lib/avatar-interactions.js';
+import { touchesWith, type TouchAnswer } from '../lib/avatar-interactions.js';
 import { resolveSpriteEntryId } from '../lib/sprites/catalog.js';
 import type { SpriteManifest } from '../lib/sprites/manifest.js';
 import type { TouchReaction } from '../lib/sprites/taxonomy.js';
@@ -29,6 +29,7 @@ import type { OwnAvatar } from './use-companion-avatar.js';
 import { useSpriteInputs } from './use-sprite-inputs.js';
 import type { CompanionDisplayMode } from './use-companion-display.js';
 import '../styles/avatar-presentation.css';
+import '../styles/touch-cursors.css';
 
 const AVATAR_DISPLAY_WIDTH = 280;
 const REACTION_HOLD_MS = 900;
@@ -51,7 +52,7 @@ const TOUCH_SPRITES: Readonly<Partial<Record<TouchAnswer, TouchReaction>>> = {
 /** Where it has a name of its own. */
 const PLACE_COPY: Readonly<Partial<Record<TouchAnswer, Readonly<Partial<Record<TouchRegion, string>>>>>> = {
   hold: { hand: 'Holding hands ♡' },
-  poke: { nose: 'Boop ✦', shoulder: 'Tap tap ✦', back: 'Tap tap ✦' },
+  poke: { nose: 'Boop ✦', shoulder: 'Tap tap ✦', back: 'Tap tap ✦', chest: 'Hey! ✦', butt: 'Hey! ✦' },
   petting: { back: 'Back rub ✦', belly: 'Belly rub ✦', chin: 'Chin scratches ✦', foot: 'Tickling ✦' },
 };
 const copyFor = ({ kind, region }: FeltTouch): string | undefined =>
@@ -136,6 +137,7 @@ export function AvatarView({
   }));
   const stageRef = useRef<HTMLDivElement | null>(null);
   const [kissing, setKissing] = useState(false);
+  const [hovered, setHovered] = useState<TouchRegion | null>(null);
   const [reaction, setReaction] = useState<LocalReaction | null>(null);
   // Her body is large. It is fetched when somebody opens this view, and then it stays.
   const [opened, setOpened] = useState(active);
@@ -174,6 +176,7 @@ export function AvatarView({
   }
 
   const regionProps = (region: TouchRegion) => ({
+    'data-touches-with': touchesWith(region, kissing),
     onPointerDown: (event: ReactPointerEvent<HTMLButtonElement>) => {
       // As on her 3D body: other buttons and a second finger are not a hand on her.
       if (!event.isPrimary || event.button !== 0) return;
@@ -188,7 +191,8 @@ export function AvatarView({
 
   return (
     <section className="avatar-view" aria-label={`${label} avatar`}>
-      <div ref={stageRef} className={`avatar-stage ${animated && active ? 'animated' : 'static'} display-${displayMode} ${mouthOpen ? 'mouth-open' : ''}`}>
+      <div ref={stageRef} className={`avatar-stage ${animated && active ? 'animated' : 'static'} display-${displayMode} ${mouthOpen ? 'mouth-open' : ''}`}
+        data-touches-with={avatar && hovered ? touchesWith(hovered, kissing) : undefined}>
         {displayMode === 'sprite' ? <div
           className={`avatar-character ${hasSprite ? 'sprite-art' : 'sprite-css'} ${reaction ? `reaction-${reaction.kind}` : ''}`}
           data-sprite-entry={entryId ?? undefined}
@@ -236,7 +240,7 @@ export function AvatarView({
             turn={body.turn} movements={body.movements}
             touch={reaction} voice={body.voice}
             onScene={body.onScene} onPicture={body.onPicture} onShown={body.onShown} onFramed={body.onFramed}
-            onRoomActive={body.onRoomActive} onTouch={(region, event) => gestures.begin(region, event)} onOtherAppearance={onChooseAppearance} />
+            onRoomActive={body.onRoomActive} onTouch={(region, event) => gestures.begin(region, event)} onHover={setHovered} onOtherAppearance={onChooseAppearance} />
         ) : (
           <div className="avatar-no-model">
             <span className="avatar-initial" aria-hidden>{label.trim().charAt(0).toUpperCase()}</span>

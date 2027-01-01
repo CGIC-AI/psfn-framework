@@ -13,7 +13,14 @@ it('melts when a touch does not end, but not when she is tickled', () => {
   expect(short.expression).toBe('relief');
   expect(long).toMatchObject({ expression: 'love', tail: 'curl' });
   expect(long.intensity).toBeGreaterThan(short.intensity!);
+  expect([short.eyes, long.eyes]).toEqual([undefined, 'half']);
   expect(touchReaction({ kind: 'petting', region: 'foot', durationMs: 9_000 }).expression).toBe('amusement');
+});
+
+it('closes her eyes for a kiss on the lips, and blushes when she is poked where she did not expect it', () => {
+  expect(touchReaction({ kind: 'kiss', region: 'lips' })).toMatchObject({ eyes: 'closed', blush: 'light' });
+  expect(touchReaction({ kind: 'kiss', region: 'lips', durationMs: 9_000 }).eyes).toBe('closed');
+  for (const region of ['chest', 'butt'] as const) expect(touchReaction({ kind: 'poke', region })).toMatchObject({ expression: 'surprise', blush: 'deep' });
 });
 
 it('does not begin anew what she does once while a touch goes on', () => {

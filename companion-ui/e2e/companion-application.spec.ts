@@ -497,7 +497,7 @@ test('shows a companion’s own body without any setup, and a local file only in
   await expect(page.getByRole('button', { name: 'Bust', exact: true })).toBeEnabled();
   const body = page.getByRole('img', { name: /^Canopy in 3D/ });
   await expect(body).toBeVisible();
-  await page.mouse.click(640, 180);
+  await page.mouse.click(640, 210);
   await expect(page.getByText('Headpat ♥', { exact: true })).toBeVisible();
   sockets.get(CANOPY)!.send(JSON.stringify({ schemaVersion: 1, type: 'event', event: { type: 'message', data: { role: 'assistant', content: 'There you are.', live: false, final: true } } }));
   await expect(page.getByRole('region', { name: 'Canopy says' })).toHaveText('There you are.');

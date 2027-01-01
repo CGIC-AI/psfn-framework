@@ -68,6 +68,10 @@ export class Studio {
   private readonly shadow: Mesh<PlaneGeometry, ShadowMaterial>;
   private readonly dim: Texture;
   private readonly paints = createPaintBox();
+
+  /** How much the one who stands here blushes, 0 to 1. */
+  set blush(value: number) { this.paints.blush.value = value; }
+
   private environment: WebGLRenderTarget | null = null;
   private setting: Setting;
   private behind: Backdrop;

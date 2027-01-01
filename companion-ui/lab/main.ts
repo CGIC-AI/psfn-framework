@@ -1,11 +1,14 @@
-import { createEmbodimentStage, type EmbodimentStage, type StageMotion } from '../src/lib/embodiment/index.js';
+import { createEmbodimentStage, type BodyRegion, type EmbodimentStage, type StageMotion } from '../src/lib/embodiment/index.js';
 import { STAGE_SHOTS } from '../src/lib/embodiment/framing.js';
 import type { HifiFeatures } from '../src/lib/embodiment/hifi.js';
 import { QUALITY_CHOICES } from '../src/lib/embodiment/quality.js';
 import { STAGE_LIGHTS, STAGE_LOOKS } from '../src/lib/embodiment/scene.js';
+import { touchesWith } from '../src/lib/avatar-interactions.js';
+import '../src/styles/touch-cursors.css';
 import { TouchGestures } from '../src/lib/touch-gestures.js';
 import { TouchInteractionCoalescer } from '../src/lib/touch-interactions.js';
 import { touchReaction } from '../src/lib/touch-reactions.js';
+import { EMBODIMENT_BLUSHES, EMBODIMENT_EYES } from '../../src/shared/contracts/embodiment-action.js';
 import { describeCompanionTouch } from '../../src/shared/contracts/companion-relay.js';
 
 /**
@@ -66,18 +69,23 @@ const act = (motion: string): void => {
   stage?.act({
     id: `lab-${serial += 1}`, timestamp: new Date().toISOString(), provenance: 'chosen', expression: entry?.expression ?? 'neutral',
     intensity: 0.8, ...(entry && { motion: entry.id }), holdMs: 30_000,
+    ...(EMBODIMENT_EYES.find(word => word === query.get('eyes')) && { eyes: query.get('eyes') as 'half' }),
+    ...(EMBODIMENT_BLUSHES.find(word => word === query.get('blush')) && { blush: query.get('blush') as 'light' }),
   });
 };
+const again = (): void => { act(query.get('motion') ?? ''); };
 const shot = choice('shot', STAGE_SHOTS, 'full', word => { stage?.setShot(word as typeof STAGE_SHOTS[number]); });
 const room = choice('room', ['studio', 'apartment'], 'apartment', word => { void stage?.setBackdrop(word as 'studio'); });
 const light = choice('light', STAGE_LIGHTS, 'day', word => { stage?.setLight(word as typeof STAGE_LIGHTS[number]); });
 const look = choice('look', STAGE_LOOKS, 'anime', word => { stage?.setLook(word as typeof STAGE_LOOKS[number]); });
 const motion = choice('motion', ['', ...manifest.motions.map(({ id }) => id)], '', act);
-const again = Object.assign(document.createElement('button'), { type: 'button', textContent: 'Play again' });
-again.onclick = () => { act(query.get('motion') ?? ''); };
+const eyes = choice('eyes', ['', ...EMBODIMENT_EYES], '', again);
+const blush = choice('blush', ['', ...EMBODIMENT_BLUSHES], '', again);
+const replay = Object.assign(document.createElement('button'), { type: 'button', textContent: 'Play again' });
+replay.onclick = again;
 const report = document.createElement('output');
 const touched = Object.assign(document.createElement('output'), { id: 'touched' });
-form.append(again, report, touched);
+form.append(replay, report, touched);
 
 /** What the conversation would hear of a touch, newest first, in the words she would read. Nothing is sent from here. */
 const heard = new TouchInteractionCoalescer({
@@ -89,13 +97,19 @@ const gestures = new TouchGestures({
   touching: (touching) => { heard.setTouching(touching); },
 });
 
-const lay = (way: string): void => { gestures.kissing = way === 'kiss'; };
+let over: BodyRegion | null = null;
+const point = (): void => {
+  if (over) canvas.dataset.touchesWith = touchesWith(over, gestures.kissing);
+  else delete canvas.dataset.touchesWith;
+};
+const lay = (way: string): void => { gestures.kissing = way === 'kiss'; point(); };
 lay(choice('finger', ['touch', 'kiss'], 'touch', lay));
 
 const failed = (error: unknown): void => { report.textContent = String(error); console.error(error); };
 try {
   stage = createEmbodimentStage(canvas, {
     quality, features, onFailed: failed, onTouch: (region, down) => gestures.begin(region, down),
+    onHover: (region) => { over = region; point(); },
   });
   stage.setShot(shot as typeof STAGE_SHOTS[number]);
   stage.setLight(light as typeof STAGE_LIGHTS[number]);
@@ -107,7 +121,7 @@ try {
   await stage.load({
     data: await (await load(model.file)).arrayBuffer(), materialRoles: model.materialRoles, motions: await Promise.all(wanted.map(read)),
   });
-  if (motion) act(motion);
+  if (motion || eyes || blush) act(motion);
   document.body.dataset.ready = 'true';
   const rest = manifest.motions.filter(entry => !wanted.includes(entry));
   if (!query.has('bare')) for (const entry of rest) await stage.addMotions([await read(entry)]);

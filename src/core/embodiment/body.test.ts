@@ -352,6 +352,12 @@ describe('CompanionBody', () => {
       for (const once of ['ears', 'motion', 'gesture']) expect(shown[3]).not.toHaveProperty(once);
     });
 
+    it('keeps heavy eyes and a blush while she does something else', () => {
+      body.move({ eyes: 'half', blush: 'deep', holdMs: MINUTE });
+      body.move({ gesture: 'wave' });
+      expect(shown[1]).toMatchObject({ eyes: 'half', blush: 'deep', gesture: 'wave' });
+    });
+
     it('takes the posture of a mood once and keeps every other pose', () => {
       body.move({ expression: 'joy', pose: 'mood', holdMs: MINUTE });
       body.move({ gesture: 'wave' });

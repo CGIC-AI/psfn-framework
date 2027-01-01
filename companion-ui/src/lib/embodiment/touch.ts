@@ -22,6 +22,9 @@ const TORSO_RADIUS = 0.115;
 /** How far up from her hips to her neck her belly begins and ends, and where her back begins. */
 const BELLY = [0.14, 0.4] as const;
 const BACK_FROM = 0.14;
+/** Her chest on the way from her hips to her neck, and her butt from her hips down: to the side, up, forward, and how wide around. */
+const CHEST = { way: 0.74, side: 0.065, forward: 0.075, radius: 0.072 } as const;
+const BUTT = { side: 0.065, up: -0.055, forward: -0.05, radius: 0.1 } as const;
 /** Places in her face, from the middle between her eyes: to the side, up, and how wide around. The closest one counts. */
 const FACE: readonly (readonly [BodyRegion, side: number, up: number, radius: number])[] = [
   ['forehead', 0, 0.045, 0.03], ['forehead', 0.03, 0.045, 0.026], ['forehead', -0.03, 0.045, 0.026],
@@ -101,6 +104,20 @@ export function touchedRegion(ray: Ray, { humanoid, meta }: VRM, crown: number, 
   }
   feel(turned('hips') < -0.3 ? 'back' : 'body', at('leftUpperArm'), at('rightUpperArm'), 0.07);
   for (const [from, to, radius] of LIMBS) feel('body', at(from), at(to), radius);
+  const turnOf = (bone: VRMHumanBoneName): Quaternion | undefined => humanoid.getNormalizedBoneNode(bone)?.getWorldQuaternion(new Quaternion());
+  const [pelvis, ribs] = [turnOf('hips'), turnOf('chest')];
+  for (const way of [1, -1]) {
+    const beside = (turn: Quaternion, from: Vector3, side: number, up: number, forward: number): Vector3 =>
+      new Vector3(way * side * front, up, forward * front).multiplyScalar(scale).applyQuaternion(turn).add(from);
+    if (ribs && neck && turned('chest') > -0.1) {
+      const spot = beside(ribs, hips.clone().lerp(neck, CHEST.way), CHEST.side, 0, CHEST.forward);
+      feel('chest', spot, spot, CHEST.radius, SHOWS_THROUGH / 2);
+    }
+    if (pelvis && turned('hips') < 0.25) {
+      const spot = beside(pelvis, hips, BUTT.side, BUTT.up, BUTT.forward);
+      feel('butt', spot, spot, BUTT.radius, SHOWS_THROUGH / 2);
+    }
+  }
   for (const side of ['left', 'right'] as const) {
     const joint = at(`${side}UpperArm`);
     const wrist = at(`${side}Hand`);

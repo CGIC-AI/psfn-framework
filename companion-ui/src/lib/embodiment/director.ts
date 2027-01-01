@@ -1,5 +1,5 @@
 import type {
-  EmbodimentActionPayload, EmbodimentEars, EmbodimentExpression, EmbodimentGaze, EmbodimentGesture, EmbodimentTail,
+  EmbodimentActionPayload, EmbodimentBlush, EmbodimentEars, EmbodimentExpression, EmbodimentEyes, EmbodimentGaze, EmbodimentGesture, EmbodimentTail,
 } from '../../../../src/shared/contracts/embodiment-action.js';
 import { smoothstep } from './ease.js';
 import { MoodTimeline, RELEASE_SECONDS } from './moods.js';
@@ -27,7 +27,7 @@ export interface MotionLayer {
   weight: number;
 }
 
-type Movement = Pick<EmbodimentActionPayload, 'expression' | 'intensity' | 'gesture' | 'gaze' | 'pose' | 'ears' | 'tail' | 'motion' | 'holdMs' | 'keepMs'>;
+type Movement = Pick<EmbodimentActionPayload, 'expression' | 'intensity' | 'gesture' | 'gaze' | 'pose' | 'ears' | 'tail' | 'eyes' | 'blush' | 'motion' | 'holdMs' | 'keepMs'>;
 
 /** Her first answer to something that happens on this screen, before the conversation knows of it. */
 export type Reaction = Omit<Movement, 'gesture'>;
@@ -78,6 +78,12 @@ export class Director {
   get wish(): { ears: EmbodimentEars | null; tail: EmbodimentTail | null; twitches: number } {
     const { ears = null, tail = null } = this.acting?.movement ?? {};
     return { ears, tail, twitches: this.twitches };
+  }
+
+  /** What she was asked to do with her eyelids and her cheeks. */
+  get face(): { eyes: EmbodimentEyes | null; blush: EmbodimentBlush | null } {
+    const { eyes = null, blush = null } = this.acting?.movement ?? {};
+    return { eyes, blush };
   }
 
   /** Where she was asked to look, or null when her eyes follow the conversation. */

@@ -322,7 +322,7 @@ export const COMPANION_TOUCH_STIMULUS_KINDS = [
 export type CompanionTouchStimulusKind = typeof COMPANION_TOUCH_STIMULUS_KINDS[number];
 
 export const COMPANION_TOUCH_REGIONS = [
-  'head', 'forehead', 'nose', 'cheek', 'lips', 'chin', 'ear', 'shoulder', 'arm', 'hand', 'back', 'belly', 'foot', 'tail', 'body',
+  'head', 'forehead', 'nose', 'cheek', 'lips', 'chin', 'ear', 'shoulder', 'arm', 'hand', 'chest', 'back', 'belly', 'butt', 'foot', 'tail', 'body',
 ] as const;
 
 export type CompanionTouchRegion = typeof COMPANION_TOUCH_REGIONS[number];
@@ -338,7 +338,7 @@ export const COMPANION_TOUCH_KIND_REGIONS: Readonly<
   hug: ['body'],
   kiss: ['head', 'forehead', 'nose', 'cheek', 'lips', 'chin', 'ear', 'shoulder', 'arm', 'hand', 'tail'],
   hold: ['forehead', 'cheek', 'shoulder', 'arm', 'hand', 'back', 'belly'],
-  poke: ['forehead', 'nose', 'cheek', 'chin', 'ear', 'shoulder', 'arm', 'hand', 'back', 'belly', 'foot', 'tail'],
+  poke: ['forehead', 'nose', 'cheek', 'chin', 'ear', 'shoulder', 'arm', 'hand', 'chest', 'back', 'belly', 'butt', 'foot', 'tail'],
 });
 
 /** How much one coalesced touch may say, and how many of them one message may tell in their order. */
@@ -401,7 +401,10 @@ const ENDLESS_MS = 25_000;
 
 /** What a hand does there, what it goes on doing, and to what. */
 type Doing = readonly [does: string, doing: string, what: string];
-const STROKES: Readonly<Record<CompanionTouchRegion, Doing>> = {
+type Poked = 'chest' | 'butt';
+/** A poke there is a cheeky way to be noticed, and the only touch there is for them. */
+const isPoked = (region: CompanionTouchRegion): region is Poked => region === 'chest' || region === 'butt';
+const STROKES: Readonly<Record<Exclude<CompanionTouchRegion, Poked>, Doing>> = {
   head: ['strokes', 'stroking', 'your head'],
   forehead: ['strokes', 'stroking', 'your forehead'],
   nose: ['strokes', 'stroking', 'the bridge of your nose'],
@@ -424,7 +427,7 @@ const RESTS: Readonly<Partial<Record<CompanionTouchRegion, string>>> = {
 const TAPS: Readonly<Partial<Record<CompanionTouchRegion, string>>> = {
   forehead: 'taps your forehead', nose: 'boops your nose', cheek: 'playfully pokes your cheek', chin: 'taps you under the chin',
   ear: 'playfully flicks your ear', shoulder: 'taps you on the shoulder', hand: 'taps your hand', back: 'taps you on the back',
-  tail: 'gives your tail a playful tug',
+  tail: 'gives your tail a playful tug', chest: 'playfully pokes your boobs', butt: 'playfully pokes your butt',
 };
 
 /** What her Partner did, without saying who. */
@@ -446,7 +449,7 @@ function touchInWords({ kind, region, count, durationMs }: CompanionTouch): stri
       if (count > 1) return `gives you ${inWords(count)} gentle headpats`;
       return time ? rests('rests a hand on your head') : 'gives you a gentle headpat';
     case 'petting': {
-      const [does, doing, what] = STROKES[region];
+      const [does, doing, what] = STROKES[isPoked(region) ? 'body' : region];
       if (often) return long ? `goes back to ${doing} ${what} again and again,${often}` : `${does} ${what}${often}`;
       if (endless) return `goes on and on ${doing} ${what}, for ${time}`;
       if (long) return `takes their time ${doing} ${what}, for ${time}`;
@@ -468,7 +471,7 @@ function touchInWords({ kind, region, count, durationMs }: CompanionTouch): stri
     case 'hold':
       return rests(RESTS[region] ?? `rests a hand on your ${region}`);
     case 'poke':
-      return `${TAPS[region] ?? `pokes your ${region}`}${count === 1 ? '' : ` ${times}`}`;
+      return `${TAPS[region] ?? `pokes your ${region}`}${count === 1 ? '' : ` ${times}`}${isPoked(region) ? ' to get your attention' : ''}`;
   }
 }
 

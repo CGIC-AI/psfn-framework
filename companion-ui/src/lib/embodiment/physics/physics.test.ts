@@ -97,6 +97,23 @@ describe('Physics', () => {
     expect([...now.slice(0, 24 * 3)]).toEqual([...rest.slice(0, 24 * 3)]);
   });
 
+  it('leaves what a hand carries to the hand', async () => {
+    const figure = await dressed();
+    const carrier = figure.vrm.humanoid.getRawBoneNode('leftHand')!;
+    const hips = figure.vrm.humanoid.getRawBoneNode('hips')!;
+    figure.vrm.scene.traverse((node) => {
+      if (!(node instanceof SkinnedMesh)) return;
+      const [first] = node.skeleton.bones;
+      if (first?.parent === hips) carrier.attach(first);
+    });
+    const engine = new Beside();
+    const rest = copy(figure.skirt);
+    const physics = await Physics.from(figure.model.gltf, figure.vrm, ROLES, () => engine);
+    physics!.advance(STEP, false);
+    await engine.deliver();
+    expect(farthest(copy(figure.skirt), rest)).toBeLessThan(1e-5);
+  });
+
   it('asks for one step at a time and catches up on the time that passed', async () => {
     const { physics, engine } = await start();
     physics.advance(STEP, false);

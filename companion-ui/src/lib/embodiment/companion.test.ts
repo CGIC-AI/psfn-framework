@@ -379,7 +379,7 @@ describe('Companion', () => {
     const ahead = (across: number, up: number) => companion.touched(new Ray(new Vector3(eyes.x + across * size, eyes.y + up * size, 3), new Vector3(0, 0, -1)));
     expect([ahead(0, 0.045), ahead(0, -0.033), ahead(0.042, -0.045), ahead(-0.042, -0.045), ahead(0, -0.058), ahead(0, -0.085)])
       .toEqual(['forehead', 'nose', 'cheek', 'cheek', 'lips', 'chin']);
-    expect(companion.touched(from(place(vrm, 'chest')))).toBe('body');
+    expect(companion.touched(from(place(vrm, 'chest')))).toBe('chest');
     expect(companion.touched(from(place(vrm, 'leftLowerArm')))).toBe('arm');
     expect(companion.touched(from(place(vrm, 'rightUpperArm')))).toBe('shoulder');
     expect(companion.touched(from(place(vrm, 'leftFoot')))).toBe('foot');
@@ -387,6 +387,8 @@ describe('Companion', () => {
     expect(companion.touched(from(middle))).toBe('belly');
     expect(companion.touched(from(place(vrm, 'hips')))).toBe('body');
     expect(companion.touched(new Ray(middle.clone().setZ(-3), new Vector3(0, 0, 1)))).toBe('back');
+    const seat = place(vrm, 'hips').add(new Vector3(0.1, -0.08, 0)).setZ(-3);
+    expect(companion.touched(new Ray(seat, new Vector3(0, 0, 1)))).toBe('butt');
     for (const side of ['left', 'right'] as const) expect(companion.touched(from(place(vrm, `${side}Hand`)))).toBe('hand');
     expect(companion.touched(from(eyes.clone().add(new Vector3(0.6, 0, 0))))).toBeNull();
     expect(companion.touched(from(new Vector3(0, 2.05, 0)))).toBeNull();
@@ -409,6 +411,70 @@ describe('Companion', () => {
     // Another hand or ear on the far side of her is not what a finger meets.
     const through = new Ray(ear.clone().setX(-3).setY(place(vrm, 'leftEye').y), new Vector3(1, 0, 0));
     expect(companion.touched(through)).toBe('head');
+  });
+
+  describe('with hands that nobody thinks of', () => {
+    const FINGERS = ['Thumb', 'Index', 'Middle', 'Ring', 'Little'] as const;
+    const bends = (vrm: VRM, side: 'left' | 'right'): number[] => FINGERS.map(finger =>
+      2 * Math.acos(Math.min(1, Math.abs(vrm.humanoid.getNormalizedBoneNode(`${side}${finger}Proximal`)!.quaternion.w))) * 180 / Math.PI);
+    function watch(vrm: VRM, companion: Companion, side: 'left' | 'right', seconds: number, still = false): { each: number[]; between: number } {
+      const seen = Array.from({ length: seconds * 10 }, () => { run(companion, 0.1, { still }); return bends(vrm, side); });
+      const range = (values: number[]): number => Math.max(...values) - Math.min(...values);
+      return { each: FINGERS.map((_, at) => range(seen.map(one => one[at]!))), between: range(seen.map(one => one[1]! - one[4]!)) };
+    }
+
+    it.each(['0', '1'] as const)('moves every finger by itself, and both thumbs rest in the hand, on a VRM %s', async (version) => {
+      const { vrm, companion } = await open(humanoidModel(version));
+      for (const side of ['left', 'right'] as const) {
+        const { each, between } = watch(vrm, companion, side, 10);
+        for (const range of each) expect(range).toBeGreaterThan(2);
+        expect(between).toBeGreaterThan(2);
+      }
+      // The same way round on both sides: what is across one palm is across the other.
+      run(companion, 0.1);
+      const [left, right] = (['left', 'right'] as const).map(side => vrm.humanoid.getNormalizedBoneNode(`${side}ThumbMetacarpal`)!.quaternion);
+      expect(Math.sign(left!.y)).toBe(-Math.sign(right!.y));
+    });
+
+    it('leaves a hand alone that a motion forms, and lets the other one live', async () => {
+      const { vrm, companion } = await open();
+      await companion.learn([{ id: 'paws', kind: 'idle', loop: true, data: motionFile({ seconds: 20, grip: 1.6 }) }], signal);
+      run(companion, 2);
+      expect(watch(vrm, companion, 'right', 5).each[4]).toBeLessThan(0.01);
+      expect(watch(vrm, companion, 'left', 5).each[4]).toBeGreaterThan(1);
+    });
+
+    it('keeps them still for a person who asked for that, and in a photo pose', async () => {
+      const { vrm, companion } = await open();
+      expect(Math.max(...watch(vrm, companion, 'left', 2, true).each)).toBeLessThan(0.01);
+      companion.poses.choose('portrait');
+      run(companion, 1);
+      expect(Math.max(...watch(vrm, companion, 'left', 2).each)).toBeLessThan(0.01);
+    });
+
+    it('closes the hand that is held, and not the other', async () => {
+      const { vrm, companion } = await open();
+      run(companion, 0.5);
+      const hand = place(vrm, 'leftHand');
+      companion.feel(new Ray(new Vector3(hand.x, hand.y, 3), new Vector3(0, 0, -1)));
+      run(companion, 2);
+      // All fingers together around the one that holds it.
+      expect(Math.max(...watch(vrm, companion, 'left', 2).each.slice(1))).toBeLessThan(0.5);
+      expect(Math.max(...watch(vrm, companion, 'right', 8).each.slice(1))).toBeGreaterThan(1);
+    });
+  });
+
+  it('blushes and lowers her lids for as long as she wants to', async () => {
+    const { vrm, companion } = await open();
+    companion.act(action({ eyes: 'closed', blush: 'deep', holdMs: 4_000 }));
+    run(companion, 3);
+    expect(companion.blush).toBeGreaterThan(0.95);
+    expect(vrm.expressionManager!.getValue('blink')).toBeGreaterThan(0.95);
+    pause(4);
+    run(companion, 0.1);
+    expect(companion.expressing).toBe(true);
+    run(companion, 12);
+    expect(companion.blush).toBeLessThan(0.05);
   });
 
   describe('with a hand on her head', () => {

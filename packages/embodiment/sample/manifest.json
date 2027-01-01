@@ -1,0 +1,104 @@
+{
+  "model": "figure.vrm",
+  "materialRoles": {
+    "Skin": "skin",
+    "Hair": "hair",
+    "Clip": "metal",
+    "Brows": "hair",
+    "Eyes": "eye",
+    "Mouth": "teeth",
+    "Teeth": "teeth",
+    "Tights": "skin",
+    "Jumper": "cloth",
+    "Knit": "cloth",
+    "Skirt": "cloth",
+    "Boots": "cloth"
+  },
+  "motions": [
+    {
+      "id": "breathing",
+      "kind": "idle",
+      "loop": true,
+      "file": "motions/breathing.vrma"
+    },
+    {
+      "id": "hands-folded",
+      "kind": "idle",
+      "loop": true,
+      "file": "motions/hands-folded.vrma"
+    },
+    {
+      "id": "rise-on-toes",
+      "kind": "idle",
+      "loop": false,
+      "file": "motions/rise-on-toes.vrma"
+    },
+    {
+      "id": "listening",
+      "kind": "listening",
+      "loop": true,
+      "file": "motions/listening.vrma"
+    },
+    {
+      "id": "thinking",
+      "kind": "thinking",
+      "loop": true,
+      "file": "motions/thinking.vrma"
+    },
+    {
+      "id": "talking",
+      "kind": "talking",
+      "loop": true,
+      "file": "motions/talking.vrma"
+    },
+    {
+      "id": "wave",
+      "kind": "gesture",
+      "gesture": "wave",
+      "loop": false,
+      "file": "motions/wave.vrma"
+    },
+    {
+      "id": "shrug",
+      "kind": "gesture",
+      "gesture": "shrug",
+      "loop": false,
+      "file": "motions/shrug.vrma"
+    },
+    {
+      "id": "celebrate",
+      "kind": "gesture",
+      "gesture": "celebrate",
+      "loop": false,
+      "file": "motions/celebrate.vrma"
+    },
+    {
+      "id": "offer",
+      "kind": "gesture",
+      "gesture": "offer",
+      "loop": false,
+      "file": "motions/offer.vrma"
+    },
+    {
+      "id": "thanks",
+      "kind": "gesture",
+      "gesture": "thanks",
+      "loop": false,
+      "file": "motions/thanks.vrma"
+    },
+    {
+      "id": "quiet-joy",
+      "kind": "mood",
+      "expression": "joy",
+      "loop": false,
+      "file": "motions/quiet-joy.vrma"
+    },
+    {
+      "id": "downcast",
+      "kind": "mood",
+      "expression": "sadness",
+      "loop": false,
+      "file": "motions/downcast.vrma"
+    }
+  ]
+}

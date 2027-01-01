@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="light dark" />
+    <title>Embodiment demo</title>
+    <link rel="icon" href="./icon.svg" />
+    <link rel="stylesheet" href="./style.css" />
+    <script type="module" src="./main.ts"></script>
+  </head>
+  <body>
+    <main>
+      <div class="stage">
+        <canvas tabindex="0" role="img" aria-label="The figure. Drag or use the arrow keys to look around it, plus and minus to zoom."></canvas>
+        <p id="line" role="status"></p>
+        <p id="status" role="status"></p>
+      </div>
+      <form>
+        <header>
+          <h1>Embodiment</h1>
+          <p>A figure on a page. Everything runs on this device.</p>
+        </header>
+        <div class="row">
+          <label class="button">Open a .vrm or .glb<input id="file" type="file" accept=".vrm,.glb" /></label>
+          <button id="sample" type="button" hidden>Sample</button>
+        </div>
+        <button id="talk" class="main" type="button" disabled>Say something</button>
+        <fieldset id="asking" disabled><legend>Ask</legend></fieldset>
+        <fieldset id="feelings" disabled><legend>Feelings</legend></fieldset>
+        <fieldset id="gestures" disabled><legend>Gestures</legend></fieldset>
+        <fieldset id="posing" disabled>
+          <legend>Pose</legend>
+          <label class="switch"><input id="handles" type="checkbox" role="switch" />Show handles to drag. Tap twice to pin</label>
+        </fieldset>
+        <fieldset id="light" class="choice"><legend>Light</legend></fieldset>
+        <fieldset id="room" class="choice"><legend>Room</legend></fieldset>
+        <fieldset id="look" class="choice"><legend>Look</legend></fieldset>
+        <fieldset id="shot" class="choice"><legend>Picture</legend></fieldset>
+        <label class="switch"><input id="still" type="checkbox" role="switch" />Keep still</label>
+      </form>
+    </main>
+  </body>
+</html>

@@ -1,0 +1,47 @@
+{
+  "name": "@cgic/psfn-embodiment",
+  "version": "0.1.0",
+  "private": true,
+  "description": "A stage for one human-shaped avatar on a web page: VRM and GLB figures that breathe, look, feel, gesture and talk",
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "sideEffects": false,
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/CGIC-AI/psfn-framework.git",
+    "directory": "packages/embodiment"
+  },
+  "files": [
+    "dist",
+    "sample/manifest.json",
+    "sample/*.vrm",
+    "sample/motions",
+    "LICENSE",
+    "README.md"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./actions": {
+      "types": "./dist/actions.d.ts",
+      "import": "./dist/actions.js"
+    },
+    "./sample/*": "./sample/*",
+    "./package.json": "./package.json"
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "demo": "node build.mjs && node ../../companion-ui/node_modules/vite/bin/vite.js --config demo/vite.config.ts",
+    "demo:build": "node build.mjs && node ../../companion-ui/node_modules/vite/bin/vite.js build --config demo/vite.config.ts",
+    "sample": "node sample/make-figure.mjs",
+    "test:sample": "node --test sample/make-figure.test.mjs",
+    "verify": "node verify.mjs"
+  },
+  "peerDependencies": {
+    "@pixiv/three-vrm": "3.5.4",
+    "@pixiv/three-vrm-animation": "3.5.4",
+    "three": "0.180.0"
+  }
+}

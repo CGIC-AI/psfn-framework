@@ -1,0 +1,8 @@
+{
+  "extends": "../../companion-ui/tsconfig.json",
+  "compilerOptions": {
+    "paths": { "@cgic/psfn-embodiment": ["./src/index.ts"], "@cgic/psfn-embodiment/actions": ["./src/actions.ts"] }
+  },
+  "include": ["src/**/*.ts", "demo/**/*.ts", "vite.config.ts"],
+  "exclude": ["demo/dist"]
+}

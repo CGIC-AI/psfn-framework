@@ -1,0 +1,196 @@
+# @cgic/psfn-embodiment
+
+A stage for one human-shaped avatar on a web page. Give it a canvas and a `.vrm` or `.glb` file, and the figure
+breathes, blinks, looks at whoever watches, shows feelings, makes gestures and moves its mouth to a sound. Hair and
+loose clothes swing, hands stay out of the body, and there is a room with four times of day. You can take it by a hand
+and pose it, and ask it for something and hear how it ended.
+
+It draws with [three.js](https://threejs.org) and runs in the browser alone: no account, no service, nothing is sent
+anywhere. What the figure says and why it does something is up to your page.
+
+The stage grew in [PSFN](https://github.com/CGIC-AI/psfn-framework) and is early. Names may still change before 1.0.
+
+## Install
+
+The package is not on npm yet. In the repository, after `npm ci` at its root and in `companion-ui`:
+
+```sh
+cd packages/embodiment
+npm run build
+npm pack
+```
+
+Then in your project:
+
+```sh
+npm install ./cgic-psfn-embodiment-0.1.0.tgz three@0.180.0 @pixiv/three-vrm@3.5.4 @pixiv/three-vrm-animation@3.5.4
+npm install --save-dev @types/three@0.180.0   # for TypeScript
+```
+
+## Smallest example
+
+```html
+<canvas id="figure" tabindex="0" style="display: block; width: 100%; height: 100dvh; touch-action: none"></canvas>
+<script type="module" src="./main.js"></script>
+```
+
+```js
+import { createEmbodimentStage } from '@cgic/psfn-embodiment';
+
+const stage = createEmbodimentStage(document.querySelector('#figure'));
+stage.setShot('full');
+
+async function show() {
+  await stage.setBackdrop('apartment');
+  const file = await fetch('/figure.vrm');
+  await stage.load({ data: await file.arrayBuffer() });
+}
+show().catch(console.error);
+```
+
+Put a figure of your own at `/figure.vrm`, or copy the one in `node_modules/@cgic/psfn-embodiment/sample/`. That folder
+also has motions for any figure. With all of it copied to `/sample/`, this loads them:
+
+```js
+const { model, materialRoles, motions } = await (await fetch('/sample/manifest.json')).json();
+const read = async path => (await fetch(`/sample/${path}`)).arrayBuffer();
+await stage.load({ data: await read(model), materialRoles });
+for (const { file, ...motion } of motions) await stage.addMotions([{ ...motion, data: await read(file) }]);
+```
+
+- **The page sizes the canvas.** The stage draws as many points as the canvas is large on the page. Without a size
+  in CSS nothing is drawn. No other style is needed; `touch-action: none` keeps a finger on the figure from
+  scrolling the page, and `tabindex` lets arrow keys, `+` and `-` turn and zoom the view.
+- **Do not `await` at the top level of a module that Vite or Rollup bundles.** Parts of the stage load later and
+  wait for the module that asks for them. If that one waits for the stage, neither ever finishes.
+- **Vite's development server** has to leave the package as it is, or it cannot find the worker and the room:
+
+  ```js
+  // vite.config.js
+  export default { optimizeDeps: { exclude: ['@cgic/psfn-embodiment'] } };
+  ```
+
+### Without a build
+
+The files in `dist` also run as they are. Serve them together with your page, because a browser does not start a worker
+from another site:
+
+```html
+<script type="importmap">
+  { "imports": {
+    "@cgic/psfn-embodiment": "/node_modules/@cgic/psfn-embodiment/dist/index.js",
+    "@cgic/psfn-embodiment/actions": "/node_modules/@cgic/psfn-embodiment/dist/actions.js",
+    "three": "/node_modules/three/build/three.module.js",
+    "three/addons/": "/node_modules/three/examples/jsm/",
+    "@pixiv/three-vrm": "/node_modules/@pixiv/three-vrm/lib/three-vrm.module.js",
+    "@pixiv/three-vrm-animation": "/node_modules/@pixiv/three-vrm-animation/lib/three-vrm-animation.module.js"
+  } }
+</script>
+```
+
+## The stage in short
+
+`createEmbodimentStage(canvas, options)` returns the stage. It throws an `AvatarModelError` where a device cannot draw
+in 3D. Its types describe everything; this is what most pages use:
+
+| | |
+| --- | --- |
+| `load({ data, materialRoles?, motions? })` | Shows a figure. The one before stays until the new one can move |
+| `addMotions(motions)` | Teaches it more [VRM animations](https://vrm.dev/en/vrma/): `{ id, kind, loop, data }`, and `gesture` or `expression` for what it shows |
+| `act(action)` | A feeling, a gesture, a gaze, or a motion by its `id` |
+| `setSpeech(source)` | Moves the mouth: a Web Audio `AnalyserNode`, or a function that returns a loudness from 0 to 1. `null` ends it |
+| `setTurn(turn)` | `idle`, `listening`, `thinking` or `talking`: how it stands while a conversation goes on |
+| `setBackdrop(room)`, `setLight(light)`, `setLook(look)`, `setShot(shot)` | The words are in `STAGE_BACKDROPS`, `STAGE_LIGHTS`, `STAGE_LOOKS` and `STAGE_SHOTS` |
+| `setMouth(shape)` | The five mouth shapes of this moment, for speech that comes with its own timing. `null` goes back to the sound |
+| `setPosing(on)` | Shows handles by which the person drags hands, feet, hips and head. Two taps pin a part |
+| `reach(part, place, options?)`, `pin(part, on)`, `held` | The same from a program. `null` lets go; `held` says how many metres are missing |
+| `pose()`, `takePose(pose)` | A pose as JSON, and back. It fits other figures too. `null` returns to the motion |
+| `setStill(still)` | Keeps one pose. This happens by itself for people who prefer reduced motion |
+| `setPaused(paused)`, `dispose()` | Stops drawing for now, or for good |
+
+Useful options are `quality` (one of `QUALITY_CHOICES`), `onFailed`, and `onTouch` and `onHover`, which name the part of
+the body under the finger.
+
+```js
+stage.act({
+  id: crypto.randomUUID(), // the same id twice is acted out once
+  timestamp: new Date().toISOString(),
+  provenance: 'chosen',    // 'automatic' sets the feeling it returns to
+  expression: 'joy',       // one of EMBODIMENT_EXPRESSIONS
+  intensity: 0.8,
+  gesture: 'nod',          // one of EMBODIMENT_GESTURES
+  holdMs: 4000,
+});
+```
+
+Only `nod` and `head_shake` need no motion file. Any other gesture is a motion with that `gesture`, and without one
+the figure leaves it out.
+
+## Actions that say how they ended
+
+`act` and `reach` are wishes: the newest wins, and nobody hears what became of them. A program that directs the figure
+needs more. `@cgic/psfn-embodiment/actions` loads no three.js itself and works on a stage that exists:
+
+```js
+import { LocalController, StageActions } from '@cgic/psfn-embodiment/actions';
+
+const actions = new StageActions(stage, { caption: (text) => { line.textContent = text; } });
+const session = actions.connect((result) => { console.log(result.id, result.status, result.reason); });
+
+session.submit({ id: 'a', action: 'lookAt', target: 'viewer', durationMs: 4000 });
+session.submit({ id: 'b', action: 'express', name: 'joy', weight: 0.5, durationMs: 3000 });
+session.submit({ id: 'c', action: 'gesture', name: 'wave', hand: 'both' });
+session.submit({ id: 'd', action: 'say', text: 'Hello!', mode: 'caption' });
+session.submit({ id: 'e', action: 'reach', hand: 'left', target: { x: 0.3, y: 1.1, z: 0.3 }, durationMs: 1000 });
+```
+
+Each id is `accepted`, then `running`, and ends exactly once as `succeeded`, `failed` or `cancelled`, or it is
+`rejected` at once. Here `e` is rejected as `busy`, because the wave has both arms. A person who takes an arm by its
+handle interrupts whatever used it.
+
+- `actions.scheduler.abilities` lists what this figure can do right now. Gestures are those with a motion, `nod` and
+  `head_shake`; none while it keeps still.
+- `actions.scheduler.stop()` ends everything and refuses everything until `resume()`.
+- With `anchors` in the second argument a hand can be sent to a place by its name. With `sound` your page plays the
+  lines, and can add mouth shapes with their times. The [demo](https://github.com/CGIC-AI/psfn-framework/tree/main/packages/embodiment/demo) does.
+- `LocalController` is for a few buttons: Hello, Look here, Stop, Resume.
+- `ControllerBridge` lets a program elsewhere direct the figure, over a WebSocket that your page opens:
+  `new ControllerBridge(actions.scheduler, socketChannel(socket), { token, now: () => performance.now() })`. Call its
+  `tend()` in the `step` of the second argument. Ask the person before you connect, and use `wss:`.
+
+While `StageActions` is in use, leave `act`, `reach` and `setMouth` of that stage to it. A reach counts as done within
+2 cm of the wrist. Where her own body is in the way, or the arm too short, it fails as `unreachable`.
+Whatever is cut short by a pause, another figure or a figure that has to keep still fails as `blocked`.
+
+Immersive views, the camera of a phone and photos are part of the stage as well, but their buttons and styles are
+not: those live in the apps of the repository. `AvatarSource` and `showAvatar` read avatars that a PSFN gateway serves.
+
+[Bringing your own avatar](https://github.com/CGIC-AI/psfn-framework/blob/main/docs/channels/embodiment-avatars.md)
+says which files work, what the stage makes of them, and how to get hair and clothes that hang well.
+
+## Content Security Policy
+
+This is enough for everything on this page. The stage reads the pictures inside a model through `blob:` addresses, and
+compiles WebAssembly for packed meshes and for the simulation of clothes. An inline import map needs its hash in
+`script-src`.
+
+```csp
+default-src 'self';
+script-src 'self' 'wasm-unsafe-eval';
+connect-src 'self' blob:;
+img-src 'self' blob:;
+```
+
+If the files of the package come with a policy of their own, the worker follows that one. It needs the same.
+
+## Demo and checks
+
+| In this folder | |
+| --- | --- |
+| `npm run demo` | The [demo page](demo), on `http://127.0.0.1:18441` |
+| `npm run verify` | Packs the package, installs it in an empty folder, and looks at the figure on three pages: built by Vite, without a build, and from Vite's development server. Needs the Chromium of Playwright |
+| `npm run sample` | Makes the [sample figure](sample) and its motions again. `npm run test:sample` checks them |
+
+## License
+
+[AGPL-3.0-only](LICENSE). Whoever offers a changed version over a network has to offer its source too.

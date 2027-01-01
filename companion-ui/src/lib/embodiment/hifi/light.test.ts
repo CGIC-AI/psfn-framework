@@ -1,8 +1,8 @@
-import { DataUtils, Matrix3, MeshStandardMaterial, OrthographicCamera, Vector3, type WebGLProgramParametersWithUniforms, type WebGLRenderer } from 'three';
+import { DataUtils, DirectionalLight, Matrix3, MeshStandardMaterial, OrthographicCamera, Vector3, type WebGLProgramParametersWithUniforms, type WebGLRenderer } from 'three';
 import { describe, expect, it } from 'vitest';
-import { extend, swap } from './program.js';
+import { createShared, extend, swap } from './program.js';
 import { gainFor, meanLight } from './room-light.js';
-import { lampAxes, rimShare } from './shadows.js';
+import { lampAxes, rimShare, SoftShadows } from './shadows.js';
 
 describe('the light of a room', () => {
   const half = (...values: number[]): number[] => values.map(value => DataUtils.toHalfFloat(value));
@@ -25,6 +25,19 @@ describe('the lamps', () => {
     expect(rimShare(0, 0)).toBe(0);
     expect(rimShare(1.4, 0.7)).toBe(1);
     expect(rimShare(1, 0.95)).toBeCloseTo(rimShare(0.95, 1));
+  });
+
+  it('lose the shadow of the rim at once on a slow card, but never the map the shader asks for', () => {
+    const shared = createShared();
+    const rims = [new DirectionalLight(0xffffff, 2), new DirectionalLight(0xffffff, 1)];
+    const shadows = new SoftShadows(shared, new DirectionalLight(), rims, 4096);
+    shadows.resize(1024, 2);
+    shadows.light(0);
+    expect(rims[0]!.shadow.intensity).toBe(1);
+    shadows.resize(1024, 0);
+    expect(rims[0]!.shadow.intensity).toBe(0);
+    for (const map of [shared.keyShadow, shared.rimShadow]) expect(map.value?.version).toBeGreaterThan(0);
+    shadows.dispose();
   });
 
   it('see a direction as the camera of their shadow does', () => {

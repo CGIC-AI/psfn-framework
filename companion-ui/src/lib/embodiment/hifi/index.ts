@@ -45,6 +45,8 @@ const HAND_MADE = 0.36;
 const TEST_ROOM = 0.05;
 /** Creases swallow part of the light around her; the whole picture shall not become darker by that. */
 const LOST = 1.3;
+/** A room shines mostly from one side and softer shadows cover more of her than the old ones. This makes up for both. */
+const OPEN = 1.5;
 const FADE_SECONDS = 0.5;
 
 /** Everything the `ultra` quality draws differently. Loaded only when somebody asks for it. */
@@ -103,7 +105,7 @@ export class Hifi {
     const { room, eye } = this;
     if (!room) return;
     const brightness = ([red, green, blue]: readonly [number, number, number]): number => 0.2126 * red + 0.7152 * green + 0.0722 * blue;
-    const level = ((brightness(rig.above) + brightness(rig.below)) / 2 / Math.PI + TEST_ROOM) * (1 - HAND_MADE) * (this.occlusion ? LOST : 1);
+    const level = ((brightness(rig.above) + brightness(rig.below)) / 2 / Math.PI + TEST_ROOM) * (1 - HAND_MADE) * (this.occlusion ? LOST : 1) * OPEN;
     // A room has a floor to stand on, and a picture is at least a picture of a place. The bare wall is neither.
     if (!behind.ground || behind.solid) {
       room.look({ eye, level, show: (view) => {

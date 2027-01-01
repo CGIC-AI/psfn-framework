@@ -2,13 +2,19 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
     <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#edf0ef" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#121716" media="(prefers-color-scheme: dark)" />
+    <meta name="description" content="A figure in a room of her own, to pose, furnish and bring to life. Everything stays on this device." />
     <title>Embodiment</title>
-    <link rel="icon" href="../demo/icon.svg" />
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <link rel="icon" href="./icon.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="./icon-180.png" />
   </head>
   <body>
     <div id="app"></div>
+    <noscript>This app needs JavaScript.</noscript>
     <script type="module" src="./src/main.tsx"></script>
   </body>
 </html>

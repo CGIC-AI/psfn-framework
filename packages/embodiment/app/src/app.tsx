@@ -1,34 +1,33 @@
-import { useEffect, useRef, useState } from 'react';
-import { createEmbodimentStage } from '@cgic/psfn-embodiment';
-import { STUDIO } from '@cgic/psfn-embodiment/worlds';
-import { readSample } from './sample.js';
+import { useEffect, useState } from 'react';
+import { useEngine } from './context.js';
+import { isTyping, shortcutOf } from './keys.js';
+import { More, type Section } from './more.js';
+import { Notices, Waiting } from './notices.js';
+import { PreviewPanel } from './preview-panel.js';
+import { Start } from './start.js';
+import { Workspace } from './workspace.js';
 
 export function App() {
-  const canvas = useRef<HTMLCanvasElement>(null);
-  const [status, setStatus] = useState('Loading …');
+  const engine = useEngine();
+  const [more, setMore] = useState<Section | null>(null);
   useEffect(() => {
-    const life = new AbortController();
-    const failed = (error: unknown): void => {
-      if (life.signal.aborted) return;
-      console.error(error);
-      setStatus(error instanceof Error ? error.message : 'Something went wrong.');
+    const press = (event: KeyboardEvent): void => {
+      const shortcut = shortcutOf(event);
+      if (!shortcut || isTyping(event.target) || document.querySelector('dialog[open]') || !engine.project) return;
+      event.preventDefault();
+      if (shortcut === 'save') void engine.project.saveNow();
+      else engine.edits?.[shortcut]();
     };
-    let stage: ReturnType<typeof createEmbodimentStage> | undefined;
-    const open = async (): Promise<void> => {
-      stage = createEmbodimentStage(canvas.current!, { onFailed: failed });
-      stage.setShot('full');
-      const { avatar, motions } = await readSample();
-      await stage.load({ data: avatar.model, avatar, motions }, life.signal);
-      await stage.setScene(STUDIO);
-      if (!life.signal.aborted) setStatus('');
-    };
-    open().catch(failed);
-    return () => { life.abort(); stage?.dispose(); };
-  }, []);
+    addEventListener('keydown', press);
+    return () => { removeEventListener('keydown', press); };
+  }, [engine]);
+  const { project, preview } = engine;
   return (
-    <main>
-      <canvas ref={canvas} tabIndex={0} role="img" aria-label="The figure in her room" />
-      <p role="status">{status}</p>
-    </main>
+    <>
+      {project || preview ? <Workspace onMore={setMore}>{preview && <PreviewPanel key={preview.candidate.world.avatar.id} />}</Workspace> : <Start onMore={setMore} />}
+      <Notices onMore={setMore} />
+      <Waiting />
+      {more && <More section={more} choose={setMore} close={() => { setMore(null); }} />}
+    </>
   );
 }

@@ -11,6 +11,12 @@
       "@cgic/psfn-embodiment/worlds": [
         "./src/worlds.ts"
       ],
+      "vitest": [
+        "../../companion-ui/node_modules/vitest"
+      ],
+      "@testing-library/react": [
+        "../../companion-ui/node_modules/@testing-library/react"
+      ],
       "react": [
         "../../companion-ui/node_modules/@types/react"
       ],

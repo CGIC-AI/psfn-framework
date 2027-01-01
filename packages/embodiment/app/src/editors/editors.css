@@ -1,0 +1,90 @@
+.editor, .editor-stack { display: flex; flex-direction: column; gap: .75rem; min-width: 0; }
+.editor { color: var(--text); font-size: .95rem; }
+.editor :is(h3, h4, h5, p, ul) { margin: 0; }
+.editor h3 { margin-top: .6rem; font-size: 1.05rem; line-height: 1.25; }
+.editor h3:first-of-type { margin-top: 0; }
+.editor h4 { font-size: .95rem; }
+.editor :is(h5, legend) { padding: 0; color: var(--quiet); font-size: .85rem; font-weight: 600; }
+.editor fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
+.editor small, .editor-hint, .editor-facts { color: var(--quiet); font-size: .85rem; }
+.editor-facts strong { color: var(--text); }
+.editor-hint:empty, .editor-problem:empty { display: none; }
+
+.editor button, .editor-button, .editor-choice label {
+  position: relative; display: inline-flex; align-items: center; justify-content: center; min-height: 2.75rem; min-width: 2.75rem; padding: .3rem .85rem;
+  border: 1px solid var(--line); border-radius: .6rem; background: var(--field); color: inherit; font: inherit; line-height: 1.2; text-align: center; cursor: pointer;
+}
+.editor button:hover:enabled, .editor-button:hover, .editor-choice label:hover { border-color: var(--accent); }
+.editor button:disabled { opacity: .5; cursor: default; }
+.editor button.editor-main { border-color: transparent; background: var(--accent); color: var(--on-accent); font-weight: 600; }
+
+.editor :is(input, select) { color: inherit; font: inherit; }
+/* Phones enlarge the whole page for a field with smaller letters. */
+.editor :is(input:is([type='number'], [type='text']), select) {
+  width: 100%; min-width: 0; min-height: 2.75rem; padding: 0 .6rem; border: 1px solid var(--line); border-radius: .6rem; background: var(--field); font-size: 1rem;
+}
+.editor input[type='number'] { appearance: textfield; font-variant-numeric: tabular-nums; }
+.editor input[type='number']::-webkit-inner-spin-button { appearance: none; margin: 0; }
+.editor :is(input, select):disabled { opacity: .5; }
+.editor input:is([type='checkbox'], [type='range']) { accent-color: var(--accent); }
+.editor :is(button, input, select):focus-visible, :is(.editor-button, .editor-choice label):has(:focus-visible) { outline: 3px solid var(--accent); outline-offset: 2px; }
+
+.editor-row { display: flex; flex-wrap: wrap; align-items: end; gap: .5rem; }
+.editor-row > :is(.editor-number, .editor-select) { flex: 1 1 7rem; }
+.editor-three { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .5rem; }
+.editor-three legend, .editor-choice legend { margin-bottom: .3rem; }
+:is(.editor-number, .editor-select, .editor-name label) { display: flex; flex-direction: column; gap: .2rem; min-width: 0; font-size: .85rem; }
+.editor-name { display: flex; flex-wrap: wrap; align-items: end; gap: .5rem; }
+.editor-name label { flex: 1 1 9rem; }
+
+.editor-choice { display: flex; flex-wrap: wrap; gap: .4rem; }
+/* Out of sight, but still there for the keyboard and for screen readers. */
+.editor-choice input, .editor-button input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+.editor-choice label:has(:checked) { border-color: var(--accent); background: var(--accent); color: var(--on-accent); font-weight: 600; }
+.editor-choice label:has(:checked)::before { content: '✓'; margin-right: .35rem; }
+.editor-switch { display: flex; align-items: center; gap: .6rem; min-height: 2.75rem; cursor: pointer; }
+.editor-switch input { flex: none; width: 1.3rem; height: 1.3rem; margin: 0; }
+
+.editor-range { display: grid; grid-template-columns: minmax(5rem, 30%) minmax(0, 1fr) 4rem; align-items: center; gap: .6rem; min-height: 2.75rem; }
+.editor-range input { width: 100%; min-height: 2.75rem; margin: 0; }
+.editor-range output { text-align: right; font-variant-numeric: tabular-nums; }
+.editor-with-button { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .4rem; }
+
+.editor-list { display: flex; flex-direction: column; gap: .3rem; padding: 0; list-style: none; }
+.editor-list li[data-within] { padding-left: 1.25rem; }
+.editor .editor-list button { justify-content: space-between; gap: .75rem; width: 100%; text-align: left; }
+.editor .editor-list button[aria-pressed='true'] { border-color: var(--accent); box-shadow: inset .3rem 0 var(--accent); font-weight: 600; }
+.editor-list small { font-weight: 400; text-align: right; }
+.editor-box { display: flex; flex-direction: column; gap: .7rem; padding: .8rem; border: 1px solid var(--line); border-radius: .8rem; }
+.editor-box > [role='group'] { display: flex; flex-direction: column; gap: .7rem; }
+
+.editor-problem { position: sticky; top: 0; z-index: 3; padding: .7rem .8rem; border: 2px solid var(--problem); border-radius: .6rem; background: var(--field); }
+.editor-problem::before { content: '! '; color: var(--problem); font-weight: 700; }
+.editor-question { position: sticky; top: 0; z-index: 4; display: flex; flex-direction: column; gap: .7rem; padding: .8rem; border: 2px solid var(--accent); border-radius: .8rem; background: var(--field); }
+.editor-question ul { padding-left: 1.2rem; }
+
+.editor-timeline { display: flex; flex-direction: column; gap: .5rem; min-width: 0; }
+.editor-track-view { overflow-x: auto; border: 1px solid var(--line); border-radius: .8rem; background: var(--field); overscroll-behavior-x: contain; }
+.editor-track { position: relative; padding-bottom: .5rem; }
+.editor-ruler { position: relative; height: 1.5rem; color: var(--quiet); font-size: .75rem; font-variant-numeric: tabular-nums; }
+.editor-ruler span { position: absolute; top: .3rem; translate: -50%; }
+/* Its thumb is 24 wide and the track begins at 22, so that the middle of the thumb is exactly at the moment. */
+.editor .editor-scrub { appearance: none; display: block; width: calc(100% - 20px); height: 2.75rem; margin: 0 10px; background: linear-gradient(var(--line), var(--line)) center / calc(100% - 24px) 4px no-repeat; cursor: pointer; }
+.editor-scrub::-webkit-slider-thumb { appearance: none; width: 24px; height: 24px; border: 3px solid var(--field); border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.editor-scrub::-moz-range-thumb { box-sizing: border-box; width: 24px; height: 24px; border: 3px solid var(--field); border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.editor-keys { position: relative; height: 2.75rem; }
+.editor .editor-key { position: absolute; top: 0; z-index: 1; width: 2.75rem; height: 2.75rem; padding: 0; border: 0; background: none; translate: -50%; cursor: ew-resize; touch-action: none; }
+.editor .editor-key[aria-readonly] { cursor: pointer; }
+.editor .editor-key:is([aria-current], [data-moving], :focus-visible) { z-index: 2; }
+.editor-key span { display: grid; place-items: center; width: 1.5rem; height: 1.5rem; border: 2px solid var(--quiet); border-radius: .4rem; background: var(--field); font-size: .8rem; font-variant-numeric: tabular-nums; }
+.editor-key[aria-current] span { width: 1.9rem; height: 1.9rem; border-color: var(--accent); background: var(--accent); color: var(--on-accent); font-weight: 700; }
+.editor-lane { position: relative; height: 1.6rem; margin-top: .25rem; font-size: .75rem; }
+.editor-lane span { position: absolute; overflow: hidden; height: 100%; padding: .2rem .35rem; border-left: 2px solid var(--quiet); background: var(--ground); text-overflow: ellipsis; white-space: nowrap; }
+.editor-lane span[data-current] { border-left: 4px solid var(--accent); font-weight: 600; }
+.editor-now { position: absolute; top: 1.5rem; bottom: 0; width: 2px; background: var(--accent); pointer-events: none; translate: -50%; }
+.editor-time { display: flex; align-items: center; min-height: 2.75rem; font-variant-numeric: tabular-nums; }
+
+/* A mouse needs less room than a finger. */
+@media (hover: hover) and (pointer: fine) {
+  .editor button:not(.editor-key), .editor-button, .editor-choice label, .editor-switch, .editor-range, .editor-time, .editor :is(input:is([type='number'], [type='text']), select) { min-height: 2.25rem; }
+}

@@ -79,7 +79,12 @@ function begin(stage: EmbodimentStage): void {
     return made;
   };
   feelings.append(...FEELINGS.map(expression => button(expression, () => { feel(expression); })));
-  const gestureButtons = new Map(EMBODIMENT_GESTURES.map(gesture => [gesture, button(gesture, () => { say(''); ask({ action: 'gesture', name: gesture, hand: 'both' }); })]));
+  const gestureButtons = new Map(EMBODIMENT_GESTURES.map(gesture => [gesture, button(gesture, () => {
+    const hands = actions.scheduler.abilities.gestures.find(({ name }) => name === gesture)?.hands ?? [];
+    say('');
+    // One arm is enough where it can do it, and the other one goes on with what it does.
+    ask({ action: 'gesture', name: gesture, hand: hands.includes('right') ? 'right' : 'both' });
+  })]));
   gestures.append(...gestureButtons.values());
   const local = new LocalController(actions.scheduler, say);
   const halt = button('Stop', () => {

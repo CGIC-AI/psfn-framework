@@ -156,7 +156,7 @@ side, and 256 MB in memory with everything unpacked.
 | `setScene(scene, { start?, seat?, asset? })` | Puts the figure into a room, or with `null` back to the backdrop. `asset` reads the GLB files that a scene names |
 | `go({ to, target })`, `going`, `halt()` | Walks to an `approach`, sits on a `seat`, or gets up with `{ to: 'standing' }`. A way that is blocked is left, and can be tried again |
 | `objects` | What the hands do with things: `pickUp('right', 'cupGrip')`, `place('right', 'deskPad')`, `state`, `holds`. `null` without a room |
-| `setYielding(on)` | Lets the arms give way when the person pushes them. Arms stop at furniture either way |
+| `setYielding(on)` | Lets the arms give way when the person pushes them, and sink a little under what they carry. Arms stop at furniture either way |
 | `touches` | Where the person touches the figure right now |
 | `wardrobe.wear({ garments?, shape? })` | Puts on garments of the package and sets its sliders. If anything about it fails, she keeps what she had on. `choices`, `sliders` and `presets` say what there is |
 | `snapshot()`, `restore(state)` | How the figure and the room are, as plain data, and back. What is in a hand counts where it last stood. A state that does not fit is refused as a whole, and so is one whose room changes meanwhile |
@@ -164,6 +164,26 @@ side, and 256 MB in memory with everything unpacked.
 To keep it, `livedIn(world, stage.snapshot())` puts such a state into a `World`, which `WorldStore` saves on the device
 with everything that belongs to it, and `stateOf(world)` gives it back for `restore`. Its `export`
 and `receive` make one file of it and read one. The type `World` says what one consists of.
+
+## Editing, and a headset
+
+Handles for an editor and the room around a person are not loaded before a page asks for them:
+
+```js
+const { pose, clips, room } = await stage.editing();
+pose.enable(true); // the person drags, turns and pins parts of her, and what is let go stays
+pose.onEdit((saved) => { console.log('She holds', saved); });
+```
+
+| | |
+| --- | --- |
+| `pose` | Selects, places, turns and pins parts of her, and says where each one is and how far it is from where it shall be |
+| `clips` | Plays a motion that is made of saved poses, and shows any moment of it |
+| `room` | Selects, drags and turns the things of a room. `onRoomReport` of the stage says when she had to make way for one |
+| `immersive()` | Her room in VR: `supported()`, `enter()` from a press, `exit()`, `setPanel(...)` for buttons of your own. Load it before you show the button. It is tested with a headset made of script and not yet with a real one |
+| `arms` | Gestures of one arm beside everything else she does. `StageActions` uses it |
+
+None of them keeps anything. A page takes what they report into a `World`, as the app does.
 
 ## Actions that say how they ended
 
@@ -178,18 +198,21 @@ const session = actions.connect((result) => { console.log(result.id, result.stat
 
 session.submit({ id: 'a', action: 'lookAt', target: 'viewer', durationMs: 4000 });
 session.submit({ id: 'b', action: 'express', name: 'joy', weight: 0.5, durationMs: 3000 });
-session.submit({ id: 'c', action: 'gesture', name: 'wave', hand: 'both' });
+session.submit({ id: 'c', action: 'gesture', name: 'wave', hand: 'right' });
 session.submit({ id: 'd', action: 'say', text: 'Hello!', mode: 'caption' });
 session.submit({ id: 'e', action: 'reach', hand: 'left', target: { x: 0.3, y: 1.1, z: 0.3 }, durationMs: 1000 });
 ```
 
 Each id is `accepted`, then `running`, and ends exactly once as `succeeded`, `failed` or `cancelled`, or it is
-`rejected` at once. Here `e` is rejected as `busy`, because the wave has both arms. A person who takes an arm by its
+`rejected` at once. Here the wave and the reach go together, because each has its
+own arm. With `hand: 'both'` the wave would take both, and `e` would be rejected as `busy`. A person who takes an arm by its
 handle interrupts whatever used it.
 
 - `actions.scheduler.abilities` lists what this figure can do right now. Gestures are those with a motion, `nod` and
-  `head_shake`; none while it keeps still.
+  `head_shake`; none while it keeps still. Each says with which `hands` it can be made.
 - `actions.scheduler.stop()` ends everything and refuses everything until `resume()`.
+- `actions.edit(true)` while the person poses her or changes the room: what needs her body ends, she lets go of what she
+  holds, and a controller elsewhere is told `busy` until `actions.edit(false)`.
 - With `anchors` in the second argument a hand can be sent to a place by its name. With `sound` your page plays the
   lines, and can add mouth shapes with their times. A controller then gets to speak only if `sound` has `receive`, which takes
   the pieces that it streams. The [demo](https://github.com/CGIC-AI/psfn-framework/tree/main/packages/embodiment/demo) does.
@@ -205,7 +228,7 @@ handle interrupts whatever used it.
 
 While `StageActions` is in use, leave `act`, `reach`, `look`, `go` and `setMouth` of that stage to it. A reach counts as done within
 2 cm of the wrist. Where her own body is in the way, or the arm too short, it fails as `unreachable`.
-While the stage is paused, or the graphics card has taken the picture away, everything ends as `cancelled` and is refused
+While the stage is paused, the page is hidden, or the graphics card has taken the picture away, everything ends as `cancelled` and is refused
 with `localStop`; afterwards she takes commands again by herself, unless you had called `stop()`. Whatever is cut short by
 another figure or a figure that has to keep still fails as `blocked`.
 
@@ -230,11 +253,22 @@ img-src 'self' blob:;
 
 If the files of the package come with a policy of their own, the worker follows that one. It needs the same.
 
+## The app
+
+[`app`](https://github.com/CGIC-AI/psfn-framework/tree/main/packages/embodiment/app) is a page for people who do not
+write programs. It starts with the sample or a figure of their own, as a `.vrm`, a `.glb` or a package in a `.zip`,
+and has five modes: Interact, Pose, Room, Motion and Look. Every edit can be undone. Worlds are saved in the browser
+by themselves, can be taken to another one as a single file, and open without a network once the page has been there.
+It is not part of the npm package. `npm run app:build` writes it to `app/dist`, as plain files for any server with
+`https:`.
+
 ## Demo and checks
 
 | In this folder | |
 | --- | --- |
 | `npm run app` | The [app](app): one page to live with a figure, pose it, and furnish its room, on `http://127.0.0.1:18461` |
+| `npm run app:build`, `npm run app:preview` | Builds the app, and serves what was built |
+| `npm run app:test` | The tests of the app's own parts. Its browser tests are `e2e/embodiment-app.spec.ts` in `companion-ui` |
 | `npm run demo` | The [demo page](demo), on `http://127.0.0.1:18441` |
 | `npm run verify` | Packs the package, installs it in an empty folder, and looks at the figure on three pages: built by Vite, without a build, and from Vite's development server. Needs the Chromium of Playwright |
 | `npm run sample` | Makes the [sample figure](sample) and its motions again. `npm run test:sample` checks them |

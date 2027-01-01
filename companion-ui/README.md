@@ -277,7 +277,8 @@ Settings → Appearance changes what this device shows for the selected companio
   textures are supported; Draco, KTX2 and external resources are not. Invalid
   files show an actionable error.
 - **Picture quality** is Auto, High or Light. Auto picks the model that suits the
-  device; High and Light pick it for you. Each way the picture then finds its own
+  device; High and Light pick it for you, and Ultra is a test of richer drawing and
+  [physics](#physics-in-the-ultra-quality). Each way the picture then finds its own
   measure: a computer that keeps up draws up to one and a half times as many points
   per side as the screen has, and a device that does not goes down in steps, first
   with fewer points and a coarser shadow, then without the glow around bright spots.
@@ -326,6 +327,36 @@ height 0, and a way to mix two times of day. `light.ts` holds the lights that fa
 her for every room and time. The apartment in `room/` comes from one Blender script,
 `scripts/build_apartment.py`, which models it and bakes its light; nothing in it is
 from anybody else.
+
+#### Physics in the Ultra quality
+
+With `quality: 'ultra'`, loose cloth and soft tissue are simulated by a WebAssembly
+module (`physics/`, Rust) in a Web Worker. Every other quality never loads it. Results
+come back in the resting pose, so the graphics card still moves them with the bones of
+the picture it draws. With reduced motion, or when the module fails, everything follows
+the bones.
+
+A model describes its own physics in the glTF extras; without them nothing is simulated:
+
+```json
+{ "psfnPhysics": {
+  "schema": "psfn.physics/1",
+  "breeze": [0.25, 0, 0.35],
+  "garments": [{ "material": "Skirt", "loose": [{ "bone": "hips", "from": 0, "to": 0.14 }], "settings": { "reach": 0.25 } }],
+  "tissue": { "nodes": [41, 42], "settings": { "reach": 0.014 } },
+  "springs": [41, 42, 57]
+} }
+```
+
+Cloth gets loose between `from` and `to`, in metres below a humanoid bone (or along
+`along`). `tissue` lists nodes whose skin is soft, with all that is worn over it. `springs`
+are nodes whose spring bones the simulation replaces. `plan.ts` holds every setting.
+
+`AVATAR_FOLDER=<folder with manifest.json> npm run lab` opens the stage with every choice
+in the address, on port 18431. `lab/add-physics.mjs` writes plans into copies of models,
+and `lab/capture.mjs` takes pictures and measures speed on the real graphics card. After a change in `physics/src`, run
+`npm run physics:build` (it needs Rust) and commit the module; `npm run physics:check`
+says whether the two still belong together.
 
 `index.ts` loads three.js, so import it lazily. `avatar-source.ts` does not: use it
 to ask whether there is an avatar before loading anything else. A page with a

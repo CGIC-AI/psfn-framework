@@ -144,6 +144,18 @@ describe('Physics', () => {
     expect(engine.ended).toBe(true);
   });
 
+  it('does not wait forever for a solver that stays silent', async () => {
+    const figure = await dressed();
+    vi.useFakeTimers();
+    const engine = new Beside();
+    engine.deliver = () => Promise.resolve();
+    const started = expect(Physics.from(figure.model.gltf, figure.vrm, ROLES, () => engine)).rejects.toThrow('did not answer');
+    await vi.runAllTimersAsync();
+    await started;
+    expect(engine.ended).toBe(true);
+    vi.useRealTimers();
+  });
+
   it('swings soft skin and what is worn over it', async () => {
     const { physics, engine, vrm, skin } = await start({ ...PLAN, garments: [], tissue: { nodes: [900], settings: { reach: 0.03 } } });
     const rest = copy(skin);

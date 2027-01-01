@@ -30,6 +30,8 @@ const startEngine = (): Engine => new Worker(new URL('./worker.ts', import.meta.
 const MODULE = new URL('./solver.wasm', import.meta.url).href;
 /** Below this nobody sees cloth move, in metres. */
 const QUIET = 0.00005;
+/** She does not wait longer than this for a solver that stays silent, in milliseconds. */
+const PATIENCE = 8000;
 /** A page that was away this long has not missed a movement. */
 const LONGEST = 1 / 15;
 
@@ -85,8 +87,10 @@ export class Physics {
       meshes: moved.map(({ mesh, garment, softness }) => shapeOf(vrm, mesh, garment, softness, skin)),
     };
     const engine = start();
+    let patience: ReturnType<typeof setTimeout> | undefined;
     try {
       const built = await new Promise<Extract<FromWorker, { kind: 'built' }>>((resolve, reject) => {
+        patience = setTimeout(() => { reject(new Error('The physics did not answer.')); }, PATIENCE);
         engine.onerror = (event) => { reject(new Error(event.message || 'The physics could not be started.')); };
         engine.onmessage = ({ data }) => {
           if (data.kind === 'built') resolve(data);
@@ -112,6 +116,8 @@ export class Physics {
     } catch (error) {
       engine.terminate();
       throw error;
+    } finally {
+      clearTimeout(patience);
     }
   }
 

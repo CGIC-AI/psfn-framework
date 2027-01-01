@@ -1,0 +1,19 @@
+[package]
+name = "embodiment-desktop"
+version = "0.1.0"
+description = "A window of its own around the built embodiment app"
+edition = "2024"
+license = "AGPL-3.0-only"
+publish = false
+
+[build-dependencies]
+tauri-build = "=2.8.1"
+
+[dependencies]
+tauri = { version = "=2.13.1", features = [] }
+
+[profile.release]
+strip = true
+lto = true
+codegen-units = 1
+panic = "abort"

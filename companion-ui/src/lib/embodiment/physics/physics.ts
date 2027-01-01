@@ -29,6 +29,8 @@ interface Part {
   readonly vertices: Uint32Array;
   /** From where each of them stands at rest to where the file has it; null when that is the same. */
   readonly back: Ways | null;
+  /** How much of each vertex hangs on the bones of a skirt, 0 to 1; null without one. */
+  readonly skirt: Float32Array | null;
 }
 
 const startEngine = (): Engine => new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' });
@@ -46,6 +48,8 @@ const HOPELESS = 26;
 const WATCHED = 2;
 /** A page that was away this long has not missed a movement. */
 const LONGEST = 1 / 15;
+/** Round volumes besides her own limbs that cloth stays out of, such as a seat. Where there is none it lies far below the floor. */
+const OTHERS = 9;
 
 /**
  * Hands her pose to the solver and dresses her in what comes back. Results are in the resting pose: the graphics
@@ -55,6 +59,10 @@ export class Physics {
   /** Something still swings. */
   moving = false;
   milliseconds = 0;
+  /** Up to nine volumes in the room, as two ends with a radius each: x y z r, x y z r. */
+  others: readonly (readonly number[])[] = [];
+  /** How far the bones of a skirt have been laid over her lap, 0 to 1. It follows them instead of the simulation then. */
+  laid = 0;
   private readonly scratch: { bones: Float32Array<ArrayBuffer>; capsules: Float32Array<ArrayBuffer>; results: readonly Result[] } | null;
   private free: Physics['scratch'] = null;
   /** Time that passed while the solver was busy. */
@@ -75,7 +83,7 @@ export class Physics {
     private readonly release: () => void,
   ) {
     this.scratch = {
-      bones: new Float32Array(joints.bones.length * 16), capsules: new Float32Array(limbs.length * 8),
+      bones: new Float32Array(joints.bones.length * 16), capsules: withOthers(limbs, []),
       results: parts.map(({ vertices }) => ({ positions: new Float32Array(vertices.length * 3), normals: new Float32Array(vertices.length * 3) })),
     };
     this.free = this.scratch;
@@ -111,7 +119,7 @@ export class Physics {
       garment: garment && { ...garment, loose: await resolved(garment.loose) }, hair: hair && { ...hair, free: await resolved(hair.free) },
     }, softness, skin, joints)));
     const figure: FigureShape = {
-      bones: joints.bones.length, capsules: writeLimbs(limbs), arms: armsIn(limbs), breeze: plan.breeze, tissue: plan.tissue?.settings ?? null,
+      bones: joints.bones.length, capsules: withOthers(limbs, []), arms: armsIn(limbs), breeze: plan.breeze, tissue: plan.tissue?.settings ?? null,
       surface: spotsOn(outside.map((mesh) => {
         const known = moved.findIndex(one => one.mesh === mesh);
         return shapes[known] ?? shapeOf(vrm, mesh, {}, new Float32Array(mesh.geometry.attributes.position?.count ?? 0), skin, joints);
@@ -130,6 +138,7 @@ export class Physics {
         };
         engine.postMessage({ kind: 'build', module: MODULE, figure }, []);
       });
+      const replaced = new Set(await nodes(plan.springs));
       const attributes = moved.map(({ mesh: { geometry } }) => (['position', 'normal'] as const).map((name) => {
         const attribute = new BufferAttribute(numbers(geometry.attributes[name]!, 3), 3).setUsage(DynamicDrawUsage);
         geometry.setAttribute(name, attribute);
@@ -137,10 +146,10 @@ export class Physics {
       }) as [BufferAttribute, BufferAttribute]);
       const parts = built.parts.map(({ mesh, vertices }): Part => {
         const [position, normal] = attributes[mesh]!;
-        const ways = standing(moved[mesh]!.mesh);
-        return { position, normal, vertices, back: ways && backwards(ways, vertices), rest: { positions: pick(position, vertices), normals: pick(normal, vertices) } };
+        const { mesh: one, garment } = moved[mesh]!;
+        const ways = standing(one);
+        return { position, normal, vertices, back: ways && backwards(ways, vertices), skirt: garment && skirtOf(vrm, one, vertices, replaced), rest: { positions: pick(position, vertices), normals: pick(normal, vertices) } };
       });
-      const replaced = new Set(await nodes(plan.springs));
       const springs = vrm.springBoneManager;
       const retired: VRMSpringBoneJoint[] = [...springs?.joints ?? []].filter(({ bone }) => replaced.has(bone));
       for (const joint of retired) springs?.deleteJoint(joint);
@@ -177,7 +186,7 @@ export class Physics {
     joints.bones.forEach((bone, index) => {
       matrix.multiplyMatrices(bone.matrixWorld, joints.home[index]!).toArray(free.bones, index * 16);
     });
-    writeLimbs(limbs, free.capsules);
+    withOthers(limbs, this.others, free.capsules);
     this.engine.postMessage({ kind: 'step', dt: this.owed, settle: this.settle, rate: RATES[this.pace]!, touch: hand && [...hand.origin.toArray(), ...hand.direction.toArray()] satisfies Touch, ...free },
       [free.bones.buffer, free.capsules.buffer, ...free.results.flatMap(({ positions, normals }) => [positions.buffer, normals.buffer])]);
     this.watched += this.settle ? 0 : this.owed;
@@ -194,7 +203,7 @@ export class Physics {
     if (!this.keepsUp()) return;
     if (this.still) return;
     this.moving = message.moved > QUIET;
-    this.parts.forEach((part, index) => { wear(part, results[index]!, part.back); });
+    this.parts.forEach((part, index) => { wear(part, results[index]!, part.back, this.laid); });
   }
 
   /** Takes larger steps where the device is too slow, and hands cloth and flesh back to the springs where that is not enough. */
@@ -225,11 +234,24 @@ export class Physics {
     this.rest();
   }
 
+  /** Lets go of her: her springs swing again, and her cloth lies as at rest. */
+  leave(): void { this.dispose(); this.rest(); }
+
   dispose(): void {
     if (!this.dead) this.release();
     this.dead = true;
     this.engine.terminate();
   }
+}
+
+/** What hangs on bones below her hips that used to swing. */
+function skirtOf(vrm: VRM, mesh: SkinnedMesh, vertices: Uint32Array, replaced: ReadonlySet<Object3D>): Float32Array | null {
+  const hips = vrm.humanoid.getRawBoneNode('hips');
+  const shares = softnessOf(mesh, new Set(carriers(vrm, mesh.skeleton.bones).flatMap((carrier, at) => {
+    const bone = mesh.skeleton.bones[at]!;
+    return carrier === hips && replaced.has(bone) ? [bone] : [];
+  })), 0.3);
+  return shares.some(share => share > 0) ? Float32Array.from(vertices, vertex => shares[vertex]!) : null;
 }
 
 /** Her hair springs are thin lines. This gives them the width of a lock. Arms stay out of it: a lock would lie on one like on a shelf. */
@@ -254,6 +276,12 @@ function armsIn(limbs: readonly Limb[]): [number, number] {
   return first < 0 ? [0, 0] : [first, first + limbs.filter(({ arm }) => arm).length];
 }
 
+function withOthers(limbs: readonly Limb[], others: Physics['others'], into = new Float32Array((limbs.length + OTHERS) * 8)): Float32Array<ArrayBuffer> {
+  writeLimbs(limbs, into);
+  for (let at = 0; at < OTHERS; at += 1) into.set(others[at] ?? [0, -50, 0, 0.01, 0, -50.1, 0, 0.01], (limbs.length + at) * 8);
+  return into;
+}
+
 function writeLimbs(limbs: readonly Limb[], into = new Float32Array(limbs.length * 8)): Float32Array<ArrayBuffer> {
   const [start, end] = [new Vector3(), new Vector3()];
   limbs.forEach(({ from, to, radii, beyond }, index) => {
@@ -265,11 +293,18 @@ function writeLimbs(limbs: readonly Limb[], into = new Float32Array(limbs.length
   return into;
 }
 
-function wear({ position, normal, vertices }: Part, { positions, normals }: Result, back: Ways | null): void {
+function wear({ position, normal, vertices, skirt, rest }: Part, { positions, normals }: Result, back: Ways | null, laid = 0): void {
   if (vertices.length === 0) return;
   const [places, directions] = [position.array, normal.array];
   carry(positions, back);
   carry(normals, back, true);
+  if (skirt && laid > 0) {
+    for (let at = 0; at < positions.length; at += 1) {
+      const share = laid * skirt[Math.floor(at / 3)]!;
+      positions[at]! += (rest.positions[at]! - positions[at]!) * share;
+      normals[at]! += (rest.normals[at]! - normals[at]!) * share;
+    }
+  }
   for (let at = 0, from = 0; at < vertices.length; at += 1, from += 3) {
     const to = vertices[at]! * 3;
     places[to] = positions[from]!;

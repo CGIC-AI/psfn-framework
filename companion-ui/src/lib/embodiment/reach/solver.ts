@@ -1,11 +1,8 @@
 import { Quaternion, Vector3 } from 'three';
 import { clamp, smoothstep } from '../ease.js';
 import { Limb, type LimbPlan } from './limb.js';
+import type { Effector } from './effectors.js';
 import { Stance, type JointName, type Skeleton, type Turns } from './skeleton.js';
-
-/** What can be taken hold of. Hands and feet are meant at the wrist and the ankle. */
-export const EFFECTORS = ['leftHand', 'rightHand', 'leftFoot', 'rightFoot', 'hips', 'head'] as const;
-export type Effector = typeof EFFECTORS[number];
 
 /** Where a part of her shall be, as the space she stands in sees it. */
 export interface Target {

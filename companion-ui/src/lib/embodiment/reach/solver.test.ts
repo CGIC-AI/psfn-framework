@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { Quaternion, Vector3 } from 'three';
 import { JOINTS, skeletonOf, Stance, type JointName, type Skeleton, type Turns } from './skeleton.js';
-import { Solver, type Effector, type Target, type Targets } from './solver.js';
+import type { Effector } from './effectors.js';
+import { Solver, type Target, type Targets } from './solver.js';
 
 const STEP = 1 / 60;
 const HALF: Readonly<Partial<Record<JointName, readonly [number, number, number]>>> = {

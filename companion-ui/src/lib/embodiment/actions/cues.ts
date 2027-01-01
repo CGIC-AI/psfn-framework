@@ -25,6 +25,8 @@ export class CueTrack {
   private readonly lanes: Readonly<Record<Vowel, Lane>> = {
     aa: { keys: [], next: 0 }, ih: { keys: [], next: 0 }, ou: { keys: [], next: 0 }, ee: { keys: [], next: 0 }, oh: { keys: [], next: 0 },
   };
+  /** Seconds since the sound broke off in the middle of the line, 0 while it goes on. The lips close meanwhile. */
+  quiet = 0;
   private last = 0;
   private count = 0;
   private released = false;
@@ -54,8 +56,9 @@ export class CueTrack {
   /** The five weights at this sample; together never more than 1. The same object every time. */
   at(sample: number): Readonly<MouthShape> {
     const { shape } = this;
+    const closing = clamp(1 - this.quiet / FADE, 0, 1);
     let sum = 0;
-    for (const vowel of VOWELS) sum += shape[vowel] = this.released || !Number.isFinite(sample) ? 0 : this.weigh(this.lanes[vowel], sample);
+    for (const vowel of VOWELS) sum += shape[vowel] = this.released || !Number.isFinite(sample) ? 0 : closing * this.weigh(this.lanes[vowel], sample);
     if (sum > 1) for (const vowel of VOWELS) shape[vowel] /= sum;
     return shape;
   }

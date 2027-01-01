@@ -38,6 +38,17 @@ describe('mouth cues', () => {
     }
   });
 
+  it('closes within 120 ms while the sound is interrupted, and opens again with it', () => {
+    const track = new CueTrack();
+    track.add([cue(0, 'aa', 1), cue(50, 'aa', 1)]);
+    track.quiet = 0.06;
+    expect(sum(track, 20)).toBeCloseTo(0.5);
+    track.quiet = 0.12;
+    expect(sum(track, 20)).toBe(0);
+    track.quiet = 0;
+    expect(sum(track, 20)).toBe(1);
+  });
+
   it('shuts at once and for good when the line is interrupted', () => {
     const track = new CueTrack();
     track.add([cue(0, 'aa', 1), cue(50, 'aa', 1)]);

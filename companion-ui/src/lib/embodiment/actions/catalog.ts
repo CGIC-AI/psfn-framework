@@ -26,6 +26,15 @@ interface Actions {
   gesture: { readonly name: string; readonly hand: GestureHand };
   say: { readonly text: string; readonly mode: SayMode };
   reach: { readonly hand: Hand; readonly target: Target; readonly durationMs: number };
+  /** Walks to an anchor of the kind `approach`, and turns the way it looks. */
+  moveTo: { readonly target: string };
+  /** On an anchor of the kind `seat`. She walks there first. */
+  sit: { readonly target: string };
+  stand: Readonly<Record<never, never>>;
+  /** Takes a thing by an anchor of the kind `grip`. It stays in her hand afterwards. */
+  pickUp: { readonly hand: Hand; readonly target: string };
+  /** Puts what that hand holds on an anchor of the kind `surface`. */
+  place: { readonly hand: Hand; readonly target: string };
 }
 export type ActionName = keyof Actions;
 /** One request. The id is the caller's own and is used once in a session. */
@@ -54,6 +63,11 @@ export interface Abilities {
   readonly say: readonly SayMode[];
   /** To an anchor or a point. */
   readonly reach: readonly Hand[];
+  readonly moveTo: boolean;
+  readonly sit: boolean;
+  readonly stand: boolean;
+  readonly pickUp: readonly Hand[];
+  readonly place: readonly Hand[];
 }
 
 /*
@@ -75,7 +89,7 @@ export function advertise(able: Abilities): Abilities {
     gestures: sorted(able.gestures.map(({ name }) => name))
       .map(name => ({ name, hands: able.gestures.find(gesture => gesture.name === name)!.hands })),
     say: able.say,
-    reach: able.reach,
+    reach: able.reach, moveTo: able.moveTo, sit: able.sit, stand: able.stand, pickUp: able.pickUp, place: able.place,
   };
 }
 
@@ -106,6 +120,11 @@ const FIELDS: { readonly [Name in ActionName]: Readonly<Record<keyof Actions[Nam
     mode: value => value === 'caption' || value === 'sound',
   },
   reach: { hand: isHand, target: isTarget, durationMs: isHold },
+  moveTo: { target: isWord },
+  sit: { target: isWord },
+  stand: {},
+  pickUp: { hand: isHand, target: isWord },
+  place: { hand: isHand, target: isWord },
 };
 
 export type ParsedCommand =
@@ -134,6 +153,11 @@ export function claimsOf(command: Command): readonly Claim[] {
     case 'say': return ['voice'];
     case 'gesture':
     case 'reach': return ARMS[command.hand];
+    case 'moveTo': return ['base'];
+    case 'sit':
+    case 'stand': return ['base', ...ARMS.both];
+    case 'pickUp':
+    case 'place': return ['base', ...ARMS[command.hand]];
   }
 }
 
@@ -145,13 +169,30 @@ export function deadlineOf(command: Command): number {
     case 'reach': return ticksFor(3000 + command.durationMs);
     case 'gesture': return ticksFor(10_000);
     case 'say': return ticksFor(65_000);
+    case 'moveTo': return ticksFor(15_000);
+    case 'sit': return ticksFor(20_000);
+    case 'stand': return ticksFor(4000);
+    case 'pickUp':
+    case 'place': return ticksFor(5000);
   }
 }
 
-/** The anchor that has to exist for this command, if any. */
-export function anchorOf(command: Command): string | null {
-  if (command.action !== 'lookAt' && command.action !== 'reach') return null;
-  return typeof command.target === 'string' && (command.action === 'reach' || command.target !== VIEWER) ? command.target : null;
+/** Actions that go only to anchors of one kind. */
+const KINDS = { moveTo: 'approach', sit: 'seat', pickUp: 'grip', place: 'surface' } as const;
+
+/** Whether the anchor that this command needs is there. True also for one that needs none. */
+export function isTargetThere(command: Command, anchors: readonly Anchor[]): boolean {
+  const there = (target: string, kind?: string): boolean => anchors.some(one => one.id === target && (kind === undefined || one.kind === kind));
+  switch (command.action) {
+    case 'lookAt': return typeof command.target === 'object' || command.target === VIEWER || there(command.target);
+    // `viewer` has no place a hand could go to.
+    case 'reach': return typeof command.target === 'object' || there(command.target);
+    case 'moveTo':
+    case 'sit':
+    case 'pickUp':
+    case 'place': return there(command.target, KINDS[command.action]);
+    default: return true;
+  }
 }
 
 /** Why this figure cannot do it at all; null when it can. */
@@ -162,11 +203,14 @@ export function refusalOf(command: Command, able: Abilities, anchors: readonly A
       case 'express': return able.expressions.includes(command.name);
       case 'gesture': return able.gestures.some(({ name, hands }) => name === command.name && hands.includes(command.hand));
       case 'say': return able.say.includes(command.mode);
-      case 'reach': return able.reach.includes(command.hand);
+      case 'moveTo':
+      case 'sit':
+      case 'stand': return able[command.action];
+      case 'reach':
+      case 'pickUp':
+      case 'place': return able[command.action].includes(command.hand);
     }
   })();
   if (!allowed) return command.action === 'say' && command.mode === 'sound' ? 'audioUnavailable' : 'unsupported';
-  const anchor = anchorOf(command);
-  // `viewer` has no place a hand could go to.
-  return anchor !== null && !anchors.some(({ id }) => id === anchor) ? 'missingTarget' : null;
+  return isTargetThere(command, anchors) ? null : 'missingTarget';
 }

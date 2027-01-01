@@ -1,7 +1,6 @@
-import { Quaternion } from 'three';
 import type { VRMHumanBoneName } from '@pixiv/three-vrm';
 import { asObject } from '../json.js';
-import { EFFECTORS, type Effector } from './solver.js';
+import { EFFECTORS, type Effector } from './effectors.js';
 
 export const POSE_SCHEMA = 'psfn.pose/1';
 
@@ -37,6 +36,8 @@ export const POSED = [
 
 /** How far the length of a quaternion may be from 1. */
 const UNIT = 1e-4;
+/** As in `world/scene.ts`: what is this close is kept as it is. */
+const EXACT = 1e-12;
 /** Hips of a figure are this high above the ground at least and at most, in metres. */
 const HEIGHT = [0.01, 100] as const;
 /** Nobody is posed further away than this from where she stands, in heights of her hips. */
@@ -51,7 +52,9 @@ function place(value: unknown, height: number): Three | null {
 }
 function turn(value: unknown): Four | null {
   const four = numbers(value, 4);
-  return four && Math.abs(Math.hypot(...four) - 1) <= UNIT ? new Quaternion().fromArray(four).normalize().toArray() : null;
+  const long = four ? Math.hypot(...four) : 0;
+  const length = Math.abs(long - 1) < EXACT ? 1 : long;
+  return four && Math.abs(long - 1) <= UNIT ? [four[0]! / length, four[1]! / length, four[2]! / length, four[3]! / length] : null;
 }
 
 /** Reads a pose that came from outside. Null when anything in it is wrong; nothing is repaired or left out. */

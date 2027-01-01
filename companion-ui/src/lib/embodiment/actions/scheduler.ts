@@ -1,8 +1,8 @@
 import {
-  advertise, advertiseAnchors, anchorOf, CLAIMS, claimsOf, deadlineOf, parseCommand, refusalOf,
+  advertise, advertiseAnchors, CLAIMS, claimsOf, deadlineOf, isTargetThere, parseCommand, refusalOf,
   type Abilities, type ActionResult, type Anchor, type CancelReason, type Claim, type Command, type RefusalReason,
 } from './catalog.js';
-import type { Performer, Posture } from './performer.js';
+import type { HeldObjects, Performer, Posture } from './performer.js';
 import { begin, type Progress, type Run } from './run.js';
 
 /** Ids a session may use. After that it has to begin anew. */
@@ -12,11 +12,13 @@ const MOST_COMMANDS = 4096;
 export interface SceneState {
   readonly tick: number;
   readonly posture: Posture;
+  /** What she carries. */
+  readonly held: HeldObjects;
   /** Commands of the session that asks. */
   readonly active: readonly string[];
   /** Everything in use, no matter by whom. */
   readonly claimed: readonly Claim[];
-  /** True after a hard stop, until the person resumes. */
+  /** True after a hard stop, until the person resumes, and while she is suspended. */
   readonly stopped: boolean;
   readonly anchors: readonly Anchor[];
 }
@@ -52,6 +54,7 @@ interface Job {
 export class ActionScheduler {
   private tick = 0;
   private stopped = false;
+  private suspended = false;
   private stepping = false;
   private readonly jobs = new Set<Job>();
   /** What the person has taken into their own hands. */
@@ -92,9 +95,10 @@ export class ActionScheduler {
       state: () => ({
         tick: this.tick,
         posture: this.body.posture,
+        held: this.body.held,
         active: own().map(({ command }) => command.id),
         claimed: CLAIMS.filter(claim => this.taken(claim)),
-        stopped: this.stopped,
+        stopped: this.stopped || this.suspended,
         anchors: advertiseAnchors(this.body.anchors),
       }),
       close: () => {
@@ -115,10 +119,18 @@ export class ActionScheduler {
   /** Ends everything at once, whoever asked for it, and refuses everything until `resume`. */
   stop(): void {
     this.stopped = true;
-    for (const job of this.jobs) this.cancel(job, 'localStop');
+    this.cancelAll();
   }
 
   resume(): void { this.stopped = false; }
+
+  /** The same while she takes no steps. It is apart from `stop`: what the person has stopped stays so when she goes on. */
+  suspend(on: boolean): void {
+    if (on === this.suspended) return;
+    this.suspended = on;
+    if (on) this.cancelAll();
+  }
+  private cancelAll(): void { for (const job of this.jobs) this.cancel(job, 'localStop'); }
 
   /** One sixtieth of a second. */
   step(): void {
@@ -139,9 +151,22 @@ export class ActionScheduler {
   }
 
   private refusal(command: Command): RefusalReason | null {
-    if (this.stopped) return 'localStop';
+    if (this.stopped || this.suspended) return 'localStop';
     return refusalOf(command, this.abilities, advertiseAnchors(this.body.anchors))
-      ?? (claimsOf(command).some(claim => this.taken(claim)) ? 'busy' : null);
+      ?? (claimsOf(command).some(claim => this.taken(claim)) || this.hindered(command) ? 'busy' : null);
+  }
+
+  /** What she sits on or carries speaks against it. Somebody has to ask her to stand, or to put the thing down, first. */
+  private hindered(command: Command): boolean {
+    const { action } = command;
+    const { posture, seat, held } = this.body;
+    const seated = posture === 'seated';
+    if (action === 'moveTo' || action === 'sit' || action === 'stand') {
+      if (held.left ?? held.right) return true;
+      return seated && (action === 'moveTo' || (action === 'sit' && command.target !== seat));
+    }
+    const arms = { left: claimsOf(command).includes('leftArm'), right: claimsOf(command).includes('rightArm') };
+    return action !== 'place' && ((arms.left && held.left !== undefined) || (arms.right && held.right !== undefined));
   }
 
   private taken(claim: Claim): boolean {
@@ -171,9 +196,9 @@ export class ActionScheduler {
 
   private progress(job: Job): Progress {
     if (!job.run) {
-      // It may have gone since the command was accepted.
-      const anchor = anchorOf(job.command);
-      if (anchor !== null && !advertiseAnchors(this.body.anchors).some(({ id }) => id === anchor)) return 'missingTarget';
+      // Either may have changed since the command was accepted.
+      if (!isTargetThere(job.command, advertiseAnchors(this.body.anchors))) return 'missingTarget';
+      if (this.hindered(job.command)) return 'blocked';
       const run = begin(job.command, this.body);
       if (!this.jobs.has(job)) { run.stop(); return 'waiting'; }
       job.run = run;

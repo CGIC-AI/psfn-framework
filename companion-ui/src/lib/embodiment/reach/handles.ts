@@ -1,5 +1,5 @@
 import { CanvasTexture, Group, Sprite, SpriteMaterial, SRGBColorSpace, Vector3, type PerspectiveCamera } from 'three';
-import { EFFECTORS, type Effector } from './solver.js';
+import { EFFECTORS, type Effector } from './effectors.js';
 
 /** How wide a handle looks and how wide it can be hit, in CSS pixels. */
 const WIDE = 24;

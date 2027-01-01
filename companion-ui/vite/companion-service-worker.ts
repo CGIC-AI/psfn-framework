@@ -43,7 +43,7 @@ export function companionServiceWorker(): Plugin {
     async writeBundle(_options, bundle) {
       const assets = Object.keys(bundle)
         // Pictures and shapes of a room, and physics, are fetched when somebody first sees them; the browser keeps them itself.
-        .filter((fileName) => fileName.startsWith('assets/') && !/\.(?:map|glb|webp|wasm)$/u.test(fileName))
+        .filter((fileName) => fileName.startsWith('assets/') && !/^assets\/rapier-|\.(?:map|glb|webp|wasm)$/u.test(fileName))
         .sort();
       const appShell = JSON.stringify(await Promise.all([...STATIC_APP_SHELL, ...assets].map(async (path) => [
         `${APP_SCOPE}${path}`,

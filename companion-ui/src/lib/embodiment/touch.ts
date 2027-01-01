@@ -4,6 +4,8 @@ import type { CompanionTouchRegion } from './protocol.js';
 
 /** Parts of her that can be touched. */
 export type BodyRegion = CompanionTouchRegion;
+/** The finger or the mouse on the picture, as what touches her. */
+export const POINTER = 'userPointer';
 
 /** A rounded rod around a part of her. */
 export interface TouchSpot {

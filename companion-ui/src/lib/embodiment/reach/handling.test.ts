@@ -5,7 +5,7 @@ import { loadModel } from '../load-model.js';
 import { humanoidModel } from '../model-fixture.js';
 import { Handling } from './handling.js';
 import type { Posing } from './posing.js';
-import type { Effector } from './solver.js';
+import type { Effector } from './effectors.js';
 
 const [WIDTH, HEIGHT] = [600, 800];
 let canvas: HTMLCanvasElement;

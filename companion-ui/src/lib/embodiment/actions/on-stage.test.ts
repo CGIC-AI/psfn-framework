@@ -1,13 +1,19 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import type { EmbodimentStage } from '../stage.js';
+import type { EmbodimentStage, StageObjects } from '../stage.js';
 import type { Held } from '../reach/posing.js';
-import { StageActions } from './on-stage.js';
+import { Room } from '../world/room.js';
+import { STUDIO } from '../world/studio.js';
+import { LocalController } from './local.js';
+import { StageActions, type LineSound } from './on-stage.js';
 
 /** A stage that remembers what it was asked for, and holds what it is told to hold. */
-function setUp() {
+function setUp(objects: StageObjects | null = null, sound?: LineSound) {
   const held: { -readonly [Key in keyof Held]: Held[Key] }[] = [];
   const stage = {
-    abilities: { gestures: ['wave'], poses: true } as EmbodimentStage['abilities'], gesture: 'none' as EmbodimentStage['gesture'], steps: 0, held,
+    objects, touches: [], setSpeech: vi.fn(),
+    abilities: { gestures: ['wave'], poses: true, travels: true, calm: false, paused: false } as EmbodimentStage['abilities'], gesture: 'none' as EmbodimentStage['gesture'], steps: 0, held,
+    room: null as Room | null, going: 'none' as EmbodimentStage['going'], posture: 'standing', seat: null as string | null, sees: true,
+    look: vi.fn<EmbodimentStage['look']>(), go: vi.fn<EmbodimentStage['go']>(() => true), halt: vi.fn(),
     act: vi.fn<EmbodimentStage['act']>(() => true), dropGesture: vi.fn(), setMouth: vi.fn(),
     reach: vi.fn<EmbodimentStage['reach']>((effector, target, { owner = '' } = {}) => {
       if (held.some(one => one.effector === effector && one.owner !== owner)) return false;
@@ -17,12 +23,13 @@ function setUp() {
     }),
   };
   const step = vi.fn();
+  const caption = vi.fn();
   const actions = new StageActions(stage as unknown as EmbodimentStage, {
-    caption: vi.fn(), step, anchors: () => [{ id: 'cup', kind: 'object', at: { x: 0.2, y: 1, z: 0.3 } }],
+    caption, step, ...(sound && { sound }), anchors: () => [{ id: 'cup', kind: 'object', at: { x: 0.2, y: 1, z: 0.3 } }],
   });
   const results: string[] = [];
   const session = actions.connect((result) => { results.push(`${result.id} ${result.status}${'reason' in result ? ` ${result.reason}` : ''}`); });
-  return { stage, held, step, actions, results, session };
+  return { stage, held, step, caption, actions, results, session };
 }
 const reach = { id: 'r', action: 'reach', hand: 'left', target: 'cup', durationMs: 100 };
 
@@ -133,4 +140,233 @@ it('can be disposed of by whoever hears a result, and the others still hear thei
   vi.advanceTimersByTime(2000);
   expect(results).toEqual(['look accepted', 'look running', 'look cancelled localStop']);
   expect(complain).not.toHaveBeenCalled();
+});
+
+it('sends her to the anchors of the room, and says what came of it', () => {
+  const { stage, actions, results, session } = setUp();
+  stage.room = new Room(STUDIO);
+  expect(session.state().anchors.map(({ id }) => id)).toEqual(['benchSeat', 'benchFront', 'deskFront', 'deskPad', 'cupGrip', 'cup']);
+  for (const [id, end] of [['a', 'there'], ['b', 'blocked'], ['c', 'unreachable'], ['d', 'none']] as const) {
+    session.submit({ id, action: 'sit', target: 'benchSeat' });
+    stage.going = 'going';
+    vi.advanceTimersByTime(50);
+    stage.going = end;
+    vi.advanceTimersByTime(50);
+  }
+  stage.go.mockReturnValueOnce(false);
+  session.submit({ id: 'e', action: 'stand' });
+  vi.advanceTimersByTime(50);
+  expect(stage.go.mock.calls.slice(-2)).toEqual([[{ to: 'seat', target: 'benchSeat' }], [{ to: 'standing' }]]);
+  expect(results.filter(line => !/accepted|running/u.test(line))).toEqual(['a succeeded', 'b failed blocked', 'c failed unreachable', 'd failed blocked', 'e failed blocked']);
+  expect(stage.halt).toHaveBeenCalledTimes(5);
+  // Without hands for the things of a room those actions are not on offer, and for somebody who wants less motion no way is.
+  expect(actions.scheduler.abilities).toMatchObject({ moveTo: true, sit: true, stand: true, pickUp: [], place: [] });
+  stage.abilities = { ...stage.abilities!, calm: true };
+  expect(actions.scheduler.abilities).toMatchObject({ moveTo: false, sit: false, stand: true });
+});
+
+it('keeps her eyes on an anchor that moves, and gives up on one behind her', () => {
+  const { stage, results, session } = setUp();
+  const room = stage.room = new Room(STUDIO);
+  session.submit({ id: 'look', action: 'lookAt', target: 'cupGrip', durationMs: 60_000 });
+  vi.advanceTimersByTime(50);
+  const grip = stage.look.mock.lastCall![0]!;
+  room.move('cup', { p: [1.54, 1.81, 0.12], q: [0, 0, 0, 1] });
+  vi.advanceTimersByTime(50);
+  expect(stage.look.mock.lastCall![0]![1]).toBeCloseTo(grip[1] + 1);
+  stage.sees = false;
+  stage.steps = 29;
+  vi.advanceTimersByTime(50);
+  expect(results).toHaveLength(2);
+  stage.steps = 31;
+  vi.advanceTimersByTime(50);
+  expect(results.at(-1)).toBe('look failed unreachable');
+  expect(stage.look).toHaveBeenLastCalledWith(null);
+  expect(stage.act).not.toHaveBeenCalled();
+});
+
+it('lets the hands for things pick up and put down', () => {
+  let state = 'idle';
+  const held: Record<string, string | null> = { left: null, right: null };
+  const hands = {
+    able: ['left', 'right'] as const, drop: vi.fn(), blocked: () => false,
+    pickUp: vi.fn<StageObjects['pickUp']>(() => { state = 'running'; return null; }), place: vi.fn<StageObjects['place']>(() => 'unsupported'),
+    state: () => state as ReturnType<StageObjects['state']>, holds: (hand: 'left' | 'right') => held[hand]!, interrupt: vi.fn(),
+  };
+  const { stage, results, session } = setUp(hands);
+  stage.room = new Room(STUDIO);
+  session.submit({ id: 'take', action: 'pickUp', hand: 'right', target: 'cupGrip' });
+  vi.advanceTimersByTime(50);
+  expect(hands.pickUp).toHaveBeenCalledWith('right', 'cupGrip');
+  held.right = 'cup';
+  state = 'succeeded';
+  vi.advanceTimersByTime(50);
+  expect(session.state().held).toEqual({ right: 'cup' });
+  session.submit({ id: 'down', action: 'place', hand: 'right', target: 'deskPad' });
+  vi.advanceTimersByTime(50);
+  expect(results).toEqual(['take accepted', 'take running', 'take succeeded', 'down accepted', 'down failed unsupported']);
+  expect(hands.interrupt).toHaveBeenCalledTimes(2);
+});
+
+it('sits down and gets up at the press of a button, on whatever seat the room has', () => {
+  const { stage, actions } = setUp();
+  const tell = vi.fn();
+  const local = new LocalController(actions.scheduler, tell);
+  expect(local.enter('sit')).toBe(true);
+  expect(tell).toHaveBeenCalledWith('There is nothing to sit on.');
+  stage.room = new Room(STUDIO);
+  local.enter('Sit');
+  vi.advanceTimersByTime(50);
+  expect(stage.go).toHaveBeenLastCalledWith({ to: 'seat', target: 'benchSeat' });
+  vi.advanceTimersByTime(50);
+  local.enter('Stand');
+  vi.advanceTimersByTime(50);
+  expect(stage.go).toHaveBeenLastCalledWith({ to: 'standing' });
+});
+
+it('fetches the cup step by step, each only after the one before, and sets it down again', () => {
+  const held: Record<string, string | null> = { left: null, right: null };
+  let state: ReturnType<StageObjects['state']> = 'idle';
+  const begin = (): null => { state = 'running'; return null; };
+  const hands = {
+    able: ['left', 'right'] as const, pickUp: vi.fn<StageObjects['pickUp']>(begin), place: vi.fn<StageObjects['place']>(begin), state: () => state,
+    holds: (hand: 'left' | 'right') => held[hand]!, interrupt: vi.fn(), drop: vi.fn(), blocked: () => false,
+  };
+  const { stage, actions } = setUp(hands);
+  const tell = vi.fn();
+  const local = new LocalController(actions.scheduler, tell);
+  const wait = (): void => { vi.advanceTimersByTime(100); };
+  expect(local.choices).toEqual(['Hello', 'Look here', 'Stand', 'Stop', 'Resume']);
+  stage.room = new Room(STUDIO);
+  expect(local.choices).toEqual(['Hello', 'Look here', 'Sit', 'Stand', 'Pick up cup', 'Set it down', 'Stop', 'Resume']);
+  stage.posture = 'seated';
+  stage.going = 'going';
+  local.enter('pick up cup');
+  wait();
+  expect(stage.go.mock.calls).toEqual([[{ to: 'standing' }]]);
+  stage.posture = 'standing';
+  stage.going = 'there';
+  vi.advanceTimersByTime(17);
+  stage.going = 'going';
+  wait();
+  expect(stage.go).toHaveBeenLastCalledWith({ to: 'approach', target: 'deskFront' });
+  expect(hands.pickUp).not.toHaveBeenCalled();
+  // Something is in the way: she takes nothing from afar.
+  stage.going = 'blocked';
+  wait();
+  expect(hands.pickUp).not.toHaveBeenCalled();
+  expect(tell.mock.calls).toEqual([['Walking there did not work: something is in the way.']]);
+  stage.going = 'there';
+  local.enter('Pick up cup');
+  wait();
+  expect(hands.pickUp).toHaveBeenCalledExactlyOnceWith('right', 'cupGrip');
+  held.right = 'cup';
+  state = 'succeeded';
+  wait();
+  local.enter('Pick up cup');
+  expect(tell).toHaveBeenLastCalledWith('She has something in her hand already.');
+  local.enter('Set it down');
+  wait();
+  expect(hands.place).toHaveBeenCalledExactlyOnceWith('right', 'deskPad');
+  held.right = null;
+  state = 'succeeded';
+  wait();
+  local.enter('Set it down');
+  expect(tell).toHaveBeenLastCalledWith('There is nothing in her hands.');
+  expect(tell).toHaveBeenCalledTimes(3);
+});
+
+it('says that furniture is in the way of a hand, and not that it is too far away', () => {
+  const hands = { able: [], blocked: () => true, holds: () => null } as unknown as StageObjects;
+  const { stage, held, results, session } = setUp(hands);
+  session.submit(reach);
+  vi.advanceTimersByTime(50);
+  held[0]!.missing = 0.1;
+  vi.advanceTimersByTime(50);
+  stage.steps = 30;
+  vi.advanceTimersByTime(50);
+  expect(results.at(-1)).toBe('r failed blocked');
+});
+
+it('is heard from the press of a button on, with the line to read, and is silent and alone when it is over', async () => {
+  const closed = vi.fn();
+  vi.stubGlobal('AudioContext', class {
+    state = 'running'; currentTime = 0; resume = () => Promise.resolve(); close = () => { closed(); return Promise.resolve(); };
+    getOutputTimestamp = () => ({});
+  });
+  vi.stubGlobal('GainNode', class { connect() {} disconnect() {} gain = { setValueAtTime() {}, linearRampToValueAtTime() {} }; });
+  const { stage, actions, results, session, caption } = setUp();
+  const line = { action: 'say', text: 'Hi', mode: 'sound' };
+  session.submit({ id: 'quiet', ...line });
+  await Promise.all([actions.unmute(), actions.unmute()]);
+  expect(closed).toHaveBeenCalledTimes(1);
+  expect(stage.setSpeech).toHaveBeenLastCalledWith(actions.speech!.loudness);
+  session.submit({ id: 'loud', ...line });
+  vi.advanceTimersByTime(50);
+  expect(caption.mock.calls).toEqual([['Hi']]);
+  actions.mute();
+  vi.advanceTimersByTime(50);
+  expect(caption).toHaveBeenLastCalledWith(null);
+  expect(stage.setSpeech).toHaveBeenLastCalledWith(null);
+  expect(results).toEqual(['quiet rejected audioUnavailable', 'loud accepted', 'loud failed audioUnavailable']);
+  await actions.unmute();
+  const disconnect = vi.spyOn(actions.link, 'disconnect');
+  actions.dispose();
+  expect([closed.mock.calls.length, disconnect.mock.calls.length, actions.speech]).toEqual([3, 1, null]);
+  vi.unstubAllGlobals();
+});
+
+it('ends everything while the stage is paused, and goes on by itself unless the person has stopped it', () => {
+  const sound = { start: vi.fn(), state: () => ({ phase: 'playing', sample: 0 }) as const, stop: vi.fn() };
+  const { stage, actions, results, session, caption } = setUp(null, sound);
+  const pause = (paused: boolean): void => { stage.abilities = { ...stage.abilities!, paused }; vi.advanceTimersByTime(50); };
+  session.submit({ id: 'line', action: 'say', text: 'Hi', mode: 'sound' });
+  session.submit(reach);
+  vi.advanceTimersByTime(50);
+  pause(true);
+  expect(results.slice(-2)).toEqual(['line cancelled localStop', 'r cancelled localStop']);
+  expect(sound.stop).toHaveBeenCalledTimes(1);
+  expect(caption).toHaveBeenLastCalledWith(null);
+  expect(session.state().stopped).toBe(true);
+  session.submit({ ...reach, id: 'during' });
+  pause(false);
+  session.submit({ ...reach, id: 'after' });
+  vi.advanceTimersByTime(50);
+  expect(results.slice(6)).toEqual(['during rejected localStop', 'after accepted', 'after running']);
+  actions.scheduler.stop();
+  pause(true);
+  pause(false);
+  session.submit({ ...reach, id: 'stopped' });
+  vi.advanceTimersByTime(50);
+  expect(results.at(-1)).toBe('stopped rejected localStop');
+});
+
+it('offers a controller only the sound that somebody plays for it', () => {
+  const whole = { start: vi.fn(), state: () => ({ phase: 'waiting' }) as const, stop: vi.fn() };
+  const receive = vi.fn(() => true);
+  for (const [sound, modes, answer] of [[whole, ['caption'], ['line rejected audioUnavailable', 'invalid']], [{ ...whole, receive }, ['caption', 'sound'], ['line accepted']]] as const) {
+    const sent: { session: string; kind: string; body: Record<string, unknown> }[] = [];
+    const socket = Object.assign(new EventTarget(), { bufferedAmount: 0, send: (text: string) => { sent.push(JSON.parse(text) as typeof sent[number]); }, close: vi.fn() });
+    vi.stubGlobal('WebSocket', class { constructor() { return socket; } });
+    const { actions, session } = setUp(null, sound);
+    expect(actions.link.connect({ address: 'ws://127.0.0.1:18457/', token: 'example', allows: { commands: true, text: false, contact: false } })).toBeNull();
+    socket.dispatchEvent(new Event('open'));
+    let seq = 0;
+    const say = (kind: string, body: object): void => {
+      socket.dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ v: 1, session: sent[0]!.session, seq: seq += 1, kind, body }) }));
+      vi.advanceTimersByTime(50);
+    };
+    say('welcome', {});
+    expect(sent.find(({ kind }) => kind === 'ready')!.body.capabilities).toMatchObject({ say: modes });
+    say('command', { id: 'line', action: 'say', text: 'Hi', mode: 'sound' });
+    say('audio', { id: 'line', offset: 0, pcm: 'AAA=', final: false, cues: [] });
+    expect(sent.slice(2).map(({ body: { id, status, reason } }) => [id, status, reason].filter(Boolean).join(' '))).toEqual(answer);
+    // The page itself may always play its own.
+    session.submit({ id: 'own', action: 'say', text: 'Hi', mode: 'sound' });
+    expect(actions.scheduler.abilities.say).toEqual(['caption', 'sound']);
+    actions.dispose();
+  }
+  expect(receive).toHaveBeenCalledOnce();
+  expect(whole.start).toHaveBeenCalledOnce();
+  vi.unstubAllGlobals();
 });

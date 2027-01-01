@@ -515,3 +515,29 @@ test('installs although opening the page renews the session', async ({ context, 
     await rm(fixture.directory, { force: true, recursive: true });
   }
 });
+
+test('what makes things solid is fetched with the first room that needs it, and never before', async () => {
+  const fixture = await buildFixture('on demand');
+  const read = async (path: string) => await readFile(resolve(fixture.directory, path), 'utf8');
+  try {
+    const solid = (await hashedFiles(fixture)).filter((name) => name.startsWith('rapier-'));
+    expect(solid).toHaveLength(1);
+    expect(await read('sw.js')).not.toContain('assets/rapier-');
+
+    // Everything the page loads by itself: what it names, and what that imports at its top.
+    const opening = [...(await read('index.html')).matchAll(/assets\/([\w-]+\.js)/gu)].map(([, name]) => name!);
+    const loaded = new Set<string>();
+    while (opening.length > 0) {
+      const name = opening.pop()!;
+      if (loaded.has(name)) continue;
+      loaded.add(name);
+      const map = JSON.parse(await read(`assets/${name}.map`)) as { sources: string[] };
+      expect(map.sources.filter((source) => source.includes('/@dimforge/')), name).toEqual([]);
+      const script = await read(`assets/${name}`);
+      for (const [, other] of script.matchAll(/(?:\bfrom|\bimport)\s*"\.\/([\w-]+\.js)"/gu)) opening.push(other!);
+    }
+    expect([...loaded].some((name) => name.startsWith('libraries-'))).toBe(true);
+  } finally {
+    await rm(fixture.directory, { force: true, recursive: true });
+  }
+});

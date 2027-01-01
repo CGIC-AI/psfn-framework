@@ -1,0 +1,27 @@
+import type { Place, Transform, Turn } from './scene.js';
+
+/** Where she stands and how she is turned: 0 looks along +z, and a quarter turn along +x. Metres and radians. */
+export interface Standing { readonly x: number; readonly z: number; readonly yaw: number }
+/** The smaller turn from one way of looking to another. */
+export const turnTo = (from: number, to: number): number => Math.atan2(Math.sin(to - from), Math.cos(to - from));
+
+/** Turns a direction. */
+export function rotate([x, y, z, w]: Turn, [a, b, c]: Place): Place {
+  const [u, v, t] = [2 * (y * c - z * b), 2 * (z * a - x * c), 2 * (x * b - y * a)];
+  return [a + w * u + y * t - z * v, b + w * v + z * u - x * t, c + w * t + x * v - y * u];
+}
+/** Where something is in the room that `inner` places within `outer`. */
+export function within({ p, q }: Transform, inner: Transform): Transform {
+  const [x, y, z] = rotate(q, inner.p);
+  const [a, b, c, d] = q;
+  const [e, f, g, h] = inner.q;
+  return {
+    p: [p[0] + x, p[1] + y, p[2] + z],
+    q: [d * e + a * h + b * g - c * f, d * f - a * g + b * h + c * e, d * g + a * f - b * e + c * h, d * h - a * e - b * f - c * g],
+  };
+}
+/** The way something looks on the floor, in radians: 0 is +z, and a quarter turn +x. */
+export function headingOf(q: Turn): number {
+  const [x, , z] = rotate(q, [0, 0, 1]);
+  return Math.atan2(x, z);
+}

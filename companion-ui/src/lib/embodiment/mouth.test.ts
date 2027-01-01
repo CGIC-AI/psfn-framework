@@ -79,6 +79,18 @@ describe('Mouth', () => {
     expect(mouth.open).toBe(0);
   });
 
+  it('knows from the cues that a line is over, and waits a while after sound alone', () => {
+    const [cued, heard] = [new Mouth(), new Mouth()];
+    cued.cue({ aa: 1, ih: 0, ou: 0, ee: 0, oh: 0 });
+    heard.hear(() => 1);
+    for (let time = 0; time < 1; time += FRAME) { cued.advance(FRAME); heard.advance(FRAME); }
+    cued.cue(null);
+    heard.hear(null);
+    for (let time = 0; time < 0.25; time += FRAME) { cued.advance(FRAME); heard.advance(FRAME); }
+    expect(cued.talking).toBeLessThan(0.01);
+    expect(heard.talking).toBeGreaterThan(0.3);
+  });
+
   it.each(VOWELS)('forms %s from the resonances of that vowel', (name, resonances) => {
     const mouth = new Mouth();
     play(mouth, vowel(resonances), 0.4);

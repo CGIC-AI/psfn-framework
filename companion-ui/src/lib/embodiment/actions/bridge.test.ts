@@ -1,16 +1,18 @@
-import { describe, expect, it } from 'vitest';
-import { ControllerBridge, type TextChannel } from './bridge.js';
+import { inspect } from 'node:util';
+import { describe, expect, it, vi } from 'vitest';
+import { ControllerBridge, type BridgeOptions, type TextChannel } from './bridge.js';
 import type { ActionResult } from './catalog.js';
 import { LocalController } from './local.js';
-import { bytesOf, parseFrame, PROTOCOL } from './messages.js';
+import { bytesOf, parseFrame, PROTOCOL, type ControllerResult, type SpeechChunk } from './messages.js';
 import { FakePerformer } from './performer-fixture.js';
+import type { Touch } from './policy.js';
 import { ActionScheduler } from './scheduler.js';
 
 interface Frame { v: number; session: string; seq: number; kind: string; body: Record<string, unknown> }
 const SESSION = 'takeSeat';
 
 /** A controller at the other end of a wire that has no clock of its own. */
-function dial(greet = true) {
+function dial(greet = true, more: Partial<BridgeOptions> = {}) {
   const body = new FakePerformer();
   const scheduler = new ActionScheduler(body, error => { throw error; });
   const heard: Frame[] = [];
@@ -24,8 +26,8 @@ function dial(greet = true) {
     close(code, reason) { Object.assign(wire, { code, reason }); },
     get backlog() { return wire.backlog; },
   };
-  const results: ActionResult[] = [];
-  const bridge = new ControllerBridge(scheduler, channel, { token: 'example-token', session: SESSION, now: () => wire.clock, onResult: result => { results.push(result); } });
+  const results: ControllerResult[] = [];
+  const bridge = new ControllerBridge(scheduler, channel, { speech: () => ({ receive: () => true }), ...more, token: 'example-token', session: SESSION, now: () => wire.clock, onResult: result => { results.push(result); } });
   const raw = (data: unknown): void => { receive(data); };
   const say = (kind: string, content: object = {}, over: object = {}): void => {
     raw(JSON.stringify({ v: 1, session: SESSION, seq: wire.seq += 1, kind, body: content, ...over }));
@@ -58,13 +60,13 @@ describe('the controller bridge', () => {
     };
     const { heard, kinds } = talk();
     expect(heard[0]).toEqual({ v: 1, session: SESSION, seq: 1, kind: 'hello', body: { token: 'example-token' } });
-    expect(heard[1]).toMatchObject({ kind: 'ready', body: { capabilities: { expressions: ['joy', 'surprise'] }, state: { posture: 'standing', active: [], anchors: [{ id: 'shelf' }] } } });
+    expect(heard[1]).toMatchObject({ kind: 'ready', body: { capabilities: { expressions: ['joy', 'surprise'] }, state: { posture: 'standing', active: [] } } });
     expect(kinds().slice(2)).toEqual([
       'result wave accepted', 'result line accepted', 'result second rejected busy', 'result wave running', 'result line running',
       'state', 'result line cancelled interrupted', 'result wave succeeded', 'result next accepted', 'result next running', 'result next succeeded',
     ]);
-    expect(heard.find(({ kind }) => kind === 'state')!.body).toEqual({
-      tick: 5, posture: 'standing', active: ['wave', 'line'], claimed: ['voice', 'rightArm'], stopped: false, anchors: [{ id: 'shelf', kind: 'surface' }],
+    expect(heard.find(({ kind }) => kind === 'state')!.body).toMatchObject({
+      tick: 5, posture: 'standing', active: ['wave', 'line'], claimed: ['voice', 'rightArm'], stopped: false, anchors: new FakePerformer().anchors,
     });
     expect(heard.map(({ seq }) => seq)).toEqual(heard.map((_, at) => at + 1));
     expect(talk().heard).toEqual(heard);
@@ -73,10 +75,10 @@ describe('the controller bridge', () => {
   it('answers what cannot be used with the number of the message, and goes on', () => {
     const { say, step, heard, kinds, wire, body } = dial();
     say('command', WAVE); say('command', WAVE); say('cancel', { id: 'nobody' }); say('command', { ...LINE, loud: true }); say('getState', { now: 1 });
-    say('command', { id: 'walk', action: 'moveTo', target: 'shelf' });
+    say('command', { id: 'juggle', action: 'juggle', balls: 3 });
     step();
     expect(heard.filter(({ kind }) => kind === 'problem').map(one => one.body)).toEqual([3, 4, 5, 6].map(refSeq => ({ refSeq, reason: 'invalid' })));
-    expect(kinds()).toContain('result walk rejected unsupported');
+    expect(kinds()).toContain('result juggle rejected unsupported');
     expect(body.begun).toBe(1);
     expect(wire.code).toBeNull();
   });
@@ -145,6 +147,7 @@ describe('the controller bridge', () => {
     for (let at = 0; at < 130 && wire.code === null; at += 1) { step(4); say('command', { ...WAVE, id: `w${at}` }); }
     step();
     expect(wire.code).toBe(1008);
+    expect(bridge.ending).toBe('limit exceeded');
     const stuck = dial();
     stuck.wire.backlog = 256 * 1024;
     stuck.say('getState');
@@ -175,6 +178,7 @@ describe('the controller bridge', () => {
     const names = Array.from({ length: 90 }, (_, at) => long(at));
     body.abilities = { ...body.abilities, expressions: names, gestures: names.map(name => ({ name, hands: ['left', 'right', 'both'] })) };
     body.anchors = names.map(id => ({ id, kind: id }));
+    bridge.announce();
     for (const [at, command] of [WAVE, LINE, { action: 'lookAt', target: 'viewer', durationMs: 500 }, { action: 'express', name: names[0], weight: 1, durationMs: 500 },
       { action: 'reach', hand: 'left', target: names[0], durationMs: 500 }, { action: 'gesture', name: names[0], hand: 'right' }].entries()) {
       say('command', { ...command, id: long(at) });
@@ -185,6 +189,189 @@ describe('the controller bridge', () => {
     expect(ready.kind).toBe('ready');
     expect((ready.body.state as { active: string[] }).active).toHaveLength(5);
     expect(bytesOf(JSON.stringify(ready))).toBeLessThan(PROTOCOL.frameBytes);
+  });
+
+  it('tells by itself when she can do something else, and only then', () => {
+    const { body, heard, say, step } = dial();
+    const ready = (): Frame[] => heard.filter(({ kind }) => kind === 'ready');
+    say('command', WAVE);
+    step(60);
+    expect(ready()).toHaveLength(1);
+    body.abilities = { ...body.abilities, say: ['caption'] };
+    step(16);
+    expect(ready()).toHaveLength(2);
+    expect(ready()[1]!.body).toMatchObject({ capabilities: { say: ['caption'] }, state: { active: ['wave'] } });
+    body.anchors = [];
+    step(16);
+    expect(ready()[2]!.body).toMatchObject({ state: { anchors: [] } });
+    expect(heard.map(({ seq }) => seq)).toEqual(heard.map((_, at) => at + 1));
+  });
+
+  it('leaves out the last names when they are too many for a frame, and takes no command for those', () => {
+    const { body, bridge, heard, kinds, say, step, wire } = dial();
+    const name = (at: number): string => `${String(at).padStart(2, '0')}${'x'.repeat(62)}`;
+    const names = Array.from({ length: 48 }, (_, at) => name(at));
+    const hands = ['left', 'right', 'both'] as const;
+    const wide = (count: number): 'viewer'[] => Array.from({ length: count }, () => 'viewer');
+    body.abilities = { ...body.abilities, lookAt: wide(300), expressions: names, gestures: names.map(one => ({ name: one, hands })) };
+    body.anchors = Array.from({ length: 32 }, (_, at) => ({ id: name(at), kind: name(at) }));
+    bridge.announce();
+    const { capabilities, state } = heard.at(-1)!.body as { capabilities: typeof body.abilities; state: { anchors: unknown[] } };
+    const [told, moves] = [capabilities.expressions, capabilities.gestures.map(one => one.name)];
+    expect(state.anchors).toHaveLength(32);
+    // The same names stay in both lists, and no more than necessary are gone.
+    expect(Math.abs(told.length - moves.length)).toBeLessThanOrEqual(1);
+    expect(told).toEqual(names.slice(0, told.length));
+    expect(told.length).toBeLessThan(48);
+    expect(bytesOf(JSON.stringify(heard.at(-1)))).toBeGreaterThan(PROTOCOL.frameBytes - 1500);
+    for (const [id, one] of [['known', told[0]], ['left-out', names[47]]] as const) say('command', { id, action: 'express', name: one, weight: 1, durationMs: 100 });
+    step();
+    expect(kinds().filter(line => /known|left-out|problem/u.test(line))).toEqual(['result known accepted', 'result left-out rejected unsupported', 'result known running']);
+    body.anchors = [];
+    body.abilities = { ...body.abilities, lookAt: wide(2000) };
+    step(16);
+    expect(wire).toMatchObject({ code: 1009 });
+  });
+
+  it('hands every command on as it came, also one it has never heard of', () => {
+    const { scheduler, say, step, kinds } = dial();
+    const asked: unknown[] = [];
+    const { connect } = scheduler;
+    scheduler.connect = (tell) => {
+      const session = connect.call(scheduler, tell);
+      return { ...session, submit(command) { asked.push(command); return true; } };
+    };
+    const other = new ControllerBridge(scheduler, { send: () => undefined, onClose: () => undefined, close: () => undefined, onMessage: (listener) => {
+      listener(JSON.stringify({ v: 1, session: 's', seq: 1, kind: 'welcome', body: {} }));
+      listener(JSON.stringify({ v: 1, session: 's', seq: 2, kind: 'command', body: { id: 'a', action: 'juggle', target: 'ball', hand: 'left' } }));
+    } }, { token: 't', session: 's', now: () => 0 });
+    expect(other.phase).toBe('ready');
+    expect(asked).toEqual([{ id: 'a', action: 'juggle', target: 'ball', hand: 'left' }]);
+    say('command', { id: 'juggle', action: 'juggle' });
+    step();
+    expect(kinds()).toContain('result juggle rejected unsupported');
+  });
+
+  it('takes 4096 ids in a session and is busy for every one after', () => {
+    const { say, step, results, wire } = dial();
+    for (let at = 0; at <= 4096; at += 1) {
+      wire.clock += 40;
+      say('command', { ...LINE, id: `n${at}`, mode: 'sound' });
+      say('cancel', { id: `n${at}` });
+      wire.clock += 40;
+      if (at % 64 === 0 || at >= 4095) step();
+    }
+    expect(wire.code).toBeNull();
+    expect(results.at(-1)).toMatchObject({ id: 'n4096', status: 'rejected', reason: 'busy' });
+    expect(results.filter(({ status }) => status === 'accepted')).toHaveLength(4096);
+  });
+
+  it('passes sound on to the line it belongs to and to no other', () => {
+    const played: SpeechChunk[] = [];
+    let open = true;
+    const call = dial(true, { speech: () => ({ receive(chunk) { played.push(chunk); return open; } }) });
+    const { say, step, heard } = call;
+    const sound = { offset: 0, pcm: 'AAA=', final: false, cues: [] };
+    const problems = (): unknown[] => heard.filter(({ kind }) => kind === 'problem').map(({ body }) => body);
+    say('audio', { id: 'line', ...sound });
+    say('command', { ...LINE, mode: 'sound' }); say('command', WAVE);
+    step();
+    expect(played).toEqual([]);
+    say('audio', { id: 'line', ...sound });
+    expect(played).toEqual([sound]);
+    say('audio', { id: 'wave', ...sound }); say('audio', { ...sound }); say('audio', { id: 'line', ...sound, rate: 48_000 });
+    expect(problems()).toEqual([2, 6, 7, 8].map(refSeq => ({ refSeq, reason: 'invalid' })));
+    open = false;
+    say('audio', { id: 'line', ...sound });
+    open = true;
+    say('cancel', { id: 'line' });
+    say('audio', { id: 'line', ...sound });
+    expect(problems().slice(4)).toEqual([9, 11].map(refSeq => ({ refSeq, reason: 'invalid' })));
+    expect(played).toHaveLength(2);
+    const muted = dial(true, { speech: () => null });
+    muted.say('command', { ...LINE, mode: 'sound' });
+    muted.step();
+    muted.say('audio', { id: 'line', ...sound });
+    expect(muted.kinds()).toContain('problem invalid');
+  });
+
+  it('counts sound for itself: 20 pieces a second, beside 30 other messages', () => {
+    const { say, wire } = dial();
+    const sound = { id: 'line', offset: 0, pcm: 'AAA=', final: false, cues: [] };
+    for (let at = 0; at < 20; at += 1) say('audio', sound);
+    for (let at = 0; at < 29; at += 1) say('getState');
+    expect(wire.code).toBeNull();
+    say('audio', sound);
+    expect(wire.code).toBe(1008);
+  });
+
+  it('hands on what the person writes only with their consent', () => {
+    const shy = dial();
+    expect(shy.bridge.tell('Hello')).toBe(false);
+    expect(shy.heard.at(-1)!.body.shares).toEqual([]);
+    shy.bridge.allow('text', true);
+    expect(shy.heard.at(-1)).toMatchObject({ kind: 'ready', body: { shares: ['text'] } });
+    expect(shy.bridge.tell(' ')).toBe(false);
+    expect(shy.bridge.tell('x'.repeat(1001))).toBe(false);
+    expect(shy.bridge.tell('Hello')).toBe(true);
+    expect(shy.heard.at(-1)).toMatchObject({ kind: 'input', body: { text: 'Hello' } });
+    shy.wire.backlog = 100_000;
+    expect(shy.bridge.tell('A secret')).toBe(true);
+    shy.bridge.allow('text', false);
+    shy.wire.backlog = 0;
+    shy.step();
+    expect(JSON.stringify(shy.heard)).not.toContain('A secret');
+    expect(shy.bridge.tell('More')).toBe(false);
+    expect(dial(false, { allows: { commands: true, text: true, contact: true } }).bridge.tell('Too early')).toBe(false);
+  });
+
+  it('tells of touches only while the person shares them, and never asks otherwise', () => {
+    const touches: Touch[] = [{ source: 'userRight', region: 'hand', intensity: 0.4 }];
+    let asked = 0;
+    const call = dial(true, { touches: () => { asked += 1; return touches; } });
+    call.step(10);
+    expect(asked).toBe(0);
+    call.bridge.allow('contact', true);
+    call.step(10);
+    touches.length = 0;
+    call.step(10);
+    const contacts = (): unknown[] => call.heard.filter(({ kind }) => kind === 'contact').map(({ body }) => body);
+    expect(contacts()).toMatchObject([{ phase: 'begin', tick: 12, intensity: 0.4 }, { phase: 'end', source: 'userRight', region: 'hand', tick: 23, durationMs: 167 }]);
+    touches.push({ source: 'userLeft', region: 'head', intensity: 1 });
+    call.step(5);
+    call.bridge.allow('contact', false);
+    call.step(10);
+    expect(contacts()).toHaveLength(3);
+    expect(call.heard.at(-1)).toMatchObject({ kind: 'ready', body: { shares: [] } });
+  });
+
+  it('lets the person take her back, ends what was under way, and refuses the rest as denied', () => {
+    const call = dial();
+    call.say('command', WAVE); call.say('command', LINE);
+    call.step();
+    call.bridge.allow('commands', false);
+    expect(call.body.going.size).toBe(0);
+    call.say('command', { ...LINE, id: 'more' }); call.say('command', { ...LINE, id: 'more' }); call.say('command', { id: 'bad' });
+    call.say('audio', { id: 'line', offset: 0, pcm: '', final: true, cues: [] });
+    call.step();
+    expect(call.kinds().slice(-6)).toEqual([
+      'problem invalid', 'problem invalid', 'problem denied', 'result wave cancelled interrupted', 'result line cancelled interrupted', 'result more rejected denied',
+    ]);
+    call.bridge.allow('commands', true);
+    call.say('command', { ...LINE, id: 'again' });
+    call.step();
+    expect(call.kinds()).toContain('result again accepted');
+  });
+
+  it('writes nothing to the console, and keeps no token', () => {
+    const spies = (['log', 'info', 'warn', 'error', 'debug'] as const).map(name => vi.spyOn(console, name).mockImplementation(() => undefined));
+    const call = dial(true, { allows: { commands: true, text: true, contact: true }, touches: () => [{ source: 'user', region: 'head', intensity: 1 }] });
+    call.say('command', LINE); call.say('command', { id: 7 }); call.bridge.tell('Private');
+    call.step(5);
+    expect(inspect(call.bridge, { depth: 3 })).not.toContain('example-token');
+    call.raw('{');
+    call.step(5);
+    for (const spy of spies) { expect(spy).not.toHaveBeenCalled(); spy.mockRestore(); }
   });
 
   it('makes no difference between a button in the page and a program far away', () => {
@@ -242,7 +429,7 @@ describe('the controller in the page', () => {
     expect(body.going.size).toBe(0);
     controller.enter('Look here');
     expect(controller.enter('Hello there')).toBe(false);
-    expect(lines).toEqual(['Everything is stopped. Choose Resume first.', 'You can choose: Hello, Look here, Stop, Resume.']);
+    expect(lines).toEqual(['Everything is stopped. Choose Resume first.', 'You can choose: Hello, Look here, Sit, Stand, Stop, Resume.']);
     controller.enter('Resume');
     controller.enter('Look here');
     scheduler.step();

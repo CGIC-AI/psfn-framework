@@ -6,7 +6,7 @@ import { loadModel } from '../load-model.js';
 import { companionModel, humanoidModel, motionFile } from '../model-fixture.js';
 import { PERSON, type Posing } from './posing.js';
 import { POSED, type SavedPose } from './saved-pose.js';
-import type { Effector } from './solver.js';
+import type { Effector } from './effectors.js';
 
 const signal = new AbortController().signal;
 const WATCHING = new Vector3(0, 1.75, 1.6);

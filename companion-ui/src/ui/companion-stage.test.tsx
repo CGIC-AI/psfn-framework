@@ -21,6 +21,8 @@ const stageHandle = () => ({
   setPaused: vi.fn(), setStill: vi.fn(), dispose: vi.fn(),
   setPosing: vi.fn(), reach: vi.fn(() => true), pin: vi.fn(() => true), held: [], pose: vi.fn(() => null), takePose: vi.fn(() => true),
   abilities: null, gesture: 'none', steps: 0, dropGesture: vi.fn(), setMouth: vi.fn(),
+  setScene: vi.fn(async () => undefined), room: null, go: vi.fn(() => false), going: 'none', halt: vi.fn(), posture: 'standing', seat: null, standing: null,
+  look: vi.fn(), sees: true, objects: null, setYielding: vi.fn(), yielding: false, touches: [], wardrobe: null, snapshot: vi.fn(() => null), restore: vi.fn(async () => undefined),
 }) satisfies EmbodimentStage;
 /** The stage that the component builds next, and what it tells the component. */
 function nextStage(stage = stageHandle()) {

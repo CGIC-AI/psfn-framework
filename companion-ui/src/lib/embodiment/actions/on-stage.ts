@@ -1,11 +1,15 @@
 import { EMBODIMENT_EXPRESSIONS, holdFor, type EmbodimentExpression, type EmbodimentGesture } from '../protocol.js';
 import type { PERSON as PERSON_ON_STAGE } from '../reach/posing.js';
-import type { Effector } from '../reach/solver.js';
-import type { EmbodimentStage } from '../stage.js';
-import { LIMITS, ticksFor, type Abilities, type ActionResult, type Anchor, type Claim, type Hand, type Point, type Target } from './catalog.js';
+import type { Effector } from '../reach/effectors.js';
+import { openSpeaker, type Speaker } from '../speech/speaker.js';
+import { StreamedSpeech } from '../speech/speech.js';
+import type { EmbodimentStage, StageObjects } from '../stage.js';
+import { LIMITS, ticksFor, VIEWER, type Abilities, type ActionResult, type Anchor, type Claim, type Hand, type Point, type Target } from './catalog.js';
 import type { CueTrack } from './cues.js';
-import type { Performer, SoundState } from './performer.js';
+import type { SpeechChunk } from './messages.js';
+import type { Destination, Doing, HeldObjects, Performer, Posture, SoundState } from './performer.js';
 import { ActionScheduler, type ActionSession } from './scheduler.js';
+import { ControllerLink, type ControllerLinkOptions } from './socket.js';
 
 /** An anchor and where it is right now. */
 export interface AnchorPlace extends Anchor { readonly at: Point }
@@ -16,16 +20,23 @@ export interface LineSound {
   readonly state: () => SoundState;
   /** Fades out within 15 ms. Called after every line, also after one that was heard to its end. */
   readonly stop: () => void;
+  /** Takes a piece of a line that a controller streams; false when no line waits for it. Without this a controller is offered captions only. */
+  readonly receive?: (chunk: SpeechChunk) => boolean;
 }
 
 /** What the page around the stage contributes. */
 export interface ActionPage {
-  /** Shows a line, or nothing for null. */
+  /** Shows a line, also one that is heard, or nothing for null. */
   readonly caption: (text: string | null) => void;
+  /** Without it lines are streamed: `unmute` turns that on, and `speech` takes their sound. */
   readonly sound?: LineSound;
-  /** Places a hand can be sent to by name. Asked anew each time. */
+  /** Places she can look at or reach for, besides those of the scene. Asked anew each time. */
   readonly anchors?: () => readonly AnchorPlace[];
-  /** Called once a step, for example to `tend` the bridge of a controller. */
+  /** Every `wss` address of a controller that the person may choose for `link`. */
+  readonly addresses?: readonly string[];
+  /** Hears every result of that controller too. */
+  readonly onResult?: ControllerLinkOptions['onResult'];
+  /** Called once a step. */
   readonly step?: () => void;
 }
 
@@ -41,6 +52,8 @@ const LEAVE_MS = 500;
 /** A hand that came no nearer, by more than this in metres, for so many steps will not get there. */
 const NEARER = 0.001;
 const STALLED = ticksFor(500);
+/** What she looks at may be out of her sight for so many of her steps, for example while she turns. */
+const UNSEEN = ticksFor(500);
 /** The hand is there; see `run.ts`. */
 const THERE = 0.02;
 
@@ -58,34 +71,75 @@ const HELD: Readonly<Record<Effector, readonly Claim[]>> = {
 /** How near a hand has come so far, and how many steps the figure had taken then. */
 interface Approach { best: number; since: number }
 
+const isReason = (why: string): why is Exclude<Doing, boolean> => why === 'unreachable' || why === 'blocked' || why === 'missingTarget' || why === 'unsupported';
+
 /** The body of the actions, as the stage offers it. */
 class StageBody implements Performer {
-  readonly posture = 'standing';
+  private target: Target | null = null;
+  /** How many steps she had taken when she last saw it. */
+  private seenAt = 0;
+  private sentAway = false;
+  private readonly refused = new Map<Hand, Doing>();
   private face: { readonly name: EmbodimentExpression; readonly weight: number } | null = null;
   private looking = false;
   private readonly approaches = new Map<Hand, Approach>();
 
-  constructor(private readonly stage: EmbodimentStage, private readonly page: ActionPage) {}
+  constructor(private readonly stage: EmbodimentStage, private readonly page: ActionPage, private readonly voice: () => LineSound | null) {}
 
   get abilities(): Abilities {
     const able = this.stage.abilities;
-    const say = this.page.sound ? ['caption', 'sound'] as const : ['caption'] as const;
-    if (!able) return { lookAt: [], expressions: [], gestures: [], say, reach: [] };
+    const say = this.voice() ? ['caption', 'sound'] as const : ['caption'] as const;
+    const none: Abilities = { lookAt: [], expressions: [], gestures: [], say, reach: [], moveTo: false, sit: false, stand: false, pickUp: [], place: [] };
+    if (!able) return none;
+    const walks = able.travels && !able.calm;
+    const hands = able.calm ? [] : this.objects?.able ?? [];
     return {
-      lookAt: ['viewer'],
+      lookAt: ['viewer', 'anchor', 'point'],
       expressions: EMBODIMENT_EXPRESSIONS,
       // Her motions move the whole body, so both arms are taken.
       gestures: able.gestures.map(name => ({ name, hands: ['both'] })),
       say,
       reach: able.poses ? ['left', 'right'] : [],
+      // She may always get up again.
+      moveTo: walks, sit: walks, stand: able.travels, pickUp: hands, place: hands,
     };
   }
 
-  get anchors(): readonly Anchor[] { return this.page.anchors?.() ?? []; }
+  get posture(): Posture { return this.stage.posture; }
+  get seat(): string | null { return this.stage.seat; }
+  get held(): HeldObjects {
+    const { objects } = this;
+    const [left, right] = [objects?.holds('left'), objects?.holds('right')];
+    return { ...(left && { left }), ...(right && { right }) };
+  }
+  private get objects(): StageObjects | null { return this.stage.objects; }
+
+  get anchors(): readonly AnchorPlace[] {
+    const own = this.stage.room?.anchors.map(({ id, kind, world: { p: [x, y, z] } }) => ({ id, kind, at: { x, y, z } })) ?? [];
+    return [...own, ...this.page.anchors?.() ?? []];
+  }
+
+  private find(target: Target): Point | null {
+    return typeof target === 'string' ? this.anchors.find(({ id }) => id === target)?.at ?? null : target;
+  }
 
   look(target: Target | null): void {
-    this.looking = target !== null;
-    this.act();
+    const place = target === null || target === VIEWER ? null : target;
+    const looking = target === VIEWER;
+    this.target = place;
+    this.seenAt = this.stage.steps;
+    if (place) this.seeing(); else this.stage.look(null);
+    if (looking !== this.looking) { this.looking = looking; this.act(); }
+  }
+
+  seeing(): Doing {
+    const { stage, target } = this;
+    if (target === null) return true;
+    const at = this.find(target);
+    stage.look(at && [at.x, at.y, at.z]);
+    if (!at) return 'missingTarget';
+    if (stage.sees) this.seenAt = stage.steps;
+    return stage.steps - this.seenAt >= UNSEEN ? 'unreachable' : stage.sees;
   }
 
   express(name: string | null, weight: number): void {
@@ -102,7 +156,7 @@ class StageBody implements Performer {
 
   reach(hand: Hand, target: Target | null): void {
     this.approaches.delete(hand);
-    const at = typeof target === 'string' ? this.page.anchors?.().find(({ id }) => id === target)?.at : target;
+    const at = target && this.find(target);
     this.stage.reach(WRIST[hand], at ? [at.x, at.y, at.z] : null, { owner: OWNER });
     if (at) this.approaches.set(hand, { best: Infinity, since: this.stage.steps });
   }
@@ -118,13 +172,40 @@ class StageBody implements Performer {
     if (missing <= THERE || missing < approach.best - NEARER) approach.since = steps;
     approach.best = Math.min(approach.best, missing);
     // Counted in her own steps: a body that nobody draws does not move, which says nothing about its reach.
-    return steps - approach.since >= STALLED ? 'unreachable' : missing;
+    if (steps - approach.since < STALLED) return missing;
+    return this.objects?.blocked(hand) ? 'blocked' : 'unreachable';
   }
 
+  go(to: Destination): void { this.sentAway = this.stage.go(to); }
+  travelling(): Doing {
+    const { going } = this.stage;
+    // Somebody holds her feet, or took the way back.
+    if (!this.sentAway || going === 'none') return 'blocked';
+    return going === 'going' ? true : going === 'there' ? false : going;
+  }
+  stay(): void { this.stage.halt(); }
+
+  handle(hand: Hand, task: 'pickUp' | 'place', target: string): void {
+    const why = this.objects ? this.objects[task](hand, target) : 'missingTarget';
+    if (why === null) this.refused.delete(hand); else this.refused.set(hand, isReason(why) ? why : 'blocked');
+  }
+  handling(hand: Hand): Doing {
+    const state = this.refused.get(hand) ?? this.objects?.state(hand) ?? 'blocked';
+    if (typeof state === 'boolean') return state;
+    return state === 'running' ? true : state === 'succeeded' ? false : isReason(state) ? state : 'blocked';
+  }
+  dropTask(hand: Hand): void { this.objects?.interrupt(hand); }
+
   caption(text: string | null): void { this.page.caption(text); }
-  startSound(text: string, cues: CueTrack): void { this.page.sound?.start(text, cues); }
-  sound(): SoundState { return this.page.sound?.state() ?? { phase: 'failed', reason: 'audioUnavailable' }; }
-  stopSound(): void { this.page.sound?.stop(); }
+  startSound(text: string, cues: CueTrack): void {
+    this.page.caption(text);
+    this.voice()?.start(text, cues);
+  }
+  sound(): SoundState { return this.voice()?.state() ?? { phase: 'failed', reason: 'audioUnavailable' }; }
+  stopSound(): void {
+    this.page.caption(null);
+    this.voice()?.stop();
+  }
   mouth(shape: Parameters<Performer['mouth']>[0]): void { this.stage.setMouth(shape); }
 
   /** The stage knows one thing at a time that she does, so each request names everything that is still wanted. */
@@ -139,12 +220,20 @@ class StageBody implements Performer {
   }
 }
 
+/** The same sound for a controller, where it takes what one streams. */
+const streamed = (sound: LineSound): { readonly receive: NonNullable<LineSound['receive']> } | null => (sound.receive ? { receive: chunk => sound.receive!(chunk) } : null);
+
 /**
  * Actions for a figure on a stage. Keeps their clock, also while the page is hidden, and takes an arm away from them as
- * soon as the person holds it. While it is in use nobody else should call `act`, `reach` or `setMouth` on that stage.
+ * soon as the person holds it. While it is in use nobody else should call `act`, `reach`, `look`, `go` or `setMouth` on that stage.
  */
 export class StageActions {
   readonly scheduler: ActionScheduler;
+  /** The one controller outside the page. None is connected until the person asks for it. */
+  readonly link: ControllerLink;
+  /** Takes the sound of the line under way, from the page; a controller streams its own. Null while she is muted. */
+  speech: StreamedSpeech | null = null;
+  private speaker: Speaker | null = null;
   private readonly life = new AbortController();
   private held: readonly Claim[] = [];
   private last = performance.now();
@@ -154,19 +243,44 @@ export class StageActions {
   private timer: ReturnType<typeof setInterval> | undefined;
 
   constructor(private readonly stage: EmbodimentStage, private readonly page: ActionPage) {
-    this.scheduler = new ActionScheduler(new StageBody(stage, page));
+    this.scheduler = new ActionScheduler(new StageBody(stage, page, () => page.sound ?? this.speech));
+    this.link = new ControllerLink(this.scheduler, {
+      addresses: page.addresses ?? [], onResult: page.onResult, speech: () => (page.sound ? streamed(page.sound) : this.speech), touches: () => stage.touches,
+    });
     document.addEventListener('visibilitychange', () => { this.run(); }, { signal: this.life.signal });
     this.run();
   }
 
   connect(tell: (result: ActionResult) => void): ActionSession { return this.scheduler.connect(tell); }
 
+  /** Lets her be heard. Call it while the person presses something, or the browser refuses and this rejects. */
+  async unmute(): Promise<void> {
+    if (this.speaker) return;
+    const speaker = await openSpeaker();
+    // Pressed twice, or too late.
+    if (this.speaker || this.life.signal.aborted) { speaker.close(); return; }
+    this.speaker = speaker;
+    this.speech = new StreamedSpeech(speaker);
+    this.stage.setSpeech(this.speech.loudness);
+  }
+
+  /** A line that is being spoken fails. Captions go on. */
+  mute(): void {
+    if (!this.speaker) return;
+    this.speech!.stop();
+    this.speaker.close();
+    this.stage.setSpeech(null);
+    this.speaker = this.speech = null;
+  }
+
   /** Ends everything. Callers still hear how. */
   dispose(): void {
     if (this.life.signal.aborted) return;
     this.life.abort();
     this.rest();
+    this.link.disconnect();
     this.scheduler.stop();
+    this.mute();
     // Inside a step that one delivers the rest when it is done.
     if (!this.stepping) this.step();
   }
@@ -200,10 +314,12 @@ export class StageActions {
     this.held = held;
     if (taken.length > 0) this.scheduler.grab(taken);
     if (left.length > 0) this.scheduler.letGo(left);
+    this.scheduler.suspend(this.stage.abilities?.paused ?? false);
     this.stepping = true;
     this.scheduler.step();
     this.stepping = false;
     if (this.life.signal.aborted) this.scheduler.step();
+    this.link.tend();
     this.page.step?.();
   }
 }

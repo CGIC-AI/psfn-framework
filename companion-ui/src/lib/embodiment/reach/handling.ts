@@ -3,7 +3,7 @@ import { clamp } from '../ease.js';
 import { Drag } from './drag.js';
 import { Handles } from './handles.js';
 import { PERSON, type Posing } from './posing.js';
-import { EFFECTORS, type Effector } from './solver.js';
+import { EFFECTORS, type Effector } from './effectors.js';
 
 /** Two taps this close to each other, in milliseconds, pin a handle; a tap strays no further than this, in CSS pixels. */
 const DOUBLE_MS = 400;

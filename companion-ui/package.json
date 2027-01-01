@@ -37,6 +37,7 @@
     "vitest": "4.1.12"
   },
   "dependencies": {
+    "@dimforge/rapier3d-compat": "0.21.0",
     "@pixiv/three-vrm": "3.5.4",
     "@pixiv/three-vrm-animation": "3.5.4",
     "lucide-react": "1.20.0",

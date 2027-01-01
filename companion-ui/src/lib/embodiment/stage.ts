@@ -1,6 +1,7 @@
-import { AnimationMixer, Raycaster, Texture, Vector2, Vector3, WebGLRenderer, type Object3D } from 'three';
+import { AnimationMixer, PerspectiveCamera, Raycaster, Texture, Vector2, Vector3, WebGLRenderer, type Object3D } from 'three';
 import type { EmbodimentActionPayload, EmbodimentGesture } from './protocol.js';
 import { createOwnPicture, createStudioWall, type Backdrop } from './backdrop.js';
+import type { Touch } from './actions/policy.js';
 import { Companion, measure, type StageMotion } from './companion.js';
 import type { GestureState, Reaction, TurnState } from './director.js';
 import type { KeepStroke } from './finger.js';
@@ -12,8 +13,10 @@ import { LiveRoom, type LiveRoomState } from './live-room.js';
 import type { PhotoPoseControls } from './photo-poses.js';
 import type { RoomMode } from './room-modes.js';
 import type { Stride } from './walk.js';
-import { pause } from './ease.js';
+import { approach, pause } from './ease.js';
 import { loadModel } from './load-model.js';
+import type { Side } from './hands.js';
+import type { CarryRefusal, CarryState } from './objects/carrier.js';
 import { AvatarModelError } from './model-file.js';
 import type { MouthShape, SpeechSource } from './mouth.js';
 import { Passthrough, type PassthroughState } from './passthrough.js';
@@ -23,13 +26,22 @@ import { chooseDeviceClass, PictureGovernor, readDevice, type DeviceClass, type 
 import { Handling } from './reach/handling.js';
 import type { Held, ReachOptions } from './reach/posing.js';
 import type { SavedPose } from './reach/saved-pose.js';
-import type { Effector } from './reach/solver.js';
+import type { Effector } from './reach/effectors.js';
 import { disposeScenes } from './resources.js';
 import { guessRoles } from './roles.js';
 import { FIRST_SCENE, type StageBackdrop, type StageFraming, type StageLight, type StageLook } from './scene.js';
+import { isSame, misplaced, movedIn, rootAt, type StageState } from './state.js';
 import { Studio } from './studio.js';
 import type { BodyRegion } from './touch.js';
 import { View } from './view.js';
+import type { AvatarPackage } from './sidecars/package.js';
+import type { Wardrobe } from './wardrobe/index.js';
+import type * as World from './world/index.js';
+import type { RoomView } from './world/furniture.js';
+import { headingOf, type Standing } from './world/place.js';
+import type { Room } from './world/room.js';
+import type { Scene } from './world/scene.js';
+import type { Going, Order, Posture } from './world/travel.js';
 
 export interface StageModel {
   readonly data: File | ArrayBuffer;
@@ -37,6 +49,8 @@ export interface StageModel {
   readonly materialRoles?: Readonly<Record<string, string>> | undefined;
   /** Motions she needs from the first moment; more can follow with `addMotions`. */
   readonly motions?: readonly StageMotion[] | undefined;
+  /** The package that the model came in. It gives her a wardrobe, and says what her materials are. */
+  readonly avatar?: AvatarPackage | undefined;
 }
 
 export interface StageOptions {
@@ -74,6 +88,41 @@ export interface StageAbilities {
   readonly gestures: readonly EmbodimentGesture[];
   /** Whether parts of her can be led, which takes a figure with all of its limbs. */
   readonly poses: boolean;
+  /** Whether there is a room around her and she has legs to walk through it. */
+  readonly travels: boolean;
+  /** She keeps still, as for people who prefer reduced motion. */
+  readonly calm: boolean;
+  /** She takes no steps, because the page has paused the stage or the graphics card took the picture away. */
+  readonly paused: boolean;
+}
+
+/** How a room is entered. */
+export interface SceneOptions {
+  /** Where she is at once, instead of where the scene lets somebody in. */
+  readonly start?: Standing;
+  /** The anchor of a seat: she begins by sitting down there, which takes a little more than a second. */
+  readonly seat?: string;
+  /** Reads a GLB that the scene names. Without it, and where one cannot be read, the plain shapes stay. */
+  readonly asset?: (path: string, signal: AbortSignal) => Promise<ArrayBuffer>;
+}
+
+/** What her hands can do with the things in the room. */
+export interface StageObjects {
+  /** The hands that can take something, which needs fingers. */
+  readonly able: readonly Side[];
+  /** Takes a thing by one of its grips. Null when she has begun; `state` tells how it goes on. */
+  readonly pickUp: (side: Side, grip: string) => CarryRefusal | null;
+  /** Puts down what this hand holds on a free surface. */
+  readonly place: (side: Side, surface: string) => CarryRefusal | null;
+  readonly state: (side: Side) => CarryState;
+  /** The id of what a hand holds. */
+  readonly holds: (side: Side) => string | null;
+  /** Ends what this hand is doing. What it carries stays in it. */
+  readonly interrupt: (side: Side) => void;
+  /** Lets go at once. The thing settles below, or goes back to where it last stood. */
+  readonly drop: (side: Side) => void;
+  /** Whether furniture held this arm back in the last step. */
+  readonly blocked: (side: Side) => boolean;
 }
 
 export interface EmbodimentStage {
@@ -103,6 +152,47 @@ export interface EmbodimentStage {
   setMouth: (shape: Readonly<MouthShape> | null) => void;
   /** What stands behind her; `own` is the picture of the person. The one before stays until this one can be seen. */
   setBackdrop: (backdrop: StageBackdrop, own?: Blob) => Promise<void>;
+  /**
+   * Puts her into a room with things in it, where she can walk, sit and reach for something, in place of the backdrop.
+   * Null takes it away. She is there at once; the promise waits for the files of the things, and for what makes them
+   * solid: until then `objects` is null. Not in a live room or a headset: there she stands as if there were no room
+   * until that is over.
+   */
+  setScene: (scene: Scene | null, options?: SceneOptions) => Promise<void>;
+  /** Where everything is right now. Whoever moves something says so here. */
+  readonly room: Room | null;
+  /** Sends her to an anchor, or makes her stand up; `going` tells how that is. False when something holds her feet, or she cannot walk here. */
+  go: (order: Order) => boolean;
+  readonly going: Going;
+  /** Takes that back. She goes on to the closer place where she is held up. */
+  halt: () => void;
+  readonly posture: Posture;
+  /** The anchor of the seat she uses. */
+  readonly seat: string | null;
+  /** Where she stands and how she is turned. */
+  readonly standing: Standing | null;
+  /** Lets her look at a place in the room instead of the person. Null gives her eyes back. */
+  look: (at: readonly [x: number, y: number, z: number] | null) => void;
+  /** Whether what she looks at is in her sight. */
+  readonly sees: boolean;
+  /** Her hands among the things. Null without a room, and while nobody here can use them. */
+  readonly objects: StageObjects | null;
+  /** Lets her arms give way to whoever pushes them, in this room and the next ones. At first they do not. */
+  setYielding: (on: boolean) => void;
+  /** Whether they do. False again by itself when the simulation got out of hand. */
+  readonly yielding: boolean;
+  /** Where the person touches her right now. Who may hear of it is for the page to ask. */
+  readonly touches: readonly Touch[];
+  /** Her clothes and her build. Null for somebody who came without a package. */
+  readonly wardrobe: Wardrobe | null;
+  /** How she and the room are right now; null while nobody is here. What she holds is meant where it last stood, and a way she is on where it began. */
+  snapshot: () => StageState | null;
+  /**
+   * Brings a state back: clothes, things, place, seat and pose. The room has to be there already. It is checked as a whole
+   * first. Rejects with the reason when something does not fit, when the room changes or when `signal` is aborted while her
+   * clothes are being fetched, and then she has on what she wore before and nothing has changed.
+   */
+  restore: (state: StageState, signal?: AbortSignal) => Promise<void>;
   setLight: (light: StageLight) => void;
   setLook: (look: StageLook) => void;
   /** `insets` are the parts of the canvas that the page covers with its own controls. */
@@ -144,6 +234,7 @@ interface Performer {
   readonly figure: Figure;
   /** Null for a plain model, which can only be looked at. */
   readonly companion: Companion | null;
+  readonly wardrobe: Wardrobe | null;
   readonly governor: PictureGovernor;
   advance: (dt: number, eye: Vector3, still: boolean, stride?: Stride) => void;
   dispose: () => void;
@@ -156,6 +247,8 @@ const SPARE_PIXELS = 6_000_000;
 const GIVE_UP_MS = 10_000;
 const NO_INSETS: StageInsets = { top: 0, bottom: 0 };
 const ORIGIN: Readonly<Vector3> = new Vector3();
+/** How late the camera comes after her when she walks, in seconds. */
+const FOLLOW_SECONDS = 0.35;
 
 /**
  * A stage for one companion on a canvas of its own. It knows nothing about the page around it: feed
@@ -187,13 +280,27 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
       if (!companion || !posing || live.busy || live.view || passthrough.presenting || paused || lost) return null;
       return { posing, handle: effector => companion.handle(effector), size: companion.size };
     },
-    camera: () => view.camera,
+    camera: () => lens(),
     cast: point => cast(point).ray,
     changed() { stale = true; },
     holding(on) { view.enabled = !on && !live.view; },
   });
   studio.scene.add(handling.handles.group);
   const view = new View(canvas);
+  /** The camera of `view` knows her only at the place where the file has her. This one is the same, gone along with her. */
+  const gone = new PerspectiveCamera();
+  const carried = new Vector3();
+  /** The room she is in, and what it looks like. */
+  let room: { readonly now: Room; readonly world: typeof World; readonly view: RoomView; readonly life: AbortController } | null = null;
+  /** Counts what was asked for, because a room takes a moment to come. */
+  let rooms = 0;
+  let yielding = false;
+  /** What was brought back last. Places that are still the same are saved as they were. */
+  let brought: StageState | null = null;
+  /** What shall stand behind her while there is no room. */
+  let chosen: readonly [StageBackdrop, Blob?] = ['studio'];
+  /** Where the lights have followed her to. */
+  const lit = new Vector3();
   const lessMotion = matchMedia('(prefers-reduced-motion: reduce)');
   let rich: Hifi | null = null;
   let performer: Performer | null = null;
@@ -279,12 +386,13 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
     } else if (passthrough.presenting) run();
     wasPresenting = passthrough.presenting;
   }, (elapsed, camera, eye) => {
-    if (!performer || lost || paused) return;
+    if (!performer || lost || paused || performer.companion?.refitting) return;
     const calm = still || lessMotion.matches;
     reportFraming('full', calm);
     studio.advance(elapsed);
+    elsewhere(performer, true);
     performer.advance(elapsed, eye, calm);
-    studio.ground(performer.companion?.feet() ?? [], performer.figure.floor);
+    underfoot(performer);
     picture.drawPassthrough(camera);
   });
   let wasPresenting = false;
@@ -315,8 +423,44 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
     if (shot !== framed?.shot || drawn !== framed.drawn) options.onFramed?.(framed = { shot, drawn });
   }
 
+  /** A live room or a headset has a floor of its own. */
+  function elsewhere({ companion }: Performer, away: boolean): void {
+    if (companion) companion.away = away;
+    if (room) room.view.root.visible = !away;
+  }
+
+  /** Lights and shadows where she is now. */
+  function underfoot({ companion, figure }: Performer): void {
+    const { x, y, z } = companion?.travelled ?? ORIGIN;
+    if (lit.x !== x || lit.y !== y || lit.z !== z) {
+      lit.set(x, y, z);
+      studio.fit({ ...figure, x: figure.x + x, z: figure.z + z, floor: figure.floor + y, crown: figure.crown + y });
+    }
+    studio.ground(companion?.feet() ?? [], figure.floor + y, companion?.standing.yaw ?? 0);
+  }
+
+  function lens(): PerspectiveCamera {
+    if (carried.lengthSq() === 0) return view.camera;
+    gone.copy(view.camera);
+    gone.position.add(carried);
+    gone.updateMatrixWorld();
+    return gone;
+  }
+
+  /** The camera goes after her; true while it still does. */
+  function accompany(companion: Companion | null, elapsed: number): boolean {
+    const { x, y, z } = companion?.travelled ?? ORIGIN;
+    const away = Math.hypot(x - carried.x, z - carried.z);
+    if (away < 1e-3 && carried.y === y) return false;
+    const after = (from: number, to: number): number => approach(from, to, elapsed, FOLLOW_SECONDS);
+    carried.set(after(carried.x, x), y, after(carried.z, z));
+    return true;
+  }
+
   function play(current: Performer, elapsed: number): void {
     const { companion, governor } = current;
+    // She is changing. The last picture stays until she is done.
+    if (companion?.refitting) return;
     const calm = still || lessMotion.matches;
     // She moves under the finger, and the camera does too.
     if (hand.at) companion?.feel(cast(hand.at).ray);
@@ -324,40 +468,45 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
     hover(companion);
     // A still picture is hardly ever drawn, so it needs no saving; and another size would empty it.
     if (!calm && governor.frame(elapsed)) sharpen(governor);
-    const room = live.view;
-    if (room) {
-      if (room.measured && room.frameId === undefined) {
+    const real = live.view;
+    elsewhere(current, real !== null);
+    if (real) {
+      if (real.measured && real.frameId === undefined) {
         renderer.clear();
         return;
       }
-      const stride = room.advance(elapsed, calm);
-      reportFraming(room.photo?.shot ?? 'full', calm);
+      const stride = real.advance(elapsed, calm);
+      reportFraming(real.photo?.shot ?? 'full', calm);
       const relit = studio.advance(elapsed);
-      current.advance(elapsed, room.camera.position, calm, stride);
-      studio.ground(companion?.feet() ?? [], current.figure.floor);
-      if (room.backdrop) {
+      current.advance(elapsed, real.camera.position, calm, stride);
+      underfoot(current);
+      if (real.backdrop) {
         if (relit) picture.refresh();
-        picture.advance(room.backdrop.camera, elapsed);
-        picture.draw(room.camera, room.backdrop.distance, governor.step.glow, room.backdrop.camera);
-      } else picture.drawPassthrough(room.camera);
+        picture.advance(real.backdrop.camera, elapsed);
+        picture.draw(real.camera, real.backdrop.distance, governor.step.glow, real.backdrop.camera);
+      } else picture.drawPassthrough(real.camera);
       live.afterDraw();
       return;
     }
     const expressing = (): boolean => companion?.expressing ?? false;
     // A camera that went after her head would lead the finger that holds it.
     if (!handling.holding) headMoved.copy(companion?.headMoved ?? ORIGIN);
-    const moved = view.advance(elapsed, headMoved, companion?.liftedHands() ?? null);
+    const follows = !handling.holding && accompany(companion, elapsed);
+    const moved = view.advance(elapsed, headMoved, companion?.liftedHands()?.map(hand => hand.sub(carried)) ?? null);
     reportFraming(view.visible, calm);
     const relit = studio.advance(elapsed);
     if (relit) picture.refresh();
-    const changing = [moved, stale, !calm, companion?.posing?.active ?? false, expressing(), relit, picture.advance(view.camera, elapsed)];
-    current.advance(elapsed, view.camera.position, calm);
-    if (!changing.includes(true) && !expressing()) return;
+    const camera = lens();
+    const changing = [moved, follows, stale, !calm, companion?.posing?.active ?? false, companion?.moving ?? false, expressing(), relit, picture.advance(camera, elapsed)];
+    current.advance(elapsed, camera.position, calm);
+    // After her: what she carries is where her hand is in this picture.
+    const furnished = room?.view.follow() ?? false;
+    if (!changing.includes(true) && !furnished && !expressing()) return;
     stale = false;
     handling.show();
-    studio.ground(companion?.feet() ?? [], current.figure.floor);
-    if (options.hud) picture.drawPassthrough(view.camera);
-    else picture.draw(view.camera, view.distance, governor.step.glow);
+    underfoot(current);
+    if (options.hud) picture.drawPassthrough(camera);
+    else picture.draw(camera, view.distance, governor.step.glow);
   }
 
   function sharpen({ step: { pixels, shadow, rich: detail } }: PictureGovernor): void {
@@ -398,18 +547,18 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
   }
 
   function cast(event: Pick<PointerEvent, 'clientX' | 'clientY'>): Raycaster {
-    const camera = live.view?.camera ?? view.camera;
+    const camera = live.view?.camera ?? lens();
     const { left, top, width, height } = canvas.getBoundingClientRect();
     const caster = new Raycaster();
     caster.setFromCamera(new Vector2((event.clientX - left) / width * 2 - 1, 1 - (event.clientY - top) / height * 2), camera);
     return caster;
   }
 
-  /** Nobody holds her any more, neither the person nor a program. Pins and a pose stay. */
+  /** Nobody holds her any more, neither the person nor a program. Pins, a pose and what she carries stay. */
   function letGo(): void {
     handling.stop();
     handling.handles.group.visible = false;
-    performer?.companion?.posing?.stop();
+    performer?.companion?.letGo();
   }
 
   function touch(event: PointerEvent): void {
@@ -442,13 +591,15 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
   }, { signal: ended });
   canvas.addEventListener('pointercancel', () => { floorTap = null; }, { signal: ended });
 
-  async function prepare({ data, materialRoles: told = {}, motions = [] }: StageModel, signal: AbortSignal): Promise<Performer> {
+  async function prepare({ data, avatar, materialRoles: told = avatar?.sidecars.body?.materials ?? {}, motions = [] }: StageModel, signal: AbortSignal): Promise<Performer> {
     const model = await loadModel(data, signal);
     const root = model.gltf.scene;
     const materialRoles = Object.keys(told).length > 0 ? told : guessRoles(root);
     let companion: Companion | null = null;
+    let wardrobe: Wardrobe | null = null;
     const mixer = new AnimationMixer(root);
     const dispose = (): void => {
+      wardrobe?.dispose();
       companion?.dispose();
       mixer.stopAllAction();
       mixer.uncacheRoot(root);
@@ -456,13 +607,22 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
     };
     try {
       if (model.vrm) {
+        if (avatar) {
+          const { Wardrobe } = await import('./wardrobe/index.js');
+          signal.throwIfAborted();
+          const roles: Record<string, string> = { ...materialRoles };
+          wardrobe = new Wardrobe(model.vrm, avatar, {
+            dress: (garment, materials) => warmUp(garment, Object.assign(roles, materials), ended),
+            async refit(swap) { await companion?.refit(swap, roles); stale = true; },
+          });
+        }
         companion = await Companion.from(model, model.vrm, { roles: materialRoles, physics: features.physics, contact: options.contact !== false });
         await companion.learn(motions, signal);
       } else if (model.gltf.animations[0]) mixer.clipAction(model.gltf.animations[0]).play();
       const figure = companion?.figure ?? measure(root, null);
       await warmUp(root, materialRoles, signal);
       return {
-        root, companion, figure, dispose,
+        root, companion, wardrobe, figure, dispose,
         governor: new PictureGovernor(deviceClass),
         advance(dt, eye, calm, stride) {
           if (companion) {
@@ -484,6 +644,7 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
       signal.throwIfAborted();
       rich = studio.enrich(lamps => new Hifi(renderer, hifi, lamps));
       picture.hifi = rich;
+      if (room) { paper(room.view.root); room.view.shade(); }
     }
     await rich?.ready();
     const materials = studio.dress(root, roles);
@@ -507,7 +668,102 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
     while (!lost && !ready()) await pause(16);
   }
 
-  async function setBackdrop(kind: StageBackdrop, own?: Blob): Promise<void> {
+  function setBackdrop(...next: readonly [StageBackdrop, Blob?]): Promise<void> {
+    chosen = next;
+    return room ? Promise.resolve() : putBehind(...next);
+  }
+
+  /** Puts her into the room that there is. Her hands follow as soon as what makes things solid is there. */
+  function inhabit(companion: Companion, start?: Standing | null, seat?: string | null): Promise<void> {
+    companion.enter(room && { room: room.now, ...room.world }, start, seat);
+    return companion.takeUp().catch((error: unknown) => { console.error('She cannot touch the things around her.', error); });
+  }
+
+  function snapshot(): StageState | null {
+    const { companion = null, wardrobe = null } = performer ?? {};
+    if (!companion) return null;
+    const { support: { at, seat }, objects, pose } = companion;
+    const root = rootAt(at);
+    return {
+      root: brought && isSame(brought.root, root) ? brought.root : root,
+      ...(seat === null ? { posture: 'standing' } : { posture: 'seated', seat }),
+      ...wardrobe?.outfit ?? { garments: [], shape: {} },
+      props: room ? movedIn(room.now, id => objects?.rest(id) ?? room!.now.place(id)!, brought?.props ?? []) : [],
+      ...(pose && { pose }),
+    };
+  }
+
+  async function restore(state: StageState, signal: AbortSignal): Promise<void> {
+    const { companion = null, wardrobe = null } = performer ?? {};
+    const mine = room;
+    const { garments, shape, props, pose, seat, root: { p: [x, , z], q } } = state;
+    const why = !companion ? 'nobody is here'
+      : misplaced(state, mine?.now.scene ?? null)
+        ?? (pose && (seat !== undefined || !companion.posing?.takes(pose)) ? 'she cannot hold this pose' : null)
+        ?? (!wardrobe && (garments.length > 0 || Object.keys(shape).length > 0) ? 'she has no wardrobe' : null);
+    if (why !== null) throw new AvatarModelError(`This cannot be brought back: ${why}.`);
+    const worn = wardrobe?.outfit;
+    await wardrobe?.wear({ garments, shape });
+    if (signal.aborted || room !== mine) {
+      if (!ended.aborted) await wardrobe?.wear(worn!).catch((error: unknown) => { console.error('She could not change back.', error); });
+      signal.throwIfAborted();
+      throw new AvatarModelError('This cannot be brought back: the room has changed.');
+    }
+    letGo();
+    companion!.assume(null);
+    // Whatever she holds is put down first, or it would go back there afterwards.
+    companion!.enter(null);
+    for (const { id, mass, world } of mine?.now.objects ?? []) {
+      const place = props.find(prop => prop.id === id)?.world ?? world;
+      if (mass > 0 && place !== mine!.now.place(id)) mine!.now.move(id, place);
+    }
+    const handy = inhabit(companion!, mine && { x, z, yaw: headingOf(q) }, seat);
+    if (pose) companion!.assume(pose);
+    carried.copy(companion!.travelled);
+    brought = state;
+    stale = true;
+    await handy;
+  }
+
+  async function setScene(scene: Scene | null, { start, seat, asset }: SceneOptions = {}): Promise<void> {
+    const asked = rooms += 1;
+    const world = scene && await import('./world/index.js');
+    if (ended.aborted || asked !== rooms) return;
+    room?.life.abort();
+    room?.view.dispose();
+    const now = world && new world.Room(scene!);
+    const mine = room = now && { now, world, view: new world.RoomView(now), life: new AbortController() };
+    if (mine) {
+      paper(mine.view.root);
+      mine.view.shade();
+      studio.scene.add(mine.view.root);
+    }
+    let handy: Promise<void> | null = null;
+    if (performer?.companion) {
+      handy = inhabit(performer.companion, start, seat);
+      carried.copy(performer.companion.travelled);
+    }
+    stale = true;
+    brought = null;
+    const files = mine && asset ? mine.now.objects.flatMap(({ id, asset: path }) => (path === undefined ? [] : [furnish(mine, id, () => asset(path, mine.life.signal))])) : [];
+    await Promise.all([mine ? putBehind('studio') : putBehind(...chosen), handy, ...files]);
+  }
+
+  /** Prepares things for the light. Before the better light is there they have to wait for it. */
+  function paper(root: Object3D, roles: Readonly<Record<string, string>> = {}): void { if (rich || !hifi) studio.dress(root, roles); }
+
+  /** Brings the better look of one thing. She can use the plain one meanwhile, and for good if this fails. */
+  async function furnish({ view: into, life: { signal } }: NonNullable<typeof room>, id: string, read: () => Promise<ArrayBuffer>): Promise<void> {
+    try {
+      const { gltf: { scene: model } } = await loadModel(await read(), signal);
+      if (signal.aborted) { disposeScenes([model]); return; }
+      paper(model, guessRoles(model));
+      into.dress(id, model);
+      stale = true;
+    } catch (error) { if (!signal.aborted) console.error(`The model of ${id} could not be read.`, error); }
+  }
+
+  async function putBehind(kind: StageBackdrop, own?: Blob): Promise<void> {
     const mine = place += 1;
     const next = kind === 'studio' ? createStudioWall()
       : kind === 'apartment' ? await import('./room/index.js').then(room => room.createApartment(ended))
@@ -523,7 +779,7 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
     behind.dispose();
     behind = next;
     studio.set({ backdrop: kind }, next);
-    if (performer) studio.fit(performer.figure);
+    if (performer) { lit.set(NaN, 0, 0); underfoot(performer); }
     picture.change(next);
   }
 
@@ -582,16 +838,27 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
         quickLook.clear(true);
         studio.scene.remove(performer.root);
       }
+      const { support = null } = performer?.companion ?? {};
+      // What she holds stays in the room.
       performer?.dispose();
       performer = next;
+      let handy: Promise<void> | null = null;
+      if (next.companion) {
+        next.companion.yielding = yielding;
+        // Whoever comes instead of her is where she was.
+        if (room) handy = inhabit(next.companion, support?.at, support?.seat);
+      }
       reportPoses();
       next.companion?.setTurn(turn);
       next.companion?.mouth.hear(speech);
       studio.scene.add(next.root);
       picture.root = next.root;
-      studio.fit(next.figure);
+      lit.set(NaN, 0, 0);
+      underfoot(next);
+      carried.copy(next.companion?.travelled ?? ORIGIN);
       view.show(next.figure);
       resize();
+      await handy;
     }, signal),
     addMotions: (motions, signal) => queue(async (own) => {
       await performer?.companion?.learn(motions, own);
@@ -601,7 +868,7 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
     act: action => performer?.companion?.act(action) ?? false,
     get abilities() {
       const companion = performer?.companion;
-      return companion ? { gestures: still || lessMotion.matches ? [] : companion.gestures, poses: companion.posing !== null } : null;
+      return companion ? { gestures: still || lessMotion.matches ? [] : companion.gestures, poses: companion.posing !== null, travels: companion.travels, calm: still || lessMotion.matches, paused: paused || lost } : null;
     },
     get gesture() { return performer?.companion?.gesture ?? 'none'; },
     get steps() { return performer?.companion?.steps ?? 0; },
@@ -610,6 +877,23 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
     setSpeech(source) { speech = source; performer?.companion?.mouth.hear(source); },
     setMouth(shape) { performer?.companion?.mouth.cue(shape); },
     setBackdrop,
+    setScene,
+    get room() { return room?.now ?? null; },
+    go(order) { stale = true; return !paused && !lost && (performer?.companion?.go(order) ?? false); },
+    get going() { return performer?.companion?.going ?? 'none'; },
+    halt() { performer?.companion?.halt(); },
+    get posture() { return performer?.companion?.posture ?? 'standing'; },
+    get seat() { return performer?.companion?.seat ?? null; },
+    get standing() { return performer?.companion?.standing ?? null; },
+    look(at) { if (performer?.companion) { performer.companion.focus = at && new Vector3(...at); stale = true; } },
+    get sees() { return performer?.companion?.sees ?? false; },
+    get objects() { return performer?.companion?.things ?? null; },
+    setYielding(on) { yielding = on; if (performer?.companion) performer.companion.yielding = on; },
+    get yielding() { return performer?.companion?.yielding ?? yielding; },
+    get touches() { return performer?.companion?.touches ?? []; },
+    get wardrobe() { return performer?.wardrobe ?? null; },
+    snapshot,
+    restore: (state, signal) => queue(own => restore(state, own), signal),
     setLight(light) { studio.set({ light }); },
     setLook(look) { studio.set({ look }); },
     setShot(next, insets = NO_INSETS) { view.setShot(next, insets); },
@@ -645,8 +929,7 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
     setStill(next) { still = next; stale = true; },
     setPosing(on) { handling.enabled = on; },
     reach(effector, target, reaching) {
-      const posing = performer?.companion?.posing;
-      return posing && !paused && !lost ? posing.reach(effector, target && new Vector3(...target), reaching) : false;
+      return !paused && !lost && (performer?.companion?.reach(effector, target && new Vector3(...target), reaching) ?? false);
     },
     pin(effector, on) {
       performer?.companion?.posing?.pin(effector, on);
@@ -654,10 +937,11 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
     },
     get held() { return performer?.companion?.posing?.held ?? []; },
     pose: () => performer?.companion?.posing?.saved() ?? null,
-    takePose: pose => performer?.companion?.posing?.assume(pose) ?? false,
+    takePose: pose => performer?.companion?.assume(pose) ?? false,
     dispose() {
       if (ended.aborted) return;
       life.abort(new DOMException('The stage was disposed.', 'AbortError'));
+      room?.life.abort();
       clearTimeout(giveUp);
       if (hovered) options.onHover?.(hovered = null);
       hand.release();
@@ -672,6 +956,7 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
       void Promise.all([working, passthrough.dispose()]).then(() => {
         performer?.dispose();
         performer = null;
+        room?.view.dispose();
         picture.dispose();
         behind.dispose();
         studio.dispose();

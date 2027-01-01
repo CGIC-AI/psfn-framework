@@ -21,6 +21,8 @@ export default defineConfig({
         // Libraries change less often than the app. In files of their own a device keeps them over most releases.
         manualChunks: (id) => {
           if (!id.includes('/node_modules/')) return undefined;
+          // Makes things solid, and is large. It comes with the first room that has any.
+          if (id.includes('/node_modules/@dimforge/')) return undefined;
           return /\/node_modules\/(?:three|@pixiv)\//u.test(id) ? 'three' : 'libraries';
         },
       },

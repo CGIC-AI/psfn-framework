@@ -1,42 +1,97 @@
 import { asObject } from '../json.js';
-import { hasKeys, isWord, type Abilities, type ActionResult } from './catalog.js';
+import { CLAIMS, hasKeys, isWord, type Abilities, type ActionResult } from './catalog.js';
+import type { ContactEvent } from './policy.js';
 import type { SceneState } from './scheduler.js';
 
 /*
  * Protocol version 1, after section 6.1 of the specification. Its JSON schema files were not supplied, so these are
- * our decisions: the exact fields of `hello`, `welcome`, `ready`, `state` and `problem`; that a wrong body is answered
- * with `problem` while a wrong envelope ends the session; and that `audio`, `input` and `contact` do not exist yet.
+ * our decisions: the exact fields of every body, that `ready` also names what the person shares, and that a wrong body
+ * is answered with `problem` while a wrong envelope ends the session.
  */
 export const PROTOCOL = { version: 1, frameBytes: 16 * 1024 } as const;
+
+/** What the person may share beyond what she can do and how it went. */
+export const SHARES = ['text', 'contact'] as const;
+export type Share = typeof SHARES[number];
+
+/** How a command went for a controller. Only there the person can also withhold her, and then the reason is `denied`. */
+export type ControllerResult = ActionResult
+  | { readonly id: string; readonly tick: number; readonly status: 'rejected'; readonly reason: 'denied' };
 
 /** Close codes of the WebSocket protocol: broken rules, a limit or a deadline passed, a frame too large. */
 export type CloseCode = 1002 | 1008 | 1009;
 
 export type RuntimeMessage =
   | { readonly kind: 'hello'; readonly body: { /** Good for one session. */ readonly token: string } }
-  | { readonly kind: 'ready'; readonly body: { readonly capabilities: Abilities; readonly state: SceneState } }
-  | { readonly kind: 'result'; readonly body: ActionResult }
+  | { readonly kind: 'ready'; readonly body: Ready }
+  | { readonly kind: 'result'; readonly body: ControllerResult }
   | { readonly kind: 'state'; readonly body: SceneState }
-  /** `refSeq` is the message that could not be used. */
-  | { readonly kind: 'problem'; readonly body: { readonly refSeq: number; readonly reason: 'invalid' } };
+  /** What the person wrote for the controller. */
+  | { readonly kind: 'input'; readonly body: { readonly text: string } }
+  | { readonly kind: 'contact'; readonly body: ContactEvent }
+  /** `refSeq` is the message that could not be used: wrong, or not allowed by the person. */
+  | { readonly kind: 'problem'; readonly body: { readonly refSeq: number; readonly reason: 'invalid' | 'denied' } };
+
+/** What she can do here, sent first and again whenever it changes. Pairs of `contact` are over when it is no longer shared. */
+export interface Ready {
+  readonly capabilities: Abilities;
+  readonly state: SceneState;
+  readonly shares: readonly Share[];
+}
+
+/** One piece of a streamed line, still unchecked: whoever plays it ends the line when something is wrong. */
+export interface SpeechChunk {
+  /** Where it begins, in samples from the start of the line. */
+  readonly offset: unknown;
+  /** Mono, 16 bits, little endian, 24,000 a second, as base64. */
+  readonly pcm: unknown;
+  /** True for the last piece. */
+  readonly final: unknown;
+  readonly cues: unknown;
+}
 
 export type ControllerMessage =
   | { readonly kind: 'welcome' | 'getState' }
   /** Still unchecked; the scheduler reads it with `parseCommand`, as it does for everybody. */
   | { readonly kind: 'command'; readonly body: Readonly<Record<string, unknown>> }
   | { readonly kind: 'cancel'; readonly id: string }
+  | { readonly kind: 'audio'; readonly id: string; readonly chunk: SpeechChunk }
   | { readonly kind: 'malformed' };
 
 export type ParsedFrame =
   | { readonly ok: true; readonly message: ControllerMessage }
   | { readonly ok: false; readonly code: CloseCode };
 
-const KINDS = ['welcome', 'command', 'cancel', 'getState'] as const;
+const KINDS = ['welcome', 'command', 'cancel', 'getState', 'audio'] as const;
 const encoder = new TextEncoder();
 export const bytesOf = (text: string): number => encoder.encode(text).length;
 
 export const encodeFrame = (session: string, seq: number, { kind, body }: RuntimeMessage): string =>
   JSON.stringify({ v: PROTOCOL.version, session, seq, kind, body });
+
+/** As long as the longest word of the protocol. */
+const LONGEST = 'x'.repeat(64);
+/** Bytes for what may still change in a state, such as its posture. */
+const SPARE = 512;
+
+/**
+ * What of her abilities can be told in one frame, whatever else it has to say: the last names of expressions and
+ * gestures are left out until it fits. Null when it does not even fit without any.
+ */
+export function fitAbilities({ capabilities, state, shares }: Ready): Abilities | null {
+  const largest = { ...state, tick: Number.MAX_SAFE_INTEGER, active: CLAIMS.map(() => LONGEST), claimed: CLAIMS };
+  const room = PROTOCOL.frameBytes - SPARE;
+  const expressions = [...capabilities.expressions];
+  const gestures = [...capabilities.gestures];
+  const fitted = { ...capabilities, expressions, gestures };
+  while (bytesOf(encodeFrame(LONGEST, Number.MAX_SAFE_INTEGER, { kind: 'ready', body: { capabilities: fitted, state: largest, shares } })) > room) {
+    const [expression, gesture] = [expressions.at(-1), gestures.at(-1)?.name];
+    if (expression === undefined && gesture === undefined) return null;
+    if (gesture === undefined || (expression !== undefined && expression > gesture)) expressions.pop();
+    else gestures.pop();
+  }
+  return fitted;
+}
 
 /** JSON.parse would silently keep the last of them. The text has to be valid JSON. */
 function repeatsKey(json: string): boolean {
@@ -58,6 +113,10 @@ function parseBody(kind: typeof KINDS[number], body: Readonly<Record<string, unk
   switch (kind) {
     case 'command': return { kind, body };
     case 'cancel': return hasKeys(body, ['id']) && isWord(body.id) ? { kind, id: body.id } : { kind: 'malformed' };
+    case 'audio': {
+      const { id, ...chunk } = body;
+      return hasKeys(body, ['id', 'offset', 'pcm', 'final', 'cues']) && isWord(id) ? { kind, id, chunk: chunk as unknown as SpeechChunk } : { kind: 'malformed' };
+    }
     case 'welcome':
     case 'getState': return hasKeys(body, []) ? { kind } : { kind: 'malformed' };
   }

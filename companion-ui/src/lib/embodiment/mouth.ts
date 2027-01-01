@@ -83,6 +83,8 @@ export class Mouth {
   talking = 0;
   private listen: (() => Sound) | null = null;
   private cued: Readonly<MouthShape> | null = null;
+  /** The last line came with its own timing, so its end is certain and no pause between two words. */
+  private timed = false;
   private speaking = false;
   private width = 0.5;
   private spread = 0.3;
@@ -93,7 +95,10 @@ export class Mouth {
   }
 
   /** Takes the shape from timed cues instead of the sound. Null goes back to the sound. */
-  cue(shape: Readonly<MouthShape> | null): void { this.cued = shape && { ...shape }; }
+  cue(shape: Readonly<MouthShape> | null): void {
+    this.timed ||= shape !== null;
+    this.cued = shape && { ...shape };
+  }
 
   advance(dt: number): void {
     if (this.cued) {
@@ -105,12 +110,13 @@ export class Mouth {
     const sound = this.listen?.();
     const loudness = sound?.loudness ?? 0;
     this.speaking = loudness > (this.speaking ? GATE.closes : GATE.opens);
+    if (this.speaking) this.timed = false;
     if (sound && this.speaking) {
       this.open = approach(this.open, loudness, dt, loudness > this.open ? 0.03 : 0.055);
       this.width = approach(this.width, sound.width, dt, 0.05);
       this.spread = approach(this.spread, sound.spread, dt, 0.05);
     } else this.open = Math.max(0, this.open - dt / CLOSE_SECONDS);
-    this.talking = approach(this.talking, this.speaking ? 1 : 0, dt, this.speaking ? 0.1 : 0.35);
+    this.talking = approach(this.talking, this.speaking ? 1 : 0, dt, this.speaking ? 0.1 : this.timed ? 0.04 : 0.35);
 
     // Two axes, five shapes: ah is wide; eh and oh are half open; ee and oo are narrow.
     const { shape, open, width, spread } = this;

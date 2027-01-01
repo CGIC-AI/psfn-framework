@@ -1,6 +1,7 @@
 import { Box3, Mesh, Quaternion, SkinnedMesh, Vector3, type AnimationClip, type Object3D, type Ray } from 'three';
 import type { VRM, VRMHumanBoneName, VRMSpringBoneColliderGroup, VRMSpringBoneJoint } from '@pixiv/three-vrm';
 import { Accessories } from './accessories.js';
+import type { Touch } from './actions/policy.js';
 import type { EmbodimentActionPayload, EmbodimentGesture } from './protocol.js';
 import { Between } from './between.js';
 import { Blink } from './blink.js';
@@ -10,11 +11,11 @@ import { Flush, markCheeks } from './cheeks.js';
 import { Walk, type Stride } from './walk.js';
 import { Body, standingClip } from './body.js';
 import { Director, type GestureState, type MotionInfo, type Reaction, type TurnState } from './director.js';
-import { clamp } from './ease.js';
+import { approach, clamp } from './ease.js';
 import { FaceRig, parseLidPlan, type LidPlan } from './face-rig.js';
 import type { Figure } from './framing.js';
-import { Gaze } from './gaze.js';
-import { Hands } from './hands.js';
+import { Gaze, type Look } from './gaze.js';
+import { Hands, SIDES } from './hands.js';
 import { Lean } from './lean.js';
 import { loadMotion, type LoadedModel } from './load-model.js';
 import { AvatarModelError } from './model-file.js';
@@ -22,9 +23,17 @@ import { Mouth } from './mouth.js';
 import { PhotoPoses } from './photo-poses.js';
 import type { Physics } from './physics/physics.js';
 import { Poise } from './poise.js';
-import { Posing } from './reach/posing.js';
-import type { Effector } from './reach/solver.js';
-import { touchedRegion, type BodyRegion } from './touch.js';
+import { PERSON, Posing, type ReachOptions } from './reach/posing.js';
+import { parsePose, type SavedPose } from './reach/saved-pose.js';
+import type { Effector } from './reach/effectors.js';
+import { POINTER, touchedRegion, type BodyRegion } from './touch.js';
+import type { Legs } from './world/legs.js';
+import { turnTo, type Standing } from './world/place.js';
+import type { LiveObjects } from './objects/live.js';
+import type * as World from './world/index.js';
+import type { Lap } from './world/lap.js';
+import type { Room } from './world/room.js';
+import type { Going, Order, Posture, Travel } from './world/travel.js';
 
 const STANDING = 'standing';
 /** The smile that comes and goes by itself: whose it is, and how strong at most. */
@@ -38,11 +47,23 @@ const MOST_STEPS = 6;
 /** Milliseconds without a picture after which nobody is drawing her. */
 const UNSEEN = 500;
 
+/** How firm a touch is that nobody can measure. */
+const PRESSED = 0.5;
+
 /** From her eyes up to where her head is taken, so that her face stays free, in metres for a figure of common size. */
 const BROW = 0.07;
 
 /** Where a hand makes her lean into it. */
 const LEANS_FROM: readonly (BodyRegion | null)[] = ['head', 'forehead', 'nose', 'cheek', 'lips', 'chin', 'ear'];
+
+/** Whoever takes her hand on a seat does not pull her off it. */
+const SEAT = 'seat';
+/** Eyes and head follow a place she looks at so far by themselves, in degrees; her neck does the rest, up to its own end. */
+const AIM = { yaw: 30, pitch: 18, neck: { yaw: 38, pitch: 42 }, seconds: 0.25 } as const;
+/** A pin that is this close to where a pose had it has not been moved, as a share of the height of her hips. */
+const UNMOVED = 2e-3;
+const UP = new Vector3(0, 1, 0);
+const HOME: Standing = { x: 0, z: 0, yaw: 0 };
 
 export interface CompanionOptions {
   /** What each material is, by its name. */
@@ -60,6 +81,17 @@ export interface StageMotion extends Omit<MotionInfo, 'duration'> {
   readonly data: ArrayBuffer;
 }
 
+/** A room, and what it takes to live in one. */
+export type Home = Pick<typeof World, 'Lap' | 'Legs' | 'Travel'> & { readonly room: Room };
+/** Where she is held up: on both feet, or by a seat. */
+export interface Support { readonly at: Standing; readonly seat: string | null }
+
+type Roles = Readonly<Record<string, string>>;
+/** What knows her outside. */
+interface Senses { readonly contact: Contact | null; readonly physics: Physics | null }
+type Spring = readonly [joint: VRMSpringBoneJoint, obstacles: VRMSpringBoneColliderGroup[]];
+const springsOf = ({ springBoneManager }: VRM): readonly Spring[] => [...springBoneManager?.joints ?? []].map(joint => [joint, joint.colliderGroups]);
+
 /** One companion on the stage: what she is asked to do, says and looks at, as a pose for every frame. */
 export class Companion {
   readonly poses: PhotoPoses;
@@ -69,6 +101,11 @@ export class Companion {
   /** The ray through the finger that lies on her right now, in the room she stands in; null while there is none. */
   hand: Ray | null = null;
   private handOn: BodyRegion | null = null;
+  /** What she looks at instead of the person, in the room; null for the person. */
+  focus: Vector3 | null = null;
+  /** Whether she can see what she looks at without turning round. */
+  sees = true;
+  private readonly crane: Look = { yaw: 0, pitch: 0 };
   private readonly lean = new Lean();
   private readonly director: Director;
   private readonly gaze: Gaze;
@@ -79,9 +116,33 @@ export class Companion {
   private readonly face: FaceRig;
   private readonly body: Body;
   private readonly walk: Walk;
+  /** Measured when she first needs them to get around a room. */
+  private legs: Legs | null = null;
   private readonly restingHead: Vector3;
+  /** How the file places her, and her head in there. */
+  private readonly rest: { readonly place: Vector3; readonly turn: Quaternion; readonly head: Vector3 };
+  /** Her way through a room, and where she stood after her last two steps. Without a room she stands where the file puts her. */
+  private travel: Travel | null = null;
+  private room: Room | null = null;
+  private lap: Lap | null = null;
+  /** The things of that room in her hands. Null until they are there, and without a room. */
+  private live: LiveObjects | null = null;
+  /** Counts what was asked for, because things take a moment to come. */
+  private taking = 0;
+  private soft = false;
+  /** Where she was held up last. */
+  support: Support = { at: HOME, seat: null };
+  private stood: { before: Standing; after: Standing } = { before: HOME, after: HOME };
+  private stray = false;
+  /** Her lap and the seat, for simulated cloth. */
+  private around: Physics['others'] = [];
+  /** How far she is from where the file has her, in the last picture. */
+  readonly travelled = new Vector3();
+  private jump = false;
+  /** The saved pose that she took, and holds instead of her motion. */
+  private posed: SavedPose | null = null;
   /** Hair and cloth, and what they normally cannot pass. */
-  private readonly springs: readonly (readonly [joint: VRMSpringBoneJoint, obstacles: VRMSpringBoneColliderGroup[]])[];
+  private springs: readonly Spring[];
   /** The time she has reached, in milliseconds since 1970. */
   private clock = Date.now();
   private readonly between: Between;
@@ -90,7 +151,7 @@ export class Companion {
   /** Seconds that have passed since her last step. */
   private owed = 0;
 
-  private constructor(private readonly vrm: VRM, private readonly accessories: Accessories, readonly figure: Figure, private readonly contact: Contact | null, readonly physics: Physics | null, lids: LidPlan, random: () => number) {
+  private constructor(private readonly vrm: VRM, private readonly accessories: Accessories, readonly figure: Figure, private senses: Senses, private readonly learnAgain: (roles: Roles) => Promise<Senses>, lids: LidPlan, random: () => number) {
     this.director = new Director(random);
     this.gaze = new Gaze(random);
     this.blink = new Blink(random);
@@ -98,10 +159,12 @@ export class Companion {
     this.hands = new Hands(random);
     this.between = new Between(vrm.scene, vrm.humanoid.normalizedHumanBonesRoot);
     this.restingHead = this.headPlace();
-    this.springs = [...vrm.springBoneManager?.joints ?? []].map(joint => [joint, joint.colliderGroups]);
+    this.springs = springsOf(vrm);
     this.walk = new Walk(vrm);
     this.body = new Body(vrm, this.figure);
     this.posing = Posing.of(vrm, this.figure);
+    const { position, quaternion } = vrm.scene;
+    this.rest = { place: position.clone(), turn: quaternion.clone(), head: vrm.scene.worldToLocal(this.restingHead.clone()) };
     this.face = new FaceRig(vrm, lids);
     markCheeks(vrm);
     const standing = standingClip(vrm);
@@ -116,18 +179,82 @@ export class Companion {
     const accessories = await Accessories.read(gltf, vrm, random);
     const figure = measure(vrm.scene, vrm);
     const size = (figure.eyes - figure.hips) / COMMON;
-    const contact = feels ? await Contact.of(vrm, roles, size).catch((error: unknown) => {
-      console.error('She cannot feel her own body; her hands follow the motions alone.', error);
-      return null;
-    }) : null;
-    const simulated = physics ? await import('./physics/physics.js').then(({ Physics }) => Physics.from(gltf, vrm, roles, size)).catch((error: unknown) => {
-      // She is worth showing without it.
-      console.error('The physics could not be started; everything follows the bones.', error);
-      return null;
-    }) : null;
-    // Simulated flesh gives way further than springs do.
-    if (simulated && contact) contact.softness = 0.024;
-    return new Companion(vrm, accessories, figure, contact, simulated, parseLidPlan(gltf.parser.json.extras), random);
+    const free = springsOf(vrm);
+    const learn = async (materials: Roles): Promise<Senses> => {
+      // Contact gives every spring obstacles of its own. What she wore before shall not stay among them.
+      for (const [joint, obstacles] of free) joint.colliderGroups = obstacles;
+      const contact = feels ? await Contact.of(vrm, materials, size).catch((error: unknown) => {
+        console.error('She cannot feel her own body; her hands follow the motions alone.', error);
+        return null;
+      }) : null;
+      const simulated = physics ? await import('./physics/physics.js').then(({ Physics }) => Physics.from(gltf, vrm, materials, size)).catch((error: unknown) => {
+        // She is worth showing without it.
+        console.error('The physics could not be started; everything follows the bones.', error);
+        return null;
+      }) : null;
+      // Simulated flesh gives way further than springs do.
+      if (simulated && contact) contact.softness = 0.024;
+      return { contact, physics: simulated };
+    };
+    return new Companion(vrm, accessories, figure, await learn(roles), learn, parseLidPlan(gltf.parser.json.extras), random);
+  }
+
+  /** What simulates her cloth and flesh. */
+  get physics(): Physics | null { return this.senses.physics; }
+
+  /** Settled while nobody changes what she looks like. */
+  private fitting: Promise<unknown> = Promise.resolve();
+  private gone = false;
+  private still = false;
+  /** True while she must neither be moved nor drawn, because she gets a new outside. */
+  refitting = false;
+
+  /** Changes what she looks like from outside, and lets hands, hair and cloth learn it. Nobody may draw or move her until it is done. */
+  async refit(swap: () => void, roles: Roles): Promise<void> {
+    await this.fitting;
+    if (this.gone) { swap(); return; }
+    this.refitting = true;
+    const done = this.learnOutside(swap, roles).finally(() => { this.refitting = false; });
+    this.fitting = done.catch(() => undefined);
+    await done;
+  }
+
+  private async learnOutside(swap: () => void, roles: Roles): Promise<void> {
+    this.restore();
+    this.physics?.leave();
+    const back = this.beAtRest();
+    try {
+      this.vrm.springBoneManager?.reset();
+      this.vrm.scene.updateMatrixWorld(true);
+      swap();
+      this.senses = await this.learnAgain(roles);
+    } finally {
+      back();
+      this.springs = springsOf(this.vrm);
+      this.jump = true;
+      if (this.gone) this.physics?.dispose();
+    }
+  }
+
+  /** Puts her where the file has her, at rest, to measure something. Gives back what ends that. */
+  private beAtRest(): () => void {
+    const { vrm: { scene, humanoid }, rest } = this;
+    // Somebody is already measuring her.
+    if (this.still) return () => undefined;
+    this.still = true;
+    this.restore();
+    const pose = humanoid.getNormalizedPose();
+    humanoid.resetNormalizedPose();
+    scene.position.copy(rest.place);
+    scene.quaternion.copy(rest.turn);
+    humanoid.update();
+    scene.updateMatrixWorld(true);
+    return () => {
+      this.still = false;
+      humanoid.setNormalizedPose(pose);
+      humanoid.update();
+      this.stand(1);
+    };
   }
 
   /** Learns motions one after the other; she can use each of them as soon as it is read. */
@@ -176,6 +303,140 @@ export class Companion {
     if (missed > 0) this.director.skip(missed / 1000);
   }
 
+  /**
+   * Puts her into a room at once, or back to where the file has her: where it says, at a seat to sit down on, or where
+   * somebody new comes in. False when she has no legs to walk there.
+   */
+  enter(home: Home | null, where: Standing | null = null, seat: string | null = null): boolean {
+    this.leaveHands();
+    this.leaveThings();
+    this.room = home?.room ?? null;
+    if (home && !this.legs) {
+      const back = this.beAtRest();
+      this.vrm.springBoneManager?.reset();
+      this.legs = home.Legs.of(this.vrm, this.figure);
+      if (this.legs) this.lap = new home.Lap(this.vrm, this.legs.build.under);
+      back();
+    }
+    const { legs } = this;
+    this.travel = home && legs && new home.Travel(home.room, legs.build, where, seat);
+    const start = this.travel?.at ?? HOME;
+    this.stood = { before: start, after: start };
+    this.support = { at: start, seat: this.travel?.seatId ?? null };
+    this.jump = true;
+    return this.travel !== null || home === null;
+  }
+
+  /** Gives her hands the things of her room. What makes them solid is large and comes only now, and not for an empty room. */
+  async takeUp(): Promise<void> {
+    const { room, posing } = this;
+    const mine = this.taking += 1;
+    if (!room || !posing || room.objects.length === 0) return;
+    const { FigureBody, LiveObjects } = await import('./objects/index.js');
+    await this.fitting;
+    if (mine !== this.taking) return;
+    // Her own bones as her motion has them, without what her body objected.
+    this.restore();
+    this.vrm.humanoid.update();
+    const live = await LiveObjects.open(room, new FigureBody(this.vrm, posing, this.size));
+    if (mine !== this.taking) { live.dispose(); return; }
+    this.live = live;
+    for (const side of SIDES) live.hands.yields(side, this.soft);
+  }
+
+  /** What her hands can do with the things around her; null while there are none. */
+  get things(): LiveObjects['hands'] | null { return this.stray ? null : this.live?.hands ?? null; }
+  /** The same with the room, for where a thing stands when nobody holds it. */
+  get objects(): LiveObjects | null { return this.live; }
+
+  /** Lets her arms give way to whoever pushes them, in a room with things. */
+  set yielding(on: boolean) {
+    this.soft = on;
+    for (const side of SIDES) this.live?.hands.yields(side, on);
+  }
+  /** False also when the forces got out of hand and were switched off. */
+  get yielding(): boolean { return this.live ? SIDES.every(side => this.live!.hands.yielding(side)) : this.soft; }
+
+  private leaveThings(): void {
+    this.taking += 1;
+    this.live?.dispose();
+    this.live = null;
+  }
+
+  /** While somebody else says where she is, such as a camera in a real room, she stands as the file has her, and does not travel. */
+  set away(away: boolean) {
+    if (away === this.stray) return;
+    if (away) this.halt();
+    for (const side of SIDES) {
+      if (away) this.live?.hands.drop(side);
+      this.live?.hands.yields(side, !away && this.soft);
+    }
+    this.stray = away;
+    this.jump = true;
+  }
+
+  /** Whether she can go somewhere. */
+  get travels(): boolean { return this.travel !== null && !this.stray; }
+  get going(): Going { return this.travel?.going ?? 'none'; }
+  get posture(): Posture { return this.stray ? 'standing' : this.travel?.posture ?? 'standing'; }
+  get seat(): string | null { return this.stray ? null : this.travel?.seatId ?? null; }
+  /** Where she stands in the room, and how she is turned. */
+  get standing(): Standing { return this.stray ? HOME : this.stood.after; }
+  /** True while her legs are busy. */
+  get moving(): boolean { return this.travels && this.travel!.moving; }
+
+  /** Sends her somewhere; `going` tells how that is. False when a foot, her hips or her whole body are held or pinned, her hands are busy with a thing, or there is no room. */
+  go(order: Order): boolean {
+    if (!this.travels || this.rooted || SIDES.some(side => this.live?.hands.busy(side))) return false;
+    this.leaveHands();
+    this.travel!.go(order);
+    return true;
+  }
+  /** Takes that back. She goes on to the closer place where she is safe. */
+  halt(): void { this.travel?.halt(); }
+
+  /** No program leads her any more, and nothing she was doing with her hands or feet goes on. Pins, a pose and what she carries stay. */
+  letGo(): void {
+    this.posing?.stop();
+    for (const side of SIDES) this.live?.hands.interrupt(side);
+    this.halt();
+  }
+
+  /** As `Posing.reach`, but nobody leads her hand somewhere while she walks. */
+  reach(effector: Effector, target: Vector3 | null, options?: ReachOptions): boolean {
+    if (target && this.travel?.busy && !this.stray) return false;
+    return this.posing?.reach(effector, target, options) ?? false;
+  }
+
+  /** As `Posing.assume`. A saved pose stands on its own feet, so she has to stand too. */
+  assume(pose: unknown): boolean {
+    if (pose !== null && this.posture !== 'standing') return false;
+    const taken = this.posing?.assume(pose) ?? false;
+    if (taken) this.posed = parsePose(pose);
+    return taken;
+  }
+
+  /** The pose that she holds instead of her motion, as JSON, or null. An arm that is busy with a thing is saved as she took the pose. */
+  get pose(): SavedPose | null {
+    const { posed } = this;
+    if (!posed || SIDES.some(side => this.live?.hands.busy(side))) return posed;
+    // Only pins change a pose for good. Without another one it is still the very pose she took.
+    const now = this.posing!.saved();
+    const same = now.pins.length === posed.pins.length && now.pins.every(({ effector, at }) => posed.pins.some(pin =>
+      pin.effector === effector && Math.hypot(...pin.at.map((one, axis) => one * now.height / posed.height - at[axis]!)) < UNMOVED * now.height));
+    return same ? posed : now;
+  }
+
+  /** What holds her legs, so that she cannot go anywhere. */
+  private get rooted(): boolean {
+    return this.posed !== null || (this.posing?.held.some(({ effector, owner }) => owner !== SEAT && (isFoot(effector) || effector === 'hips')) ?? false);
+  }
+
+  /** Programs let go of her before she moves away from what they made her reach for. */
+  private leaveHands(): void {
+    for (const { effector, owner } of this.posing?.held ?? []) if (owner && owner !== PERSON) this.posing!.reach(effector, null, { owner });
+  }
+
   touched(ray: Ray): BodyRegion | null {
     return touchedRegion(ray, this.vrm, this.figure.crown - this.restingHead.y, this.accessories.spots);
   }
@@ -187,6 +448,13 @@ export class Companion {
     this.hands.hold(ray && this.handOn === 'hand' ? this.body.handNear(ray) : null);
   }
 
+  /** What the person touches right now, and how firmly where a room makes her solid. */
+  get touches(): readonly Touch[] {
+    if (!this.hand || !this.handOn) return [];
+    const pressed = this.live?.hands.touches.filter(({ source }) => source === POINTER).map(({ intensity }) => intensity) ?? [];
+    return [{ source: POINTER, region: this.handOn, intensity: pressed.length > 0 ? Math.max(...pressed) : PRESSED }];
+  }
+
   /** Poses her for the next frame. `eye` is where the person watching looks from. */
   advance(seconds: number, eye: Vector3, still: boolean, stride?: Stride): void {
     const shown = Math.min(seconds, STEP * MOST_STEPS);
@@ -194,36 +462,85 @@ export class Companion {
     this.catchUp();
     const { between } = this;
     // A pose somebody asked for shall be there at once, and feet on a walk belong to the floor of this very picture.
-    if (still || this.poses.layer || stride) {
-      between.restore();
+    const { jump } = this;
+    if (jump) this.land(still);
+    if (((still || this.poses.layer) && !this.moving) || stride) {
+      this.restore();
       const steps = clamp(Math.round(shown / STEP), 1, MOST_STEPS);
       for (let step = 0; step < steps; step += 1) this.move(shown / steps, eye, still, stride);
       between.keep(true);
+      this.live?.show(1);
+      this.stood.before = this.stood.after;
       this.owed = 0;
     } else {
       this.owed += shown;
       // A screen with the same rhythm shall not miss a step because of the last digit.
       const steps = Math.max(between.begun ? 0 : 1, Math.floor(this.owed / STEP + 1e-6));
-      if (steps > 0) between.restore();
-      for (let step = 0; step < steps; step += 1) { this.move(STEP, eye, still); between.keep(); }
+      if (steps > 0) this.restore();
+      for (let step = 0; step < steps; step += 1) { this.move(STEP, eye, still); between.keep(jump && step === 0); }
       this.owed = Math.max(0, this.owed - steps * STEP);
       between.show(this.owed / STEP);
+      this.stand(this.owed / STEP);
+      this.live?.show(this.owed / STEP);
     }
     if (this.physics) {
       this.vrm.scene.updateMatrixWorld();
+      this.physics.others = this.around;
+      this.physics.laid = this.lap?.laid ?? 0;
       this.physics.advance(shown, still, this.hand);
     }
   }
 
+  /** Back to where she was after her last step. */
+  private restore(): void {
+    this.between.restore();
+    this.stand(1);
+  }
+
+  /** Stands her somewhere between her last two steps. */
+  private stand(share: number): void {
+    const { stood: { before, after }, rest, figure: { x, z, floor }, vrm: { scene } } = this;
+    const at = this.stray ? HOME : { x: before.x + (after.x - before.x) * share, z: before.z + (after.z - before.z) * share, yaw: before.yaw + turnTo(before.yaw, after.yaw) * share };
+    const turn = new Quaternion().setFromAxisAngle(UP, at.yaw);
+    // In a room her soles are at 0, and she turns around the middle of her hips.
+    this.travelled.set(at.x - x, -floor, at.z - z);
+    if (!this.travels) this.travelled.set(0, 0, 0);
+    scene.position.set(rest.place.x - x, rest.place.y, rest.place.z - z).applyQuaternion(turn).add(this.travelled);
+    scene.position.x += x;
+    scene.position.z += z;
+    scene.quaternion.copy(turn).multiply(rest.turn);
+  }
+
+  /** She is suddenly somewhere else: nothing that hangs on her has flown there. */
+  private land(still: boolean): void {
+    this.jump = false;
+    this.restore();
+    this.vrm.scene.updateMatrixWorld();
+    this.vrm.springBoneManager?.reset();
+    // A figure that keeps still forgets how her cloth hung, and lets it settle anew afterwards.
+    if (!still) this.physics?.advance(0, true);
+  }
+
   private move(dt: number, eye: Vector3, still: boolean, stride?: Stride): void {
-    const { body, director, gaze, blink, flush, mouth, poise, hands, posing } = this;
+    const { body, director, gaze, blink, flush, mouth, poise, hands, posing, legs } = this;
+    const travel = this.travels ? this.travel : null;
     this.steps += 1;
     director.advance(dt, still);
     mouth.advance(dt);
     this.walk.restore();
     posing?.restore();
+    legs?.restore();
     const pose = this.poses.layer;
     body.pose(pose ? [pose] : director.layers);
+    if (travel?.busy && this.rooted) travel.halt();
+    const carriage = travel && legs ? travel.step(dt, legs.read()) : null;
+    if (travel && legs && carriage) {
+      legs.carry(dt, carriage);
+      this.stood = { before: this.stood.after, after: travel.at };
+      this.stand(1);
+      this.keepSeat(carriage.seated === 1);
+      if (!travel.busy) this.support = { at: travel.at, seat: travel.seatId };
+    }
     posing?.begin(dt);
     if (stride && !still) this.walk.pose(stride);
     const moods = director.moods.weights();
@@ -234,10 +551,11 @@ export class Companion {
       body.moveHands(hands);
     }
     flush.advance(dt, moods, director.face);
-    const partner = body.lookTo(eye);
+    const partner = body.lookTo(this.focus ?? eye);
+    this.aim(dt, partner, still || Boolean(pose));
     if (still || pose) { gaze.rest(partner); blink.rest(); }
     else {
-      if (gaze.advance(dt, director.gaze, director.state, partner)) blink.now();
+      if (gaze.advance(dt, this.focus ? 'partner' : director.gaze, director.state, partner)) blink.now();
       blink.advance(dt, flush.lids);
     }
     const { lean } = this;
@@ -248,9 +566,9 @@ export class Companion {
     gesture.yaw += lean.yaw;
     gesture.pitch += lean.pitch;
     const tilt = this.poses.selected === 'tilt' ? 13 : still || pose ? 0 : poise.tilt * (1 - lean.share) + lean.tilt;
-    body.turnHead({ yaw: gaze.head.yaw + gesture.yaw, pitch: gaze.head.pitch + gesture.pitch }, tilt);
+    body.turnHead({ yaw: this.crane.yaw + gaze.head.yaw + gesture.yaw, pitch: this.crane.pitch + gaze.head.pitch + gesture.pitch }, tilt);
     const eyes = { yaw: gaze.eyes.yaw - gesture.yaw, pitch: gaze.eyes.pitch - gesture.pitch };
-    body.turnEyes(eyes, this.headPlace().distanceTo(eye));
+    body.turnEyes(eyes, this.headPlace().distanceTo(this.focus ?? eye));
     const smile = pose ? 1 : still ? 0 : poise.smile;
     const face = smile < 0.01 ? moods : new Map(moods).set(HINT.mood, (moods.get(HINT.mood) ?? 0) + smile * HINT.share);
     // The upper lid follows an eye that looks down.
@@ -258,25 +576,66 @@ export class Companion {
     this.accessories.apply(moods, dt, still, director.state, director.wish);
     // Hair that fell over a shoulder while she bent down would stay on the balls of the file. It slides past them as she
     // rises, over her real surface.
-    for (const [joint, obstacles] of this.springs) joint.colliderGroups = director.recovering ? obstacles.filter(({ name }) => name === SURFACE) : obstacles;
+    const seat = travel?.seatId ?? null;
+    const sits = seat !== null && (travel!.posture === 'changing' || travel!.posture === 'seated') ? this.lap : null;
+    for (const [joint, obstacles] of this.springs) {
+      const around = director.recovering ? obstacles.filter(({ name }) => name === SURFACE) : obstacles;
+      joint.colliderGroups = sits ? [...around, sits.group] : around;
+    }
     posing?.solve(dt, stride !== undefined && !still);
+    if (carriage && posing?.active && travel?.moving) legs!.plant(carriage, posing.held.flatMap(({ effector }) => effector === 'leftFoot' ? ['left'] : effector === 'rightFoot' ? ['right'] : []));
     // What the motion asks for goes to her own bones first, where her body can still object.
     const { humanoid } = this.vrm;
     humanoid.update();
-    this.contact?.advance(dt, still || pose ? null : hands);
+    this.senses.contact?.advance(dt, still || pose ? null : hands);
+    // What stands in the room has the last word on her arms.
+    if (this.live && !this.stray) {
+      this.live.press(this.hand);
+      this.live.step();
+    }
+    if (sits) { this.vrm.scene.updateMatrixWorld(); sits.follow(this.room!, seat!); }
+    this.around = sits?.volumes ?? [];
     humanoid.autoUpdateHumanBones = false;
     this.vrm.update(dt);
     humanoid.autoUpdateHumanBones = true;
+    this.lap?.lay(dt, sits !== null, this.physics !== null);
+  }
+
+  /** Takes off `partner` what her neck does to bring a place into view. */
+  private aim(dt: number, partner: Look, still: boolean): void {
+    const { focus, crane } = this;
+    const part = (axis: keyof Look): number => {
+      const far = focus ? Math.sign(partner[axis]) * Math.max(0, Math.abs(partner[axis]) - AIM[axis]) : 0;
+      const most = AIM.neck[axis];
+      crane[axis] = still ? 0 : approach(crane[axis], clamp(far, -most, most), dt, AIM.seconds);
+      partner[axis] -= crane[axis];
+      return Math.abs(far) - most;
+    };
+    this.sees = Math.max(part('yaw'), part('pitch')) < 1;
+  }
+
+  /** On a seat her hips stay where they are while somebody leads another part of her. */
+  private keepSeat(seated: boolean): void {
+    const { posing } = this;
+    if (!posing?.active) return;
+    const { held } = posing;
+    const mine = held.find(({ owner }) => owner === SEAT);
+    const needed = seated && held.some(({ effector }) => effector !== 'hips' && !isFoot(effector));
+    if (needed && !mine) posing.reach('hips', posing.place('hips'), { owner: SEAT });
+    else if (mine && !needed) posing.reach('hips', null, { owner: SEAT });
   }
 
   /** How much she blushes, 0 to 1. */
   get blush(): number { return this.flush.blush; }
 
   /** True while face, ears and tail are on their way from one expression to another. */
-  get expressing(): boolean { return this.director.moods.moving || this.mouth.open > 0 || this.accessories.moving || this.flush.moving; }
+  get expressing(): boolean { return this.director.moods.moving || this.mouth.open > 0 || this.mouth.talking > 0.01 || this.accessories.moving || this.flush.moving; }
 
-  /** How far she has carried her head from where it is when she stands upright. */
-  get headMoved(): Vector3 { return this.headPlace().sub(this.restingHead); }
+  /** How far she has carried her head from where it is when she stands upright at the same spot. */
+  get headMoved(): Vector3 {
+    this.vrm.scene.updateWorldMatrix(true, false);
+    return this.headPlace().sub(this.vrm.scene.localToWorld(this.rest.head.clone()));
+  }
 
   /** 1 for a figure of common size. */
   get size(): number { return (this.figure.eyes - this.figure.hips) / COMMON; }
@@ -311,6 +670,9 @@ export class Companion {
 
   dispose(): void {
     this.feel(null);
+    this.gone = true;
+    this.room = null;
+    this.leaveThings();
     this.physics?.dispose();
     this.body.dispose();
   }
@@ -321,6 +683,8 @@ export class Companion {
     return this.vrm.humanoid.getRawBoneNode(bone)?.getWorldPosition(new Vector3()) ?? null;
   }
 }
+
+const isFoot = (effector: Effector): boolean => effector === 'leftFoot' || effector === 'rightFoot';
 
 function headTurn({ headGesture, headShare }: Director): { yaw: number; pitch: number } {
   if (!headGesture) return { yaw: 0, pitch: 0 };

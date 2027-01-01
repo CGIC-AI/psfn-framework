@@ -255,13 +255,14 @@ export class Studio {
     if (this.hifi.fit(new Vector3(x, floor + height * 0.72, z), reach, height * 4)) this.lookAround();
   }
 
-  /** The soft shadows under her soles; they fade as a foot leaves the ground. */
-  ground(feet: readonly Vector3[], floor: number): void {
+  /** The soft shadows under her soles, which point where she looks; they fade as a foot leaves the ground. */
+  ground(feet: readonly Vector3[], floor: number, heading = 0): void {
     this.soles.forEach((sole, index) => {
       const foot = feet[index];
       sole.visible = foot !== undefined;
       if (!foot) return;
       sole.position.set(foot.x, floor + 0.003, foot.z);
+      sole.rotation.z = heading;
       sole.material.opacity = (this.behind.solid ? 0.5 : 1) * Math.max(0, 1 - Math.max(0, foot.y - floor - 0.09) / 0.18);
     });
   }

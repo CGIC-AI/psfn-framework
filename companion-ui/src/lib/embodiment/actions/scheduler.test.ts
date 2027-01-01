@@ -93,7 +93,8 @@ describe('the action scheduler', () => {
 
   it('refuses with a reason what cannot be, and stays silent about what is no new command', () => {
     const { body, ask, step, story, results } = open();
-    expect(ask('sit', { action: 'sit', target: 'shelf' })).toBe(true);
+    body.abilities = { ...body.abilities, sit: false };
+    expect(ask('sit', { action: 'sit', target: 'stool' })).toBe(true);
     ask('word', { ...WAVE, name: 'backflip' }); ask('gone', { ...REACH, target: 'moon' }); ask('person', { ...REACH, target: 'viewer' });
     body.abilities = { ...body.abilities, say: ['caption'] };
     ask('mute', SPEECH); ask('fine', LOOK);
@@ -108,6 +109,93 @@ describe('the action scheduler', () => {
     step();
     expect(results.length).toBe(before);
     expect(ask('wrong', WAVE)).toBe(true);
+  });
+
+  it('goes only to the kind of anchor that an action is for', () => {
+    const { ask, step, story } = open();
+    const wrong = [{ action: 'moveTo', target: 'stool' }, { action: 'sit', target: 'door' }, { action: 'pickUp', hand: 'left', target: 'shelf' }, { action: 'place', hand: 'left', target: 'handle' }];
+    wrong.forEach((draft, at) => { expect(ask(`w${at}`, draft)).toBe(true); });
+    step();
+    for (const at of wrong.keys()) expect(story(`w${at}`)).toEqual(['rejected missingTarget']);
+    for (const malformed of [{ action: 'moveTo', target: { x: 0, y: 0, z: 0 } }, { action: 'stand', target: 'door' }, { action: 'pickUp', target: 'handle' }]) expect(ask('m', malformed)).toBe(false);
+  });
+
+  it('claims her feet for a walk, and both arms too for a seat, for as long as it takes', () => {
+    const { body, ask, step, story, session, endOf } = open();
+    ask('walk', { action: 'moveTo', target: 'door' });
+    ask('wave', WAVE); ask('sit', { action: 'sit', target: 'stool' }); ask('take', { action: 'pickUp', hand: 'left', target: 'handle' });
+    step();
+    expect(body.going.get('base')).toEqual({ to: 'approach', target: 'door' });
+    expect(session.state().claimed).toEqual(['base', 'rightArm']);
+    expect(['sit', 'take'].map(id => story(id)[0])).toEqual(['rejected busy', 'rejected busy']);
+    step(15 * 60);
+    expect(story('walk').at(-1)).toBe('failed timeout');
+    expect(endOf('walk')).toBe(15 * 60);
+    for (const [id, draft, seconds] of [['s', { action: 'sit', target: 'stool' }, 20], ['u', { action: 'stand' }, 4], ['p', { action: 'pickUp', hand: 'left', target: 'handle' }, 5]] as const) {
+      const from = session.state().tick;
+      ask(id, draft);
+      expect(session.state().claimed).toEqual(id === 'p' ? ['base', 'leftArm'] : ['base', 'leftArm', 'rightArm']);
+      step(seconds * 60);
+      expect(story(id).at(-1)).toBe('failed timeout');
+      expect(endOf(id) - from).toBe(seconds * 60);
+    }
+    for (const why of ['blocked', 'unreachable', 'missingTarget'] as const) {
+      body.way = why;
+      ask(why, { action: 'moveTo', target: 'door' });
+      step();
+      expect(story(why)).toEqual(['accepted', `failed ${why}`]);
+    }
+    expect(body.going.size).toBe(0);
+  });
+
+  it('wants her to stand before she goes anywhere, and takes the seat she already has for a success', () => {
+    const { body, ask, step, story } = open();
+    Object.assign(body, { posture: 'seated', seat: 'stool', way: false });
+    body.anchors.push({ id: 'chair', kind: 'seat' });
+    ask('walk', { action: 'moveTo', target: 'door' }); ask('other', { action: 'sit', target: 'chair' }); ask('same', { action: 'sit', target: 'stool' });
+    step();
+    expect(['walk', 'other', 'same'].map(id => story(id).at(-1))).toEqual(['rejected busy', 'rejected busy', 'succeeded']);
+    ask('up', { action: 'stand' });
+    step();
+    expect(story('up').at(-1)).toBe('succeeded');
+    // Asked while she stands, and sat down by somebody else before it starts.
+    body.posture = 'standing';
+    ask('late', { action: 'moveTo', target: 'door' });
+    body.posture = 'seated';
+    step();
+    expect(story('late')).toEqual(['accepted', 'failed blocked']);
+  });
+
+  it('keeps the arm that carries something, and her where she is, until it is put down', () => {
+    const { body, ask, step, story, session } = open();
+    ask('take', { action: 'pickUp', hand: 'right', target: 'handle' });
+    step();
+    expect(body.going.get('right')).toBe('pickUp handle');
+    Object.assign(body, { held: { right: 'cup' }, work: false });
+    step();
+    expect(story('take').at(-1)).toBe('succeeded');
+    expect(session.state().held).toEqual({ right: 'cup' });
+    ask('wave', WAVE); ask('reach', REACH); ask('walk', { action: 'moveTo', target: 'door' }); ask('sit', { action: 'sit', target: 'stool' });
+    ask('left', { ...WAVE, hand: 'left' }); ask('wrong', { action: 'place', hand: 'left', target: 'shelf' });
+    step();
+    expect(['wave', 'reach', 'walk', 'sit', 'left', 'wrong'].map(id => story(id)[0])).toEqual([...Array.from({ length: 4 }, () => 'rejected busy'), 'accepted', 'rejected busy']);
+    ask('down', { action: 'place', hand: 'right', target: 'shelf' });
+    step();
+    expect(story('down').at(-1)).toBe('succeeded');
+  });
+
+  it('counts a look only while she sees what she looks at', () => {
+    const { body, ask, step, story, endOf } = open();
+    ask('look', { ...LOOK, target: 'shelf' });
+    body.sight = false;
+    step(10);
+    body.sight = true;
+    step(100);
+    expect(endOf('look')).toBe(11 + 24 + 30);
+    body.sight = 'unreachable';
+    ask('behind', { ...LOOK, target: 'shelf' });
+    step();
+    expect(story('behind')).toEqual(['accepted', 'failed unreachable']);
   });
 
   it('looks for the target again before it starts', () => {
@@ -254,7 +342,8 @@ describe('the action scheduler', () => {
     const body = new FakePerformer();
     const scheduler = new ActionScheduler(body, error => { throw error; });
     const drafts: readonly Draft[] = [WAVE, { ...WAVE, hand: 'left' }, { action: 'gesture', name: 'celebrate', hand: 'both' }, LINE, SPEECH, LOOK,
-      { action: 'express', name: 'joy', weight: 1, durationMs: 200 }, REACH, { ...REACH, hand: 'left', target: { x: 0, y: 1, z: 0 } }];
+      { action: 'express', name: 'joy', weight: 1, durationMs: 200 }, REACH, { ...REACH, hand: 'left', target: { x: 0, y: 1, z: 0 } },
+      { action: 'moveTo', target: 'door' }, { action: 'sit', target: 'stool' }, { action: 'stand' }, { action: 'pickUp', hand: 'left', target: 'handle' }, { action: 'place', hand: 'right', target: 'shelf' }];
     const stories = new Map<string, ActionResult[]>();
     let sessions = 0;
     const join = (): { name: string; session: ActionSession } => {
@@ -277,7 +366,7 @@ describe('the action scheduler', () => {
         stories.set(`${name}/${id}`, []);
         if (random() < 0.1) expect(session.submit({ id, ...pick(drafts) })).toBe(false);
       } else if (chance < 0.15) session.cancel(pick(session.state().active) ?? 'nobody');
-      else if (chance < 0.16) scheduler.grab([pick(['gaze', 'voice', 'leftArm', 'rightArm'] as const)]);
+      else if (chance < 0.16) scheduler.grab([pick(['base', 'gaze', 'voice', 'leftArm', 'rightArm'] as const)]);
       else if (chance < 0.18) scheduler.letGo();
       else if (chance < 0.184) scheduler.stop();
       else if (chance < 0.2) scheduler.resume();
@@ -285,6 +374,9 @@ describe('the action scheduler', () => {
       body.playing = random() < 0.97;
       body.distance = pick([0, 0, 0, 0.01, 0.5]);
       if (random() < 0.01) body.distance = 'blocked';
+      for (const part of ['way', 'work', 'sight'] as const) body[part] = pick([true, true, true, true, part === 'sight', random() < 0.1 ? 'blocked' : true]);
+      if (random() < 0.02) Object.assign(body, pick([{ posture: 'standing', seat: null }, { posture: 'seated', seat: 'stool' }]));
+      if (random() < 0.02) body.held = pick([{}, {}, { right: 'cup' }]);
       body.speech = pick([{ phase: 'waiting' }, { phase: 'playing', sample: tick }, { phase: 'playing', sample: tick }, { phase: random() < 0.1 ? 'ended' : 'waiting' }] as const);
       scheduler.step();
       expect(body.mistakes).toEqual([]);

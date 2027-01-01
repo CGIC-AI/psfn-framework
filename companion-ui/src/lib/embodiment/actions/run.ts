@@ -1,7 +1,7 @@
 import { clamp } from '../ease.js';
 import { ticksFor, type Command, type FailureReason } from './catalog.js';
 import { CueTrack } from './cues.js';
-import type { Performer } from './performer.js';
+import type { Destination, Doing, Performer } from './performer.js';
 
 export type Progress = 'waiting' | 'running' | 'succeeded' | FailureReason;
 
@@ -27,6 +27,16 @@ function held(ticks: number, there: () => boolean, stop: () => void): Run {
     stop,
   };
 }
+/** Done when the body says so. */
+function watched(doing: () => Doing, stop: () => void): Run {
+  return {
+    advance() {
+      const state = doing();
+      return typeof state === 'string' ? state : state ? 'running' : 'succeeded';
+    },
+    stop,
+  };
+}
 const always = (): boolean => true;
 
 /** How long a line can be read: 60 ms for each character, within bounds. */
@@ -35,22 +45,34 @@ const captionMs = (text: string): number => clamp(60 * [...text].length, 1200, 1
 /** Starts the action on the body. */
 export function begin(command: Command, body: Performer): Run {
   switch (command.action) {
-    case 'lookAt':
+    case 'lookAt': {
       body.look(command.target);
-      return held(SETTLE + ticksFor(command.durationMs), always, () => { body.look(null); });
+      let seen: Doing = true;
+      const hold = held(SETTLE + ticksFor(command.durationMs), () => seen === true, () => { body.look(null); });
+      return {
+        advance() {
+          seen = body.seeing();
+          return typeof seen === 'string' ? seen : hold.advance();
+        },
+        stop: hold.stop,
+      };
+    }
     case 'express':
       body.express(command.name, command.weight);
       return held(SETTLE + ticksFor(command.durationMs), always, () => { body.express(null, 0); });
     case 'gesture': {
       const { hand } = command;
       body.gesture(command.name, hand);
-      return {
-        advance() {
-          const playing = body.gesturing(hand);
-          return typeof playing === 'string' ? playing : playing ? 'running' : 'succeeded';
-        },
-        stop() { body.dropGesture(hand); },
-      };
+      return watched(() => body.gesturing(hand), () => { body.dropGesture(hand); });
+    }
+    case 'moveTo': return travel({ to: 'approach', target: command.target }, body);
+    case 'sit': return travel({ to: 'seat', target: command.target }, body);
+    case 'stand': return travel({ to: 'standing' }, body);
+    case 'pickUp':
+    case 'place': {
+      const { hand } = command;
+      body.handle(hand, command.action, command.target);
+      return watched(() => body.handling(hand), () => { body.dropTask(hand); });
     }
     case 'reach': {
       const { hand } = command;
@@ -70,6 +92,11 @@ export function begin(command: Command, body: Performer): Run {
       body.caption(command.text);
       return held(ticksFor(captionMs(command.text)), always, () => { body.caption(null); });
   }
+}
+
+function travel(to: Destination, body: Performer): Run {
+  body.go(to);
+  return watched(() => body.travelling(), () => { body.stay(); });
 }
 
 function speak(text: string, body: Performer): Run {

@@ -74,7 +74,7 @@ async function dressed(plan: object = PLAN): Promise<{ model: LoadedModel; vrm: 
   for (const mesh of [skin, skirt]) { vrm.scene.add(mesh); mesh.bind(skeleton, new Matrix4()); }
   vrm.scene.updateMatrixWorld(true);
   model.gltf.parser.json.extras = { psfnPhysics: plan };
-  vi.spyOn(model.gltf.parser, 'getDependency').mockImplementation((_, node) => Promise.resolve(node === 900 ? soft : new Bone()));
+  vi.spyOn(model.gltf.parser, 'getDependency').mockImplementation((_, node) => Promise.resolve(node === 900 ? soft : node === 901 ? other : new Bone()));
   return { model, vrm, skirt: skirt.geometry, skin: skin.geometry };
 }
 const copy = (geometry: BufferGeometry): Float32Array => Float32Array.from(geometry.attributes.position!.array);
@@ -97,6 +97,21 @@ describe('Physics', () => {
     const now = copy(skirt);
     expect(farthest(now, rest)).toBeGreaterThan(0.01);
     expect([...now.slice(0, 24 * 3)]).toEqual([...rest.slice(0, 24 * 3)]);
+  });
+
+  it('follows the bones of a skirt as far as they are laid over her lap', async () => {
+    const { physics, engine, skirt, rest } = await start({ ...PLAN, springs: [901] });
+    const far: number[] = [];
+    for (const laid of [0, 0.5, 1, 0]) {
+      physics.laid = laid;
+      physics.advance(STEP, false);
+      await engine.deliver();
+      far.push(farthest(copy(skirt), rest));
+    }
+    expect(far[0]).toBeGreaterThan(0.01);
+    expect(far[1]! / far[0]!).toBeCloseTo(0.5, 1);
+    expect(far[2]).toBeLessThan(1e-6);
+    expect(far[3]).toBeGreaterThan(0.01);
   });
 
   it('leaves what a hand carries to the hand', async () => {

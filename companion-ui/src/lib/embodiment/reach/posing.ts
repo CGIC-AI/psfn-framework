@@ -4,7 +4,8 @@ import { smoothstep } from '../ease.js';
 import type { Figure } from '../framing.js';
 import { JOINTS, skeletonOf, Stance, type JointName, type Skeleton, type Turns } from './skeleton.js';
 import { POSE_SCHEMA, POSED, parsePose, type SavedPin, type SavedPose } from './saved-pose.js';
-import { EFFECTORS, Solver, type Effector, type Target, type Targets } from './solver.js';
+import { EFFECTORS, type Effector } from './effectors.js';
+import { Solver, type Target, type Targets } from './solver.js';
 
 /** A hand that was let go is back in the motion after so long, in seconds. */
 const RELEASE = 0.18;
@@ -39,6 +40,8 @@ export interface Held {
 
 /** The person watching comes before every program. */
 export const PERSON = 'person';
+/** What leads a hand that carries something. It lets go only when it has put the thing down. */
+export const CARRYING = 'objects';
 const PROGRAM = 'program';
 
 interface Goal extends Target {
@@ -60,6 +63,8 @@ interface Goal extends Target {
 }
 /** Feet that stay where they stood, with the hips that stand on them. */
 interface Stand { readonly hips: Quaternion; weight: number; readonly feet: readonly { readonly foot: typeof FEET[number]; readonly target: Target & { weight: number } }[]; released: number | null }
+/** Where a saved pose pins a part of her. */
+interface Pinned { readonly effector: Effector; readonly place: Vector3; readonly turn: Quaternion | null }
 /** A pose on all bones at once. */
 interface Shape { readonly hips: Vector3; readonly turns: Map<VRMHumanBoneName, Quaternion> }
 /** The pose that she holds instead of her motion, and what she comes from; null is the motion itself. */
@@ -196,9 +201,10 @@ export class Posing {
   /** Where a part of her is, in the room. */
   place(effector: Effector): Vector3 { return this.root.localToWorld(this.now().places[this.solver.jointOf(effector)]!.clone()); }
 
-  /** Lets go of everything that is held, at once. Pins and a pose stay. */
+  /** Lets go of everything that is held, at once. Pins, a pose and hands that carry something stay. */
   stop(): void {
     for (const [effector, goal] of this.goals) {
+      if (goal.owner === CARRYING) continue;
       if (goal.owner !== null) this.takeBack(effector, goal.owner);
       if (!goal.pin) this.goals.delete(effector);
     }
@@ -240,21 +246,9 @@ export class Posing {
       this.unpin();
       return true;
     }
-    const saved = parsePose(value);
-    if (!saved) return false;
-    const { skeleton: { front }, height, rest, ground } = this;
-    const scale = height / saved.height;
-    const place = ([x, y, z]: readonly [number, number, number]): Vector3 => new Vector3(x * front, y, z * front).multiplyScalar(scale);
-    const to: Shape = {
-      hips: place(saved.hips).add(rest),
-      turns: new Map(this.bones.map(([name]) => [name, own(saved.bones[name] ?? [0, 0, 0, 1], front)])),
-    };
-    const pins = saved.pins.map(({ effector, at, turn }) => {
-      const where = place(at);
-      where.y += ground;
-      return { effector, place: where, turn: turn ? own(turn, front) : null };
-    });
-    if (!this.fits(to, pins)) return false;
+    const wanted = this.measure(value);
+    if (!wanted) return false;
+    const { to, pins } = wanted;
     const from = this.hold ? this.copy(this.posed) : null;
     for (const [effector, goal] of this.goals) { goal.pin = false; this.letGo(effector, goal); }
     // Her feet stand where the pose has them, so nothing is planted before somebody takes hold of her.
@@ -268,6 +262,28 @@ export class Posing {
     this.hold = { from, to, time: 0 };
     return true;
   }
+
+  /** A saved pose at her own size; null when it is broken or does not fit her. */
+  private measure(value: unknown): { readonly to: Shape; readonly pins: readonly Pinned[] } | null {
+    const saved = parsePose(value);
+    if (!saved) return null;
+    const { skeleton: { front }, height, rest, ground } = this;
+    const scale = height / saved.height;
+    const place = ([x, y, z]: readonly [number, number, number]): Vector3 => new Vector3(x * front, y, z * front).multiplyScalar(scale);
+    const to: Shape = {
+      hips: place(saved.hips).add(rest),
+      turns: new Map(this.bones.map(([name]) => [name, own(saved.bones[name] ?? [0, 0, 0, 1], front)])),
+    };
+    const pins = saved.pins.map(({ effector, at, turn }) => {
+      const where = place(at);
+      where.y += ground;
+      return { effector, place: where, turn: turn ? own(turn, front) : null };
+    });
+    return this.fits(to, pins) ? { to, pins } : null;
+  }
+
+  /** Whether `assume` would take this pose. */
+  takes(value: unknown): boolean { return this.measure(value) !== null; }
 
   /** Before the motion moves her: gives every bone back. The mixer writes only what has changed since its last time. */
   restore(): void {
@@ -384,7 +400,7 @@ export class Posing {
   }
 
   /** Whether she can hold a pose with all of its pins. */
-  private fits({ hips, turns }: Shape, pins: readonly { readonly effector: Effector; readonly place: Vector3; readonly turn: Quaternion | null }[]): boolean {
+  private fits({ hips, turns }: Shape, pins: readonly Pinned[]): boolean {
     if (pins.length === 0) return true;
     const trial = new Solver(this.skeleton);
     const from: Turns = { hips, turns: this.skeleton.joints.map(({ name }) => turns.get(name)!) };

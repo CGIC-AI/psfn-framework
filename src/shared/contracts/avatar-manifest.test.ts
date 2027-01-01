@@ -49,6 +49,15 @@ describe('avatar manifest contract', () => {
     ]);
   });
 
+  it('passes an optional outfit label through without disclosing the model path', () => {
+    const { manifest } = parseAvatarManifest(withModel({ outfit: 'Winter coat' }));
+    expect(manifest.models[0]?.outfit).toBe('Winter coat');
+    expect(manifest.models[0]).not.toHaveProperty('file');
+    for (const outfit of [7, '', ' ', 'a'.repeat(49), ' coat', 'two\nlines']) {
+      expect(() => parseAvatarManifest(withModel({ outfit }))).toThrow('models[0].outfit');
+    }
+  });
+
   it('accepts both examples of docs/channels/embodiment.md', () => {
     const page = readFileSync(new URL('../../../docs/channels/embodiment.md', import.meta.url), 'utf8');
     const [action, manifest, ...others] = [...page.matchAll(/^```json\n(.*?)^```$/gmsu)]

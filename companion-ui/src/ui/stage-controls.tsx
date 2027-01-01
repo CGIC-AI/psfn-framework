@@ -1,4 +1,4 @@
-import { Camera, GalleryHorizontal, Glasses, ImagePlus, LampFloor, Moon, RotateCcw, RotateCw, ScanFace, SlidersHorizontal, Sofa, Sparkles, Spotlight, Sun, Sunset, SwitchCamera, Trash2, X, type LucideIcon } from 'lucide-react';
+import { Camera, GalleryHorizontal, Glasses, ImagePlus, LampFloor, Moon, RotateCcw, RotateCw, ScanFace, Shirt, SlidersHorizontal, Sofa, Sparkles, Spotlight, Sun, Sunset, SwitchCamera, Trash2, X, type LucideIcon } from 'lucide-react';
 import { useId, useRef, useState, type ReactNode, type Ref } from 'react';
 import { AR_ICON, type QuickLookState } from '../lib/embodiment/quick-look.js';
 import '../lib/embodiment/room-photos.css';
@@ -55,6 +55,13 @@ function Choice<Word extends string>({ title, words, names, icons, chosen, onCho
   );
 }
 
+interface Wardrobe {
+  readonly options: readonly { id: string; outfit?: string }[];
+  readonly worn: string;
+  readonly changing: string | null;
+  choose: (id: string) => void;
+}
+
 const CAMERA_ICONS: Record<RoomMode, LucideIcon> = { live: SwitchCamera, photo: Camera, selfie: ScanFace, scene: GalleryHorizontal };
 
 function BackgroundFile({ input, onPicture }: { input: Ref<HTMLInputElement>; onPicture: (file: File) => void }) {
@@ -88,7 +95,8 @@ function PoseMoment({ poses }: { poses: PhotoPoseControls }) {
 }
 
 /** What she stands in: the room, its light, and how she is drawn. */
-function PlacePanel({ scene, hasPicture, problem, live, poses, onLive, ar, onAR, xr, onXR, onScene, onPicture }: {
+function PlacePanel({ scene, wardrobe, hasPicture, problem, live, poses, onLive, ar, onAR, xr, onXR, onScene, onPicture }: {
+  wardrobe?: Wardrobe | null;
   scene: StageScene;
   hasPicture: boolean;
   problem: string | null;
@@ -111,6 +119,18 @@ function PlacePanel({ scene, hasPicture, problem, live, poses, onLive, ar, onAR,
   };
   return (
     <div className="stage-place" role="dialog" aria-label="Room and light">
+      {wardrobe && <div className="stage-choice stage-outfits" role="group" aria-label="Outfit" aria-busy={wardrobe.changing !== null}>
+        <h3>Outfit</h3>
+        <div>
+          {wardrobe.options.map(({ id, outfit }) => (
+            <button type="button" key={id} aria-pressed={wardrobe.worn === id} disabled={wardrobe.changing !== null}
+              onClick={() => { if (wardrobe.worn !== id) wardrobe.choose(id); }}>
+              <Shirt aria-hidden />
+              <span>{wardrobe.changing === id ? 'Changing…' : outfit ?? 'Original'}</span>
+            </button>
+          ))}
+        </div>
+      </div>}
       <Choice title="Room" words={STAGE_BACKDROPS} names={BACKDROP_NAMES} icons={BACKDROP_ICONS} chosen={backdrop} onChoose={place} />
       <BackgroundFile input={fileRef} onPicture={onPicture} />
       {problem && <p role="alert">{problem}</p>}
@@ -163,6 +183,7 @@ function PlacePanel({ scene, hasPicture, problem, live, poses, onLive, ar, onAR,
 
 /** How much of her is in the picture, and what she stands in. On a phone one button opens the shots. */
 export function StageControls({ scene, onShot, onCenter, onTracking, onTurn, ...place }: {
+  wardrobe?: Wardrobe | null;
   scene: StageScene;
   /** The person has a picture of their own for behind her. */
   hasPicture: boolean;

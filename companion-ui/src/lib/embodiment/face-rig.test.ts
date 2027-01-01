@@ -78,4 +78,21 @@ describe('FaceRig', () => {
     const rig = await open(false);
     expect(pose(rig, { joy: 1, love: 1, amusement: 1 }).brows).toBeCloseTo(0.006, 5);
   });
+
+  it('lets the eyes lead a smile, then catches up without delaying speech or still poses', async () => {
+    const rig = await open();
+    const smile = new Map([['joy', 1]] as const);
+    const lips = () => vrm.expressionManager!.getValue('joy (lips)')!;
+    rig.apply(smile, mouth, 0, 1 / 60);
+    expect(vrm.expressionManager!.getValue('joy')).toBe(1);
+    expect(lips()).toBeGreaterThan(0);
+    expect(lips()).toBeLessThan(0.4);
+    for (let i = 0; i < 30; i++) rig.apply(smile, mouth, 0, 1 / 60);
+    expect(lips()).toBeCloseTo(1, 3);
+    speak(1);
+    rig.apply(smile, mouth, 0, 1 / 60);
+    expect(lips()).toBeLessThan(0.25);
+    rig.apply(new Map(), mouth, 0);
+    expect(lips()).toBe(0);
+  });
 });

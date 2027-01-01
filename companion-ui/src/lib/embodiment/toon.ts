@@ -28,7 +28,7 @@ interface Paint {
 const PLAIN: Paint = { shade: [0.86, 0.84, 0.9], edge: [0.1, 0.3], rim: 0.35, gloss: 0.8 };
 const PAINTS: Readonly<Record<string, Paint>> = {
   skin: { shade: [0.97, 0.91, 0.91], edge: [0.05, 0.38], bleed: [1.22, 1, 0.95], rim: 0.3, gloss: 0.7 },
-  hair: { shade: [0.74, 0.78, 1], edge: [0.12, 0.3], rim: 0.5, gloss: 0.15, lift: 0.7, extra: 'HAIR' },
+  hair: { shade: [0.74, 0.78, 1], edge: [0.12, 0.3], rim: 0.36, gloss: 0.12, lift: 0.88, extra: 'HAIR' },
   fur: { shade: [0.9, 0.88, 0.97], edge: [0.05, 0.4], rim: 0.4, gloss: 0.4, lift: 0.7 },
   cloth: { shade: [0.92, 0.84, 0.82], edge: [0.12, 0.32], rim: 0.3, gloss: 0.6 },
   metal: { shade: [1, 1, 1], edge: [0.1, 0.4], rim: 0, gloss: 1.3 },
@@ -65,14 +65,24 @@ if ( painted > 0.0 ) {
 	float grazing = 1.0 - saturate( dot( normal, geometryViewDir ) );
 	vec3 paint = rimColor * rim * smoothstep( 0.5, 0.95, grazing ) * ( 0.55 + 0.45 * dot( normal, up ) ) * ( 0.35 + 0.65 * diffuseColor.rgb );
 	#ifdef PAINT_HAIR
-		// Strands hang down over the head, so the way down along its surface is the way they run.
-		float strand = dot( diffuseColor.rgb, vec3( 0.333 ) );
-		vec3 along = normalize( up - normal * dot( up, normal ) + 1e-4 );
+		// The second tangent follows a lock, including its bends and the
+		// rotation of the head. Plain meshes can still use the slope.
+		#if defined( USE_TANGENT ) && ! defined( FLAT_SHADED )
+			vec3 along = normalize( vBitangent );
+		#else
+			vec3 along = normalize( up - broadNormal * dot( up, broadNormal ) + 1e-4 );
+		#endif
 		vec3 halfway = normalize( geometryViewDir + normalize( up * 0.9 + directionalLights[ 0 ].direction * 0.5 ) );
-		float first = dot( normalize( along + normal * ( 0.02 + ( strand - 0.7 ) * 0.5 ) ), halfway );
-		float second = dot( normalize( along + normal * ( - 0.18 + ( strand - 0.7 ) * 0.8 ) ), halfway );
-		float head = smoothstep( 0.0, 0.35, dot( nonPerturbedNormal, halfway ) );
-		paint += head * ( vec3( 1.0, 0.98, 0.96 ) * 0.5 * pow( 1.0 - first * first, 60.0 ) + vec3( 0.72, 0.74, 1.0 ) * 0.16 * pow( 1.0 - second * second, 14.0 ) );
+		// A narrow warm reflection and the broader cool return from within
+		// the fibre. Let both die away in the creases between locks.
+		float strand = dot( diffuseColor.rgb, vec3( 0.333 ) );
+		float split = ( strand - 0.65 ) * 0.32;
+		float first = dot( normalize( along + normal * ( 0.06 + split ) ), halfway );
+		float second = dot( normalize( along + normal * ( -0.17 + split ) ), halfway );
+		float cover = smoothstep( 0.04, 0.65, dot( nonPerturbedNormal, halfway ) ) * smoothstep( 0.08, 0.68, strand );
+		vec3 silk = vec3( 1.0, 0.96, 0.90 ) * 0.44 * pow( saturate( 1.0 - first * first ), 72.0 );
+		silk += vec3( 0.60, 0.71, 1.0 ) * 0.19 * pow( saturate( 1.0 - second * second ), 19.0 );
+		paint += cover * silk * mix( rimColor, vec3( 1.0 ), 0.6 );
 	#endif
 	#ifdef PAINT_EYE
 		// The iris has colour, the white around it has none.
@@ -101,7 +111,7 @@ export function createPaintBox(): PaintBox {
 /** Teaches a material the painted look; `painted` at 0 leaves it exactly as it was. */
 export function paint(material: Material, role: string | undefined, box: PaintBox): void {
   if (!(material instanceof MeshStandardMaterial)) return;
-  const { shade, edge, bleed = [1, 1, 1], rim, gloss, lift = 1, extra } = PAINTS[role ?? ''] ?? PLAIN;
+  const { shade, edge, bleed = [1, 1, 1], rim, gloss, lift = 1, extra } = role && Object.hasOwn(PAINTS, role) ? PAINTS[role]! : PLAIN;
   const own: Record<string, IUniform> = {
     shade: { value: new Color(...shade) }, edge: { value: [...edge] }, bleed: { value: [...bleed] }, rim: { value: rim }, gloss: { value: gloss }, lift: { value: lift },
   };

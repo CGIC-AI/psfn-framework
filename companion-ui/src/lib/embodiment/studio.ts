@@ -199,7 +199,11 @@ export class Studio {
       for (const value of Object.values(material)) if (value instanceof Texture) value.anisotropy = sharpest;
       // Fur and lace end inside a triangle; the graphics card smooths those edges only when it is asked to.
       material.alphaToCoverage = material.alphaTest > 0;
-      const role = roles[material.name];
+      // A local model can carry the same roles as a downloaded one. An
+      // explicit manifest entry always wins over its glTF material extras.
+      const embedded: unknown = material.userData.psfnMaterialRole;
+      const role = Object.hasOwn(roles, material.name) ? roles[material.name]
+        : typeof embedded === 'string' ? embedded : undefined;
       // Baked creases darken a face more than the soft light of this room would.
       if (role === 'skin' && material instanceof MeshStandardMaterial) material.aoMapIntensity = 0.4;
       // Light wanders on between strands. Sheets of hair cannot do that, so they get a softer and paler answer.

@@ -14,6 +14,8 @@ interface Paint {
   readonly shade: Rgb;
   /** Where the light ends, as the cosine of its angle, and how soft the step is. */
   readonly edge: readonly [number, number];
+  /** Share of the light step to keep on a portrait material, alongside its rounded shading. */
+  readonly portraitStep?: number;
   /** How far beyond the step each colour still reaches: blood lets red light through skin. */
   readonly bleed?: Rgb;
   /** Light along the edge of the figure. */
@@ -27,18 +29,19 @@ interface Paint {
 
 const PLAIN: Paint = { shade: [0.86, 0.84, 0.9], edge: [0.1, 0.3], rim: 0.35, gloss: 0.8 };
 const PAINTS: Readonly<Record<string, Paint>> = {
-  skin: { shade: [0.97, 0.91, 0.91], edge: [0.05, 0.38], bleed: [1.22, 1, 0.95], rim: 0.3, gloss: 0.7 },
-  hair: { shade: [0.74, 0.78, 1], edge: [0.12, 0.3], rim: 0.36, gloss: 0.12, lift: 0.88, extra: 'HAIR' },
-  fur: { shade: [0.9, 0.88, 0.97], edge: [0.05, 0.4], rim: 0.4, gloss: 0.4, lift: 0.7 },
+  skin: { shade: [0.97, 0.91, 0.91], edge: [0.05, 0.38], bleed: [1.22, 1, 0.95], rim: 0.3, gloss: 0.7, portraitStep: 0.18 },
+  hair: { shade: [0.74, 0.78, 1], edge: [0.12, 0.3], rim: 0.36, gloss: 0.12, lift: 0.88, extra: 'HAIR', portraitStep: 0.47 },
+  fur: { shade: [0.9, 0.88, 0.97], edge: [0.05, 0.4], rim: 0.4, gloss: 0.4, lift: 0.7, portraitStep: 0.55 },
   cloth: { shade: [0.92, 0.84, 0.82], edge: [0.12, 0.32], rim: 0.3, gloss: 0.6 },
   metal: { shade: [1, 1, 1], edge: [0.1, 0.4], rim: 0, gloss: 1.3 },
-  eye: { shade: [1, 1, 1], edge: [-0.4, 0.6], rim: 0, gloss: 0.35, extra: 'EYE' },
+  eye: { shade: [1, 1, 1], edge: [-0.4, 0.6], rim: 0, gloss: 0.35, extra: 'EYE', portraitStep: 1 },
   teeth: { shade: [0.94, 0.88, 0.9], edge: [0, 0.5], rim: 0, gloss: 0.6 },
 };
 
 /** One light after the other: first as the physical material sees it, then painted. */
 const LIGHT = /* glsl */`
 uniform float painted;
+uniform float stepWeight;
 uniform vec3 shade;
 uniform vec2 edge;
 uniform vec3 bleed;
@@ -52,7 +55,7 @@ void RE_Direct_Painted( const in IncidentLight directLight, const in vec3 geomet
 	ReflectedLight photo = ReflectedLight( vec3( 0.0 ), vec3( 0.0 ), vec3( 0.0 ), vec3( 0.0 ) );
 	RE_Direct_Physical( directLight, geometryPosition, geometryNormal, geometryViewDir, geometryClearcoatNormal, material, photo );
 	vec3 lit = smoothstep( edge.x - edge.y * bleed, edge.x + edge.y * bleed, vec3( dot( broadNormal, directLight.direction ) ) );
-	reflectedLight.directDiffuse += mix( photo.directDiffuse, lit * directLight.color * BRDF_Lambert( material.diffuseColor ), painted );
+	reflectedLight.directDiffuse += mix( photo.directDiffuse, lit * directLight.color * BRDF_Lambert( material.diffuseColor ), painted * stepWeight );
 	reflectedLight.directSpecular += photo.directSpecular * mix( 1.0, gloss, painted );
 }
 #undef RE_Direct
@@ -111,9 +114,17 @@ export function createPaintBox(): PaintBox {
 /** Teaches a material the painted look; `painted` at 0 leaves it exactly as it was. */
 export function paint(material: Material, role: string | undefined, box: PaintBox): void {
   if (!(material instanceof MeshStandardMaterial)) return;
-  const { shade, edge, bleed = [1, 1, 1], rim, gloss, lift = 1, extra } = role && Object.hasOwn(PAINTS, role) ? PAINTS[role]! : PLAIN;
+  const { shade, edge, bleed = [1, 1, 1], rim, gloss, lift = 1, extra, portraitStep = 0.2 } =
+    role && Object.hasOwn(PAINTS, role) ? PAINTS[role]! : PLAIN;
+  const portrait = material.userData.psfnShading === 'portrait';
+  // Keep the soft reflections in skin. A little less room light in the
+  // shadows leaves the direction of the key visible on skin and fabric.
+  const bounce = new Color(...shade);
+  if (portrait && (role === 'skin' || role === 'cloth')) bounce.multiplyScalar(0.89);
   const own: Record<string, IUniform> = {
-    shade: { value: new Color(...shade) }, edge: { value: [...edge] }, bleed: { value: [...bleed] }, rim: { value: rim }, gloss: { value: gloss }, lift: { value: lift },
+    stepWeight: { value: portrait ? portraitStep : 1 },
+    gloss: { value: portrait && role === 'skin' ? 0.94 : gloss },
+    shade: { value: bounce }, edge: { value: [...edge] }, bleed: { value: [...bleed] }, rim: { value: rim }, lift: { value: lift },
   };
   material.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, own, box);

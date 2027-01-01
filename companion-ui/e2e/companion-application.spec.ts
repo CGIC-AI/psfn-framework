@@ -482,6 +482,42 @@ test('a chosen model and its outfit survive reopening without caching the whole 
   expect(downloads()).toHaveLength(6);
 });
 
+test('keeps wardrobe choices and incoming requests within reach together', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const avatar = keptAvatar(true);
+  await page.route('**/v1/companions/*/avatar/**', route => avatar.answer(route));
+  const { sockets } = await attachCluster(page);
+  await page.getByRole('button', { name: 'Avatar', exact: true }).click();
+  await page.getByRole('button', { name: 'Wardrobe', exact: true }).click();
+  const panel = page.getByRole('dialog', { name: 'Wardrobe' });
+  const notices = page.getByRole('region', { name: 'Contextual updates' });
+  sockets.get(CANOPY)!.send(JSON.stringify({ schemaVersion: 1, type: 'event', event: {
+    type: 'approval.requested', data: {
+      id: 'reading', title: 'Review request', status: 'pending', requestedAt: new Date().toISOString(),
+      redactedContext: 'A bounded request', sourceSystem: 'tool-access', action: 'read', scope: 'workspace',
+      attribution: { parentId: CANOPY, parentLabel: 'Canopy' }, reason: 'Review requested', grantMode: { kind: 'once' },
+    },
+  } }));
+  const deny = notices.getByRole('button', { name: 'Deny', exact: true });
+  await expect(deny).toBeVisible();
+  await panel.getByRole('button', { name: 'Painted' }).click({ timeout: 5000 });
+  const shirt = panel.getByRole('button', { name: 'Shirt' });
+  await expect(shirt).toBeVisible();
+  for (const [width, height] of [[390, 844], [360, 568], [640, 360], [844, 390], [1024, 768]] as const) {
+    await page.setViewportSize({ width, height });
+    await expect.poll(async () => {
+      const [card, picker] = await Promise.all([notices.boundingBox(), panel.boundingBox()]);
+      return card && picker && (card.y + card.height <= picker.y || card.x + card.width <= picker.x);
+    }).toBe(true);
+    await shirt.click({ trial: true });
+    await deny.click({ trial: true });
+  }
+  await shirt.click();
+  await expect(shirt).toHaveAttribute('aria-pressed', 'true');
+  await deny.click();
+  await expect(notices.getByText('Denied', { exact: true })).toBeVisible();
+});
+
 test('device avatar cache rechecks the manifest, repairs a damaged file and clears on sign-out', async ({ page }) => {
   const fileKeys = (corrupt = false) => page.evaluate(async corrupt => {
     const db = await new Promise<IDBDatabase>((resolve, reject) => {

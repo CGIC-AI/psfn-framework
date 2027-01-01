@@ -369,6 +369,12 @@ available. A local VRM can carry
 the same surface roles as a packaged model in `material.extras.psfnMaterialRole`.
 Roles listed in the manifest take precedence.
 
+For softer directional shading in Anime mode, a model author can set
+`material.extras.psfnShading` to `"portrait"` on individual glTF materials.
+This keeps the gradients across cheeks, locks and fabric while preserving
+painted edges and eye highlights. Natural mode and unmarked surfaces keep
+their usual lighting.
+
 **Photo and Selfie.** In the app, open **Avatar → Room and light** (the lamp).
 In Garden Presence, open **Photos**. Choose a starting frame.
 

@@ -56,4 +56,27 @@ describe('a change of light', () => {
     expect(key('constructor')).toBe('painted ');
     expect(key({})).toBe('painted ');
   });
+
+  it('keeps directional shading only on surfaces that opt into portrait lighting', () => {
+    const renderer = { shadowMap: {}, capabilities: { getMaxAnisotropy: () => 1 } } as WebGLRenderer;
+    const studio = new Studio(renderer, { look: 'anime', backdrop: 'studio', light: 'day' }, createStudioWall());
+    function compile(role: string, shading?: unknown) {
+      const material = new MeshStandardMaterial();
+      material.userData = { psfnMaterialRole: role, psfnShading: shading };
+      studio.dress(new Mesh(undefined, material), {});
+      const shader = { uniforms: {}, fragmentShader: '' } as Parameters<typeof material.onBeforeCompile>[0];
+      material.onBeforeCompile(shader, renderer);
+      return shader.uniforms;
+    }
+    const portrait = compile('skin', 'portrait');
+    expect(portrait.stepWeight!.value).toBeGreaterThan(0);
+    expect(portrait.stepWeight!.value).toBeLessThan(0.5);
+    expect(compile('hair', 'portrait').stepWeight!.value).toBeLessThan(1);
+    expect(compile('eye', 'portrait').stepWeight!.value).toBe(1);
+    expect(compile('skin', {}).stepWeight!.value).toBe(1);
+    expect(compile('skin').stepWeight!.value).toBe(1);
+    studio.set({ look: 'natural' });
+    studio.advance(1);
+    expect(portrait.painted!.value).toBe(0);
+  });
 });

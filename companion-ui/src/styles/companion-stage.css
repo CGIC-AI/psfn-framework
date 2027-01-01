@@ -298,6 +298,36 @@
   overflow-wrap: anywhere;
 }
 
+/* Keep notices and approval actions reachable while choosing a model. */
+.on-stage:has(.stage-wardrobe) .toast-layer {
+  left: max(1rem, env(safe-area-inset-left));
+  width: min(24rem, calc(100vw - 27rem - env(safe-area-inset-right)));
+  transform: none;
+}
+
+@media (max-width: 720px) and (orientation: portrait), (max-width: 720px) and (height > 520px) {
+  .on-stage { --wardrobe-notices: min(22dvh, 11rem); }
+
+  .on-stage:has(.stage-wardrobe) .toast-layer {
+    top: calc(var(--corner-top) + 3.4rem);
+    right: calc(1.6rem + 44px);
+    bottom: auto;
+    width: auto;
+    max-height: var(--wardrobe-notices);
+  }
+
+  .on-stage:has(.toast-layer) .stage-wardrobe {
+    max-height: calc(100dvh - 12.5rem - var(--corner-top) - env(safe-area-inset-bottom) - var(--wardrobe-notices));
+  }
+}
+
+@media (orientation: landscape) and (max-height: 520px) {
+  .on-stage:has(.stage-wardrobe) .toast-layer {
+    width: min(24rem, calc(60vw - 3rem - env(safe-area-inset-left)));
+    max-height: calc(100dvh - 11rem - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+  }
+}
+
 .stage-wardrobe .stage-choice button {
   min-height: 44px;
   padding-inline: 0.5rem;

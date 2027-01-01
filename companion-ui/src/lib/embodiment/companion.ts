@@ -24,7 +24,7 @@ const STANDING = 'standing';
 const HINT = { mood: 'approval', share: 0.3 } as const;
 
 /** Where a hand makes her lean into it. */
-const LEANS_FROM: readonly (BodyRegion | null)[] = ['head', 'cheek', 'ear'];
+const LEANS_FROM: readonly (BodyRegion | null)[] = ['head', 'forehead', 'nose', 'cheek', 'lips', 'chin', 'ear'];
 
 /** A VRM animation and what it is for. */
 export interface StageMotion extends Omit<MotionInfo, 'duration'> {

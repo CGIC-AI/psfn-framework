@@ -48,7 +48,7 @@ const fixture = {
     const answers: string[] = [];
     const sent: TouchInteractionInput[] = [];
     const gestures = new TouchGestures({
-      answer(answer, again) { if (opened.stage.react(touchReaction(answer, again))) answers.push(answer); },
+      answer(touch) { if (opened.stage.react(touchReaction(touch))) answers.push(touch.kind); },
       send(interaction) { sent.push(interaction); },
     });
     const opened = fixture.open({ onTouch: (region, down) => gestures.begin(region, down) });

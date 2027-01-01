@@ -7,6 +7,7 @@ import {
   useRef,
   useState,
 } from 'react';
+import { Hand, Heart } from 'lucide-react';
 import type { TurnState } from '../lib/embodiment/director.js';
 import type { ArrivedMovement } from '../lib/embodiment/movements.js';
 import type { StageFraming, StageScene } from '../lib/embodiment/scene.js';
@@ -18,8 +19,9 @@ import type {
   EmotionSnapshotStreamEntry,
   ToolActivityStreamEntry,
 } from '../lib/stream/hub-stream.js';
-import { TouchGestures } from '../lib/touch-gestures.js';
+import { TouchGestures, type Spot } from '../lib/touch-gestures.js';
 import type { TouchInteractionInput, TouchRegion } from '../lib/touch-interactions.js';
+import type { FeltTouch } from '../lib/touch-reactions.js';
 import type { SpriteState } from './types.js';
 import { CssFace, SpriteFrame } from './companion-sprite.js';
 import { CompanionStage } from './companion-stage.js';
@@ -31,14 +33,14 @@ import '../styles/avatar-presentation.css';
 const AVATAR_DISPLAY_WIDTH = 280;
 const REACTION_HOLD_MS = 900;
 
-/** What the page says about a touch. A glance or a twitching ear speaks for itself. */
+/** What the page says about a touch. A glance speaks for itself. */
 const REACTION_COPY: Readonly<Partial<Record<TouchAnswer, string>>> = {
   headpat: 'Headpat ♥',
   petting: 'Gentle petting ✦',
   hug: 'Hug ♡',
   kiss: 'Kiss ♥',
-  hold: 'Holding hands ♡',
-  poke: 'Boop ✦',
+  hold: 'Holding you ♡',
+  poke: 'Poke ✦',
 };
 
 /** The sprite has fewer pictures than there are touches. */
@@ -46,11 +48,19 @@ const TOUCH_SPRITES: Readonly<Partial<Record<TouchAnswer, TouchReaction>>> = {
   headpat: 'headpat-happy', petting: 'headpat-happy', hug: 'hug-squeeze', hold: 'hug-squeeze', kiss: 'kiss-blush', poke: 'kiss-blush',
 };
 
-interface LocalReaction {
+/** Where it has a name of its own. */
+const PLACE_COPY: Readonly<Partial<Record<TouchAnswer, Readonly<Partial<Record<TouchRegion, string>>>>>> = {
+  hold: { hand: 'Holding hands ♡' },
+  poke: { nose: 'Boop ✦', shoulder: 'Tap tap ✦', back: 'Tap tap ✦' },
+  petting: { back: 'Back rub ✦', belly: 'Belly rub ✦', chin: 'Chin scratches ✦', foot: 'Tickling ✦' },
+};
+const copyFor = ({ kind, region }: FeltTouch): string | undefined =>
+  (region && (PLACE_COPY[kind]?.[region] ?? (kind === 'kiss' && region !== 'lips' ? `Kiss on the ${region} ♥` : undefined))) ?? REACTION_COPY[kind];
+
+interface LocalReaction extends FeltTouch {
   readonly key: number;
-  readonly kind: TouchAnswer;
-  /** The touch before goes on. */
-  readonly again: boolean;
+  /** Where the finger was, from the corner of the picture. */
+  readonly at: Spot | null;
 }
 
 /** What her 3D body needs to know about the conversation. */
@@ -120,10 +130,12 @@ export function AvatarView({
   tell.current = { now, onInteraction, onTouching, showReaction };
   const [gestures] = useState(() => new TouchGestures({
     now: () => tell.current.now(),
-    answer: (answer, again) => { tell.current.showReaction(answer, again); },
+    answer: (touch, at) => { tell.current.showReaction(touch, at); },
     send: (interaction) => { tell.current.onInteraction(interaction); },
     touching: (touching) => { tell.current.onTouching?.(touching); },
   }));
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const [kissing, setKissing] = useState(false);
   const [reaction, setReaction] = useState<LocalReaction | null>(null);
   // Her body is large. It is fetched when somebody opens this view, and then it stays.
   const [opened, setOpened] = useState(active);
@@ -133,6 +145,7 @@ export function AvatarView({
     gestures.dispose();
     if (reactionTimerRef.current !== null) window.clearTimeout(reactionTimerRef.current);
   }, [gestures]);
+  useEffect(() => { gestures.kissing = kissing; }, [gestures, kissing]);
   // Another body, or none that anybody sees: the finger is no longer on her.
   const shownAvatar = body?.avatar;
   useEffect(() => () => { gestures.letGo(); }, [gestures, active, displayMode, shownAvatar]);
@@ -146,9 +159,13 @@ export function AvatarView({
     ? manifest.sheets[manifest.entries[entryId]?.sheet ?? '']?.src : undefined;
   const hasSprite = Boolean(sheetSrc && sheetSrc !== failedSheet);
 
-  function showReaction(kind: TouchAnswer, again = false) {
-    if (!again) reactionSequenceRef.current += 1;
-    setReaction({ key: reactionSequenceRef.current, kind, again });
+  function showReaction(touch: FeltTouch, at: Spot | null = null) {
+    if (!touch.again) reactionSequenceRef.current += 1;
+    const corner = stageRef.current?.getBoundingClientRect();
+    setReaction({
+      ...touch, key: reactionSequenceRef.current,
+      at: at && corner ? { clientX: at.clientX - corner.left, clientY: at.clientY - corner.top } : null,
+    });
     if (reactionTimerRef.current !== null) window.clearTimeout(reactionTimerRef.current);
     reactionTimerRef.current = window.setTimeout(() => {
       setReaction(null);
@@ -166,11 +183,12 @@ export function AvatarView({
     // An open menu would swallow the end of the touch.
     onContextMenu: (event: ReactMouseEvent) => { event.preventDefault(); },
   });
+  const copy = reaction ? copyFor(reaction) : undefined;
   const avatar = displayMode === 'model' ? body?.avatar ?? null : null;
 
   return (
     <section className="avatar-view" aria-label={`${label} avatar`}>
-      <div className={`avatar-stage ${animated && active ? 'animated' : 'static'} display-${displayMode} ${mouthOpen ? 'mouth-open' : ''}`}>
+      <div ref={stageRef} className={`avatar-stage ${animated && active ? 'animated' : 'static'} display-${displayMode} ${mouthOpen ? 'mouth-open' : ''}`}>
         {displayMode === 'sprite' ? <div
           className={`avatar-character ${hasSprite ? 'sprite-art' : 'sprite-css'} ${reaction ? `reaction-${reaction.kind}` : ''}`}
           data-sprite-entry={entryId ?? undefined}
@@ -230,20 +248,31 @@ export function AvatarView({
             </>}
           </div>
         )}
-        {reaction && REACTION_COPY[reaction.kind] && (
+        {reaction && copy && (
           <div
             key={reaction.key}
             className={`avatar-reaction reaction-${reaction.kind}`}
             data-reaction={reaction.kind}
             role="status"
           >
-            {REACTION_COPY[reaction.kind]}
+            {copy}
           </div>
+        )}
+        {reaction?.kind === 'kiss' && reaction.at && (
+          <span key={`kiss-${reaction.key}`} className="avatar-kiss-mark" aria-hidden
+            style={{ left: reaction.at.clientX, top: reaction.at.clientY }}>♥</span>
+        )}
+        {(avatar || displayMode === 'sprite') && (
+          <button type="button" className={`avatar-kiss-switch fades ${kissing ? 'active' : ''}`} aria-pressed={kissing}
+            aria-label="Kiss instead of touch" onClick={() => { setKissing(!kissing); }}>
+            {kissing ? <Heart fill="currentColor" aria-hidden /> : <Hand aria-hidden />}
+            <span aria-hidden>{kissing ? 'Kiss' : 'Touch'}</span>
+          </button>
         )}
         {avatar && (
           <div className="avatar-model-affection" role="group" aria-label="Companion gestures">
-            <button type="button" onClick={() => { showReaction('headpat'); onInteraction({ kind: 'headpat', region: 'head', durationMs: 0 }); }}>Headpat</button>
-            <button type="button" onClick={() => { showReaction('hug'); onInteraction({ kind: 'hug', region: 'body', durationMs: 0 }); }}>Hug</button>
+            <button type="button" onClick={() => { showReaction({ kind: 'headpat', region: 'head' }); onInteraction({ kind: 'headpat', region: 'head', durationMs: 0 }); }}>Headpat</button>
+            <button type="button" onClick={() => { showReaction({ kind: 'hug', region: 'body' }); onInteraction({ kind: 'hug', region: 'body', durationMs: 0 }); }}>Hug</button>
           </div>
         )}
       </div>

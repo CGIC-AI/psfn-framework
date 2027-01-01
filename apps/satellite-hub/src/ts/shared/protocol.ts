@@ -137,7 +137,10 @@ export const TOUCH_STIMULUS_KINDS = ["headpat", "petting", "hug", "kiss", "hold"
 
 export type TouchStimulusKind = typeof TOUCH_STIMULUS_KINDS[number];
 
-export const TOUCH_REGIONS = ["head", "cheek", "body", "ear", "hand", "tail"] as const;
+export const TOUCH_REGIONS = [
+  "head", "forehead", "nose", "cheek", "lips", "chin", "ear", "shoulder",
+  "arm", "hand", "back", "belly", "foot", "tail", "body",
+] as const;
 
 export type TouchRegion = typeof TOUCH_REGIONS[number];
 

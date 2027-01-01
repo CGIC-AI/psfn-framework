@@ -13,19 +13,28 @@ export interface TouchSpot {
 }
 
 const LIMBS: readonly (readonly [VRMHumanBoneName, VRMHumanBoneName, number])[] = [
-  ['hips', 'neck', 0.115], ['leftUpperArm', 'rightUpperArm', 0.07],
-  ['leftUpperArm', 'leftLowerArm', 0.055], ['leftLowerArm', 'leftHand', 0.05],
-  ['rightUpperArm', 'rightLowerArm', 0.055], ['rightLowerArm', 'rightHand', 0.05],
   ['leftUpperLeg', 'leftLowerLeg', 0.085], ['leftLowerLeg', 'leftFoot', 0.06],
   ['rightUpperLeg', 'rightLowerLeg', 0.085], ['rightLowerLeg', 'rightFoot', 0.06],
 ];
 
 export const HEAD_RADIUS = 0.115;
+const TORSO_RADIUS = 0.115;
+/** How far up from her hips to her neck her belly begins and ends, and where her back begins. */
+const BELLY = [0.14, 0.4] as const;
+const BACK_FROM = 0.14;
+/** Places in her face, from the middle between her eyes: to the side, up, and how wide around. The closest one counts. */
+const FACE: readonly (readonly [BodyRegion, side: number, up: number, radius: number])[] = [
+  ['forehead', 0, 0.045, 0.03], ['forehead', 0.03, 0.045, 0.026], ['forehead', -0.03, 0.045, 0.026],
+  ['nose', 0, -0.033, 0.017], ['lips', 0, -0.056, 0.019], ['chin', 0, -0.082, 0.021],
+  ['cheek', 0.042, -0.045, 0.028], ['cheek', -0.042, -0.045, 0.028],
+];
+/** How far in front of the head bone her face is. */
+const FACE_DEPTH = 0.085;
 const HAND_RADIUS = 0.05;
 /** From the wrist, for a hand without fingers of its own. */
 const HAND_LENGTH = 0.1;
 const SPOT_RADIUS: Readonly<Partial<Record<BodyRegion, number>>> = { ear: 0.04, tail: 0.045 };
-/** The round volumes of head and hips reach over ears and hands that a person sees in front of them. */
+/** The round volumes of head, neck and hips reach over face, ears and hands that a person sees in front of them. */
 const SHOWS_THROUGH = 0.08;
 
 /** How far along the ray it meets the rod, or null when it passes by. */
@@ -66,13 +75,39 @@ export function touchedRegion(ray: Ray, { humanoid, meta }: VRM, crown: number, 
   const middle = eyeHeight + 0.025;
   // Ears stand apart, so the rounded top reaches a little over them.
   const top = Math.max(middle, crown / scale - HEAD_RADIUS / 2);
-  const facesCamera = new Vector3(0, 0, front).applyQuaternion(facing).dot(ray.direction) < -0.3;
-  const cheek = facesCamera && [1, -1].some(side => ray.distanceToPoint(local(side * 0.042, eyeHeight - 0.045, 0.08)) < 0.028 * scale);
-  feel(cheek ? 'cheek' : 'head', local(0, middle, 0.02), local(0, top, 0.02), HEAD_RADIUS);
+  /** How much a part of her is turned to the person: 1 straight at them, -1 away. */
+  const turned = (name: VRMHumanBoneName): number => {
+    const turn = humanoid.getNormalizedBoneNode(name)?.getWorldQuaternion(new Quaternion());
+    return turn ? -new Vector3(0, 0, front).applyQuaternion(turn).dot(ray.direction) : 0;
+  };
+  feel('head', local(0, middle, 0.02), local(0, top, 0.02), HEAD_RADIUS);
+  if (turned('head') > 0.3) {
+    const places = FACE.map(([part, side, up, radius]) => {
+      const spot = local(side, eyeHeight + up, FACE_DEPTH);
+      return { part, spot, radius, away: ray.distanceToPoint(spot) / radius };
+    });
+    const { part, spot, radius } = places.reduce((best, place) => place.away < best.away ? place : best);
+    feel(part, spot, spot, radius, SHOWS_THROUGH);
+  }
+  const neck = at('neck');
+  if (neck) {
+    const spot = new Vector3();
+    ray.distanceSqToSegment(hips, neck, undefined, spot);
+    const height = spot.distanceTo(hips) / neck.distanceTo(hips);
+    const facesUs = turned('hips');
+    feel(facesUs < -0.3 && height > BACK_FROM ? 'back' : facesUs > 0.3 && height > BELLY[0] && height < BELLY[1] ? 'belly' : 'body', hips, neck, TORSO_RADIUS);
+  }
+  feel(turned('hips') < -0.3 ? 'back' : 'body', at('leftUpperArm'), at('rightUpperArm'), 0.07);
   for (const [from, to, radius] of LIMBS) feel('body', at(from), at(to), radius);
   for (const side of ['left', 'right'] as const) {
+    const joint = at(`${side}UpperArm`);
     const wrist = at(`${side}Hand`);
     const elbow = at(`${side}LowerArm`);
+    feel('shoulder', joint, joint, 0.075);
+    feel('arm', joint, elbow, 0.055);
+    feel('arm', elbow, wrist, 0.05);
+    const ankle = at(`${side}Foot`);
+    feel('foot', ankle, at(`${side}Toes`) ?? ankle, 0.065);
     const fingers = at(`${side}MiddleIntermediate`)
       ?? (wrist && elbow && wrist.clone().add(wrist.clone().sub(elbow).setLength(HAND_LENGTH * scale)));
     feel('hand', wrist, fingers, HAND_RADIUS, SHOWS_THROUGH);

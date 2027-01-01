@@ -3,23 +3,25 @@ import { DOUBLE_TAP_MS } from './avatar-interactions.js';
 import { LONG_PRESS_MS } from './embodiment/finger.js';
 import { TouchGestures } from './touch-gestures.js';
 import { TouchInteractionCoalescer, type TouchRegion } from './touch-interactions.js';
+import type { FeltTouch } from './touch-reactions.js';
 
 beforeEach(() => { vi.useFakeTimers(); });
 afterEach(() => { vi.useRealTimers(); });
 
 function open() {
   const answer = vi.fn();
+  const felt = vi.fn();
   const send = vi.fn();
   const heard = vi.fn();
   const coalescer = new TouchInteractionCoalescer({ emit: heard });
   const gestures = new TouchGestures({
-    answer, send(touch) { send(touch); coalescer.record(touch); }, touching: (touching) => { coalescer.setTouching(touching); },
+    answer(touch, at) { answer(touch.kind, touch.again); felt(touch, { clientX: at.clientX, clientY: at.clientY }); }, send(touch) { send(touch); coalescer.record(touch); }, touching: (touching) => { coalescer.setTouching(touching); },
   });
   const pointer = (type: string, x = 100, pointerId = 1) => { window.dispatchEvent(new PointerEvent(type, { pointerId, clientX: x, clientY: 100 })); };
   const down = (region: TouchRegion) => gestures.begin(region, { pointerId: 1, clientX: 100, clientY: 100 });
   const wait = (ms: number) => { vi.advanceTimersByTime(ms); };
   return {
-    answer, send, heard, gestures, pointer, down, wait,
+    answer, felt, send, heard, gestures, pointer, down, wait,
     tap(region: TouchRegion, ms = 60) { down(region); wait(ms); pointer('pointerup'); },
   };
 }
@@ -62,18 +64,18 @@ describe('a finger on her', () => {
     expect(heard).toHaveBeenCalledExactlyOnceWith({ kind: 'petting', region: 'head', count: 2, durationMs: 10_500 });
   });
 
-  it.each([['hand', 'hold'], ['body', 'hug']] as const)('on her %s is hers once it has lain still, and may move from then on', (region, kind) => {
+  it.each([['hand', 'hold', 30], ['belly', 'hold', 30], ['body', 'hug', 60]] as const)('on her %s is hers once it has lain still, and may move from then on', (region, kind, by) => {
     const { answer, send, pointer, down, wait } = open();
     expect(down(region)).toBe('once still');
     wait(LONG_PRESS_MS);
     expect(answer).toHaveBeenCalledExactlyOnceWith(kind, false);
-    pointer('pointermove', 160);
+    pointer('pointermove', 100 + by);
     wait(1_450);
-    pointer('pointerup', 160);
+    pointer('pointerup', 100 + by);
     expect(send).toHaveBeenCalledExactlyOnceWith({ kind, region, durationMs: 2_000 });
   });
 
-  it.each(['hand', 'body'] as const)('on her %s that turns the view says nothing to her', (region) => {
+  it.each(['hand', 'back', 'arm', 'body'] as const)('on her %s that turns the view says nothing to her', (region) => {
     const { answer, send, pointer, down, wait } = open();
     down(region);
     wait(200);
@@ -84,7 +86,7 @@ describe('a finger on her', () => {
     expect(send).not.toHaveBeenCalled();
   });
 
-  it.each([['body', 'glance'], ['hand', 'glance'], ['ear', 'twitch']] as const)('that taps her %s gets a %s and no message', (region, answered) => {
+  it.each([['body', 'glance'], ['lips', 'glance']] as const)('that taps her %s gets a %s and no message', (region, answered) => {
     const { answer, send, tap, wait } = open();
     tap(region);
     wait(5_000);
@@ -117,6 +119,66 @@ describe('a finger on her', () => {
     expect(send).not.toHaveBeenCalled();
     pointer('pointerup', 140);
     expect(send.mock.calls.map(([touch]) => touch.kind)).toEqual(['poke', 'petting']);
+  });
+
+  it('strokes her back once it has lain still there', () => {
+    const { send, pointer, down, wait } = open();
+    down('back');
+    wait(LONG_PRESS_MS);
+    pointer('pointermove', 150);
+    wait(1_450);
+    pointer('pointerup', 110);
+    expect(send).toHaveBeenCalledExactlyOnceWith({ kind: 'petting', region: 'back', durationMs: 2_000 });
+  });
+
+  it('says where it was and how long, so that she can answer to both', () => {
+    const { felt, pointer, down, wait } = open();
+    down('ear');
+    wait(7_000);
+    pointer('pointerup', 103);
+    const [touch, at] = felt.mock.lastCall as [FeltTouch, unknown];
+    expect(touch).toEqual({ kind: 'petting', region: 'ear', durationMs: 7_000, again: true });
+    expect(at).toEqual({ clientX: 103, clientY: 100 });
+  });
+
+  describe('that kisses', () => {
+    it.each(['ear', 'nose', 'forehead', 'lips', 'hand', 'tail'] as const)('kisses her %s with every tap', (region) => {
+      const { answer, heard, gestures, tap, wait } = open();
+      gestures.kissing = true;
+      tap(region);
+      wait(150);
+      tap(region);
+      wait(3_000);
+      expect(answer.mock.calls).toEqual([['kiss', false], ['kiss', false]]);
+      expect(heard).toHaveBeenCalledExactlyOnceWith({ kind: 'kiss', region, count: 2, durationMs: 270 });
+    });
+
+    it('makes one long kiss of a finger that stays or strokes', () => {
+      const { answer, send, gestures, pointer, down, wait } = open();
+      gestures.kissing = true;
+      down('ear');
+      pointer('pointermove', 130);
+      expect(answer).toHaveBeenCalledExactlyOnceWith('kiss', false);
+      wait(4_000);
+      // Another choice meanwhile is for the next touch.
+      gestures.kissing = false;
+      pointer('pointerup', 130);
+      expect(send).toHaveBeenCalledExactlyOnceWith({ kind: 'kiss', region: 'ear', durationMs: 4_000 });
+    });
+
+    it('still turns the view from her hand, and still hugs her', () => {
+      const { send, gestures, pointer, down, wait } = open();
+      gestures.kissing = true;
+      down('hand');
+      pointer('pointermove', 140);
+      wait(1_000);
+      pointer('pointerup', 140);
+      expect(send).not.toHaveBeenCalled();
+      down('body');
+      wait(1_000);
+      pointer('pointerup');
+      expect(send).toHaveBeenCalledExactlyOnceWith({ kind: 'hug', region: 'body', durationMs: 1_000 });
+    });
   });
 
   it.each([

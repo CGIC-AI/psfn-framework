@@ -128,10 +128,10 @@ describe('Companion UI action target', () => {
 
   it.each([
     ['headpat', 'head', '[Your Partner gives you a gentle headpat.]'],
-    ['petting', 'head', '[Your Partner gently strokes your head.]'],
-    ['petting', 'tail', '[Your Partner gently strokes your tail.]'],
-    ['hug', 'body', '[Your Partner gives you a gentle hug.]'],
-    ['kiss', 'cheek', '[Your Partner gives you a gentle kiss on the cheek.]'],
+    ['petting', 'head', '[Your Partner briefly strokes your head.]'],
+    ['petting', 'tail', '[Your Partner briefly strokes your tail.]'],
+    ['hug', 'body', '[Your Partner gives you a quick hug.]'],
+    ['kiss', 'cheek', '[Your Partner gives your cheek a quick kiss.]'],
     ['hold', 'hand', '[Your Partner holds your hand for a moment.]'],
     ['poke', 'cheek', '[Your Partner playfully pokes your cheek.]'],
   ] as const)('preserves the typed %s/%s touch stimulus in the signed action', (kind, region, words) => {
@@ -145,9 +145,20 @@ describe('Companion UI action target', () => {
     expect(companionUiPromptContent(frame)).toBe(words);
   });
 
+  it('keeps touches that followed each other together', () => {
+    const body = {
+      kind: 'poke', region: 'nose', count: 1, durationMs: 50, next: [{ kind: 'kiss', region: 'ear', count: 2, durationMs: 900 }],
+    };
+    const frame = parseCompanionUiActionFrame(raw('conversation.touch', 'companion.interact', body));
+    expect(frame.body).toEqual(body);
+    expect(companionUiPromptContent(frame)).toBe('[Your Partner boops your nose, then kisses your ear twice.]');
+  });
+
   it.each([
     { kind: 'hug', region: 'tail' }, { kind: 'kiss', region: 'body' }, { kind: 'hold', region: 'head' },
-    { kind: 'petting', region: 'body' }, { kind: 'tickle' }, { region: 'foot' }, { kind: 'toString', region: 'head' },
+    { kind: 'petting', region: 'body' }, { kind: 'tickle' }, { region: 'knee' }, { next: [] }, { next: 'kiss' }, { next: [{ kind: 'kiss', region: 'ear', count: 1 }] },
+    { next: [{ kind: 'kiss', region: 'belly', count: 1, durationMs: 1 }] }, { next: Array.from({ length: 5 }, () => ({ kind: 'kiss', region: 'ear', count: 1, durationMs: 1 })) },
+    { next: [{ kind: 'kiss', region: 'ear', count: 1, durationMs: 1, next: [] }] }, { kind: 'toString', region: 'head' },
     { count: 0 }, { count: 21 }, { count: 1.5 }, { count: '1' }, { durationMs: -1 }, { durationMs: 60_001 }, { note: 'words of its own' },
   ])('refuses a touch that makes no sense: %j', (change) => {
     expect(() => parseCompanionUiActionFrame(raw('conversation.touch', 'companion.interact', {

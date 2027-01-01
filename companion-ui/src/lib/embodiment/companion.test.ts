@@ -133,7 +133,7 @@ describe('Companion', () => {
     expect(vrm.expressionManager!.getValue('joy')).toBeGreaterThan(0.5);
     expect(vrm.expressionManager!.getValue('aa')).toBeGreaterThan(0.1);
     const head = place(vrm, 'head');
-    expect(companion.touched(new Ray(WATCHING, head.sub(WATCHING).normalize()))).toBe('head');
+    expect(companion.touched(new Ray(WATCHING, head.sub(WATCHING).normalize()))).toBe('lips');
   });
 
   it('meets the eyes of the person watching, wherever they stand', async () => {
@@ -366,7 +366,7 @@ describe('Companion', () => {
     expect(drawn.distanceTo(tail())).toBeLessThan(0.01);
   });
 
-  it('can be touched on the head, a cheek, a hand and the body', async () => {
+  it('tells the places of her face and body apart', async () => {
     const { vrm, companion } = await open();
     companion.advance(STEP, WATCHING, true);
     const eyes = place(vrm, 'leftEye').add(place(vrm, 'rightEye')).multiplyScalar(0.5);
@@ -374,10 +374,19 @@ describe('Companion', () => {
       const origin = new Vector3(0, 1.6, 3);
       return new Ray(origin, target.clone().sub(origin).normalize());
     };
-    expect(companion.touched(from(eyes.clone().add(new Vector3(0, 0.08, 0))))).toBe('head');
-    expect(companion.touched(from(eyes.clone().add(new Vector3(0.042, -0.045, 0))))).toBe('cheek');
+    expect(companion.touched(from(eyes.clone().add(new Vector3(0, 0.12, 0))))).toBe('head');
+    const size = place(vrm, 'head').distanceTo(place(vrm, 'hips')) / 0.48;
+    const ahead = (across: number, up: number) => companion.touched(new Ray(new Vector3(eyes.x + across * size, eyes.y + up * size, 3), new Vector3(0, 0, -1)));
+    expect([ahead(0, 0.045), ahead(0, -0.033), ahead(0.042, -0.045), ahead(-0.042, -0.045), ahead(0, -0.058), ahead(0, -0.085)])
+      .toEqual(['forehead', 'nose', 'cheek', 'cheek', 'lips', 'chin']);
     expect(companion.touched(from(place(vrm, 'chest')))).toBe('body');
-    expect(companion.touched(from(place(vrm, 'leftLowerArm')))).toBe('body');
+    expect(companion.touched(from(place(vrm, 'leftLowerArm')))).toBe('arm');
+    expect(companion.touched(from(place(vrm, 'rightUpperArm')))).toBe('shoulder');
+    expect(companion.touched(from(place(vrm, 'leftFoot')))).toBe('foot');
+    const middle = place(vrm, 'hips').lerp(place(vrm, 'neck'), 0.27);
+    expect(companion.touched(from(middle))).toBe('belly');
+    expect(companion.touched(from(place(vrm, 'hips')))).toBe('body');
+    expect(companion.touched(new Ray(middle.clone().setZ(-3), new Vector3(0, 0, 1)))).toBe('back');
     for (const side of ['left', 'right'] as const) expect(companion.touched(from(place(vrm, `${side}Hand`)))).toBe('hand');
     expect(companion.touched(from(eyes.clone().add(new Vector3(0.6, 0, 0))))).toBeNull();
     expect(companion.touched(from(new Vector3(0, 2.05, 0)))).toBeNull();

@@ -1,4 +1,4 @@
-import type { TouchInteraction } from '../touch-interactions.js';
+import type { TouchInteraction, TouchInteractions } from '../touch-interactions.js';
 import type { CompanionUpload } from '../../../../src/shared/contracts/companion-attachments.js';
 import type { DeviceLocationSample } from '../geolocation.js';
 import { MAX_UNANSWERED_PCM_CHUNKS, PcmAudioNotUnderstoodError, type PcmAudioStream, type PcmAudioStreamPort } from './pcm-audio.js';
@@ -631,14 +631,10 @@ export class CompanionGatewayClient {
     this.sendAction('confirmations.resolve', 'confirmations.resolve', { id, decision });
   }
 
-  sendTouchInteraction(interaction: TouchInteraction): void {
+  sendTouchInteraction({ next, ...first }: TouchInteractions): void {
     this.endSpokenConversation();
-    this.sendAction('conversation.touch', 'companion.interact', {
-      kind: interaction.kind,
-      region: interaction.region,
-      count: interaction.count,
-      durationMs: interaction.durationMs,
-    });
+    const body = ({ kind, region, count, durationMs }: TouchInteraction) => ({ kind, region, count, durationMs });
+    this.sendAction('conversation.touch', 'companion.interact', { ...body(first), ...next && { next: next.map(body) } });
   }
 
   /**

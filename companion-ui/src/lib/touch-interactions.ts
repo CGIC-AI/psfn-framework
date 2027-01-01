@@ -1,10 +1,12 @@
 import {
   COMPANION_TOUCH_LIMITS,
   type CompanionTouch as TouchInteraction,
+  type CompanionTouches as TouchInteractions,
 } from '../../../src/shared/contracts/companion-relay.js';
 
 export type {
   CompanionTouch as TouchInteraction,
+  CompanionTouches as TouchInteractions,
   CompanionTouchRegion as TouchRegion,
   CompanionTouchStimulusKind as TouchStimulusKind,
 } from '../../../src/shared/contracts/companion-relay.js';
@@ -12,7 +14,7 @@ export type {
 export type TouchInteractionInput = Omit<TouchInteraction, 'count'>;
 
 export interface TouchInteractionCoalescerOptions {
-  emit: (interaction: TouchInteraction) => void;
+  emit: (interactions: TouchInteractions) => void;
   now?: () => number;
   schedule?: (callback: () => void, delayMs: number) => unknown;
   cancel?: (handle: unknown) => void;
@@ -22,12 +24,12 @@ export interface TouchInteractionCoalescerOptions {
 const DEFAULT_QUIET_MS = 3_000;
 
 /**
- * Coalesces repeated instances of one typed affection gesture. A different
- * kind or region flushes the current group first so upstream never receives
- * an ambiguous mixed interaction.
+ * Coalesces repeated instances of one typed affection gesture. Another kind or
+ * region begins a new group, and the groups go out together once she is left
+ * alone: one by one, each would interrupt her answer to the one before.
  */
 export class TouchInteractionCoalescer {
-  private readonly emit: (interaction: TouchInteraction) => void;
+  private readonly emit: (interactions: TouchInteractions) => void;
   private readonly now: () => number;
   private readonly schedule: (callback: () => void, delayMs: number) => unknown;
   private readonly cancel: (handle: unknown) => void;
@@ -38,6 +40,8 @@ export class TouchInteractionCoalescer {
   private lastInteractionAt = 0;
   private longestGestureMs = 0;
   private touching = false;
+  /** What came before the group that is open now. */
+  private earlier: TouchInteraction[] = [];
   private active: Pick<TouchInteraction, 'kind' | 'region'> | null = null;
 
   constructor(options: TouchInteractionCoalescerOptions) {
@@ -51,7 +55,8 @@ export class TouchInteractionCoalescer {
   record(interaction: TouchInteractionInput): void {
     if (this.active
       && (this.active.kind !== interaction.kind || this.active.region !== interaction.region)) {
-      this.flush();
+      this.close();
+      if (this.earlier.length === COMPANION_TOUCH_LIMITS.inOneMessage) this.flush();
     }
 
     const interactionAt = this.now();
@@ -84,8 +89,15 @@ export class TouchInteractionCoalescer {
 
   private flush(): void {
     this.clearTimer();
+    this.close();
+    const [first, ...next] = this.earlier;
+    this.reset();
+    if (first) this.emit(next.length ? { ...first, next } : first);
+  }
+
+  private close(): void {
     if (this.count === 0 || !this.active) return;
-    this.emit({
+    this.earlier.push({
       ...this.active,
       count: this.count,
       durationMs: Math.min(
@@ -93,13 +105,16 @@ export class TouchInteractionCoalescer {
         COMPANION_TOUCH_LIMITS.durationMs,
       ),
     });
-    this.reset();
+    this.count = 0;
+    this.longestGestureMs = 0;
+    this.active = null;
   }
 
   private reset(): void {
     this.count = 0;
     this.longestGestureMs = 0;
     this.active = null;
+    this.earlier = [];
   }
 
   private clearTimer(): void {

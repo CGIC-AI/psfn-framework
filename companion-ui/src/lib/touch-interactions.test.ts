@@ -69,23 +69,31 @@ describe('headpat coalescing', () => {
     });
   });
 
-  it('does not merge different affection kinds into one ambiguous event', () => {
+  it('tells touches of different kinds and places together and in their order', () => {
+    vi.useFakeTimers();
+    try {
+      const emit = vi.fn();
+      const coalescer = new TouchInteractionCoalescer({ emit });
+      coalescer.record({ kind: 'poke', region: 'nose', durationMs: 60 });
+      vi.advanceTimersByTime(1_000);
+      coalescer.record({ kind: 'kiss', region: 'ear', durationMs: 120 });
+      vi.advanceTimersByTime(1_000);
+      coalescer.record({ kind: 'kiss', region: 'ear', durationMs: 100 });
+      expect(emit).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(3_000);
+      expect(emit).toHaveBeenCalledExactlyOnceWith({
+        kind: 'poke', region: 'nose', count: 1, durationMs: 60,
+        next: [{ kind: 'kiss', region: 'ear', count: 2, durationMs: 1_120 }],
+      });
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('never puts more touches into a message than the gateway takes, and loses none', () => {
     const emit = vi.fn();
-    const coalescer = new TouchInteractionCoalescer({
-      emit,
-      schedule: () => 1,
-      cancel: () => undefined,
-    });
-
-    coalescer.record({ kind: 'hug', region: 'body', durationMs: 600 });
-    coalescer.record({ kind: 'kiss', region: 'cheek', durationMs: 120 });
-
-    expect(emit).toHaveBeenCalledTimes(1);
-    expect(emit).toHaveBeenCalledWith({
-      kind: 'hug',
-      region: 'body',
-      count: 1,
-      durationMs: 600,
-    });
+    let quiet: (() => void) | undefined;
+    const coalescer = new TouchInteractionCoalescer({ emit, schedule: (callback) => { quiet = callback; return 1; }, cancel: () => undefined });
+    for (let at = 0; at < 7; at += 1) coalescer.record({ kind: 'poke', region: at % 2 ? 'nose' : 'ear', durationMs: 50 });
+    quiet?.();
+    expect(emit.mock.calls.map(([touches]) => 1 + (touches.next?.length ?? 0))).toEqual([5, 2]);
   });
 });

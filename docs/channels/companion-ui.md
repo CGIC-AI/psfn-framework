@@ -470,14 +470,23 @@ pair is refused, here and on `POST /v1/companion/stimuli`:
 | Kind | Region |
 | --- | --- |
 | `headpat` | `head` |
-| `petting` | `head`, `cheek`, `ear`, `tail` |
+| `petting` | every region but `body` |
 | `hug` | `body` |
-| `kiss`, `poke` | `cheek` |
-| `hold` | `hand` |
+| `kiss` | `head`, `forehead`, `nose`, `cheek`, `lips`, `chin`, `ear`, `shoulder`, `arm`, `hand`, `tail` |
+| `hold` | `forehead`, `cheek`, `shoulder`, `arm`, `hand`, `back`, `belly` |
+| `poke` | every region but `head`, `lips` and `body` |
+
+The regions are `head`, `forehead`, `nose`, `cheek`, `lips`, `chin`, `ear`, `shoulder`,
+`arm`, `hand`, `back`, `belly`, `foot`, `tail` and `body`. Touches that followed each
+other come as one message, because each message of its own would interrupt her answer
+to the one before: the body is then the first touch and `next`, a list of one to four
+more with the same four fields. `POST /v1/companion/stimuli` takes one touch only.
 
 She reads one sentence from a fixed set, in brackets, such as
-`[Your Partner strokes your head for about eight seconds.]`. It says how long the
-touch lasted, or how often it came. `describeCompanionTouch` in
+`[Your Partner boops your nose, then kisses your ear tenderly for about three seconds.]`.
+Its words depend on the place, on how often it came, and on how long it lasted: a
+moment, some seconds, from eight seconds, and from 25 seconds on.
+`describeCompanionTouch` in
 `src/shared/contracts/companion-relay.ts` writes it for both paths, next to the
 lists; no caller can add words. The gateway sends the sentence and the agent
 compares it with the signed body, so both must run the same release: while only one
@@ -945,7 +954,7 @@ The client is a React 19 + Vite PWA rooted at `companion-ui/src`:
   redacted event-bus transparency surface with All / Messages / Artifacts /
   Approvals / Voice / Tools / System / Errors filters), and a Settings
   drawer. Touches are coalesced until she has been left alone for three seconds
-  and sent as one bounded `conversation.touch` interaction. While a finger is on
+  and sent together as one bounded `conversation.touch` interaction. While a finger is on
   her, her body answers on the screen and nothing is sent.
 - `CompanionGatewayClient` (`lib/api/gateway-client.ts`) owns the socket:
   connect sends `session.configure`, waits for `session.ready`, validates

@@ -24,7 +24,7 @@ import type {
   DeviceLocationRejectionReason,
   ToolActivityPhase,
 } from '../protocol/events.js';
-import type { TouchInteraction } from '../touch-interactions.js';
+import type { TouchInteractions } from '../touch-interactions.js';
 import {
   classifyPlaybackSignal,
   cloneVoicePlaybackState,
@@ -214,7 +214,7 @@ export interface HubStreamClientLike {
   interrupt(): void;
   readonly pcmAudio?: PcmAudioStreamPort;
   sendApprovalDecision(id: string, decision: 'approve' | 'deny'): void;
-  sendTouchInteraction(interaction: TouchInteraction): void;
+  sendTouchInteraction(interaction: TouchInteractions): void;
   sendDeviceLocation(sample: DeviceLocationSample): void;
   /** Whether this transport can terminate raw coordinates at a hub. */
   supportsDeviceLocation?(): boolean;
@@ -466,7 +466,7 @@ export class HubStreamStore {
     this.dispatch({ type: 'voice.consume', utteranceId, at: this.now() });
   }
 
-  sendTouchInteraction(interaction: TouchInteraction): void {
+  sendTouchInteraction(interaction: TouchInteractions): void {
     this.client.sendTouchInteraction(interaction);
   }
 

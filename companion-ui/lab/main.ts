@@ -84,10 +84,13 @@ const heard = new TouchInteractionCoalescer({
   emit: (touch) => { touched.prepend(`[${describeCompanionTouch(touch)}]\n`); },
 });
 const gestures = new TouchGestures({
-  answer: (answer, goesOn) => { stage?.react(touchReaction(answer, goesOn)); },
+  answer: (touch) => { stage?.react(touchReaction(touch)); },
   send: (touch) => { heard.record(touch); },
   touching: (touching) => { heard.setTouching(touching); },
 });
+
+const lay = (way: string): void => { gestures.kissing = way === 'kiss'; };
+lay(choice('finger', ['touch', 'kiss'], 'touch', lay));
 
 const failed = (error: unknown): void => { report.textContent = String(error); console.error(error); };
 try {

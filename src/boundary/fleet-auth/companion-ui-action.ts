@@ -21,7 +21,9 @@ import {
   COMPANION_UI_THREAD_HISTORY_CAPABILITY,
   describeCompanionTouch,
   isCompanionTouch,
+  COMPANION_TOUCH_LIMITS,
   type CompanionTouch,
+  type CompanionTouches,
 } from '../../shared/contracts/companion-relay.js';
 
 export const COMPANION_UI_ACTION_RESOURCES = [
@@ -116,7 +118,7 @@ export type CompanionUiActionBody =
   | Readonly<Record<string, never>>
   | Readonly<{ content: string; attachments?: readonly CompanionUpload[] }>
   | Readonly<{ interactionId: string }>
-  | Readonly<CompanionTouch>
+  | Readonly<CompanionTouches>
   | Readonly<{ transcript: string }>
   | Readonly<{ shardId: string }>
   | Readonly<{ shardId: string; content: string }>
@@ -219,6 +221,19 @@ function parseEmptyBody(value: unknown): Readonly<Record<string, never>> {
   return Object.freeze({});
 }
 
+function parseTouch(value: unknown): Readonly<CompanionTouch> {
+  if (!isRecord(value) || !hasExactKeys(value, ['kind', 'region', 'count', 'durationMs']) || !isCompanionTouch(value)) deny();
+  return Object.freeze({ kind: value.kind, region: value.region, count: value.count, durationMs: value.durationMs });
+}
+
+/** One touch, and with `next` those that followed it. */
+function parseTouches(value: Record<string, unknown>): Readonly<CompanionTouches> {
+  if (!Object.hasOwn(value, 'next')) return parseTouch(value);
+  const { next, ...first } = value;
+  if (!Array.isArray(next) || next.length === 0 || next.length >= COMPANION_TOUCH_LIMITS.inOneMessage) deny();
+  return Object.freeze({ ...parseTouch(first), next: Object.freeze(next.map(parseTouch)) });
+}
+
 function parseBody(resource: CompanionUiActionResource, value: unknown): CompanionUiActionBody {
   if (!isRecord(value)) deny();
   switch (resource) {
@@ -255,8 +270,7 @@ function parseBody(resource: CompanionUiActionResource, value: unknown): Compani
         || !REQUEST_ID_PATTERN.test(value.interactionId)) deny();
       return Object.freeze({ interactionId: value.interactionId });
     case 'conversation.touch':
-      if (!hasExactKeys(value, ['kind', 'region', 'count', 'durationMs']) || !isCompanionTouch(value)) deny();
-      return Object.freeze({ kind: value.kind, region: value.region, count: value.count, durationMs: value.durationMs });
+      return parseTouches(value);
     case 'conversation.audio':
       if (!hasExactKeys(value, ['transcript']) || typeof value.transcript !== 'string'
         || value.transcript.length === 0 || value.transcript.length > COMPANION_UI_PROTOCOL_LIMITS.maxTextCharacters) deny();
@@ -422,7 +436,7 @@ export function companionUiPromptContent(frame: CompanionUiActionFrame): string 
   if (frame.resource === 'shards.interact') return String(body.content);
   if (frame.resource === 'conversation.audio') return String(body.transcript);
   // The brackets tell what happened from what was said.
-  if (frame.resource === 'conversation.touch' && isCompanionTouch(frame.body)) return `[${describeCompanionTouch(frame.body)}]`;
+  if (frame.resource === 'conversation.touch') return `[${describeCompanionTouch(frame.body as CompanionTouches)}]`;
   return undefined;
 }
 

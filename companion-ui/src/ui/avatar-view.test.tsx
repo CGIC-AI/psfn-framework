@@ -147,6 +147,24 @@ describe('avatar view interactions', () => {
     }
   });
 
+  it('kisses instead of touching for as long as it is switched on, and shows where', () => {
+    const view = renderAvatar(timeSource(1_000, 1_080, 5_000, 5_080));
+    const kiss = view.getByRole('button', { name: 'Kiss instead of touch' });
+    const head = view.getByRole('button', { name: /head/ });
+    expect(kiss.getAttribute('aria-pressed')).toBe('false');
+    fireEvent.click(kiss);
+    expect(kiss.getAttribute('aria-pressed')).toBe('true');
+    fireEvent.pointerDown(head, { pointerId: 1, isPrimary: true, button: 0, clientX: 40, clientY: 50 });
+    fireEvent.pointerUp(window, { pointerId: 1, clientX: 40, clientY: 50 });
+    expect(view.onInteraction).toHaveBeenLastCalledWith({ kind: 'kiss', region: 'head', durationMs: 80 });
+    expect(view.getByRole('status').textContent).toBe('Kiss on the head ♥');
+    expect(view.container.querySelector<HTMLElement>('.avatar-kiss-mark')!.style.left).toBe('40px');
+    fireEvent.click(kiss);
+    fireEvent.pointerDown(head, { pointerId: 1, isPrimary: true, button: 0, clientX: 40, clientY: 50 });
+    fireEvent.pointerUp(window, { pointerId: 1, clientX: 40, clientY: 50 });
+    expect(view.onInteraction).toHaveBeenLastCalledWith({ kind: 'headpat', region: 'head', durationMs: 80 });
+  });
+
   it('opens no menu over her, which would swallow the end of a touch', () => {
     const head = renderAvatar(timeSource(0)).getByRole('button', { name: /head: tap or drag/i });
     expect(fireEvent.contextMenu(head)).toBe(false);

@@ -330,22 +330,27 @@ from anybody else.
 
 #### Touching her
 
-| On her | Gesture | What the conversation hears |
-| --- | --- | --- |
-| head | tap or a resting finger | `headpat` |
-| head, cheek, ear, tail | stroke; on an ear or the tail a finger that rests there counts too | `petting` |
-| cheek | tap / double tap | `poke` / `kiss` |
-| hand | hold | `hold` |
-| body | hold | `hug` |
+| On her | Tap | Double tap | A finger that rests | Stroke |
+| --- | --- | --- | --- | --- |
+| head | `headpat` | | `headpat` | `petting` |
+| forehead, cheek | `poke` | `kiss` | `hold` | `petting` |
+| nose, chin, ear | `poke` | `kiss` | `petting` | `petting` |
+| lips | a glance | `kiss` | `petting` | `petting` |
+| tail, foot | `poke` | | `petting` | `petting` |
+| shoulder, arm, hand, back, belly | `poke` | hand: `kiss` | `hold` | `petting` |
+| body | a glance | | `hug` | |
 
-A tap on an ear makes it twitch, and a tap on her body or hand gets a glance; neither
-is a message. Dragging from her body or hand turns the view, unless the finger has lain
-still there first. Ears and a tail can be touched only on a model that has them
-(`psfnCompanion` in the glTF extras).
+The switch beside her turns a finger into a kiss: a tap is a quick one, and a finger that
+stays or strokes a long one. Where nobody is kissed (back, belly, foot, body) it remains a
+hand. A glance is no message. Dragging from her body, a shoulder, an arm, a hand, her
+back, belly or a foot turns the view, unless the finger has lain still there first. Ears
+and a tail can be touched only on a model that has them (`psfnCompanion` in the glTF
+extras). Her first answer depends on the place, and grows warmer when a touch goes on.
 
 `touch.ts` finds the place, `lib/touch-gestures.ts` makes gestures of fingers and
 `lib/touch-reactions.ts` holds her first answers. She answers while the stroke goes on;
-one message follows when it is over. In every quality the stage keeps
+one message follows when she has been left alone for three seconds, also for several
+touches in a row. In every quality the stage keeps
 `Companion.hand`, the ray through the finger that took hold of her, up to date for each
 frame, also where it has slid onto loose cloth or hair beside her. It is null once the
 finger has let go. Her head leans into it, but not with reduced motion or in

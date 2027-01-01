@@ -870,14 +870,14 @@ describe('companion relay routes', () => {
       }, AUTH);
       expect(held.status).toBe(200);
       expect(deliveredStimuli[0]).toMatchObject({
-        content: 'Your Partner holds your hand for about eight seconds.',
+        content: 'Your Partner holds your hand for a good while, about eight seconds.',
         routing: { stimulus: { kind: 'hold', region: 'hand', durationMs: 8_200 } },
       });
       const nonsense = await request(port, 'POST', '/v1/companion/stimuli', {
         ...headpatBody(), kind: 'hold', region: 'head',
       }, AUTH);
       expect(nonsense.status).toBe(400);
-      expect(nonsense.body).toContain('region for hold must be one of: hand');
+      expect(nonsense.body).toContain('region for hold must be one of: forehead, cheek');
       expect(deliveredStimuli).toHaveLength(1);
     });
 

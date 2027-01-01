@@ -10,8 +10,7 @@ import type { PassthroughState } from '../lib/embodiment/passthrough.js';
 import { AvatarModelError } from '../lib/embodiment/model-file.js';
 import { leftOf, type ArrivedMovement } from '../lib/embodiment/movements.js';
 import { BACKDROP_NAMES, type StageFraming, type StageScene } from '../lib/embodiment/scene.js';
-import type { TouchAnswer } from '../lib/avatar-interactions.js';
-import { touchReaction } from '../lib/touch-reactions.js';
+import { touchReaction, type FeltTouch } from '../lib/touch-reactions.js';
 import { fullScreen } from '../lib/full-screen.js';
 import { StageControls } from './stage-controls.js';
 import type { OwnAvatar } from './use-companion-avatar.js';
@@ -37,8 +36,8 @@ export function CompanionStage({
   turn: TurnState;
   /** What the gateway says her body does, in the order it came. */
   movements: readonly ArrivedMovement[];
-  /** The touch she feels here now, `again` while the same one goes on. */
-  touch: { readonly kind: TouchAnswer; readonly again?: boolean } | null;
+  /** The touch she feels here now. */
+  touch: FeltTouch | null;
   voice: SpeechSource | null;
   onScene: (change: Partial<StageScene>) => void;
   /** A file to put behind her; fails when it is no picture. */
@@ -167,7 +166,7 @@ export function CompanionStage({
   }, [ready, active, onShown, xr?.visible]);
   // The stage ignores what it has acted out before.
   useEffect(() => { if (ready) for (const action of leftOf(movements)) stage?.act(action); }, [stage, movements, ready]);
-  useEffect(() => { if (ready && touch) stage?.react(touchReaction(touch.kind, touch.again)); }, [stage, touch, ready]);
+  useEffect(() => { if (ready && touch) stage?.react(touchReaction(touch)); }, [stage, touch, ready]);
   useEffect(() => {
     const frame = frameRef.current;
     if (!stage || !frame) return;

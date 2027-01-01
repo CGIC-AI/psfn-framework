@@ -321,7 +321,9 @@ export const COMPANION_TOUCH_STIMULUS_KINDS = [
 
 export type CompanionTouchStimulusKind = typeof COMPANION_TOUCH_STIMULUS_KINDS[number];
 
-export const COMPANION_TOUCH_REGIONS = ['head', 'cheek', 'body', 'ear', 'hand', 'tail'] as const;
+export const COMPANION_TOUCH_REGIONS = [
+  'head', 'forehead', 'nose', 'cheek', 'lips', 'chin', 'ear', 'shoulder', 'arm', 'hand', 'back', 'belly', 'foot', 'tail', 'body',
+] as const;
 
 export type CompanionTouchRegion = typeof COMPANION_TOUCH_REGIONS[number];
 
@@ -330,15 +332,17 @@ export const COMPANION_TOUCH_KIND_REGIONS: Readonly<
   Record<CompanionTouchStimulusKind, readonly CompanionTouchRegion[]>
 > = Object.freeze({
   headpat: ['head'],
-  petting: ['head', 'cheek', 'ear', 'tail'],
+  petting: [
+    'head', 'forehead', 'nose', 'cheek', 'lips', 'chin', 'ear', 'shoulder', 'arm', 'hand', 'back', 'belly', 'foot', 'tail',
+  ],
   hug: ['body'],
-  kiss: ['cheek'],
-  hold: ['hand'],
-  poke: ['cheek'],
+  kiss: ['head', 'forehead', 'nose', 'cheek', 'lips', 'chin', 'ear', 'shoulder', 'arm', 'hand', 'tail'],
+  hold: ['forehead', 'cheek', 'shoulder', 'arm', 'hand', 'back', 'belly'],
+  poke: ['forehead', 'nose', 'cheek', 'chin', 'ear', 'shoulder', 'arm', 'hand', 'back', 'belly', 'foot', 'tail'],
 });
 
-/** How much one coalesced touch may say. */
-export const COMPANION_TOUCH_LIMITS = Object.freeze({ count: 20, durationMs: 60_000 });
+/** How much one coalesced touch may say, and how many of them one message may tell in their order. */
+export const COMPANION_TOUCH_LIMITS = Object.freeze({ count: 20, durationMs: 60_000, inOneMessage: 5 });
 
 export interface CompanionTouch {
   kind: CompanionTouchStimulusKind;
@@ -347,6 +351,12 @@ export interface CompanionTouch {
   count: number;
   /** From the first contact to the last, breaks included. */
   durationMs: number;
+}
+
+/** Touches that followed each other closely, told at once. */
+export interface CompanionTouches extends CompanionTouch {
+  /** What came after the first one. */
+  next?: readonly CompanionTouch[];
 }
 
 export const isCompanionTouchKind = (value: unknown): value is CompanionTouchStimulusKind =>
@@ -385,31 +395,90 @@ function roughTime(durationMs: number): string | null {
   return `about ${inWords(seconds > 20 ? Math.round(seconds / 10) * 10 : seconds)} seconds`;
 }
 
+/** From here on a touch is a long one, and from there on one that does not want to end. */
+const LONG_MS = 8_000;
+const ENDLESS_MS = 25_000;
+
+/** What a hand does there, what it goes on doing, and to what. */
+type Doing = readonly [does: string, doing: string, what: string];
+const STROKES: Readonly<Record<CompanionTouchRegion, Doing>> = {
+  head: ['strokes', 'stroking', 'your head'],
+  forehead: ['strokes', 'stroking', 'your forehead'],
+  nose: ['strokes', 'stroking', 'the bridge of your nose'],
+  cheek: ['caresses', 'caressing', 'your cheek'],
+  lips: ['traces', 'tracing', 'your lips with a fingertip'],
+  chin: ['scratches', 'scratching', 'you under the chin'],
+  ear: ['strokes', 'stroking', 'your ear'],
+  shoulder: ['rubs', 'rubbing', 'your shoulder'],
+  arm: ['strokes', 'stroking', 'your arm'],
+  hand: ['strokes', 'stroking', 'your hand'],
+  back: ['rubs', 'rubbing', 'your back'],
+  belly: ['rubs', 'rubbing', 'your belly'],
+  foot: ['tickles', 'tickling', 'your foot'],
+  tail: ['strokes', 'stroking', 'your tail'],
+  body: ['strokes', 'stroking', 'you'],
+};
+const RESTS: Readonly<Partial<Record<CompanionTouchRegion, string>>> = {
+  cheek: 'cups your cheek in their hand', arm: 'holds your arm', hand: 'holds your hand',
+};
+const TAPS: Readonly<Partial<Record<CompanionTouchRegion, string>>> = {
+  forehead: 'taps your forehead', nose: 'boops your nose', cheek: 'playfully pokes your cheek', chin: 'taps you under the chin',
+  ear: 'playfully flicks your ear', shoulder: 'taps you on the shoulder', hand: 'taps your hand', back: 'taps you on the back',
+  tail: 'gives your tail a playful tug',
+};
+
+/** What her Partner did, without saying who. */
+function touchInWords({ kind, region, count, durationMs }: CompanionTouch): string {
+  const time = roughTime(durationMs);
+  const long = durationMs >= LONG_MS;
+  const endless = durationMs >= ENDLESS_MS;
+  const times = count === 2 ? 'twice' : `${inWords(count)} times`;
+  // Once: how long it lasted. Several times: how often, and over what time.
+  const often = count === 1 ? '' : ` ${times}${time ? ` over ${time}` : ''}`;
+  const rests = (words: string): string => {
+    if (often) return `${words}${often}`;
+    if (endless) return `${words} and stays like that, for ${time}`;
+    if (long) return `${words} for a good while, ${time}`;
+    return `${words} for ${time ?? 'a moment'}`;
+  };
+  switch (kind) {
+    case 'headpat':
+      if (count > 1) return `gives you ${inWords(count)} gentle headpats`;
+      return time ? rests('rests a hand on your head') : 'gives you a gentle headpat';
+    case 'petting': {
+      const [does, doing, what] = STROKES[region];
+      if (often) return long ? `goes back to ${doing} ${what} again and again,${often}` : `${does} ${what}${often}`;
+      if (endless) return `goes on and on ${doing} ${what}, for ${time}`;
+      if (long) return `takes their time ${doing} ${what}, for ${time}`;
+      return time ? `${does} ${what} for ${time}` : `briefly ${does} ${what}`;
+    }
+    case 'hug':
+      if (often) return `hugs you${often}`;
+      if (endless) return `holds you close and does not let go, for ${time}`;
+      if (long) return `holds you close in a long hug, for ${time}`;
+      return time ? `hugs you for ${time}` : 'gives you a quick hug';
+    case 'kiss': {
+      const place = region === 'head' ? 'the top of your head' : `your ${region}`;
+      if (count > 4) return `covers ${place} in kisses, ${inWords(count)} of them`;
+      if (often) return `kisses ${place}${often}`;
+      if (endless) return `does not stop kissing ${place}, for ${time}`;
+      if (long) return `gives ${place} a long, lingering kiss, for ${time}`;
+      return time ? `kisses ${place} tenderly for ${time}` : `gives ${place} a quick kiss`;
+    }
+    case 'hold':
+      return rests(RESTS[region] ?? `rests a hand on your ${region}`);
+    case 'poke':
+      return `${TAPS[region] ?? `pokes your ${region}`}${count === 1 ? '' : ` ${times}`}`;
+  }
+}
+
 /**
  * What she reads when her Partner has touched her: one of a fixed set of sentences, made from the typed touch alone.
  * Every path to her uses it, so no caller can put words of its own here. The gateway signs a touch and the agent
  * compares the sentence, so both have to come from the same release.
  */
-export function describeCompanionTouch({ kind, region, count, durationMs }: CompanionTouch): string {
-  const time = roughTime(durationMs);
-  const often = count === 1 ? '' : count === 2 ? ' twice' : ` ${inWords(count)} times`;
-  // Once: how long it lasted. Several times: how often, and over what time.
-  const extent = count === 1 ? (time ? ` for ${time}` : '') : `${often}${time ? ` over ${time}` : ''}`;
-  switch (kind) {
-    case 'headpat':
-      if (count > 1) return `Your Partner gives you ${inWords(count)} gentle headpats.`;
-      return time ? `Your Partner rests a hand on your head${extent}.` : 'Your Partner gives you a gentle headpat.';
-    case 'petting':
-      return `Your Partner ${extent ? '' : 'gently '}strokes your ${region}${extent}.`;
-    case 'hug':
-      return extent ? `Your Partner hugs you${extent}.` : 'Your Partner gives you a gentle hug.';
-    case 'kiss':
-      return count > 1 ? `Your Partner kisses your ${region}${often}.` : `Your Partner gives you a gentle kiss on the ${region}.`;
-    case 'hold':
-      return `Your Partner holds your ${region}${extent || ' for a moment'}.`;
-    case 'poke':
-      return `Your Partner playfully pokes your ${region}${often}.`;
-  }
+export function describeCompanionTouch({ next = [], ...first }: CompanionTouches): string {
+  return `Your Partner ${[first, ...next].map(touchInWords).join(', then ')}.`;
 }
 
 export const COMPANION_LOCATION_TRANSITIONS = ['left', 'arrived'] as const;

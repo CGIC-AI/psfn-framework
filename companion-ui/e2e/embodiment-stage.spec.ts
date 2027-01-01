@@ -73,7 +73,7 @@ test('simulates her clothes beside the page in the ultra quality, and leaves the
   expect(complaints).toEqual([]);
 });
 
-test('leans into a hand that strokes her head, answers before it lifts, and hands on one message', async ({ page }) => {
+test('leans into a hand that strokes her face, answers before it lifts, and hands on one message', async ({ page }) => {
   const complaints = await open(page);
   // Her head's own small movements stay away.
   await page.evaluate(() => { let asked = 0; Math.random = () => 0.99 + (asked += 1) * 1e-9; });
@@ -108,7 +108,7 @@ test('leans into a hand that strokes her head, answers before it lifts, and hand
   expect(right.across).toBeGreaterThan(before.across + 0.004);
   expect(left.across).toBeLessThan(before.across - 0.004);
   expect(Math.abs(after.across - before.across)).toBeLessThan(0.002);
-  expect(after.sent).toMatchObject([{ kind: 'petting', region: 'head' }]);
+  expect(after.sent).toMatchObject([{ kind: 'petting', region: 'nose' }]);
   expect(complaints).toEqual([]);
 });
 

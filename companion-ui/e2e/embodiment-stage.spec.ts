@@ -138,12 +138,13 @@ test('does not lean into a hand where touch is not offered', async ({ page }) =>
   await page.mouse.up();
   await page.mouse.move(box.x + 2, box.y + 2);
   await page.waitForTimeout(300);
-  const hovered = await touch.evaluate(({ hovered }) => hovered);
-  const touched = await touch.evaluate(({ stage, touched }) => { stage.dispose(); return touched; });
+  await page.mouse.move(box.x + box.width * 0.6, box.y + box.height * 0.42);
+  await page.waitForTimeout(300);
+  const { touched, hovered } = await touch.evaluate(({ stage, touched, hovered }) => { stage.dispose(); return { touched, hovered }; });
 
   expect(Math.abs(held - before)).toBeLessThan(0.002);
   expect(touched).toEqual(['cheek']);
-  expect(hovered).toEqual(['cheek', null]);
+  expect(hovered).toEqual(['cheek', null, 'cheek', null]);
   expect(complaints).toEqual([]);
 });
 

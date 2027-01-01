@@ -75,6 +75,12 @@ describe('FaceRig', () => {
     expect(eye.position.distanceTo(rest)).toBeLessThan(1e-6);
   });
 
+  it('closes eyes over a smile whose file forbids it', async () => {
+    await open();
+    vrm.expressionManager!.getExpression('joy')!.overrideBlink = 'block';
+    expect(pose(new FaceRig(vrm), { joy: 1 }, 1).lids).toBeCloseTo(-0.02, 5);
+  });
+
   it.each([undefined, { psfnFace: { schema: 'another/1', closed: 2, sink: 0.01 } }, { psfnFace: { schema: 'psfn.face/1', closed: 'far', sink: -1 } }])(
     'takes the eyes as they are modelled for %j', (extras) => { expect(parseLidPlan(extras)).toEqual({ closed: 1, sink: 0 }); });
 

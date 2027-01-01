@@ -87,8 +87,9 @@ export class FaceRig {
       const closes = this.closure(face);
       const lips = new VRMExpression(`${face.expressionName} (lips)`);
       this.moveLips(face, lips);
-      // The stage decides how lips and feelings share the mouth, not a switch in the file.
+      // The stage decides how lips, lids and feelings share the face, not a switch in the file.
       face.overrideMouth = 'none';
+      face.overrideBlink = 'none';
       manager?.registerExpression(lips);
       this.features.set(face.expressionName, { face, lips, closes, weight: 0 });
     }

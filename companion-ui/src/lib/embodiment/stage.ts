@@ -562,6 +562,7 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
       if (ended.aborted) return;
       life.abort(new DOMException('The stage was disposed.', 'AbortError'));
       clearTimeout(giveUp);
+      if (hovered) options.onHover?.(hovered = null);
       hand.release();
       live.close();
       quickLook.clear();

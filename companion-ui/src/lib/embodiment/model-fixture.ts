@@ -199,14 +199,16 @@ const rigChildren = (node: object | undefined): number[] => (node as { children:
 /**
  * A VRM animation that raises the right arm by `lift` radians and lowers it again. All the while the body is `rise`
  * higher and `forward` further to the front than it stands at rest, and at half time `hop` higher still. `grip` is how
- * many radians the right forefinger bends meanwhile.
+ * many radians the right forefinger bends meanwhile, or all the time with `held`.
  */
-export function motionFile({ seconds = 1, lift = 1, rise = 0, hop = 0, forward = 0, grip = 0 } = {}): ArrayBuffer {
+export function motionFile({ seconds = 1, lift = 1, rise = 0, hop = 0, forward = 0, grip = 0, held = false } = {}): ArrayBuffer {
   const pack = packer();
   const times = pack.add([0, seconds / 2, seconds], 'SCALAR', { min: [0], max: [seconds] });
   const turn = [0, 0, -Math.sin(lift / 2), Math.cos(lift / 2)];
   const rotation = pack.add([0, 0, 0, 1, ...turn, 0, 0, 0, 1], 'VEC4');
-  const bent = pack.add([0, 0, 0, 1, 0, 0, Math.sin(grip / 2), Math.cos(grip / 2), 0, 0, 0, 1], 'VEC4');
+  const fist = [0, 0, Math.sin(grip / 2), Math.cos(grip / 2)];
+  const open = held ? fist : [0, 0, 0, 1];
+  const bent = pack.add([...open, ...fist, ...open], 'VEC4');
   const translation = pack.add([0, 1 + rise, forward, 0, 1 + rise + hop, forward, 0, 1 + rise, forward], 'VEC3');
   return pack.file({
     scenes: [{ nodes: [0] }], nodes: rig(BONES, 0),

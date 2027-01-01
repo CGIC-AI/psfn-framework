@@ -31,6 +31,8 @@ const TURNED: readonly VRMHumanBoneName[] = [
 ];
 /** A motion that bends a finger by so many degrees only opens and closes the hand; with so many more it has formed it on purpose. */
 const SHAPED = { from: 10, over: 40 } as const;
+/** So many degrees a finger is bent in a hand that only hangs there. One held further than that was formed as well. */
+const RELAXED = 35;
 /** Degrees between empty and full lungs: the chest rises, the shoulders go along, and the head stays level. */
 const BREATH = { chest: -1.1, shoulders: 1.5, neck: 0.9 } as const;
 const STANDS_ON = ['leftFoot', 'leftToes', 'rightFoot', 'rightToes'] as const;
@@ -93,7 +95,10 @@ export class Body {
     for (const { name, values } of tracks) {
       if (!fingers.has(name)) continue;
       const first = new Quaternion().fromArray(values);
-      for (let at = 4; at < values.length; at += 4) most = Math.max(most, first.angleTo(new Quaternion().fromArray(values, at)));
+      for (let at = 0; at < values.length; at += 4) {
+        const turn = new Quaternion().fromArray(values, at);
+        most = Math.max(most, first.angleTo(turn), turn.angleTo(new Quaternion()) - MathUtils.degToRad(RELAXED));
+      }
     }
     return 1 - smoothstep((MathUtils.radToDeg(most) - SHAPED.from) / SHAPED.over);
   }

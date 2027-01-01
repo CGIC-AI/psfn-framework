@@ -436,9 +436,9 @@ describe('Companion', () => {
       expect(Math.sign(left!.y)).toBe(-Math.sign(right!.y));
     });
 
-    it('leaves a hand alone that a motion forms, and lets the other one live', async () => {
+    it.each([['forms', false], ['holds like a fist', true]])('leaves a hand alone that a motion %s, and lets the other one live', async (_, held) => {
       const { vrm, companion } = await open();
-      await companion.learn([{ id: 'paws', kind: 'idle', loop: true, data: motionFile({ seconds: 20, grip: 1.6 }) }], signal);
+      await companion.learn([{ id: 'paws', kind: 'idle', loop: true, data: motionFile({ seconds: 20, grip: 1.6, held }) }], signal);
       run(companion, 2);
       expect(watch(vrm, companion, 'right', 5).each[4]).toBeLessThan(0.01);
       expect(watch(vrm, companion, 'left', 5).each[4]).toBeGreaterThan(1);

@@ -4,6 +4,7 @@ import type { VRM, VRMHumanBoneName, VRMSpringBoneJoint } from '@pixiv/three-vrm
 import type { EmbodimentActionPayload } from '../../../../src/shared/contracts/embodiment-action.js';
 import { Companion, measure } from './companion.js';
 import { loadModel } from './load-model.js';
+import { touchReaction } from '../touch-reactions.js';
 import { companionModel, humanoidModel, motionFile, triangleModel } from './model-fixture.js';
 
 const signal = new AbortController().signal;
@@ -462,6 +463,23 @@ describe('Companion', () => {
       expect(Math.max(...watch(vrm, companion, 'left', 2).each.slice(1))).toBeLessThan(0.5);
       expect(Math.max(...watch(vrm, companion, 'right', 8).each.slice(1))).toBeGreaterThan(1);
     });
+  });
+
+  it('shows in her cheeks and eyes what a touch does to her', async () => {
+    const after = async (touch: Parameters<typeof touchReaction>[0]) => {
+      const { vrm, companion } = await open();
+      companion.react(touchReaction(touch));
+      run(companion, 1.2);
+      // A blink may pass by, so this is the widest that her eyes are open.
+      const lids = Math.min(...Array.from({ length: 30 }, () => { run(companion, STEP); return vrm.expressionManager!.getValue('blink')!; }));
+      return { blush: companion.blush, lids };
+    };
+    expect((await after({ kind: 'poke', region: 'butt' })).blush).toBeGreaterThan(0.6);
+    // Her smile closes them the rest of the way.
+    expect((await after({ kind: 'kiss', region: 'lips' })).lids).toBeGreaterThan(0.8);
+    const long = await after({ kind: 'petting', region: 'ear', durationMs: 9_000, again: true });
+    expect(long.lids).toBeGreaterThan(0.35);
+    expect(long.lids).toBeLessThan(0.55);
   });
 
   it('blushes and lowers her lids for as long as she wants to', async () => {

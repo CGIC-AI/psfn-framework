@@ -28,8 +28,11 @@ async function take(job) {
     page.on('console', message => { if (['error', 'warning'].includes(message.type()) && !message.text().includes('ReadPixels')) complaints.add(message.text().slice(0, 1500)); });
     page.on('pageerror', error => { complaints.add(error.stack ?? error.message); });
     await page.goto(`${origin}/companion-ui/lab/index.html?${query}`);
-    await page.waitForSelector('body[data-ready]', { timeout: 25_000 }).catch(() => { complaints.add('The stage never became ready.'); });
-    if (speed) {
+    const ready = await page.waitForSelector('body[data-ready]', { timeout: 25_000 }).then(() => true, () => false);
+    if (!ready) {
+      process.exitCode = 1;
+      console.log(name, 'never became ready');
+    } else if (speed) {
       console.log(name, JSON.stringify(await page.evaluate(seconds => new Promise((done) => {
         const times = [];
         let last = performance.now();

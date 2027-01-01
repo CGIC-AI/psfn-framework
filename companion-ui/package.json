@@ -8,6 +8,8 @@
   "scripts": {
     "dev": "vite dev",
     "lab": "vite dev --config lab/vite.config.ts",
+    "physics:build": "node scripts/build-physics.mjs",
+    "physics:check": "node scripts/build-physics.mjs --check",
     "build": "tsc --noEmit && vite build",
     "lint": "eslint .",
     "preview": "vite preview",

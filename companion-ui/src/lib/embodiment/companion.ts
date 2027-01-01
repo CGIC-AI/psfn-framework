@@ -14,6 +14,7 @@ import { loadMotion, type LoadedModel } from './load-model.js';
 import { AvatarModelError } from './model-file.js';
 import { Mouth } from './mouth.js';
 import { PhotoPoses } from './photo-poses.js';
+import type { Physics } from './physics/physics.js';
 import { Poise } from './poise.js';
 import { touchedRegion, type BodyRegion } from './touch.js';
 
@@ -44,7 +45,7 @@ export class Companion {
   /** The time she has reached, in milliseconds since 1970. */
   private clock = Date.now();
 
-  private constructor(private readonly vrm: VRM, private readonly accessories: Accessories) {
+  private constructor(private readonly vrm: VRM, private readonly accessories: Accessories, readonly physics: Physics | null) {
     this.figure = measure(vrm.scene, vrm);
     this.restingHead = this.headPlace();
     this.springs = [...vrm.springBoneManager?.joints ?? []].map(joint => [joint, joint.colliderGroups]);
@@ -59,8 +60,11 @@ export class Companion {
     this.body.addClip(cheer.id, standingClip(vrm, true));
   }
 
-  static async from({ gltf }: LoadedModel, vrm: VRM): Promise<Companion> {
-    return new Companion(vrm, await Accessories.read(gltf, vrm));
+  /** `physics` are the materials' roles when cloth shall be simulated, or null when it follows the bones. */
+  static async from({ gltf }: LoadedModel, vrm: VRM, physics: Readonly<Record<string, string>> | null = null): Promise<Companion> {
+    const accessories = await Accessories.read(gltf, vrm);
+    vrm.scene.updateMatrixWorld(true);
+    return new Companion(vrm, accessories, physics && await import('./physics/physics.js').then(({ Physics }) => Physics.from(gltf, vrm, physics)));
   }
 
   /** Learns motions one after the other; she can use each of them as soon as it is read. */
@@ -110,6 +114,10 @@ export class Companion {
     // In one long step a strand of hair would jump through a shoulder and hang on its far side.
     const steps = clamp(Math.round(seconds * 60), 1, 6);
     for (let step = 0; step < steps; step += 1) this.move(shown / steps, eye, still, stride);
+    if (this.physics) {
+      this.vrm.scene.updateMatrixWorld();
+      this.physics.advance(shown, still);
+    }
   }
 
   private move(dt: number, eye: Vector3, still: boolean, stride?: Stride): void {
@@ -173,7 +181,10 @@ export class Companion {
     });
   }
 
-  dispose(): void { this.body.dispose(); }
+  dispose(): void {
+    this.physics?.dispose();
+    this.body.dispose();
+  }
 
   private headPlace(): Vector3 { return this.place('head') ?? new Vector3(0, this.figure.eyes, 0); }
 

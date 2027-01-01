@@ -1,0 +1,51 @@
+import { Solver, type ClothView, type FigureShape } from './solver.js';
+
+/** Works beside the page, so that even heavy cloth never holds up a picture. */
+
+export type ToWorker =
+  | { readonly kind: 'build'; readonly module: string; readonly figure: FigureShape }
+  | Step;
+
+interface Step {
+  readonly kind: 'step';
+  readonly dt: number;
+  readonly settle: boolean;
+  readonly bones: Float32Array<ArrayBuffer>;
+  readonly capsules: Float32Array<ArrayBuffer>;
+  /** Two arrays for each garment, which go back and forth instead of being made anew. */
+  readonly results: readonly Result[];
+}
+
+export interface Result { readonly positions: Float32Array<ArrayBuffer>; readonly normals: Float32Array<ArrayBuffer> }
+
+export type FromWorker =
+  | { readonly kind: 'built'; readonly cloths: readonly ClothView[] }
+  | (Omit<Step, 'kind' | 'dt' | 'settle'> & { readonly kind: 'stepped'; readonly moved: number; readonly milliseconds: number })
+  | { readonly kind: 'failed'; readonly reason: string };
+
+const scope = self as unknown as {
+  postMessage(message: FromWorker, transfer?: Transferable[]): void;
+  onmessage: ((event: MessageEvent<ToWorker>) => void) | null;
+};
+let solver: Solver | null = null;
+
+async function answer(message: ToWorker): Promise<void> {
+  if (message.kind === 'build') {
+    const response = await fetch(message.module);
+    if (!response.ok) throw new Error('The physics module could not be fetched.');
+    solver = await Solver.start(await response.arrayBuffer(), message.figure);
+    scope.postMessage({ kind: 'built', cloths: solver.cloths });
+    return;
+  }
+  if (!solver) throw new Error('The physics was asked to move before it was built.');
+  const start = performance.now();
+  const { bones, capsules, results, dt, settle } = message;
+  const moved = solver.step(bones, capsules, dt, settle);
+  results.forEach(({ positions, normals }, cloth) => { solver?.read(cloth, positions, normals); });
+  scope.postMessage({ kind: 'stepped', moved, milliseconds: performance.now() - start, bones, capsules, results },
+    [bones.buffer, capsules.buffer, ...results.flatMap(({ positions, normals }) => [positions.buffer, normals.buffer])]);
+}
+
+scope.onmessage = ({ data }) => {
+  answer(data).catch((error: unknown) => { scope.postMessage({ kind: 'failed', reason: String(error) }); });
+};

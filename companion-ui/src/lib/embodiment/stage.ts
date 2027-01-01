@@ -52,7 +52,12 @@ export interface StageOptions {
   readonly onFailed?: (error: unknown) => void;
 }
 
+/** What the simulation costs, for a page that measures it. */
+export interface StageStats { readonly points: number; readonly milliseconds: number }
+
 export interface EmbodimentStage {
+  /** Null while nothing is simulated. */
+  readonly stats: StageStats | null;
   /** The kind of model that suits this device and the chosen quality. */
   readonly deviceClass: DeviceClass;
   /** Shows a model as soon as it can move fluently; the one before stays until then. */
@@ -340,7 +345,7 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
     };
     try {
       if (model.vrm) {
-        companion = await Companion.from(model, model.vrm);
+        companion = await Companion.from(model, model.vrm, hifi?.physics ? materialRoles : null);
         await companion.learn(motions, signal);
       } else if (model.gltf.animations[0]) mixer.clipAction(model.gltf.animations[0]).play();
       const figure = companion?.figure ?? measure(root, null);
@@ -441,6 +446,10 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
 
   return {
     deviceClass,
+    get stats() {
+      const physics = performer?.companion?.physics;
+      return physics ? { points: physics.points, milliseconds: physics.milliseconds } : null;
+    },
     load: (model, signal) => queue(async (own) => {
       const next = await prepare(model, own);
       if (performer) {

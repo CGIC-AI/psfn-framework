@@ -1,0 +1,281 @@
+//! One piece of clothing. Its points follow the skin where it sits tight, and fall, swing and crease where it is loose.
+use crate::capsules::Capsule;
+use crate::links::{Link, Links};
+use crate::math::*;
+use crate::mesh;
+use crate::skin::Skin;
+use crate::World;
+
+/// As they arrive from the page, in this order.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Settings {
+    /// Metres the loosest point may leave the place its bones give it.
+    pub reach: f32,
+    /// How far threads give, and how easily the cloth folds. Zero does not give at all.
+    pub stretch: f32,
+    pub fold: f32,
+    /// Share of its speed the cloth loses in a second, as an exponent; the air takes more where the cloth faces it.
+    pub damping: f32,
+    pub drag: f32,
+    pub friction: f32,
+    pub thickness: f32,
+    /// Separate pieces closer than this are sewn together.
+    pub stitch: f32,
+    pub gravity: f32,
+}
+
+/// A jump this long between two pictures is a new place, not a movement.
+const JUMP: f32 = 0.4;
+/// Cloth never hangs further from what holds it than along its threads, and this much give.
+const GIVE: f32 = 1.02;
+
+pub struct Cloth {
+    set: Settings,
+    rest: Vec<V>,
+    rest_normal: Vec<V>,
+    skin: Vec<Skin>,
+    loose: Vec<f32>,
+    /// How deep below the place its bones give it a point may sink before it meets skin.
+    sink: Vec<f32>,
+    frames: Vec<Frame>,
+    from: Vec<V>,
+    goal: Vec<V>,
+    normal: Vec<V>,
+    /// `w` is the inverse mass; 0 holds a point to its goal. Eight spare points follow for the links.
+    pos: Vec<V>,
+    speed: Vec<V>,
+    links: Links,
+    tethers: Vec<(u32, u32, f32)>,
+    free: Vec<u32>,
+    triangles: Vec<[u32; 3]>,
+    /// Area normals of the resting pose, to tell how far the cloth has turned.
+    flat: Vec<V>,
+    turned: Vec<V>,
+    shown: Vec<V>,
+    /// Vertices of the drawn mesh that change, and the point each belongs to.
+    pub vertices: Vec<u32>,
+    of: Vec<u32>,
+    drawn_normal: Vec<V>,
+    pub positions: Vec<f32>,
+    pub normals: Vec<f32>,
+    fresh: bool,
+}
+
+impl Cloth {
+    pub fn new(set: Settings, vertices: &[V], normals: &[V], skins: &[Skin], loose: &[f32], sink: &[f32], index: &[u32]) -> Cloth {
+        let (all_of, first) = mesh::weld(vertices);
+        let all_loose: Vec<f32> = first.iter().map(|&vertex| loose[vertex as usize]).collect();
+        // Only triangles with a loose corner matter; their other corners hold them.
+        let touched: Vec<[u32; 3]> = index.chunks_exact(3).map(|t| [all_of[t[0] as usize], all_of[t[1] as usize], all_of[t[2] as usize]])
+            .filter(|&[a, b, c]| a != b && b != c && c != a && [a, b, c].iter().any(|&p| all_loose[p as usize] > 0.0)).collect();
+        let mut point_of = vec![u32::MAX; first.len()];
+        let mut kept: Vec<u32> = Vec::new();
+        let triangles: Vec<[u32; 3]> = touched.iter().map(|corners| corners.map(|old| {
+            if point_of[old as usize] == u32::MAX { point_of[old as usize] = kept.len() as u32; kept.push(first[old as usize]); }
+            point_of[old as usize]
+        })).collect();
+        let count = kept.len();
+        let rest: Vec<V> = kept.iter().map(|&vertex| vertices[vertex as usize]).collect();
+        let loose: Vec<f32> = kept.iter().map(|&vertex| loose[vertex as usize]).collect();
+        let mut drawn = Vec::new();
+        let mut of = Vec::new();
+        for (vertex, &old) in all_of.iter().enumerate() {
+            let point = point_of[old as usize];
+            if point != u32::MAX { drawn.push(vertex as u32); of.push(point); }
+        }
+
+        let fabric = mesh::fabric(&triangles);
+        let piece = mesh::pieces(count, &fabric.edges);
+        let sewn = if set.stitch > 0.0 { mesh::stitches(&rest, &piece, set.stitch) } else { Vec::new() };
+        let held: Vec<bool> = loose.iter().map(|&share| share <= 0.0).collect();
+        let threads: Vec<(u32, u32)> = fabric.edges.iter().chain(&sewn).copied().collect();
+        let ways = mesh::distances(&rest, &threads, &held);
+        let mut links: Vec<Link> = threads.iter().map(|&pair| mesh::link(&rest, pair, set.stretch))
+            .chain(fabric.folds.iter().map(|&pair| mesh::link(&rest, pair, set.fold)))
+            .filter(|link| !(held[link.a as usize] && held[link.b as usize])).collect();
+        let order = |link: &Link| ways[link.a as usize].0.min(ways[link.b as usize].0);
+        links.sort_by(|one, two| order(one).total_cmp(&order(two)));
+        let tethers = (0..count as u32).filter_map(|point| {
+            let (far, anchor) = ways[point as usize];
+            (far > 0.0 && far.is_finite()).then_some((point, anchor, far * GIVE))
+        }).collect();
+
+        let mut pos: Vec<V> = rest.iter().zip(&held).map(|(&p, &is)| with_w(p, if is { 0.0 } else { 1.0 })).collect();
+        pos.extend([all(0.0); 8]);
+        let mut cloth = Cloth {
+            set, loose, pos, tethers, of,
+            sink: kept.iter().map(|&vertex| sink[vertex as usize]).collect(),
+            skin: kept.iter().map(|&vertex| skins[vertex as usize]).collect(),
+            rest_normal: kept.iter().map(|&vertex| normals[vertex as usize]).collect(),
+            drawn_normal: drawn.iter().map(|&vertex| normals[vertex as usize]).collect(),
+            frames: vec![Frame::zero(); count],
+            from: rest.clone(), goal: rest.clone(), normal: vec![all(0.0); count],
+            speed: vec![all(0.0); count],
+            links: Links::new(&links, count as u32),
+            free: (0..count as u32).filter(|&point| !held[point as usize]).collect(),
+            flat: Vec::new(), turned: vec![all(0.0); count], shown: rest.clone(),
+            positions: vec![0.0; drawn.len() * 3], normals: vec![0.0; drawn.len() * 3],
+            vertices: drawn, triangles, rest, fresh: true,
+        };
+        area_normals(&cloth.triangles, &cloth.rest, &mut cloth.turned);
+        cloth.flat = cloth.turned.clone();
+        cloth
+    }
+
+    pub fn points(&self) -> usize { self.free.len() }
+
+    pub fn reset(&mut self) { self.fresh = true; }
+
+    /// Moves the cloth on by `dt` and returns how far, in metres, the point that moved most over the body went.
+    pub fn step(&mut self, world: &World, dt: f32, substeps: u32) -> f32 {
+        core::mem::swap(&mut self.from, &mut self.goal);
+        let mut furthest = 0.0f32;
+        for point in 0..self.goal.len() {
+            let frame = self.skin[point].frame(&world.bones);
+            self.frames[point] = frame;
+            self.goal[point] = frame.place(self.rest[point]);
+            self.normal[point] = unit(frame.turn(self.rest_normal[point]));
+            furthest = furthest.max(length(sub(self.goal[point], self.from[point])));
+        }
+        if self.fresh || furthest > JUMP {
+            self.fresh = false;
+            self.from.copy_from_slice(&self.goal);
+            for (point, goal) in self.goal.iter().enumerate() {
+                self.pos[point] = with_w(*goal, w(self.pos[point]));
+                self.speed[point] = all(0.0);
+            }
+        }
+        if dt > 0.0 { self.simulate(world, dt, substeps); }
+        self.show()
+    }
+
+    fn simulate(&mut self, world: &World, dt: f32, substeps: u32) {
+        let Settings { reach, damping, drag, friction, thickness, gravity, .. } = self.set;
+        let h = dt / substeps as f32;
+        let contacts = self.contacts(world);
+        for substep in 0..substeps {
+            let before = substep as f32 / substeps as f32;
+            let now = (substep + 1) as f32 / substeps as f32;
+            let keep = (-damping * h).exp();
+            for point in 0..self.goal.len() {
+                if w(self.pos[point]) == 0.0 {
+                    self.pos[point] = with_w(mix(self.from[point], self.goal[point], now), 0.0);
+                    continue;
+                }
+                let here = self.pos[point];
+                let mut speed = scale(self.speed[point], keep);
+                // Air pushes most where the cloth stands across it.
+                let air = sub(world.wind(here), speed);
+                let faces = dot(unit(air), self.normal[point]).abs();
+                let taken = 1.0 - (-drag * (0.25 + 0.75 * faces) * h).exp();
+                speed = add(speed, scale(air, taken));
+                speed = sub(speed, v(0.0, gravity * h, 0.0, 0.0));
+                self.speed[point] = here;
+                self.pos[point] = with_w(add(here, scale(speed, h)), 1.0);
+            }
+            // `speed` holds the place before this step until it becomes a speed again below.
+            self.links.solve(&mut self.pos, 1.0 / (h * h));
+            for &(point, anchor, far) in &self.tethers {
+                let away = sub(self.pos[point as usize], self.pos[anchor as usize]);
+                let long = length(away);
+                if long > far {
+                    let place = add(self.pos[anchor as usize], scale(away, far / long));
+                    self.pos[point as usize] = with_w(place, 1.0);
+                }
+            }
+            for (rod, points) in &contacts {
+                let was = Capsule::between(&world.capsules_before[*rod], &world.capsules[*rod], before);
+                let is = Capsule::between(&world.capsules_before[*rod], &world.capsules[*rod], now);
+                for &point in points {
+                    let here = self.pos[point as usize];
+                    let (t, away, outside) = is.near(here);
+                    let inside = thickness - outside;
+                    if inside <= 0.0 { continue; }
+                    let out = unit(away);
+                    let mut place = add(here, scale(out, inside));
+                    // Cloth that rests on an arm goes along with it.
+                    let carried = sub(mix(is.a, is.b, t), mix(was.a, was.b, t));
+                    let slid = sub(sub(place, self.speed[point as usize]), carried);
+                    let along = sub(slid, scale(out, dot(slid, out)));
+                    let long = length(along);
+                    if long > 1e-9 { place = sub(place, scale(along, (friction * inside / long).min(1.0))); }
+                    self.pos[point as usize] = with_w(place, 1.0);
+                }
+            }
+            for &point in &self.free {
+                let point = point as usize;
+                let goal = mix(self.from[point], self.goal[point], now);
+                let normal = self.normal[point];
+                let mut away = sub(self.pos[point], goal);
+                let loose = self.loose[point];
+                let deep = dot(away, normal) + self.sink[point];
+                if deep < 0.0 { away = sub(away, scale(normal, deep)); }
+                let far = length(away);
+                let most = reach * loose;
+                if far > most { away = scale(away, most / far); }
+                let place = with_w(add(goal, away), 1.0);
+                self.speed[point] = scale(sub(place, self.speed[point]), 1.0 / h);
+                self.pos[point] = place;
+            }
+        }
+    }
+
+    /// Who can touch what before the next picture. Most points are far from most rods.
+    fn contacts(&self, world: &World) -> Vec<(usize, Vec<u32>)> {
+        world.capsules.iter().enumerate().filter_map(|(rod, capsule)| {
+            let moved = length(sub(capsule.a, world.capsules_before[rod].a)).max(length(sub(capsule.b, world.capsules_before[rod].b)));
+            let margin = self.set.thickness + moved + 0.01;
+            let points: Vec<u32> = self.free.iter().copied().filter(|&point| {
+                let moved = length(sub(self.goal[point as usize], self.from[point as usize]));
+                capsule.near(self.pos[point as usize]).2 < margin + moved
+            }).collect();
+            (!points.is_empty()).then_some((rod, points))
+        }).collect()
+    }
+
+    /// Takes the cloth back into the resting pose. The graphics card then moves it with the bones of its own
+    /// picture, so that what sits tight never lags behind, also when this result arrives one picture late.
+    fn show(&mut self) -> f32 {
+        let mut most = 0.0f32;
+        for &point in &self.free {
+            let point = point as usize;
+            let frame = &self.frames[point];
+            let moved = frame.back(sub(self.pos[point], self.goal[point]));
+            let place = add(self.rest[point], moved);
+            most = most.max(length(sub(place, self.shown[point])));
+            self.shown[point] = place;
+        }
+        area_normals(&self.triangles, &self.shown, &mut self.turned);
+        for (at, &point) in self.of.iter().enumerate() {
+            let point = point as usize;
+            let normal = swing(self.flat[point], self.turned[point], self.drawn_normal[at]);
+            let place = self.shown[point];
+            self.positions[at * 3] = x(place);
+            self.positions[at * 3 + 1] = y(place);
+            self.positions[at * 3 + 2] = z(place);
+            self.normals[at * 3] = x(normal);
+            self.normals[at * 3 + 1] = y(normal);
+            self.normals[at * 3 + 2] = z(normal);
+        }
+        most
+    }
+}
+
+fn area_normals(triangles: &[[u32; 3]], points: &[V], normals: &mut [V]) {
+    normals.fill(all(0.0));
+    for &[a, b, c] in triangles {
+        let (a, b, c) = (a as usize, b as usize, c as usize);
+        let normal = cross(sub(points[b], points[a]), sub(points[c], points[a]));
+        for corner in [a, b, c] { normals[corner] = add(normals[corner], normal); }
+    }
+    for normal in normals { *normal = unit(*normal); }
+}
+
+/// Turns `what` by the shortest way that takes `from` to `to`. Hand-made normals keep their shape that way.
+fn swing(from: V, to: V, what: V) -> V {
+    let cosine = dot(from, to);
+    if cosine < -0.999 { return scale(what, -1.0); }
+    let axis = cross(from, to);
+    add(add(what, cross(axis, what)), scale(cross(axis, cross(axis, what)), 1.0 / (1.0 + cosine)))
+}

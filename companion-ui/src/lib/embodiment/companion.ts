@@ -135,7 +135,7 @@ export class Companion {
     for (let step = 0; step < steps; step += 1) this.move(shown / steps, eye, still, stride);
     if (this.physics) {
       this.vrm.scene.updateMatrixWorld();
-      this.physics.advance(shown, still);
+      this.physics.advance(shown, still, this.hand);
     }
   }
 

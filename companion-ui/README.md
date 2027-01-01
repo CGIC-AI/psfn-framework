@@ -272,13 +272,15 @@ Settings → Appearance changes what this device shows for the selected companio
   for that companion only.
 - **3D model** shows her own avatar, or a self-contained `.vrm` or `.glb` file
   from this device in its place. VRM 0 and VRM 1 humanoids breathe, blink, look at
-  you, speak and show feelings, also without motions of their own. Other binary
-  glTF models can be looked at from all sides. Meshopt compression and WebP
+  you, speak and show feelings, also without motions of their own. So do plain GLB
+  files with a human skeleton, such as those of Mixamo or Ready Player Me; any other
+  can be looked at from all sides.
+  [Bringing your own avatar](../docs/channels/embodiment-avatars.md) says how to set one up. Meshopt compression and WebP
   textures are supported; Draco, KTX2 and external resources are not. Invalid
   files show an actionable error.
-- **Picture quality** is Auto, High or Light. Auto picks the model that suits the
-  device; High and Light pick it for you, and Ultra is a test of richer drawing and
-  [physics](#physics-in-the-ultra-quality). Each way the picture then finds its own
+- **Picture quality** is Auto, High, Light or Ultra. Auto picks the model and the
+  effects that suit the device. Light asks the least of it, High adds
+  [simulated clothes](#physics) to a plain picture, and Ultra draws everything there is. Each way the picture then finds its own
   measure: a computer that keeps up draws up to one and a half times as many points
   per side as the screen has, and a device that does not goes down in steps, first
   with fewer points and a coarser shadow, then without the glow around bright spots.
@@ -375,15 +377,21 @@ ask for them with `embody`. Blink shapes often stop short of closed, so a model 
 `closed` (1 to 2) multiplies the shape, and `sink` (up to 0.01) is how many metres the eyes step back under the lids,
 so that they do not show through.
 
-#### Physics in the Ultra quality
+#### Physics
 
-With `quality: 'ultra'`, loose cloth and soft tissue are simulated by a WebAssembly
-module (`physics/`, Rust) in a Web Worker. Every other quality never loads it. Results
-come back in the resting pose, so the graphics card still moves them with the bones of
-the picture it draws. With reduced motion, or when the module fails, everything follows
-the bones.
+In every quality, `contact/` keeps her arms, hands, fingers and hair out of her body. It measures
+the outside of the figure once, clothes included, and moves only bones.
 
-A model describes its own physics in the glTF extras; without them nothing is simulated:
+Loose cloth and soft tissue are simulated by a WebAssembly module (`physics/`, Rust) in a Web
+Worker, which the light quality never loads. `chooseFeatures` in `hifi.ts` decides who begins with
+what. Results come back in the resting pose, so the graphics card still moves them with the bones
+of the picture it draws. Each loose point knows the skin it hangs over and is kept in front of it,
+however she bends. When the simulation takes too long, it makes larger steps. If that does not
+help, everything follows the bones, as it does with reduced motion or when the module fails.
+
+`guessPlan` makes a plan of the spring bones an avatar brings
+([what it looks for](../docs/channels/embodiment-avatars.md#springs-soft-parts-and-clothes)).
+A model may describe its own physics in the glTF extras instead:
 
 ```json
 { "psfnPhysics": {
@@ -397,7 +405,7 @@ A model describes its own physics in the glTF extras; without them nothing is si
 ```
 
 Cloth gets loose between `from` and `to`, in metres below a humanoid bone (or along
-`along`). `hair` keeps its own
+`along`). With `nodes` in their place it is as loose as it hangs on those nodes. `hair` keeps its own
 spring bones, but slides off skin and clothes instead of sinking in. `tissue` lists nodes whose skin is soft, with all that is worn over it. `springs`
 are nodes whose spring bones the simulation replaces. A hand on her (`companion.hand`)
 presses soft tissue, cloth and hair. `plan.ts` holds every setting.
@@ -405,7 +413,8 @@ presses soft tissue, cloth and hair. `plan.ts` holds every setting.
 `AVATAR_FOLDER=<folder with manifest.json> npm run lab` opens the stage with every choice
 in the address, on port 18431. She can be touched there as in the app; the page shows the
 words she would read, and sends nothing. `lab/add-physics.mjs` writes plans into copies of models,
-and `lab/capture.mjs` takes pictures and measures speed on the real graphics card. After a change in `physics/src`, run
+`lab/capture.mjs` takes pictures and measures speed on the real graphics card, and
+`lab/clipping.mjs` measures how deep hands, arms and hair get into her. After a change in `physics/src`, run
 `npm run physics:build` (it needs Rust) and commit the module; `npm run physics:check`
 says whether the two still belong together.
 

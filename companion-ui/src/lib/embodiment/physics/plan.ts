@@ -31,7 +31,7 @@ export interface HairPlan {
 }
 
 /** Parts of her body that are soft: whatever hangs on these nodes, skin and clothes alike. */
-export interface TissuePlan {
+interface TissuePlan {
   readonly nodes: readonly NodeRef[];
   /** How much of its weight on those nodes makes a vertex as soft as it gets. */
   readonly full: number;
@@ -49,13 +49,13 @@ export interface GarmentPlan {
 }
 
 /** Cloth is as loose as it hangs on these nodes. */
-export interface HangingArea {
+interface HangingArea {
   readonly nodes: readonly NodeRef[];
   readonly most: number;
 }
 
 /** Cloth gets loose from `from` to `to`, in metres from a humanoid bone along `along`, as she stands at rest. */
-export interface PlacedArea {
+interface PlacedArea {
   readonly bone: string;
   readonly along: readonly [number, number, number];
   readonly from: number;

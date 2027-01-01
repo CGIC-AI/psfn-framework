@@ -12,6 +12,7 @@
     "e2e/fixtures/embodiment-stage.ts",
     "src/lib/embodiment/index.ts",
     "lab/main.ts",
+    "lab/clipping.ts",
     "lab/vite.config.ts",
     "src/lib/fleet-session-renewal.ts"
   ],

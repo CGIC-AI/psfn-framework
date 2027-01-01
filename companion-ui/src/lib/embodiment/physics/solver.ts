@@ -13,7 +13,7 @@ export interface MeshShape {
 }
 
 /** What makes a mesh hair: it swings on bones of its own and slides off her. */
-export interface DrapeShape {
+interface DrapeShape {
   /** How much each vertex gives way to her body; 0 at the roots. */
   readonly free: Float32Array<ArrayBuffer>;
   readonly index: Uint32Array<ArrayBuffer>;

@@ -50,13 +50,13 @@ test('shows her, moves her and lets her act once', async ({ page }) => {
   expect(complaints).toEqual([]);
 });
 
-test('simulates her clothes beside the page in the ultra quality, and leaves them to her bones in every other', async ({ page }) => {
+test('simulates her clothes beside the page in the ultra quality, and leaves them to her bones in the light one', async ({ page }) => {
   const complaints = await open(page);
   const seen = await page.evaluate(async () => {
     const { fixture } = window;
     const until = async (done: () => boolean) => { for (let tries = 0; tries < 100 && !done(); tries += 1) await new Promise(resolve => { setTimeout(resolve, 100); }); };
     const stats = [];
-    for (const quality of ['high', 'ultra'] as const) {
+    for (const quality of ['light', 'ultra'] as const) {
       const { canvas, stage } = fixture.open({ quality });
       stage.setShot('full');
       await stage.load({ data: fixture.companionModel({ skirt: true }) });

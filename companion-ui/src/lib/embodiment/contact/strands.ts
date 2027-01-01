@@ -69,6 +69,9 @@ class SurfaceShape extends VRMSpringBoneColliderShape {
 }
 const [joint, was, now, spot, turn, back] = [new Vector3(), new Vector3(), new Vector3(), new Vector3(), new Quaternion(), new Matrix4()];
 
+/** The colliders that stand for it among those of the file. */
+export const SURFACE = 'her surface';
+
 /** Gives every strand her real surface to lie on, besides the few balls that came with the file. She has to stand at rest. */
 export function layStrands(vrm: VRM, shell: Shell, springs: Swinging, size: number): void {
   const head = vrm.humanoid.getRawBoneNode('head');
@@ -92,7 +95,7 @@ export function layStrands(vrm: VRM, shell: Shell, springs: Swinging, size: numb
     });
     const collider = new VRMSpringBoneCollider(new SurfaceShape(shell, bone, tail, points, regions, chest));
     // Several times, because a lock that was pushed out of her shoulder may have met her neck.
-    strand.colliderGroups = [...strand.colliderGroups, { name: 'her surface', colliders: [collider, collider, collider] }];
+    strand.colliderGroups = [...strand.colliderGroups, { name: SURFACE, colliders: [collider, collider, collider] }];
   }
 }
 

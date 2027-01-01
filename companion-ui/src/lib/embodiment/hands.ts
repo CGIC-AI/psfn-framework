@@ -5,7 +5,7 @@ export const SIDES = ['left', 'right'] as const;
 export type Side = typeof SIDES[number];
 
 /** Degrees a finger bends further than the motion has it, and how far it goes away from its neighbours. */
-export interface FingerPose { curl: number; spread: number }
+interface FingerPose { curl: number; spread: number }
 /** `lift` is how far a finger that lies on something rises from it, in degrees. */
 interface LivingFinger extends FingerPose { lift: number }
 

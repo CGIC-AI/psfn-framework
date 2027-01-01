@@ -225,6 +225,8 @@ The Garden's Telemetry page lists every movement live as
 
 ## Her avatar files
 
+[Bringing your own avatar](embodiment-avatars.md) says how to prepare a model.
+
 The files are private and never belong in this repository. An operator puts them
 into a folder `avatar` in the companion's data root (`COMPANION_DATA_DIR`, or her
 `companionDataDir` in a [fleet](../operator/multi-companion.md)). Its

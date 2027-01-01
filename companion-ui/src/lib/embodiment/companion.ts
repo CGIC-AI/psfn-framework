@@ -4,6 +4,7 @@ import { Accessories } from './accessories.js';
 import type { EmbodimentActionPayload } from '../../../../src/shared/contracts/embodiment-action.js';
 import { Blink } from './blink.js';
 import { COMMON, Contact } from './contact/contact.js';
+import { SURFACE } from './contact/strands.js';
 import { Flush, markCheeks } from './cheeks.js';
 import { Walk, type Stride } from './walk.js';
 import { Body, standingClip } from './body.js';
@@ -197,8 +198,9 @@ export class Companion {
     // The upper lid follows an eye that looks down.
     this.face.apply(face, mouth, Math.max(blink.value, flush.lids, clamp(eyes.pitch / 11, 0, 1) * 0.25));
     this.accessories.apply(moods, dt, still, director.state, director.wish);
-    // Hair that fell over a shoulder while she bent down would stay there. It slips past as she rises.
-    for (const [joint, obstacles] of this.springs) joint.colliderGroups = director.recovering ? [] : obstacles;
+    // Hair that fell over a shoulder while she bent down would stay on the balls of the file. It slides past them as she
+    // rises, over her real surface.
+    for (const [joint, obstacles] of this.springs) joint.colliderGroups = director.recovering ? obstacles.filter(({ name }) => name === SURFACE) : obstacles;
     // What the motion asks for goes to her own bones first, where her body can still object.
     const { humanoid } = this.vrm;
     humanoid.update();

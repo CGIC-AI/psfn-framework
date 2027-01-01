@@ -1,14 +1,14 @@
 import {
   CanvasTexture, Color, CustomToneMapping, DirectionalLight, Group, HemisphereLight, Mesh, MeshBasicMaterial,
   MeshPhysicalMaterial, MeshStandardMaterial, MultiplyBlending, PCFShadowMap, PlaneGeometry, PMREMGenerator, Scene,
-  ShaderChunk, ShadowMaterial, SRGBColorSpace, Texture, type Material, type Object3D, type Vector3, type WebGLRenderer,
+  ShaderChunk, ShadowMaterial, SRGBColorSpace, Texture, Vector3, type Material, type Object3D, type WebGLRenderer,
   type WebGLRenderTarget,
 } from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import type { Backdrop } from './backdrop.js';
 import { smoothstep } from './ease.js';
 import type { Figure } from './framing.js';
-import type { HifiFeatures } from './hifi.js';
+import type { Hifi, Lamps } from './hifi/index.js';
 import { mixRigs, rigFor, type LightRig } from './light.js';
 import { STAGE_LIGHTS, type Daylight, type StageBackdrop, type StageLight, type StageLook } from './scene.js';
 import { createPaintBox, paint } from './toon.js';
@@ -75,9 +75,11 @@ export class Studio {
   private occupied = false;
   /** The light she stands in now, and a change of it that is under way. */
   private lit: { rig: LightRig; painted: number; behind: Daylight };
+  /** Only the `ultra` quality has this. */
+  private hifi: Hifi | null = null;
   private change: { readonly from: Studio['lit']; time: number } | null = null;
 
-  constructor(private readonly renderer: WebGLRenderer, setting: Setting, behind: Backdrop, private readonly hifi: HifiFeatures | null = null) {
+  constructor(private readonly renderer: WebGLRenderer, setting: Setting, behind: Backdrop) {
     renderer.toneMapping = CustomToneMapping;
     renderer.toneMappingExposure = 1;
     renderer.shadowMap.enabled = true;
@@ -119,6 +121,15 @@ export class Studio {
     this.restore();
   }
 
+  /** Hands the lamps to the better light, before anybody stands in the old one. */
+  enrich(make: (lamps: Lamps) => Hifi): Hifi {
+    const [key, , ...rims] = this.lamps;
+    this.hifi = make({ scene: this.scene, key: key!, rims, around: this.around, ground: this.shadow.material });
+    this.shine();
+    this.lookAround();
+    return this.hifi;
+  }
+
   /** Something else about the light, the look or the place. `behind` comes along when the place is new. */
   set(change: Partial<Setting>, behind = this.behind): void {
     this.setting = { ...this.setting, ...change };
@@ -130,12 +141,14 @@ export class Studio {
       behind.setLight(this.lit.behind);
     }
     this.change = { from: this.lit, time: this.occupied ? 0 : CHANGE_SECONDS };
+    this.lookAround();
   }
 
   /** Moves a change of light on; true while it is under way. */
   advance(dt: number): boolean {
     const { change } = this;
-    if (!change) return false;
+    const around = this.hifi?.advance(dt) ?? false;
+    if (!change) return around;
     change.time += dt;
     const share = smoothstep(change.time / CHANGE_SECONDS);
     const to = this.wanted();
@@ -156,6 +169,12 @@ export class Studio {
     ground?.position.copy(this.floor.position);
   }
 
+  /** The place as it will be when the change is over lights her, if this quality can do that. */
+  private lookAround(): void {
+    const { rig, behind } = this.wanted();
+    this.hifi?.look(this.behind, rig, behind, () => this.lit.behind);
+  }
+
   private wanted(): Studio['lit'] {
     const { look, backdrop, light } = this.setting;
     return { rig: rigFor(look, backdrop, light), painted: look === 'anime' ? 1 : 0, behind: { day: 0, sunset: 0, evening: 0, night: 0, [light]: 1 } };
@@ -173,11 +192,13 @@ export class Studio {
     this.around.groundColor.setRGB(...below);
     this.paints.painted.value = painted;
     this.paints.rimColor.value.setRGB(...rims[0].color);
+    this.hifi?.light(painted);
   }
 
   /** Surrounding light lives only on the graphics card, so it has to be drawn again after a lost context. */
   restore(): void {
     this.environment?.dispose();
+    if (this.hifi?.roomLit) { this.environment = null; this.lookAround(); return; }
     const generator = new PMREMGenerator(this.renderer);
     const room = new RoomEnvironment();
     this.environment = generator.fromScene(room, 0.04);
@@ -211,6 +232,7 @@ export class Studio {
       }
       paint(material, role, this.paints);
     }
+    this.hifi?.dress(root, [...materials], roles);
     return [...materials];
   }
 
@@ -225,6 +247,8 @@ export class Studio {
     const { camera } = this.key.shadow;
     Object.assign(camera, { left: -reach, right: reach, top: reach, bottom: -reach, near: 0.1, far: height * 4 });
     camera.updateProjectionMatrix();
+    if (!this.hifi) return;
+    if (this.hifi.fit(new Vector3(x, floor + height * 0.72, z), reach, height * 4)) this.lookAround();
   }
 
   /** The soft shadows under her soles; they fade as a foot leaves the ground. */
@@ -239,6 +263,7 @@ export class Studio {
   }
 
   setShadowSize(size: number): void {
+    if (this.hifi?.shading) return;
     const { shadow } = this.key;
     if (shadow.mapSize.x === size) return;
     shadow.mapSize.set(size, size);
@@ -248,6 +273,7 @@ export class Studio {
 
   dispose(): void {
     this.environment?.dispose();
+    this.hifi?.dispose();
     this.key.dispose();
     this.dim.dispose();
     for (const { geometry, material } of [...this.floor.children, ...this.soles] as Mesh<PlaneGeometry, Material>[]) {

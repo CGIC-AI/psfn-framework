@@ -5,6 +5,7 @@ import { Companion, measure, type StageMotion } from './companion.js';
 import type { Reaction, TurnState } from './director.js';
 import type { Figure, StageInsets, StageShot } from './framing.js';
 import { hifiFeatures, type HifiFeatures } from './hifi.js';
+import type { Hifi } from './hifi/index.js';
 import { LiveRoom, type LiveRoomState } from './live-room.js';
 import type { PhotoPoseControls } from './photo-poses.js';
 import type { RoomMode } from './room-modes.js';
@@ -125,10 +126,11 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
   const deviceClass = chooseDeviceClass(options.quality ?? 'auto', readDevice(renderer.capabilities.maxTextureSize));
   let behind: Backdrop = createStudioWall();
   let place = 0;
-  const studio = new Studio(renderer, { ...FIRST_SCENE, backdrop: 'studio' }, behind, hifi);
-  const picture = new Picture(renderer, studio.scene, behind, deviceClass === 'desktop', hifi);
+  const studio = new Studio(renderer, { ...FIRST_SCENE, backdrop: 'studio' }, behind);
+  const picture = new Picture(renderer, studio.scene, behind, deviceClass === 'desktop');
   const view = new View(canvas);
   const lessMotion = matchMedia('(prefers-reduced-motion: reduce)');
+  let rich: Hifi | null = null;
   let performer: Performer | null = null;
   let turn: TurnState = 'idle';
   let speech: SpeechSource | null = null;
@@ -265,11 +267,12 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
     else picture.draw(view.camera, view.distance, governor.step.glow);
   }
 
-  function sharpen({ step: { pixels, shadow } }: PictureGovernor): void {
+  function sharpen({ step: { pixels, shadow, rich: detail } }: PictureGovernor): void {
     const native = Math.min(devicePixelRatio || 1, MAX_PIXEL_RATIO);
     const spare = Math.sqrt(SPARE_PIXELS / Math.max(1, canvas.clientWidth * canvas.clientHeight));
     renderer.setPixelRatio(pixels <= 1 ? native * pixels : Math.max(native, Math.min(native * pixels, spare)));
     studio.setShadowSize(shadow);
+    rich?.setDetail(detail, shadow);
   }
 
   function resize(): void {
@@ -294,6 +297,7 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
     quickLook.clear();
     performer?.dispose();
     performer = null;
+    picture.root = null;
     run();
     options.onFailed?.(error);
   }
@@ -361,9 +365,17 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
 
   /** Hands shaders and textures to the graphics card in small steps, so the page never freezes. */
   async function warmUp(root: Object3D, roles: Readonly<Record<string, string>>, signal: AbortSignal): Promise<void> {
+    if (hifi && !rich) {
+      const { Hifi } = await import('./hifi/index.js');
+      signal.throwIfAborted();
+      rich = studio.enrich(lamps => new Hifi(renderer, hifi, lamps));
+      picture.hifi = rich;
+    }
+    await rich?.ready();
     const materials = studio.dress(root, roles);
     studio.scene.add(root);
     picture.compile(studio.scene, view.camera);
+    rich?.compile(root, view.camera);
     studio.scene.remove(root);
     await compiled();
     signal.throwIfAborted();
@@ -454,6 +466,7 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
       next.companion?.setTurn(turn);
       next.companion?.mouth.hear(speech);
       studio.scene.add(next.root);
+      picture.root = next.root;
       studio.fit(next.figure);
       view.show(next.figure);
       resize();

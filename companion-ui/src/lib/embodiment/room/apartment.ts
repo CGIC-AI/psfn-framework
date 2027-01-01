@@ -11,6 +11,8 @@ export interface Apartment {
   setLight(light: Daylight): void;
   /** Called before a picture is drawn: hides what stands between the camera and her. True if something changed. */
   look(camera: Camera, dt: number): boolean;
+  /** Shows the whole room while `draw` runs, as somebody at `eye` sees it who stands in it. */
+  whole(draw: () => void, eye: Vector3): void;
   dispose(): void;
 }
 
@@ -502,6 +504,24 @@ export async function loadApartment(signal?: AbortSignal): Promise<Apartment> {
       floorOnly.toRoom.value.copy(room.matrixWorld).invert();
       floorOnly.eye.value.setFromMatrixPosition(camera.matrixWorld).applyMatrix4(floorOnly.toRoom.value);
       return changed;
+    },
+    whole(draw, from) {
+      const { value: limits } = floorOnly.within;
+      const [within, standing] = [limits.clone(), floorOnly.eye.value.clone()];
+      const hidden = [...things.values()].map(({ seen, meshes }) => ({ seen, meshes, share: seen.value }));
+      limits.set(edge.left, edge.back, edge.right, edge.front);
+      floorOnly.eye.value.copy(from).applyMatrix4(floorOnly.toRoom.value);
+      for (const { seen, meshes } of hidden) {
+        seen.value = 1;
+        for (const mesh of meshes) mesh.visible = true;
+      }
+      draw();
+      limits.copy(within);
+      floorOnly.eye.value.copy(standing);
+      for (const { seen, meshes, share } of hidden) {
+        seen.value = share;
+        for (const mesh of meshes) mesh.visible = share > 0;
+      }
     },
     dispose() {
       for (const material of materials) material.dispose();

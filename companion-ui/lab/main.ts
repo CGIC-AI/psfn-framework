@@ -22,6 +22,13 @@ const form = document.querySelector('form')!;
 const canvas = document.querySelector('canvas')!;
 document.body.classList.toggle('bare', query.has('bare'));
 
+// With `seed` chance always falls nearly the same way, however often it is asked, so that two pictures show the same pose.
+// It still never repeats, because three.js makes its names from it.
+if (query.has('seed')) {
+  let asked = 0;
+  Math.random = () => Number(query.get('seed')) % 1 + (asked += 1) * 1e-9;
+}
+
 const load = async (file: string): Promise<Response> => {
   const response = await fetch(FOLDER + file);
   if (!response.ok) throw new Error(`${file} is missing. Set AVATAR_FOLDER to a folder with an avatar manifest.`);

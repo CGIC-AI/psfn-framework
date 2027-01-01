@@ -34,15 +34,16 @@ export function chooseDeviceClass(choice: QualityChoice, device: DeviceFacts): D
 }
 
 /**
- * Share of the full pixel ratio, size of the shadow map, and whether bright spots glow. Every step is
+ * Share of the full pixel ratio, size of the shadow map, whether bright spots glow, and how much of the
+ * costly parts of `ultra` is left: 2 is all of it, 0 only what costs next to nothing. Every step is
  * clearly cheaper than the one before. More pixels than the screen has calm the weave of her clothes.
  */
 const STEPS = [
-  { pixels: 1.5, shadow: 2048, glow: true },
-  { pixels: 1, shadow: 2048, glow: true },
-  { pixels: 0.85, shadow: 1024, glow: true },
-  { pixels: 0.7, shadow: 1024, glow: false },
-  { pixels: 0.55, shadow: 512, glow: false },
+  { pixels: 1.5, shadow: 2048, glow: true, rich: 2 },
+  { pixels: 1, shadow: 2048, glow: true, rich: 2 },
+  { pixels: 0.85, shadow: 1024, glow: true, rich: 1 },
+  { pixels: 0.7, shadow: 1024, glow: false, rich: 0 },
+  { pixels: 0.55, shadow: 512, glow: false, rich: 0 },
 ] as const;
 /** Where each kind of device begins and how far up it may go, and the longest typical frame that still looks fluid, in seconds. */
 const RANGE: Readonly<Record<DeviceClass, { readonly best: number; readonly first: number; readonly slow: number }>> = {

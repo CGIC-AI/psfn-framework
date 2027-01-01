@@ -1,3 +1,4 @@
+import { resolve } from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
 import type {} from './fixtures/embodiment-stage.js';
 import { startDevServer } from './fixtures/dev-server.js';
@@ -555,5 +556,57 @@ test('prepares a local Quick Look archive of the skinned avatar and releases it 
     type: 'model/vnd.usdz+zip', scale: '#allowsContentScaling=0', plane: true,
     mesh: true, replaced: true, closed: true,
   });
+  expect(complaints).toEqual([]);
+});
+
+test('does what it is asked, says once how each of it ended, and leaves an arm to the person who takes it', async ({ page }) => {
+  const complaints = await open(page);
+  const seen = await page.evaluate(async (sample) => {
+    const { fixture } = window;
+    const { canvas, stage } = fixture.open({ quality: 'light' });
+    canvas.tabIndex = 0;
+    const read = async (file: string) => (await fetch(`${sample}/${file}`)).arrayBuffer();
+    stage.setShot('full');
+    await stage.load({ data: await read('figure.vrm') });
+    await stage.addMotions([{ id: 'wave', kind: 'gesture', gesture: 'wave', loop: false, data: await read('motions/wave.vrma') }]);
+    const { actions, session, results, captions, said, local } = fixture.direct(stage);
+    const until = async (done: () => boolean) => { for (let tries = 0; tries < 200 && !done(); tries += 1) await new Promise(resolve => { setTimeout(resolve, 50); }); };
+    const ended = (id: string) => () => results.some(line => line.startsWith(`${id} `) && /succeeded|failed|cancelled|rejected/u.test(line));
+    const reach = (id: string, x: number, y: number, z: number, durationMs = 200) => { session.submit({ id, action: 'reach', hand: 'right', target: { x, y, z }, durationMs }); };
+
+    session.submit({ id: 'wave', action: 'gesture', name: 'wave', hand: 'both' });
+    await until(() => stage.gesture === 'playing');
+    actions.scheduler.stop();
+    await until(() => stage.gesture !== 'playing');
+    const back = stage.gesture !== 'playing';
+    actions.scheduler.resume();
+    reach('near', -0.25, 1.1, 0.3);
+    await until(ended('near'));
+    reach('far', -3, 1, 0);
+    await until(ended('far'));
+    reach('taken', -0.25, 1.1, 0.3, 30_000);
+    await until(() => (stage.held[0]?.missing ?? 1) < 0.02);
+    stage.setPosing(true);
+    canvas.focus();
+    const press = (key: string) => canvas.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+    for (const key of ['Tab', 'Tab', 'ArrowUp']) press(key);
+    await until(ended('taken'));
+    const holder = stage.held.map(({ effector, owner }) => `${effector} ${owner}`);
+    press('Enter');
+    stage.setPosing(false);
+    await until(() => session.state().claimed.length === 0);
+    local.enter('Hello');
+    await until(() => captions.length === 2);
+    await until(() => stage.gesture !== 'playing');
+    actions.dispose();
+    stage.dispose();
+    return { results, captions, said, holder, back };
+  }, `/companion-ui/@fs${resolve(import.meta.dirname, '../../packages/embodiment/sample')}`);
+  const endings = (id: string) => seen.results.filter(line => line.startsWith(`${id} `)).slice(1);
+  expect(endings('wave')).toEqual(['wave running', 'wave cancelled localStop']);
+  expect(endings('near')).toEqual(['near running', 'near succeeded']);
+  expect(endings('far')).toEqual(['far running', 'far failed unreachable']);
+  expect(endings('taken')).toEqual(['taken running', 'taken cancelled interrupted']);
+  expect(seen).toMatchObject({ captions: ['Hello! Nice to see you.', null], said: [], holder: ['rightHand person'], back: true });
   expect(complaints).toEqual([]);
 });

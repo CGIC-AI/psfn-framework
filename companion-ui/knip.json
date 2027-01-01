@@ -11,6 +11,7 @@
     "e2e/fixtures/mobile-reading.tsx",
     "e2e/fixtures/embodiment-stage.ts",
     "src/lib/embodiment/index.ts",
+    "src/lib/embodiment/actions/index.ts",
     "lab/main.ts",
     "lab/clipping.ts",
     "lab/vite.config.ts",

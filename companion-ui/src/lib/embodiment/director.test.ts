@@ -401,6 +401,58 @@ describe('director', () => {
     expect(subject.headGesture).toBeNull();
   });
 
+  it('breaks a gesture off from wherever it is, and says when she is back', () => {
+    const subject = director();
+    expect(subject.gestures).toEqual(['nod', 'head_shake', 'wave']);
+    expect(subject.gesture).toBe('none');
+    subject.act(action({ gesture: 'wave' }));
+    run(subject, 1);
+    expect(subject.gesture).toBe('playing');
+    subject.dropGesture();
+    expect(main(subject)).toBe('idle-1');
+    expect(subject.layers[0]!.weight).toBe(1);
+    run(subject, 0.6);
+    expect(subject.gesture).toBe('playing');
+    run(subject, 0.15);
+    expect(subject.gesture).toBe('none');
+    subject.act(action({ gesture: 'nod' }));
+    run(subject, 0.3);
+    expect([subject.gesture, subject.headShare]).toEqual(['playing', 1]);
+    subject.dropGesture();
+    let before = 1;
+    run(subject, 0.13, () => { expect(before - subject.headShare).toBeLessThan(0.25); before = subject.headShare; });
+    run(subject, 0.05);
+    expect([subject.gesture, subject.headGesture]).toEqual(['none', null]);
+  });
+
+  it('knows that a gesture is over that ended while nobody drew her', () => {
+    const subject = director();
+    subject.act(action({ gesture: 'wave' }));
+    subject.skip(2);
+    expect(subject.gesture).toBe('playing');
+    subject.skip(2);
+    expect(subject.gesture).toBe('over');
+  });
+
+  it('tells a gesture that she finished from one that something cut short', () => {
+    const subject = director();
+    for (const gesture of ['wave', 'nod'] as const) {
+      subject.act(action({ gesture, holdMs: 500 }));
+      run(subject, 4);
+      expect(subject.gesture).toBe('over');
+      subject.act(action({ gesture }));
+      run(subject, 0.5);
+      subject.advance(STEP, true);
+      expect(subject.gesture).toBe('none');
+      subject.advance(0);
+    }
+    subject.act(action({ gesture: 'wave' }));
+    run(subject, 1);
+    subject.act(action({ expression: 'joy', pose: 'mood' }));
+    run(subject, 2);
+    expect(subject.gesture).toBe('none');
+  });
+
   it('finishes one gesture of the head before the next, because the head is at rest only between them', () => {
     const subject = new Director();
     subject.act(action({ id: 'first', gesture: 'head_shake' }));

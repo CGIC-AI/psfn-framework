@@ -1,8 +1,8 @@
 import { AnimationMixer, Raycaster, Texture, Vector2, Vector3, WebGLRenderer, type Object3D } from 'three';
-import type { EmbodimentActionPayload } from './protocol.js';
+import type { EmbodimentActionPayload, EmbodimentGesture } from './protocol.js';
 import { createOwnPicture, createStudioWall, type Backdrop } from './backdrop.js';
 import { Companion, measure, type StageMotion } from './companion.js';
-import type { Reaction, TurnState } from './director.js';
+import type { GestureState, Reaction, TurnState } from './director.js';
 import type { KeepStroke } from './finger.js';
 import type { Figure, StageInsets, StageShot } from './framing.js';
 import { Hand } from './hand.js';
@@ -15,11 +15,15 @@ import type { Stride } from './walk.js';
 import { pause } from './ease.js';
 import { loadModel } from './load-model.js';
 import { AvatarModelError } from './model-file.js';
-import type { SpeechSource } from './mouth.js';
+import type { MouthShape, SpeechSource } from './mouth.js';
 import { Passthrough, type PassthroughState } from './passthrough.js';
 import { QuickLook, type QuickLookState } from './quick-look.js';
 import { Picture } from './picture.js';
 import { chooseDeviceClass, PictureGovernor, readDevice, type DeviceClass, type QualityChoice } from './quality.js';
+import { Handling } from './reach/handling.js';
+import type { Held, ReachOptions } from './reach/posing.js';
+import type { SavedPose } from './reach/saved-pose.js';
+import type { Effector } from './reach/solver.js';
 import { disposeScenes } from './resources.js';
 import { guessRoles } from './roles.js';
 import { FIRST_SCENE, type StageBackdrop, type StageFraming, type StageLight, type StageLook } from './scene.js';
@@ -64,6 +68,14 @@ export interface StageOptions {
 /** What the simulation costs, for a page that measures it. */
 export interface StageStats { readonly points: number; readonly milliseconds: number }
 
+/** What whoever stands on the stage can do right now. */
+export interface StageAbilities {
+  /** None while she keeps still. */
+  readonly gestures: readonly EmbodimentGesture[];
+  /** Whether parts of her can be led, which takes a figure with all of its limbs. */
+  readonly poses: boolean;
+}
+
 export interface EmbodimentStage {
   /** Null while nothing is simulated. */
   readonly stats: StageStats | null;
@@ -75,10 +87,20 @@ export interface EmbodimentStage {
   setTurn: (turn: TurnState) => void;
   /** What she does, as the gateway sends it. False when it was a repeat or nobody stands here yet. */
   act: (action: EmbodimentActionPayload) => boolean;
+  /** Null while nobody stands here that can do anything. */
+  readonly abilities: StageAbilities | null;
+  /** How her newest gesture is going: `playing` until she is back from it, and then `over`; `none` if something cut it short. */
+  readonly gesture: GestureState;
+  /** Steps of 1/60 s that whoever stands here has taken so far. They take none while nobody draws them. */
+  readonly steps: number;
+  /** Breaks a gesture off; she comes back from wherever it is. */
+  dropGesture: () => void;
   /** Her first answer to a touch. False while she acts out something she chose herself. */
   react: (reaction: Reaction) => boolean;
   /** What she is heard saying: a Web Audio analyser on the sound, or a function that returns its loudness. */
   setSpeech: (source: SpeechSource | null) => void;
+  /** The shape of her mouth at this moment, from timed cues, instead of what the sound makes of it. Null goes back to the sound. */
+  setMouth: (shape: Readonly<MouthShape> | null) => void;
   /** What stands behind her; `own` is the picture of the person. The one before stays until this one can be seen. */
   setBackdrop: (backdrop: StageBackdrop, own?: Blob) => Promise<void>;
   setLight: (light: StageLight) => void;
@@ -98,6 +120,21 @@ export interface EmbodimentStage {
   setPaused: (paused: boolean) => void;
   /** Keeps one pose and changes only the face, ears and tail, as it does for people who prefer reduced motion. */
   setStill: (still: boolean) => void;
+  /** Shows handles on her hands, feet, hips and head, by which the person can take and pin her. Not in a live room. */
+  setPosing: (on: boolean) => void;
+  /**
+   * Brings a part of her to a place in the room, in metres, and keeps it there until null lets go of it. Call it again to
+   * move the place. Her feet stand still meanwhile. False when somebody else holds that part, or nobody can be posed right now.
+   */
+  reach: (effector: Effector, target: readonly [x: number, y: number, z: number] | null, options?: ReachOptions) => boolean;
+  /** Keeps a part of her where it is now, through everything else, or frees it. False when nobody can be posed. */
+  pin: (effector: Effector, on: boolean) => boolean;
+  /** What is held or pinned right now, and how much is missing to where it shall be. */
+  readonly held: readonly Held[];
+  /** How she holds herself right now, with her pins, as JSON; null when nobody can be posed. */
+  pose: () => SavedPose | null;
+  /** Lets her hold a saved pose instead of her motion; null gives her back to it and frees all pins. False, and no change, when the pose is broken or does not fit her. */
+  takePose: (pose: SavedPose | null) => boolean;
   dispose: () => void;
 }
 
@@ -118,6 +155,7 @@ const SPARE_PIXELS = 6_000_000;
 /** A graphics context that has not come back by then will not. */
 const GIVE_UP_MS = 10_000;
 const NO_INSETS: StageInsets = { top: 0, bottom: 0 };
+const ORIGIN: Readonly<Vector3> = new Vector3();
 
 /**
  * A stage for one companion on a canvas of its own. It knows nothing about the page around it: feed
@@ -142,6 +180,19 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
   let place = 0;
   const studio = new Studio(renderer, { ...FIRST_SCENE, backdrop: 'studio' }, behind);
   const picture = new Picture(renderer, studio.scene, behind, deviceClass === 'desktop');
+  const handling = new Handling(canvas, {
+    subject() {
+      const companion = performer?.companion;
+      const posing = companion?.posing;
+      if (!companion || !posing || live.busy || live.view || passthrough.presenting || paused || lost) return null;
+      return { posing, handle: effector => companion.handle(effector), size: companion.size };
+    },
+    camera: () => view.camera,
+    cast: point => cast(point).ray,
+    changed() { stale = true; },
+    holding(on) { view.enabled = !on && !live.view; },
+  });
+  studio.scene.add(handling.handles.group);
   const view = new View(canvas);
   const lessMotion = matchMedia('(prefers-reduced-motion: reduce)');
   let rich: Hifi | null = null;
@@ -153,6 +204,8 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
   let lost = false;
   /** The picture has to be drawn again even if nothing moves. */
   let stale = true;
+  /** How far the camera thinks that she has carried her head. */
+  const headMoved = new Vector3();
   let frame = 0;
   let last = 0;
   let giveUp: ReturnType<typeof setTimeout> | undefined;
@@ -173,7 +226,7 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
   }
   function hover(companion: Companion | null): void {
     if (!mouse) return;
-    const next = mouse === 'gone' || live.view ? null : companion?.touched(cast(mouse).ray) ?? null;
+    const next = mouse === 'gone' || live.view || handling.pointed ? null : companion?.touched(cast(mouse).ray) ?? null;
     mouse = null;
     if (next !== hovered) options.onHover?.(hovered = next);
   }
@@ -197,6 +250,7 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
   }
 
   const live = new LiveRoom(canvas, next => {
+    if (next.phase === 'active') letGo();
     view.enabled = next.phase !== 'active';
     if (next.phase !== 'active' || next.switching) floorTap = null;
     const poses = performer?.companion?.poses;
@@ -217,6 +271,7 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
 
   const passthrough = new Passthrough(renderer, (next) => {
     headsetBusy = next.phase !== 'ready';
+    if (passthrough.presenting) letGo();
     options.onPassthrough?.(next);
     if (next.phase === 'ready' && wasPresenting) {
       picture.refresh();
@@ -265,6 +320,7 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
     const calm = still || lessMotion.matches;
     // She moves under the finger, and the camera does too.
     if (hand.at) companion?.feel(cast(hand.at).ray);
+    handling.lead();
     hover(companion);
     // A still picture is hardly ever drawn, so it needs no saving; and another size would empty it.
     if (!calm && governor.frame(elapsed)) sharpen(governor);
@@ -288,14 +344,17 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
       return;
     }
     const expressing = (): boolean => companion?.expressing ?? false;
-    const moved = view.advance(elapsed, companion?.headMoved ?? new Vector3(), companion?.liftedHands() ?? null);
+    // A camera that went after her head would lead the finger that holds it.
+    if (!handling.holding) headMoved.copy(companion?.headMoved ?? ORIGIN);
+    const moved = view.advance(elapsed, headMoved, companion?.liftedHands() ?? null);
     reportFraming(view.visible, calm);
     const relit = studio.advance(elapsed);
     if (relit) picture.refresh();
-    const changing = [moved, stale, !calm, expressing(), relit, picture.advance(view.camera, elapsed)];
+    const changing = [moved, stale, !calm, companion?.posing?.active ?? false, expressing(), relit, picture.advance(view.camera, elapsed)];
     current.advance(elapsed, view.camera.position, calm);
     if (!changing.includes(true) && !expressing()) return;
     stale = false;
+    handling.show();
     studio.ground(companion?.feet() ?? [], current.figure.floor);
     if (options.hud) picture.drawPassthrough(view.camera);
     else picture.draw(view.camera, view.distance, governor.step.glow);
@@ -327,6 +386,7 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
 
   function fail(error: unknown): void {
     hand.release();
+    handling.stop();
     live.close();
     void passthrough.leave();
     quickLook.clear();
@@ -345,8 +405,16 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
     return caster;
   }
 
+  /** Nobody holds her any more, neither the person nor a program. Pins and a pose stay. */
+  function letGo(): void {
+    handling.stop();
+    handling.handles.group.visible = false;
+    performer?.companion?.posing?.stop();
+  }
+
   function touch(event: PointerEvent): void {
     floorTap = null;
+    if (handling.touch(event)) return;
     if (!performer || live.view?.photo || !event.isPrimary || event.button !== 0) return;
     const { companion } = performer;
     if (!live.view && (!companion || !options.onTouch)) return;
@@ -472,8 +540,9 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
 
   canvas.addEventListener('webglcontextlost', (event) => {
     event.preventDefault();
-    lost = true;
     hand.release();
+    letGo();
+    lost = true;
     live.close();
     void passthrough.leave();
     run();
@@ -507,6 +576,7 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
     load: (model, signal) => queue(async (own) => {
       const next = await prepare(model, own);
       hand.release();
+      letGo();
       if (performer) {
         live.close();
         quickLook.clear(true);
@@ -529,8 +599,16 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
     }, signal),
     setTurn(next) { turn = next; performer?.companion?.setTurn(next); },
     act: action => performer?.companion?.act(action) ?? false,
+    get abilities() {
+      const companion = performer?.companion;
+      return companion ? { gestures: still || lessMotion.matches ? [] : companion.gestures, poses: companion.posing !== null } : null;
+    },
+    get gesture() { return performer?.companion?.gesture ?? 'none'; },
+    get steps() { return performer?.companion?.steps ?? 0; },
+    dropGesture() { performer?.companion?.dropGesture(); },
     react: reaction => performer?.companion?.react(reaction) ?? false,
     setSpeech(source) { speech = source; performer?.companion?.mouth.hear(source); },
+    setMouth(shape) { performer?.companion?.mouth.cue(shape); },
     setBackdrop,
     setLight(light) { studio.set({ light }); },
     setLook(look) { studio.set({ look }); },
@@ -555,6 +633,7 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
     },
     setPaused(next) {
       if (next === paused) return;
+      if (next) letGo();
       paused = next;
       if (paused) {
         hand.release();
@@ -564,12 +643,25 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
       run();
     },
     setStill(next) { still = next; stale = true; },
+    setPosing(on) { handling.enabled = on; },
+    reach(effector, target, reaching) {
+      const posing = performer?.companion?.posing;
+      return posing && !paused && !lost ? posing.reach(effector, target && new Vector3(...target), reaching) : false;
+    },
+    pin(effector, on) {
+      performer?.companion?.posing?.pin(effector, on);
+      return Boolean(performer?.companion?.posing);
+    },
+    get held() { return performer?.companion?.posing?.held ?? []; },
+    pose: () => performer?.companion?.posing?.saved() ?? null,
+    takePose: pose => performer?.companion?.posing?.assume(pose) ?? false,
     dispose() {
       if (ended.aborted) return;
       life.abort(new DOMException('The stage was disposed.', 'AbortError'));
       clearTimeout(giveUp);
       if (hovered) options.onHover?.(hovered = null);
       hand.release();
+      handling.dispose();
       live.close();
       quickLook.clear();
       observer.disconnect();

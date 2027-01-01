@@ -1,3 +1,4 @@
+import { LocalController, StageActions } from '../../src/lib/embodiment/actions/index.js';
 import { createEmbodimentStage, type EmbodimentStage, type StageOptions } from '../../src/lib/embodiment/index.js';
 import { companionModel, motionFile } from '../../src/lib/embodiment/model-fixture.js';
 import { TouchGestures } from '../../src/lib/touch-gestures.js';
@@ -53,6 +54,15 @@ const fixture = {
     });
     const opened = fixture.open({ onTouch: (region, down) => gestures.begin(region, down) });
     return { ...opened, answers, sent };
+  },
+  /** Somebody who asks her for things, and what came of it. `captions` are the lines that were shown. */
+  direct(stage: EmbodimentStage) {
+    const results: string[] = [];
+    const captions: (string | null)[] = [];
+    const actions = new StageActions(stage, { caption: (text) => { captions.push(text); } });
+    const session = actions.connect((result) => { results.push([result.id, result.status, 'reason' in result ? result.reason : ''].join(' ').trim()); });
+    const said: string[] = [];
+    return { actions, session, results, captions, said, local: new LocalController(actions.scheduler, (line) => { said.push(line); }) };
   },
   graphics,
   /**

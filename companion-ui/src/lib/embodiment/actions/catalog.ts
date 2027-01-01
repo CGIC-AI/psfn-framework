@@ -1,0 +1,172 @@
+import { asObject } from '../json.js';
+
+/** She acts in steps of 1/60 s. Every duration becomes whole steps, rounded up. */
+export const ticksFor = (milliseconds: number): number => Math.ceil(milliseconds * 60 / 1000);
+
+/** What an action holds on to while it lasts. Two actions never share one. */
+export const CLAIMS = ['base', 'gaze', 'face', 'voice', 'leftArm', 'rightArm'] as const;
+export type Claim = typeof CLAIMS[number];
+
+/** Left and right are hers, not those of whoever watches. */
+export type Hand = 'left' | 'right';
+export type GestureHand = Hand | 'both';
+/** `caption` shows the line; `sound` is played by the host, which reports how far it is. */
+export type SayMode = 'caption' | 'sound';
+
+/** Metres in the space the stage stands in, y up. */
+export interface Point { readonly x: number; readonly y: number; readonly z: number }
+/** The person who watches. A target without coordinates. */
+export const VIEWER = 'viewer';
+/** `viewer`, the id of an advertised anchor, or a point. */
+export type Target = string | Point;
+
+interface Actions {
+  lookAt: { readonly target: Target; readonly durationMs: number };
+  express: { readonly name: string; /** 0 to 1. */ readonly weight: number; readonly durationMs: number };
+  gesture: { readonly name: string; readonly hand: GestureHand };
+  say: { readonly text: string; readonly mode: SayMode };
+  reach: { readonly hand: Hand; readonly target: Target; readonly durationMs: number };
+}
+export type ActionName = keyof Actions;
+/** One request. The id is the caller's own and is used once in a session. */
+export type Command = { [Name in ActionName]: { readonly id: string; readonly action: Name } & Actions[Name] }[ActionName];
+
+export type RefusalReason = 'unsupported' | 'busy' | 'missingTarget' | 'audioUnavailable' | 'localStop';
+export type FailureReason = 'unsupported' | 'missingTarget' | 'blocked' | 'unreachable' | 'timeout' | 'audioUnavailable' | 'streamError';
+export type CancelReason = 'interrupted' | 'localStop' | 'disconnected';
+
+/** One step in the life of a command. Nothing follows `rejected`, `succeeded`, `failed` or `cancelled`. */
+export type ActionResult = { readonly id: string; readonly tick: number } & (
+  | { readonly status: 'accepted' | 'running' | 'succeeded' }
+  | { readonly status: 'rejected'; readonly reason: RefusalReason }
+  | { readonly status: 'failed'; readonly reason: FailureReason }
+  | { readonly status: 'cancelled'; readonly reason: CancelReason }
+);
+
+/** A place she can look at or reach for. */
+export interface Anchor { readonly id: string; readonly kind: string }
+
+/** What this figure can do here and now. An empty list means: not at all. */
+export interface Abilities {
+  readonly lookAt: readonly ('viewer' | 'anchor' | 'point')[];
+  readonly expressions: readonly string[];
+  readonly gestures: readonly { readonly name: string; readonly hands: readonly GestureHand[] }[];
+  readonly say: readonly SayMode[];
+  /** To an anchor or a point. */
+  readonly reach: readonly Hand[];
+}
+
+/*
+ * The specification names limits for frames, ids and commands. Its schema files were not supplied, so the other bounds
+ * in this file are ours, and so are the mode `sound` where the specification streams `pcm`, gestures of both hands,
+ * and points as targets. Together they keep the largest possible `ready` inside one 16 KiB frame.
+ */
+export const LIMITS = { names: 48, anchors: 32, textPoints: 1000, holdMs: 60_000, metres: 100 } as const;
+const WORD = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/u;
+export const isWord = (value: unknown): value is string => typeof value === 'string' && WORD.test(value);
+
+const sorted = (names: Iterable<string>): string[] => [...new Set(names)].filter(isWord).sort().slice(0, LIMITS.names);
+
+/** What may be promised of it: names that fit the protocol, in a fixed order, and no more than fit one frame. */
+export function advertise(able: Abilities): Abilities {
+  return {
+    lookAt: able.lookAt,
+    expressions: sorted(able.expressions),
+    gestures: sorted(able.gestures.map(({ name }) => name))
+      .map(name => ({ name, hands: able.gestures.find(gesture => gesture.name === name)!.hands })),
+    say: able.say,
+    reach: able.reach,
+  };
+}
+
+export const advertiseAnchors = (anchors: readonly Anchor[]): Anchor[] =>
+  anchors.filter(({ id, kind }) => id !== VIEWER && isWord(id) && isWord(kind)).slice(0, LIMITS.anchors).map(({ id, kind }) => ({ id, kind }));
+
+/** Exactly these keys, no more and no fewer. */
+export function hasKeys(value: Readonly<Record<string, unknown>>, keys: readonly string[]): boolean {
+  return Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
+}
+
+const isWithin = (value: unknown, low: number, high: number): boolean => typeof value === 'number' && value >= low && value <= high;
+const isHold = (value: unknown): boolean => Number.isInteger(value) && isWithin(value, 1, LIMITS.holdMs);
+const isHand = (value: unknown): boolean => value === 'left' || value === 'right';
+
+function isTarget(value: unknown): boolean {
+  if (typeof value === 'string') return isWord(value);
+  const point = asObject(value);
+  return point !== null && hasKeys(point, ['x', 'y', 'z']) && Object.values(point).every(at => isWithin(at, -LIMITS.metres, LIMITS.metres));
+}
+
+const FIELDS: { readonly [Name in ActionName]: Readonly<Record<keyof Actions[Name], (value: unknown) => boolean>> } = {
+  lookAt: { target: isTarget, durationMs: isHold },
+  express: { name: isWord, weight: value => isWithin(value, 0, 1), durationMs: isHold },
+  gesture: { name: isWord, hand: value => isHand(value) || value === 'both' },
+  say: {
+    text: value => typeof value === 'string' && value.trim() !== '' && [...value].length <= LIMITS.textPoints,
+    mode: value => value === 'caption' || value === 'sound',
+  },
+  reach: { hand: isHand, target: isTarget, durationMs: isHold },
+};
+
+export type ParsedCommand =
+  | { readonly kind: 'command'; readonly command: Command }
+  /** Well formed, but of an action this engine does not know. */
+  | { readonly kind: 'unknown'; readonly id: string }
+  | { readonly kind: 'malformed' };
+
+/** Nothing is converted, completed or dropped: a command is right as it stands, or it is none. */
+export function parseCommand(value: unknown): ParsedCommand {
+  const body = asObject(value);
+  if (!body || !isWord(body.id) || !isWord(body.action)) return { kind: 'malformed' };
+  if (!Object.hasOwn(FIELDS, body.action)) return { kind: 'unknown', id: body.id };
+  const fields = Object.entries<(value: unknown) => boolean>(FIELDS[body.action as ActionName]);
+  const right = hasKeys(body, ['id', 'action', ...fields.map(([key]) => key)]) && fields.every(([key, fits]) => fits(body[key]));
+  // A copy, so that nobody changes a command under way.
+  return right ? { kind: 'command', command: structuredClone(body) as unknown as Command } : { kind: 'malformed' };
+}
+
+const ARMS: Readonly<Record<GestureHand, readonly Claim[]>> = { left: ['leftArm'], right: ['rightArm'], both: ['leftArm', 'rightArm'] };
+
+export function claimsOf(command: Command): readonly Claim[] {
+  switch (command.action) {
+    case 'lookAt': return ['gaze'];
+    case 'express': return ['face'];
+    case 'say': return ['voice'];
+    case 'gesture':
+    case 'reach': return ARMS[command.hand];
+  }
+}
+
+/** Steps from being accepted until it has to be over. */
+export function deadlineOf(command: Command): number {
+  switch (command.action) {
+    case 'lookAt':
+    case 'express':
+    case 'reach': return ticksFor(3000 + command.durationMs);
+    case 'gesture': return ticksFor(10_000);
+    case 'say': return ticksFor(65_000);
+  }
+}
+
+/** The anchor that has to exist for this command, if any. */
+export function anchorOf(command: Command): string | null {
+  if (command.action !== 'lookAt' && command.action !== 'reach') return null;
+  return typeof command.target === 'string' && (command.action === 'reach' || command.target !== VIEWER) ? command.target : null;
+}
+
+/** Why this figure cannot do it at all; null when it can. */
+export function refusalOf(command: Command, able: Abilities, anchors: readonly Anchor[]): RefusalReason | null {
+  const allowed = ((): boolean => {
+    switch (command.action) {
+      case 'lookAt': return able.lookAt.includes(typeof command.target === 'object' ? 'point' : command.target === VIEWER ? 'viewer' : 'anchor');
+      case 'express': return able.expressions.includes(command.name);
+      case 'gesture': return able.gestures.some(({ name, hands }) => name === command.name && hands.includes(command.hand));
+      case 'say': return able.say.includes(command.mode);
+      case 'reach': return able.reach.includes(command.hand);
+    }
+  })();
+  if (!allowed) return command.action === 'say' && command.mode === 'sound' ? 'audioUnavailable' : 'unsupported';
+  const anchor = anchorOf(command);
+  // `viewer` has no place a hand could go to.
+  return anchor !== null && !anchors.some(({ id }) => id === anchor) ? 'missingTarget' : null;
+}

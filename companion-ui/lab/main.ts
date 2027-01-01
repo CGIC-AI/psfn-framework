@@ -1,4 +1,4 @@
-import { createEmbodimentStage, type BodyRegion, type EmbodimentStage, type StageMotion } from '../src/lib/embodiment/index.js';
+import { createEmbodimentStage, type BodyRegion, type EmbodimentStage, type SavedPose, type StageMotion } from '../src/lib/embodiment/index.js';
 import { STAGE_SHOTS } from '../src/lib/embodiment/framing.js';
 import type { HifiFeatures } from '../src/lib/embodiment/hifi.js';
 import { QUALITY_CHOICES } from '../src/lib/embodiment/quality.js';
@@ -84,9 +84,18 @@ const eyes = choice('eyes', ['', ...EMBODIMENT_EYES], '', again);
 const blush = choice('blush', ['', ...EMBODIMENT_BLUSHES], '', again);
 const replay = Object.assign(document.createElement('button'), { type: 'button', textContent: 'Play again' });
 replay.onclick = again;
+/** Handles to take her by. A pose that is kept goes into the page's memory, so that it can be held again after a while. */
+const pose = (word: string): void => { stage?.setPosing(word === '1'); };
+const posing = choice('posing', ['0', '1'], '0', pose);
+let kept: SavedPose | null = null;
+const poseButtons = ([
+  ['Keep this pose', () => { kept = stage?.pose() ?? null; console.info(JSON.stringify(kept)); }],
+  ['Hold the kept pose', () => { if (kept) stage?.takePose(kept); }],
+  ['Back to her motion', () => { stage?.takePose(null); }],
+] as const).map(([textContent, onclick]) => Object.assign(document.createElement('button'), { type: 'button', textContent, onclick }));
 const report = document.createElement('output');
 const touched = Object.assign(document.createElement('output'), { id: 'touched' });
-form.append(replay, report, touched);
+form.append(replay, ...poseButtons, report, touched);
 
 /** What the conversation would hear of a touch, newest first, in the words she would read. Nothing is sent from here. */
 const heard = new TouchInteractionCoalescer({
@@ -115,6 +124,7 @@ try {
   stage.setShot(shot as typeof STAGE_SHOTS[number]);
   stage.setLight(light as typeof STAGE_LIGHTS[number]);
   stage.setLook(look as typeof STAGE_LOOKS[number]);
+  pose(posing);
   await stage.setBackdrop(room as 'studio');
   const wanted = manifest.motions.filter(({ kind, id }) => kind === 'idle' || id === motion);
   const read = async ({ file, ...info }: Manifest['motions'][number]): Promise<StageMotion> =>
@@ -133,7 +143,8 @@ let since = performance.now();
 requestAnimationFrame(function count(now) {
   frames += 1;
   if (now - since > 1000) {
-    report.textContent = `${(frames * 1000 / (now - since)).toFixed(0)} frames/s${stage?.stats ? `\n${stage.stats.points} points, ${stage.stats.milliseconds.toFixed(2)} ms` : ''}`;
+    report.textContent = `${(frames * 1000 / (now - since)).toFixed(0)} frames/s${stage?.stats ? `\n${stage.stats.points} points, ${stage.stats.milliseconds.toFixed(2)} ms` : ''}${(stage?.held ?? [])
+      .map(({ effector, pinned, missing }) => `\n${effector}${pinned ? ' pinned' : ''}, ${(missing * 100).toFixed(1)} cm off`).join('')}`;
     frames = 0;
     since = now;
   }

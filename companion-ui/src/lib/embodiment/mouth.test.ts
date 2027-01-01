@@ -66,6 +66,19 @@ function play(mouth: Mouth, wave: Wave, seconds: number, each: (time: number) =>
 const total = (shape: MouthShape): number => Object.values(shape).reduce((sum: number, value: number) => sum + value, 0);
 
 describe('Mouth', () => {
+  it('follows timed cues as they are, and closes after them', () => {
+    const mouth = new Mouth();
+    const shape = { aa: 0.6, ih: 0, ou: 0, ee: 0.2, oh: 0 };
+    mouth.cue(shape);
+    mouth.advance(FRAME);
+    expect(mouth.shape).toEqual(shape);
+    expect(mouth.open).toBeCloseTo(0.8, 9);
+    expect(mouth.talking).toBeGreaterThan(0);
+    mouth.cue(null);
+    for (let time = 0; time < 0.1; time += FRAME) mouth.advance(FRAME);
+    expect(mouth.open).toBe(0);
+  });
+
   it.each(VOWELS)('forms %s from the resonances of that vowel', (name, resonances) => {
     const mouth = new Mouth();
     play(mouth, vowel(resonances), 0.4);

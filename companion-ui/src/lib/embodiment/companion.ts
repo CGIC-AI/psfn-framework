@@ -1,7 +1,7 @@
-import { Box3, Mesh, SkinnedMesh, Vector3, type AnimationClip, type Object3D, type Ray } from 'three';
+import { Box3, Mesh, Quaternion, SkinnedMesh, Vector3, type AnimationClip, type Object3D, type Ray } from 'three';
 import type { VRM, VRMHumanBoneName, VRMSpringBoneColliderGroup, VRMSpringBoneJoint } from '@pixiv/three-vrm';
 import { Accessories } from './accessories.js';
-import type { EmbodimentActionPayload } from './protocol.js';
+import type { EmbodimentActionPayload, EmbodimentGesture } from './protocol.js';
 import { Between } from './between.js';
 import { Blink } from './blink.js';
 import { COMMON, Contact } from './contact/contact.js';
@@ -9,7 +9,7 @@ import { SURFACE } from './contact/strands.js';
 import { Flush, markCheeks } from './cheeks.js';
 import { Walk, type Stride } from './walk.js';
 import { Body, standingClip } from './body.js';
-import { Director, type MotionInfo, type Reaction, type TurnState } from './director.js';
+import { Director, type GestureState, type MotionInfo, type Reaction, type TurnState } from './director.js';
 import { clamp } from './ease.js';
 import { FaceRig, parseLidPlan, type LidPlan } from './face-rig.js';
 import type { Figure } from './framing.js';
@@ -22,6 +22,8 @@ import { Mouth } from './mouth.js';
 import { PhotoPoses } from './photo-poses.js';
 import type { Physics } from './physics/physics.js';
 import { Poise } from './poise.js';
+import { Posing } from './reach/posing.js';
+import type { Effector } from './reach/solver.js';
 import { touchedRegion, type BodyRegion } from './touch.js';
 
 const STANDING = 'standing';
@@ -32,6 +34,12 @@ const HINT = { mood: 'approval', share: 0.3 } as const;
 const STEP = 1 / 60;
 /** What a slow device has to make up for at most in one picture; the clock skips the rest. */
 const MOST_STEPS = 6;
+
+/** Milliseconds without a picture after which nobody is drawing her. */
+const UNSEEN = 500;
+
+/** From her eyes up to where her head is taken, so that her face stays free, in metres for a figure of common size. */
+const BROW = 0.07;
 
 /** Where a hand makes her lean into it. */
 const LEANS_FROM: readonly (BodyRegion | null)[] = ['head', 'forehead', 'nose', 'cheek', 'lips', 'chin', 'ear'];
@@ -56,6 +64,8 @@ export interface StageMotion extends Omit<MotionInfo, 'duration'> {
 export class Companion {
   readonly poses: PhotoPoses;
   readonly mouth = new Mouth();
+  /** Takes her by hands, feet, hips and head, and holds poses; null for a figure without all of her limbs. */
+  readonly posing: Posing | null;
   /** The ray through the finger that lies on her right now, in the room she stands in; null while there is none. */
   hand: Ray | null = null;
   private handOn: BodyRegion | null = null;
@@ -75,6 +85,8 @@ export class Companion {
   /** The time she has reached, in milliseconds since 1970. */
   private clock = Date.now();
   private readonly between: Between;
+  /** Steps that she has taken so far. Her body moves with no other clock. */
+  steps = 0;
   /** Seconds that have passed since her last step. */
   private owed = 0;
 
@@ -89,6 +101,7 @@ export class Companion {
     this.springs = [...vrm.springBoneManager?.joints ?? []].map(joint => [joint, joint.colliderGroups]);
     this.walk = new Walk(vrm);
     this.body = new Body(vrm, this.figure);
+    this.posing = Posing.of(vrm, this.figure);
     this.face = new FaceRig(vrm, lids);
     markCheeks(vrm);
     const standing = standingClip(vrm);
@@ -144,6 +157,17 @@ export class Companion {
     return this.director.react(reaction);
   }
 
+  /** The gestures she knows. */
+  get gestures(): readonly EmbodimentGesture[] { return this.director.gestures; }
+
+  /** How her newest gesture is going. */
+  get gesture(): GestureState {
+    if (Date.now() - this.clock > UNSEEN) this.catchUp();
+    return this.director.gesture;
+  }
+
+  dropGesture(): void { this.director.dropGesture(); }
+
   /** What she does goes on by the clock, also while nobody draws her and where a picture takes long. */
   private catchUp(): void {
     const missed = Date.now() - this.clock;
@@ -192,12 +216,15 @@ export class Companion {
   }
 
   private move(dt: number, eye: Vector3, still: boolean, stride?: Stride): void {
-    const { body, director, gaze, blink, flush, mouth, poise, hands } = this;
+    const { body, director, gaze, blink, flush, mouth, poise, hands, posing } = this;
+    this.steps += 1;
     director.advance(dt, still);
     mouth.advance(dt);
     this.walk.restore();
+    posing?.restore();
     const pose = this.poses.layer;
     body.pose(pose ? [pose] : director.layers);
+    posing?.begin(dt);
     if (stride && !still) this.walk.pose(stride);
     const moods = director.moods.weights();
     if (!still && !pose) {
@@ -232,6 +259,7 @@ export class Companion {
     // Hair that fell over a shoulder while she bent down would stay on the balls of the file. It slides past them as she
     // rises, over her real surface.
     for (const [joint, obstacles] of this.springs) joint.colliderGroups = director.recovering ? obstacles.filter(({ name }) => name === SURFACE) : obstacles;
+    posing?.solve(dt, stride !== undefined && !still);
     // What the motion asks for goes to her own bones first, where her body can still object.
     const { humanoid } = this.vrm;
     humanoid.update();
@@ -249,6 +277,17 @@ export class Companion {
 
   /** How far she has carried her head from where it is when she stands upright. */
   get headMoved(): Vector3 { return this.headPlace().sub(this.restingHead); }
+
+  /** 1 for a figure of common size. */
+  get size(): number { return (this.figure.eyes - this.figure.hips) / COMMON; }
+
+  /** Where a part of her can be taken: on the forehead, and otherwise at the joint that is led, so that it stays under the finger. */
+  handle(effector: Effector): Vector3 | null {
+    const place = this.place(effector);
+    if (!place || effector !== 'head') return place;
+    const turn = this.vrm.humanoid.getNormalizedBoneNode('head')!.getWorldQuaternion(new Quaternion());
+    return place.add(new Vector3(0, this.figure.eyes - this.restingHead.y + BROW * this.size, 0).applyQuaternion(turn));
+  }
 
   /** Where the soles touch the ground, for the shadows under them. */
   feet(): Vector3[] {
@@ -283,12 +322,12 @@ export class Companion {
   }
 }
 
-function headTurn({ headGesture }: Director): { yaw: number; pitch: number } {
+function headTurn({ headGesture, headShare }: Director): { yaw: number; pitch: number } {
   if (!headGesture) return { yaw: 0, pitch: 0 };
   const { gesture, progress } = headGesture;
   // Two strokes, the second one smaller.
-  if (gesture === 'nod') return { yaw: 0, pitch: 11 * (0.5 - 0.5 * Math.cos(4 * Math.PI * progress)) * (1 - 0.4 * progress) };
-  return { yaw: 13 * Math.sin(4 * Math.PI * progress) * Math.sin(Math.PI * progress), pitch: 0 };
+  if (gesture === 'nod') return { yaw: 0, pitch: headShare * 11 * (0.5 - 0.5 * Math.cos(4 * Math.PI * progress)) * (1 - 0.4 * progress) };
+  return { yaw: headShare * 13 * Math.sin(4 * Math.PI * progress) * Math.sin(Math.PI * progress), pitch: 0 };
 }
 
 /** Measures the resting figure from the bounds in the file, without touching a single vertex. */

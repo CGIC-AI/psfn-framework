@@ -1,0 +1,201 @@
+import {
+  advertise, advertiseAnchors, anchorOf, CLAIMS, claimsOf, deadlineOf, parseCommand, refusalOf,
+  type Abilities, type ActionResult, type Anchor, type CancelReason, type Claim, type Command, type RefusalReason,
+} from './catalog.js';
+import type { Performer, Posture } from './performer.js';
+import { begin, type Progress, type Run } from './run.js';
+
+/** Ids a session may use. After that it has to begin anew. */
+const MOST_COMMANDS = 4096;
+
+/** What anybody may know about her right now. */
+export interface SceneState {
+  readonly tick: number;
+  readonly posture: Posture;
+  /** Commands of the session that asks. */
+  readonly active: readonly string[];
+  /** Everything in use, no matter by whom. */
+  readonly claimed: readonly Claim[];
+  /** True after a hard stop, until the person resumes. */
+  readonly stopped: boolean;
+  readonly anchors: readonly Anchor[];
+}
+
+/** One controller's line to her. Its ids and its results are its own. */
+export interface ActionSession {
+  /**
+   * True when results will follow: `accepted` and then exactly one end, or `rejected`. False for something that is no
+   * command, and for an id that was used before; nothing happens then and nothing is reported.
+   */
+  submit: (command: unknown) => boolean;
+  /** It ends as `cancelled` with `interrupted`, as when somebody else takes over. False when no such command is under way. */
+  cancel: (id: string) => boolean;
+  state: () => SceneState;
+  /** Ends everything this session has under way. Its results still arrive. */
+  close: () => void;
+}
+
+interface Job {
+  readonly command: Command;
+  readonly claims: readonly Claim[];
+  readonly expires: number;
+  readonly owner: symbol;
+  readonly tell: (result: ActionResult) => void;
+  run: Run | null;
+  announced: boolean;
+}
+
+/**
+ * Takes commands, sees to it that no two want the same part of her, and tells each caller once how it ended. Time is
+ * the number of steps. Starting, stopping and refusing happen inside the call; results are delivered only after a step.
+ */
+export class ActionScheduler {
+  private tick = 0;
+  private stopped = false;
+  private stepping = false;
+  private readonly jobs = new Set<Job>();
+  /** What the person has taken into their own hands. */
+  private readonly grabbed = new Set<Claim>();
+  private outbox: { readonly tell: Job['tell']; readonly result: ActionResult }[] = [];
+
+  /** `report` hears of errors inside the body and the listeners. None of them keeps a command from ending. */
+  constructor(private readonly body: Performer, private readonly report: (error: unknown) => void = (error) => { console.error('An action met an error.', error); }) {}
+
+  get abilities(): Abilities { return advertise(this.body.abilities); }
+
+  connect(tell: (result: ActionResult) => void): ActionSession {
+    const owner = Symbol('session');
+    const used = new Set<string>();
+    let open = true;
+    const own = (): Job[] => [...this.jobs].filter(job => job.owner === owner);
+    return {
+      submit: (value) => {
+        const parsed = parseCommand(value);
+        if (!open || parsed.kind === 'malformed') return false;
+        const id = parsed.kind === 'command' ? parsed.command.id : parsed.id;
+        if (used.has(id)) return false;
+        const refuse = (reason: RefusalReason): true => { this.post(tell, { id, tick: this.tick, status: 'rejected', reason }); return true; };
+        if (used.size >= MOST_COMMANDS) return refuse('busy');
+        used.add(id);
+        if (parsed.kind === 'unknown') return refuse('unsupported');
+        const reason = this.attempt(() => this.refusal(parsed.command));
+        // Undefined when the body could not even say what it can do.
+        if (reason !== null) return refuse(reason ?? 'unsupported');
+        this.admit(parsed.command, owner, tell);
+        return true;
+      },
+      cancel: (id) => {
+        const job = own().find(({ command }) => command.id === id);
+        if (job) this.cancel(job, 'interrupted');
+        return job !== undefined;
+      },
+      state: () => ({
+        tick: this.tick,
+        posture: this.body.posture,
+        active: own().map(({ command }) => command.id),
+        claimed: CLAIMS.filter(claim => this.taken(claim)),
+        stopped: this.stopped,
+        anchors: advertiseAnchors(this.body.anchors),
+      }),
+      close: () => {
+        open = false;
+        for (const job of own()) this.cancel(job, 'disconnected');
+      },
+    };
+  }
+
+  /** The person takes hold of these parts. Whatever used them is interrupted, and they are refused until `letGo`. */
+  grab(claims: readonly Claim[] = CLAIMS): void {
+    for (const claim of claims) this.grabbed.add(claim);
+    for (const job of this.jobs) if (job.claims.some(claim => claims.includes(claim))) this.cancel(job, 'interrupted');
+  }
+
+  letGo(claims: readonly Claim[] = CLAIMS): void { for (const claim of claims) this.grabbed.delete(claim); }
+
+  /** Ends everything at once, whoever asked for it, and refuses everything until `resume`. */
+  stop(): void {
+    this.stopped = true;
+    for (const job of this.jobs) this.cancel(job, 'localStop');
+  }
+
+  resume(): void { this.stopped = false; }
+
+  /** One sixtieth of a second. */
+  step(): void {
+    if (this.stepping) throw new Error('A step cannot begin inside another one.');
+    this.stepping = true;
+    this.tick += 1;
+    try {
+      // Only what was there at the start: the body may call back while it is asked.
+      if (this.jobs.size > 0) for (const job of [...this.jobs]) if (this.jobs.has(job)) this.advance(job);
+      if (this.outbox.length > 0) this.deliver();
+    } finally { this.stepping = false; }
+  }
+
+  private deliver(): void {
+    const letters = this.outbox;
+    this.outbox = [];
+    for (const { tell, result } of letters) this.attempt(() => { tell(result); });
+  }
+
+  private refusal(command: Command): RefusalReason | null {
+    if (this.stopped) return 'localStop';
+    return refusalOf(command, this.abilities, advertiseAnchors(this.body.anchors))
+      ?? (claimsOf(command).some(claim => this.taken(claim)) ? 'busy' : null);
+  }
+
+  private taken(claim: Claim): boolean {
+    if (this.grabbed.has(claim)) return true;
+    for (const job of this.jobs) if (job.claims.includes(claim)) return true;
+    return false;
+  }
+
+  private admit(command: Command, owner: symbol, tell: Job['tell']): void {
+    this.jobs.add({ command, owner, tell, claims: claimsOf(command), expires: this.tick + deadlineOf(command), run: null, announced: false });
+    this.post(tell, { id: command.id, tick: this.tick, status: 'accepted' });
+  }
+
+  private advance(job: Job): void {
+    const progress = this.attempt(() => this.progress(job)) ?? 'unsupported';
+    // The body may have stopped everything in answer to being asked.
+    if (!this.jobs.has(job)) return;
+    const { id } = job.command;
+    if (!job.announced && (progress === 'running' || progress === 'succeeded')) {
+      job.announced = true;
+      this.post(job.tell, { id, tick: this.tick, status: 'running' });
+    }
+    if (progress === 'succeeded') this.end(job, { id, tick: this.tick, status: 'succeeded' });
+    else if (progress !== 'running' && progress !== 'waiting') this.end(job, { id, tick: this.tick, status: 'failed', reason: progress });
+    else if (this.tick >= job.expires) this.end(job, { id, tick: this.tick, status: 'failed', reason: 'timeout' });
+  }
+
+  private progress(job: Job): Progress {
+    if (!job.run) {
+      // It may have gone since the command was accepted.
+      const anchor = anchorOf(job.command);
+      if (anchor !== null && !advertiseAnchors(this.body.anchors).some(({ id }) => id === anchor)) return 'missingTarget';
+      const run = begin(job.command, this.body);
+      if (!this.jobs.has(job)) { run.stop(); return 'waiting'; }
+      job.run = run;
+    }
+    return job.run.advance();
+  }
+
+  private cancel(job: Job, reason: CancelReason): void {
+    this.end(job, { id: job.command.id, tick: this.tick, status: 'cancelled', reason });
+  }
+
+  /** The only way out of `jobs`, so nothing can end twice. */
+  private end(job: Job, result: ActionResult): void {
+    if (!this.jobs.delete(job)) return;
+    this.post(job.tell, result);
+    const { run } = job;
+    if (run) this.attempt(() => { run.stop(); });
+  }
+
+  private post(tell: Job['tell'], result: ActionResult): void { this.outbox.push({ tell, result }); }
+
+  private attempt<Value>(task: () => Value): Value | undefined {
+    try { return task(); } catch (error) { this.report(error); return undefined; }
+  }
+}

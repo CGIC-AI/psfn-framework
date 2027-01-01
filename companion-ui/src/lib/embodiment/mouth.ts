@@ -82,6 +82,7 @@ export class Mouth {
   /** 1 throughout a sentence and 0 between two, without the ups and downs of every syllable. */
   talking = 0;
   private listen: (() => Sound) | null = null;
+  private cued: Readonly<MouthShape> | null = null;
   private speaking = false;
   private width = 0.5;
   private spread = 0.3;
@@ -91,7 +92,16 @@ export class Mouth {
     else this.listen = source && analyse(source);
   }
 
+  /** Takes the shape from timed cues instead of the sound. Null goes back to the sound. */
+  cue(shape: Readonly<MouthShape> | null): void { this.cued = shape && { ...shape }; }
+
   advance(dt: number): void {
+    if (this.cued) {
+      const { aa, ih, ou, ee, oh } = Object.assign(this.shape, this.cued);
+      this.open = aa + ih + ou + ee + oh;
+      this.talking = approach(this.talking, 1, dt, 0.1);
+      return;
+    }
     const sound = this.listen?.();
     const loudness = sound?.loudness ?? 0;
     this.speaking = loudness > (this.speaking ? GATE.closes : GATE.opens);

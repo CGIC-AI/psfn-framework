@@ -323,7 +323,9 @@ to receive it, and the files that `AvatarSource` fetches.
 `protocol.ts` is the only file that reaches out of the folder, and `boundary.test.ts` keeps it so.
 She lives in even steps of a sixtieth of a second; `between.ts` mixes the last two of them for each picture,
 so she moves the same on every screen. [From stage to engine](../docs/channels/embodiment-engine.md)
-says where this is going.
+says where this is going. [`packages/embodiment`](../packages/embodiment/README.md)
+makes the folder an engine for pages without PSFN, with a sample figure. Hands, feet, hips and head can be
+dragged and pinned there and in the lab (`posing=1`); the app has no button for it yet.
 
 Motions are VRM animations (`.vrma`) and may be made on another body: each one is
 raised or lowered until her own soles meet the floor. In a close view the picture

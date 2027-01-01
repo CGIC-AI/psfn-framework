@@ -30,10 +30,15 @@ type Movement = Pick<EmbodimentActionPayload, 'expression' | 'intensity' | 'gest
 /** Her first answer to something that happens on this screen, before the conversation knows of it. */
 export type Reaction = Omit<Movement, 'gesture'>;
 
+/** `none` also after a gesture that was broken off. */
+export type GestureState = 'playing' | 'over' | 'none';
+
 export type HeadGesture = Extract<EmbodimentGesture, 'nod' | 'head_shake'>;
 
 /** Seconds of the way into a gesture, back out of it, and from one loop into another. */
 const FADES = { gesture: 0.4, back: 0.7, loop: 0.9 } as const;
+/** Seconds in which the head comes back from a nod that was broken off. */
+const HEAD_BACK = 0.15;
 /** A variant plays twice before the next one, and only ever changes where its loop closes. */
 const LOOPS_PER_VARIANT = 2;
 /** Seconds she stands quietly before she does something small. */
@@ -64,9 +69,11 @@ export class Director {
   private quiet: number;
   private twitches = 0;
   private readonly known = new Set<string>();
-  private head: { gesture: HeadGesture; time: number } | null = null;
+  private head: { gesture: HeadGesture; time: number; /** Seconds that are left once it was broken off. */ left?: number } | null = null;
   /** The head is at rest only between two gestures, so the newest waits for the one under way. */
   private nextHead: HeadGesture | null = null;
+  /** True once the newest gesture was broken off, and before there was one. */
+  private cut = true;
 
   constructor(private readonly random: () => number = Math.random) { this.quiet = this.between(...QUIET); }
 
@@ -96,6 +103,34 @@ export class Director {
   /** A nod or shake made with the head alone, from 0 to 1 through the gesture. */
   get headGesture(): { gesture: HeadGesture; progress: number } | null {
     return this.head && { gesture: this.head.gesture, progress: this.head.time / HEAD_GESTURE_SECONDS[this.head.gesture] };
+  }
+
+  /** How much of that gesture still shows; less than 1 only after it was broken off. */
+  get headShare(): number { return smoothstep((this.head?.left ?? HEAD_BACK) / HEAD_BACK); }
+
+  /** The gestures she knows: those of the head, and those she has a motion for. */
+  get gestures(): readonly EmbodimentGesture[] {
+    const known = this.motions.flatMap(({ kind, loop, gesture }) => (kind === 'gesture' && !loop && gesture ? [gesture] : []));
+    return [...new Set<EmbodimentGesture>(['nod', 'head_shake', ...known])];
+  }
+
+  /** How the newest gesture is going. It is over once she is back from it, or when it ended while nobody drew her. */
+  get gesture(): GestureState {
+    const playing = this.head !== null || this.live.some(layer =>
+      layer.motion.kind === 'gesture' && !(layer === this.current && layer.time >= layer.motion.duration));
+    return playing ? 'playing' : this.cut ? 'none' : 'over';
+  }
+
+  /** Breaks a gesture off; she comes back from wherever it is. */
+  dropGesture(): void {
+    this.nextHead = null;
+    if (this.head) { this.head.left ??= HEAD_BACK; this.cut = true; }
+    this.queue = this.queue.filter(({ kind }) => kind !== 'gesture');
+    if (this.current?.motion.kind !== 'gesture') return;
+    const loops = this.motions.filter(({ loop }) => loop);
+    const fitting = loops.filter(({ kind }) => kind === this.state);
+    const next = this.another(this.state, fitting.length ? fitting : loops.filter(({ kind }) => kind === 'idle'));
+    if (next) this.start(next, FADES.back);
   }
 
   /** True during a gesture or the body of a strong mood. */
@@ -150,6 +185,7 @@ export class Director {
     this.queue = [named?.loop === false ? named : undefined, gesture, mood].filter(motion => motion !== undefined);
     const next = this.queue.shift();
     if (next) this.start(next, FADES.gesture);
+    if (gesture || isHeadGesture(movement.gesture)) this.cut = false;
   }
 
   /**
@@ -170,7 +206,11 @@ export class Director {
 
   private pass(seconds: number): void {
     this.moods.advance(seconds);
-    if (this.head && (this.head.time += seconds) >= HEAD_GESTURE_SECONDS[this.head.gesture]) this.startHead();
+    if (this.head) {
+      this.head.time += seconds;
+      if (this.head.left !== undefined) this.head.left -= seconds;
+      if (this.head.time >= HEAD_GESTURE_SECONDS[this.head.gesture] || (this.head.left ?? 1) <= 0) this.startHead();
+    }
     if (this.acting && (this.acting.left -= seconds) <= 0) {
       this.acting = null;
       this.queue = [];
@@ -192,6 +232,7 @@ export class Director {
   }
 
   private rest(): void {
+    if (this.gesture === 'playing') this.cut = true;
     this.queue = [];
     this.head = this.nextHead = null;
     const idle = this.motions.find(motion => motion.kind === 'idle' && motion.loop);
@@ -262,6 +303,9 @@ export class Director {
   private between(low: number, high: number): number { return low + (high - low) * this.random(); }
 
   private start(motion: MotionInfo, seconds: number): void {
+    const { current } = this;
+    // It leaves by itself only when it is nearly done.
+    if (current?.motion.kind === 'gesture' && current.time < current.motion.duration - FADES.gesture) this.cut = true;
     // The strongest few carry the pose, so even a state that flickers never piles up layers.
     const strongest = [...this.live].sort((a, b) => b.weight - a.weight).slice(0, MAX_OUTGOING);
     this.live = this.live.filter(layer => layer.weight > 0 && strongest.includes(layer));

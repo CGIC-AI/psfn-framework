@@ -8,6 +8,7 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import type { Backdrop } from './backdrop.js';
 import { smoothstep } from './ease.js';
 import type { Figure } from './framing.js';
+import type { HifiFeatures } from './hifi.js';
 import { mixRigs, rigFor, type LightRig } from './light.js';
 import { STAGE_LIGHTS, type Daylight, type StageBackdrop, type StageLight, type StageLook } from './scene.js';
 import { createPaintBox, paint } from './toon.js';
@@ -76,7 +77,7 @@ export class Studio {
   private lit: { rig: LightRig; painted: number; behind: Daylight };
   private change: { readonly from: Studio['lit']; time: number } | null = null;
 
-  constructor(private readonly renderer: WebGLRenderer, setting: Setting, behind: Backdrop) {
+  constructor(private readonly renderer: WebGLRenderer, setting: Setting, behind: Backdrop, private readonly hifi: HifiFeatures | null = null) {
     renderer.toneMapping = CustomToneMapping;
     renderer.toneMappingExposure = 1;
     renderer.shadowMap.enabled = true;

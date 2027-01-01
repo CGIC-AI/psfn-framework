@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Stage lab</title>
+    <style>
+      html, body { margin: 0; height: 100%; background: #14161c; color: #e9eaf0; font: 14px/1.4 system-ui, sans-serif; }
+      canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
+      form { position: fixed; top: 12px; left: 12px; width: 210px; padding: 12px; display: grid; gap: 8px; background: #14161ce0; border-radius: 10px; max-height: calc(100% - 48px); overflow: auto; }
+      label { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+      select, button { max-width: 130px; font: inherit; }
+      output { white-space: pre; font: 12px/1.5 ui-monospace, monospace; }
+      body.bare form { display: none; }
+    </style>
+  </head>
+  <body>
+    <canvas tabindex="0"></canvas>
+    <form></form>
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>

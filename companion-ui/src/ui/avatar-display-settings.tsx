@@ -1,5 +1,5 @@
 import { useId } from 'react';
-import type { QualityChoice } from '../lib/embodiment/quality.js';
+import { QUALITY_CHOICES, type QualityChoice } from '../lib/embodiment/quality.js';
 import type { CompanionDisplayController, CompanionDisplayMode } from './use-companion-display.js';
 import { SpritePackPicker } from './sprite-pack-picker.js';
 import '../styles/avatar-display-settings.css';
@@ -34,9 +34,9 @@ export function AvatarDisplaySettings({ display }: {
         <div className="avatar-model-picker">
           <span className="avatar-file-label" id={qualityId}>Picture quality</span>
           <div className="appearance-options" role="group" aria-labelledby={qualityId}>
-            {(['auto', 'high', 'light'] as const).map((choice: QualityChoice) => (
+            {QUALITY_CHOICES.map((choice: QualityChoice) => (
               <button type="button" key={choice} aria-pressed={display.scene.quality === choice} onClick={() => display.setScene({ quality: choice })}>
-                {{ auto: 'Auto', high: 'High', light: 'Light' }[choice]}
+                {{ auto: 'Auto', high: 'High', light: 'Light', ultra: 'Ultra (test)' }[choice]}
               </button>
             ))}
           </div>

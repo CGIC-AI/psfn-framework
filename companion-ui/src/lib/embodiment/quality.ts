@@ -1,8 +1,9 @@
 /** Which model suits this device, and how much of the picture it can draw in time. */
 
 export type DeviceClass = 'desktop' | 'phone';
-/** What the person asked for; `auto` leaves the choice to the device. */
-export type QualityChoice = 'auto' | 'high' | 'light';
+/** What the person asked for; `auto` leaves the choice to the device and never picks the experimental `ultra`. */
+export const QUALITY_CHOICES = ['auto', 'high', 'light', 'ultra'] as const;
+export type QualityChoice = typeof QUALITY_CHOICES[number];
 
 export interface DeviceFacts {
   /** The main way to point is a finger. */
@@ -27,7 +28,7 @@ export function readDevice(maxTextureSize: number): DeviceFacts {
 }
 
 export function chooseDeviceClass(choice: QualityChoice, device: DeviceFacts): DeviceClass {
-  if (choice !== 'auto') return choice === 'high' ? 'desktop' : 'phone';
+  if (choice !== 'auto') return choice === 'light' ? 'phone' : 'desktop';
   return device.touch || device.saveData || (device.memory ?? 8) <= 4 || device.maxTextureSize < 8192
     ? 'phone' : 'desktop';
 }

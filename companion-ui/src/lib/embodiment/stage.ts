@@ -4,6 +4,7 @@ import { createOwnPicture, createStudioWall, type Backdrop } from './backdrop.js
 import { Companion, measure, type StageMotion } from './companion.js';
 import type { Reaction, TurnState } from './director.js';
 import type { Figure, StageInsets, StageShot } from './framing.js';
+import { hifiFeatures, type HifiFeatures } from './hifi.js';
 import { LiveRoom, type LiveRoomState } from './live-room.js';
 import type { PhotoPoseControls } from './photo-poses.js';
 import type { RoomMode } from './room-modes.js';
@@ -34,6 +35,8 @@ export interface StageOptions {
   readonly hud?: boolean;
   /** How much this device shall do; it cannot be changed later. */
   readonly quality?: QualityChoice;
+  /** Parts of the `ultra` quality to leave out. Other qualities have none of them. */
+  readonly features?: Partial<HifiFeatures>;
   /** She was touched. Return true to keep the stroke; otherwise it turns the view. */
   readonly onTouch?: (region: BodyRegion, event: PointerEvent) => boolean;
   /** Another part of her is in the picture than before, or it has become a still one or a moving one. */
@@ -118,11 +121,12 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
   const { signal: ended } = life;
   // Registered before the camera controls, so a touch on her can hold them back.
   canvas.addEventListener('pointerdown', touch, { signal: ended });
+  const hifi = hifiFeatures(options.quality, options.features);
   const deviceClass = chooseDeviceClass(options.quality ?? 'auto', readDevice(renderer.capabilities.maxTextureSize));
   let behind: Backdrop = createStudioWall();
   let place = 0;
-  const studio = new Studio(renderer, { ...FIRST_SCENE, backdrop: 'studio' }, behind);
-  const picture = new Picture(renderer, studio.scene, behind, deviceClass === 'desktop');
+  const studio = new Studio(renderer, { ...FIRST_SCENE, backdrop: 'studio' }, behind, hifi);
+  const picture = new Picture(renderer, studio.scene, behind, deviceClass === 'desktop', hifi);
   const view = new View(canvas);
   const lessMotion = matchMedia('(prefers-reduced-motion: reduce)');
   let performer: Performer | null = null;

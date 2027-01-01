@@ -19,6 +19,7 @@ describe('chooseDeviceClass', () => {
   it('lets the person decide otherwise', () => {
     expect(chooseDeviceClass('light', LAPTOP)).toBe('phone');
     expect(chooseDeviceClass('high', { ...LAPTOP, touch: true, saveData: true })).toBe('desktop');
+    expect(chooseDeviceClass('ultra', { ...LAPTOP, touch: true })).toBe('desktop');
   });
 });
 

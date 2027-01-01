@@ -11,11 +11,14 @@
     "e2e/fixtures/mobile-reading.tsx",
     "e2e/fixtures/embodiment-stage.ts",
     "src/lib/embodiment/index.ts",
+    "lab/main.ts",
+    "lab/vite.config.ts",
     "src/lib/fleet-session-renewal.ts"
   ],
   "project": [
     "src/**/*.{ts,tsx}",
     "e2e/**/*.{ts,tsx}",
+    "lab/**/*.ts",
     "runtime-e2e/**/*.{ts,tsx}",
     "vite/**/*.{ts,tsx}"
   ]

@@ -4,6 +4,7 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { screenSheet, type Backdrop } from './backdrop.js';
 import { smoothstep } from './ease.js';
 import { PICTURE_SLOPE } from './framing.js';
+import type { HifiFeatures } from './hifi.js';
 
 /** The opening of the lens, in metres: a portrait lens, not wide open. */
 const APERTURE = 0.03;
@@ -74,7 +75,7 @@ void main() {
   /** Only on a strong device: light brighter than white is kept until the end. */
   private readonly film: { readonly sheet: WebGLRenderTarget; readonly glow: UnrealBloomPass; readonly output: OutputPass } | null = null;
 
-  constructor(private readonly renderer: WebGLRenderer, private readonly scene: Scene, private backdrop: Backdrop, rich: boolean) {
+  constructor(private readonly renderer: WebGLRenderer, private readonly scene: Scene, private backdrop: Backdrop, rich: boolean, private readonly hifi: HifiFeatures | null = null) {
     scene.add(this.wall);
     if (!rich) return;
     this.film = { sheet: target(4), glow: new UnrealBloomPass(new Vector2(1, 1), GLOW.strength, GLOW.radius, GLOW.threshold), output: new OutputPass() };

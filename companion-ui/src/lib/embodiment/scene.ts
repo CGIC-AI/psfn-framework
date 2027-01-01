@@ -2,7 +2,7 @@ import { COMPANION_SCREEN_BACKDROPS, type CompanionScreen } from '../../../../sr
 import { EMBODIMENT_BACKDROPS, EMBODIMENT_LIGHTS } from '../../../../src/shared/contracts/embodiment-action.js';
 import { STAGE_SHOTS, type StageShot } from './framing.js';
 import { asObject } from './json.js';
-import type { QualityChoice } from './quality.js';
+import { QUALITY_CHOICES, type QualityChoice } from './quality.js';
 
 /** What stands behind her; `picture` is one of the person's own. */
 export type StageBackdrop = typeof COMPANION_SCREEN_BACKDROPS[number];
@@ -30,7 +30,7 @@ export interface StageScene {
 export const FIRST_SCENE: StageScene = { shot: 'bust', backdrop: 'apartment', light: 'day', look: 'anime', quality: 'auto' };
 
 const WORDS: Readonly<{ [Part in keyof StageScene]: readonly StageScene[Part][] }> = {
-  shot: STAGE_SHOTS, backdrop: STAGE_BACKDROPS, light: STAGE_LIGHTS, look: STAGE_LOOKS, quality: ['auto', 'high', 'light'],
+  shot: STAGE_SHOTS, backdrop: STAGE_BACKDROPS, light: STAGE_LIGHTS, look: STAGE_LOOKS, quality: QUALITY_CHOICES,
 };
 
 /** Reads a scene that was kept earlier. Whatever this version does not know becomes what everybody starts with. */

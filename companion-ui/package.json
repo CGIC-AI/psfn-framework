@@ -7,6 +7,7 @@
   "description": "PWA Companion Cockpit — client of the PSFN gateway. Relational chat + presence/operational state only. No core, no server.",
   "scripts": {
     "dev": "vite dev",
+    "lab": "vite dev --config lab/vite.config.ts",
     "build": "tsc --noEmit && vite build",
     "lint": "eslint .",
     "preview": "vite preview",

@@ -13,10 +13,10 @@ measurement shows it.
 
 | Milestone of the specification | Exists | Missing |
 | --- | --- | --- |
-| **M0 Foundation** | One folder that needs only `three` and the three-vrm packages, and reaches PSFN through `protocol.ts` alone (`boundary.test.ts`). One clock of 60 steps a second with pictures in between; the same life at 30, 60, 72, 90 and 144 Hz (`companion.test.ts`) | A package of its own that can be installed. The five versioned schemas |
-| **M1 Presence** | Import of VRM 1.0, VRM 0.x and plain GLB, with a failed import leaving the old figure in place. Idle life, blinking, gaze, feelings, gestures, lip movement from sound, two rooms, four times of day | An original sample figure that may be passed on. Mouth shapes from timed cues. Captions as part of the engine. A page that runs without PSFN |
-| **M2 Posing** | Arms, hands and fingers stay out of the body. Held poses for photos | Dragging hands, feet, hips and head; pins; joint limits; saved poses |
-| **M3 Actions** | `act` with gestures, feelings, gaze and motions. Touch events by place | Actions with an outcome (`succeeded`, `failed`, `cancelled`), claims on arms and voice, a controller over a socket. Walking around furniture, sitting, standing up |
+| **M0 Foundation** | A package that can be installed, [`packages/embodiment`](../../packages/embodiment/README.md), proven in an empty project (`npm run verify:embodiment-package`). One folder that needs only `three` and the three-vrm packages, and reaches PSFN through `protocol.ts` alone (`boundary.test.ts`). One clock of 60 steps a second with pictures in between; the same life at 30, 60, 72, 90 and 144 Hz (`companion.test.ts`) | Publishing it. Three of the five versioned schemas: saved poses and the messages of a controller have theirs |
+| **M1 Presence** | Import of VRM 1.0, VRM 0.x and plain GLB, with a failed import leaving the old figure in place. Idle life, blinking, gaze, feelings, gestures, lip movement from sound or from timed cues, captions, two rooms, four times of day. An original sample figure with thirteen motions, made by a script. A demo page without PSFN, network or account | Real speech with timed cues |
+| **M2 Posing** | Arms, hands and fingers stay out of the body. Hands, feet, hips and head can be dragged with mouse, finger and keys, and pinned, within the limits of the joints. Poses are saved and fit other figures (`reach/`) | Turning a part by hand, a list of poses with undo, obstacles, grabbing in a headset. A button for it in the app |
+| **M3 Actions** | Look, express, gesture, say and reach, each with exactly one end; claims on arms, eyes, face and voice; a hard stop; the same way in for buttons and for a controller on a socket (`actions/`). Touch events by place | Looking at things, gestures of one arm. Walking around furniture, sitting, standing up. Sound that a controller sends. A run with a real controller at the other end |
 | **M4 Objects** | Nothing | Things with weight, picking up, putting down, an arm that yields |
 | **M5 Clothes and physics** | Loose cloth, soft tissue and hair, simulated beside the page and planned automatically from spring bones. Hands rest on cloth | Changing single garments, shape sliders, cloth that collides with itself |
 | **M6 World and editor** | The room, the light and the camera are remembered | Editing a room, a timeline for motions, saves that survive a crash, moving a scene to another device |
@@ -43,15 +43,11 @@ the engine.
 
 Each step leaves something that runs.
 
-1. **A package and a sample.** Build the folder as a package with types. Add an original, clothed
-   sample figure made by a script, and a page that shows it without network, account or PSFN.
-   *Done when* somebody with nothing but the package puts the figure on a page.
-2. **Hands and feet that reach.** Limbs that solve for a goal, several goals at once, pins for feet, and dragging with
-   mouse and finger. This needs no physics engine, and sitting, holding and leaning all build on it.
-   *Done when* a hand can be dragged while both feet stay within 10 mm, at every display rate.
-3. **Actions with an outcome.** The catalog of the specification, beginning with look, express, gesture, say and reach. A controller
-   in the page and one over a socket use the same way in.
-   *Done when* each action ends exactly once, also when it is interrupted.
+1. **A package and a sample.** Done: the verification installs the package in an empty folder and looks at the figure.
+2. **Hands and feet that reach.** Done: a hand can be dragged while both feet stay within 10 mm, at every display rate
+   (`reach/posing.test.ts`).
+3. **Actions with an outcome.** Done for look, express, gesture, say and reach: each ends exactly once, also when it is
+   interrupted (`actions/scheduler.test.ts`, and on the real stage in `embodiment-stage.spec.ts`).
 4. **A room to live in.** Obstacles, a way around them, a seat, and one object to pick up and put down. Here Rapier comes in.
 5. **Wardrobe.** Garments that change one by one on the same figure.
 6. **Saves and an editor.** Poses first, then rooms and motions.
@@ -64,4 +60,8 @@ A run on real devices belongs to every step and does not wait for the end.
   takes more than half of each. At four times there are still 60. Real phones have not been measured.
 - Over all motions of the test figure, hair gets at most 28 mm and usually 1 mm into her, an arm at most
   14 mm, and one hand at most 12 mm into the other.
-- The schemas, examples and plan that the specification refers to have to be written or supplied before step 3.
+- A hand that is led into her body is kept out of it, and then misses its mark by up to 10 cm. Low and far targets fall
+  4 to 12 cm short. An action that reaches there fails as `unreachable`.
+- Her gestures are motions of the whole body, so a gesture and a reach cannot go together.
+- The schemas and examples that the specification refers to were not supplied. The fields of the controller's messages
+  are ours and may have to change.

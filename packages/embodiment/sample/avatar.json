@@ -1,0 +1,110 @@
+{
+  "id": "sampleFigure",
+  "version": 1,
+  "model": "figure.vrm",
+  "rigId": "psfnSample",
+  "license": "AGPL-3.0-only",
+  "files": [
+    {
+      "path": "figure.vrm",
+      "sha256": "db31dc62ee61486bb87810156c2c3ca1e199126ca938a43d658fc933c4f36ecc"
+    },
+    {
+      "path": "motions/breathing.vrma",
+      "sha256": "73ad79330d578596cd5d49de04f5aa31fcb11c7c3a0e38704b8b5d23a30536f6"
+    },
+    {
+      "path": "motions/hands-folded.vrma",
+      "sha256": "d7fe9a9fb086fb5fbbf2923f28d2cf1b148da6b61b1370eaaee756017ee7800b"
+    },
+    {
+      "path": "motions/rise-on-toes.vrma",
+      "sha256": "996eea4df2d6f65e78153ef266e7584a3b98ab2f8ad5bfc95f4185f3191a3198"
+    },
+    {
+      "path": "motions/listening.vrma",
+      "sha256": "3d51351c9e7473be001d084bea3dce3c72be1d35a2d3e9537920af35a0eb2363"
+    },
+    {
+      "path": "motions/thinking.vrma",
+      "sha256": "41447748e697e4375fde25d9d4c87be3e2ef2d3d76dcc0f2c717af17a8876595"
+    },
+    {
+      "path": "motions/talking.vrma",
+      "sha256": "996e3b0d1781a20171ddddbce19f97c7a11bce346388042bf7c23d749a42731f"
+    },
+    {
+      "path": "motions/wave.vrma",
+      "sha256": "479b31b2813d1c57f35c04d6cdd9048b014d88a1be213d43398e17965bbc3aff"
+    },
+    {
+      "path": "motions/shrug.vrma",
+      "sha256": "d5ad7bca54723137ff5d369b617eb79a37a085704d6a3d0b6043f10166ad854d"
+    },
+    {
+      "path": "motions/celebrate.vrma",
+      "sha256": "6204a3eb291aeb598d81551f398cbef2463039b05ea8138be7c4268976c5fc66"
+    },
+    {
+      "path": "motions/offer.vrma",
+      "sha256": "689f6fb365591f06b05851215f398d2641ace9ca85bddde190e1d53c307533fb"
+    },
+    {
+      "path": "motions/thanks.vrma",
+      "sha256": "8ea4ee479429e92ca3c922a3f44a9446b3364f57d9b2e828d11a36c9ecb4f17b"
+    },
+    {
+      "path": "motions/quiet-joy.vrma",
+      "sha256": "7c8c7baf931f56faca44d8be95a0807fdd5e207dfd4ad9e621c817de1019bf45"
+    },
+    {
+      "path": "motions/downcast.vrma",
+      "sha256": "38f81f5e14a9e964954999a6b095f7bfc28e38d85d4414c95e4c07970a26115b"
+    },
+    {
+      "path": "garments/jacket.glb",
+      "sha256": "72121408c7be1d46e625d974f075f644619895c0d61e14662836a0f49a09b32d"
+    },
+    {
+      "path": "garments/dungarees.glb",
+      "sha256": "b796aa0508776568fb11272127294886badf412a193b80a31557c54fda30f20e"
+    },
+    {
+      "path": "sidecars/body.json",
+      "sha256": "00caaa7058ed8098becab8ccf52f19bb24ff53db737191536666d06b42e84890"
+    },
+    {
+      "path": "sidecars/physics.json",
+      "sha256": "3b18841a0bd57c074ec1c5a92fd314eaefca23e7275244602fc5a2a088d6cf6c"
+    },
+    {
+      "path": "sidecars/expressions.json",
+      "sha256": "757c0ec5d8a0490d3cc879579e2b86951ad2548c56f0830af3368a3e3dc65069"
+    },
+    {
+      "path": "sidecars/outfits.json",
+      "sha256": "6035bebfc35e411156e227ad7abcdd92b52bb44e2062ca88d0d343a7772db9e4"
+    },
+    {
+      "path": "sidecars/animations.json",
+      "sha256": "1246712125d5106f3aaada45832c46752b41879aa31c1a5014a299e5de15e025"
+    },
+    {
+      "path": "sidecars/behavior.json",
+      "sha256": "73dc91aaa8aa371b230df881f6182fdffe1766409f2f6cf6256d4341b6dfaf14"
+    },
+    {
+      "path": "sidecars/senses.json",
+      "sha256": "3c98ebc1c72126e1a0077b09dc5ce58805d6582def4c9517f7f88163165dfed5"
+    }
+  ],
+  "extensions": {
+    "body": "sidecars/body.json",
+    "physics": "sidecars/physics.json",
+    "expressions": "sidecars/expressions.json",
+    "outfits": "sidecars/outfits.json",
+    "animations": "sidecars/animations.json",
+    "behavior": "sidecars/behavior.json",
+    "senses": "sidecars/senses.json"
+  }
+}

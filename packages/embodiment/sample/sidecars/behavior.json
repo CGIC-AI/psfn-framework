@@ -1,0 +1,16 @@
+{
+  "schema": "psfn.sidecar.behavior/1",
+  "idle": {
+    "breathing": 1,
+    "hands-folded": 0.5,
+    "rise-on-toes": 0.15
+  },
+  "eyeContact": 0.65,
+  "gestures": [
+    "wave",
+    "shrug",
+    "celebrate",
+    "offer",
+    "thanks"
+  ]
+}

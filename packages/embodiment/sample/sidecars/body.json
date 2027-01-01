@@ -1,0 +1,241 @@
+{
+  "schema": "psfn.sidecar.body/1",
+  "materials": {
+    "Skin": "skin",
+    "Hair": "hair",
+    "Clip": "metal",
+    "Brows": "hair",
+    "Eyes": "eye",
+    "Mouth": "teeth",
+    "Teeth": "teeth",
+    "Tights": "skin",
+    "Jumper": "cloth",
+    "Knit": "cloth",
+    "Skirt": "cloth",
+    "Boots": "cloth"
+  },
+  "attachments": [
+    {
+      "id": "brooch",
+      "bone": "upperChest",
+      "local": {
+        "p": [
+          0.045,
+          0.02,
+          0.085
+        ],
+        "q": [
+          0,
+          0,
+          0,
+          1
+        ]
+      }
+    },
+    {
+      "id": "leftPalm",
+      "bone": "leftHand",
+      "local": {
+        "p": [
+          0.05,
+          -0.014,
+          0
+        ],
+        "q": [
+          0,
+          0,
+          0,
+          1
+        ]
+      }
+    },
+    {
+      "id": "rightPalm",
+      "bone": "rightHand",
+      "local": {
+        "p": [
+          -0.05,
+          -0.014,
+          0
+        ],
+        "q": [
+          0,
+          0,
+          0,
+          1
+        ]
+      }
+    }
+  ],
+  "joints": [],
+  "regions": [
+    {
+      "id": "sleeves",
+      "material": "Jumper",
+      "within": [
+        {
+          "from": [
+            0.095,
+            0.99,
+            -0.2
+          ],
+          "to": [
+            0.445,
+            1.3,
+            0.2
+          ]
+        },
+        {
+          "from": [
+            -0.445,
+            0.99,
+            -0.2
+          ],
+          "to": [
+            -0.095,
+            1.3,
+            0.2
+          ]
+        }
+      ]
+    },
+    {
+      "id": "chest",
+      "material": "Jumper",
+      "within": [
+        {
+          "from": [
+            -0.2,
+            0.99,
+            -0.2
+          ],
+          "to": [
+            0.2,
+            1.11,
+            0
+          ]
+        },
+        {
+          "from": [
+            0.066,
+            0.99,
+            -0.01
+          ],
+          "to": [
+            0.2,
+            1.125,
+            0.2
+          ]
+        },
+        {
+          "from": [
+            -0.2,
+            0.99,
+            -0.01
+          ],
+          "to": [
+            -0.066,
+            1.125,
+            0.2
+          ]
+        },
+        {
+          "from": [
+            0.08,
+            1.1,
+            0.03
+          ],
+          "to": [
+            0.2,
+            1.18,
+            0.2
+          ]
+        },
+        {
+          "from": [
+            -0.2,
+            1.1,
+            0.03
+          ],
+          "to": [
+            -0.08,
+            1.18,
+            0.2
+          ]
+        }
+      ]
+    },
+    {
+      "id": "waist",
+      "material": "Jumper",
+      "within": [
+        {
+          "from": [
+            -0.2,
+            0.7,
+            -0.2
+          ],
+          "to": [
+            0.2,
+            0.945,
+            0.2
+          ]
+        }
+      ]
+    },
+    {
+      "id": "hem",
+      "material": "Knit",
+      "within": [
+        {
+          "from": [
+            -0.2,
+            0.85,
+            -0.2
+          ],
+          "to": [
+            0.2,
+            0.96,
+            0.2
+          ]
+        }
+      ]
+    },
+    {
+      "id": "skirt",
+      "material": "Skirt"
+    },
+    {
+      "id": "legs",
+      "material": "Tights",
+      "within": [
+        {
+          "from": [
+            -0.2,
+            0.32,
+            -0.2
+          ],
+          "to": [
+            0.2,
+            1.1,
+            0.2
+          ]
+        }
+      ]
+    }
+  ],
+  "shapes": [
+    {
+      "id": "build",
+      "morph": "build",
+      "min": -1,
+      "max": 1
+    },
+    {
+      "id": "shoulders",
+      "morph": "shoulders",
+      "min": -1,
+      "max": 1
+    }
+  ]
+}

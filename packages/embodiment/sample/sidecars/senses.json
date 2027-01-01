@@ -1,0 +1,118 @@
+{
+  "schema": "psfn.sidecar.senses/1",
+  "anchors": [
+    {
+      "id": "eyes",
+      "bone": "head",
+      "local": {
+        "p": [
+          0,
+          0.098,
+          0.1
+        ],
+        "q": [
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      "sense": "sight"
+    },
+    {
+      "id": "leftEar",
+      "bone": "head",
+      "local": {
+        "p": [
+          0.1,
+          0.09,
+          -0.01
+        ],
+        "q": [
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      "sense": "hearing"
+    },
+    {
+      "id": "rightEar",
+      "bone": "head",
+      "local": {
+        "p": [
+          -0.1,
+          0.09,
+          -0.01
+        ],
+        "q": [
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      "sense": "hearing"
+    }
+  ],
+  "regions": [
+    {
+      "id": "crown",
+      "bone": "head",
+      "local": {
+        "p": [
+          0,
+          0.17,
+          -0.01
+        ],
+        "q": [
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      "touch": "head",
+      "radius": 0.11
+    },
+    {
+      "id": "leftPalmTouch",
+      "bone": "leftHand",
+      "local": {
+        "p": [
+          0.05,
+          0,
+          0
+        ],
+        "q": [
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      "touch": "hand",
+      "radius": 0.05
+    },
+    {
+      "id": "rightPalmTouch",
+      "bone": "rightHand",
+      "local": {
+        "p": [
+          -0.05,
+          0,
+          0
+        ],
+        "q": [
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      "touch": "hand",
+      "radius": 0.05
+    }
+  ]
+}

@@ -1,0 +1,21 @@
+{
+  "schema": "psfn.sidecar.body/1",
+  "materials": {
+    "Skin": "skin",
+    "Hair": "hair",
+    "Clip": "metal",
+    "Brows": "hair",
+    "Eyes": "eye",
+    "Mouth": "teeth",
+    "Teeth": "teeth",
+    "Tights": "skin",
+    "Jumper": "cloth",
+    "Knit": "cloth",
+    "Skirt": "cloth",
+    "Boots": "cloth"
+  },
+  "attachments": [],
+  "joints": [],
+  "regions": [],
+  "shapes": []
+}

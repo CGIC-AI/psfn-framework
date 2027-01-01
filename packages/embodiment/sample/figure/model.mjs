@@ -1,5 +1,5 @@
 /** Puts skeleton, surfaces, expressions and springs into one VRM 1.0 file. */
-import { sub } from './math.mjs';
+import { normalize, sub } from './math.mjs';
 import { makeClothes } from './clothes.mjs';
 import { EXPRESSIONS } from './face-shapes.mjs';
 import { Pack } from './glb.mjs';
@@ -7,6 +7,7 @@ import { makeHair } from './hair.mjs';
 import { makeHands } from './hands.mjs';
 import { makeHead, tone } from './head.mjs';
 import { enlarged, EYES, HUMAN, placeOf, SIDES } from './skeleton.mjs';
+import { geometryOf, keyed, movesOf, palette, round, skeletonOf } from './surface.mjs';
 
 export const ROLES = {
   Skin: 'skin', Hair: 'hair', Clip: 'metal', Brows: 'hair', Eyes: 'eye', Mouth: 'teeth', Teeth: 'teeth',
@@ -39,51 +40,52 @@ const SPRINGS = {
   skirt: { hitRadius: 0.012, stiffness: 2.6, gravityPower: 0.1, dragForce: 0.45, groups: ['legs'] },
 };
 
-export function makeModel() {
-  const pack = new Pack();
-  const hair = makeHair();
-  const clothes = makeClothes();
-  const swinging = [...hair.chains, ...clothes.chains];
-  const bones = [...HUMAN, ...swinging.flatMap(row => row.bones)];
-  const numbers = new Map(bones.map(([name], at) => [name, at]));
-  const places = new Map(bones.map(([name, , place]) => [name, place]));
-  const nodes = bones.map(([name, parent, place]) => ({
-    name, translation: round(sub(place, places.get(parent) ?? [0, 0, 0])), ...children(bones.flatMap(([, above], at) => (above === name ? [at] : []))),
-  }));
-  const skin = { joints: bones.map((_, at) => at), skeleton: 0, inverseBindMatrices: pack.floats(bones.flatMap(([, , [x, y, z]]) => [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, -x, -y, -z, 1]), 'MAT4') };
+/** Vowels are for lips, and the sparse figure keeps hers closed. */
+const VOWELS = /^(?:aa|ih|ou|ee|oh)$/u;
+/** The arms of the sparse figure end this much earlier, as a share of their length. */
+const SHORTER = 0.18;
+const [SHOULDER, WRIST] = [0.14, 0.49];
+/** From where something is on the full figure to where it is on the sparse one. */
+function shortened([x, y, z]) {
+  const far = Math.abs(x);
+  return y < 1 || far < SHOULDER ? [x, y, z] : [Math.sign(x) * (far - Math.min(far - SHOULDER, WRIST - SHOULDER) * SHORTER), y, z];
+}
+const shortenedPart = part => ({
+  ...part, positions: part.positions.map(shortened),
+  normals: part.normals.map(([x, y, z], at) => { const [far, high] = [Math.abs(part.positions[at][0]), part.positions[at][1]]; return high < 1 || far < SHOULDER || far > WRIST ? [x, y, z] : normalize([x / (1 - SHORTER), y, z]); }),
+  weights: part.weights.map(list => list.map(([bone, share]) => [/Eye$/u.test(bone) ? 'head' : bone, share])),
+});
 
-  const images = [];
-  const materials = [];
-  const primitive = (name, { part, picture, color, metallic = 0, doubleSided = false }, moving = false) => {
-    materials.push({
-      name, ...(doubleSided && { doubleSided }),
-      pbrMetallicRoughness: {
-        ...(color && { baseColorFactor: [...round(color), 1] }), ...(picture && { baseColorTexture: { index: images.length } }),
-        metallicFactor: metallic, roughnessFactor: ROUGH[name],
-      },
-    });
-    if (picture) images.push({ name, mimeType: 'image/png', bufferView: pack.picture(picture) });
-    return {
-      attributes: {
-        POSITION: pack.floats(part.positions.flat(), 'VEC3', true, 34962), NORMAL: pack.floats(part.normals.flat(), 'VEC3', false, 34962),
-        ...(part.colors && { COLOR_0: pack.shares(part.colors.flatMap(one => [...one, 1]), 'VEC4') }),
-        ...(part.uvs && { TEXCOORD_0: pack.floats(part.uvs.flat(), 'VEC2', false, 34962) }),
-        JOINTS_0: pack.joints(part.weights.flatMap(list => lanes(list, ([bone]) => numbers.get(bone)))),
-        WEIGHTS_0: pack.shares(part.weights.flatMap(list => lanes(whole(list), ([, share]) => share)), 'VEC4'),
-      },
-      indices: pack.indices(part.indices), material: materials.length - 1,
-      ...(moving && { targets: Object.keys(EXPRESSIONS).map(shape => ({ POSITION: pack.moves(part[`move ${shape}`].flat()), NORMAL: pack.moves(part[`turn ${shape}`].flat()) })) }),
-    };
+/**
+ * The sample figure. `sparse` makes another one of her: shorter arms, no bones for her eyes, no shapes for her mouth, no
+ * sliders and a coarser mesh. An engine has to get along with that too.
+ */
+export function makeModel({ sparse = false } = {}) {
+  const pack = new Pack();
+  const detail = sparse ? 1.45 : 1;
+  const mine = sparse ? shortenedPart : part => part;
+  const faces = Object.keys(EXPRESSIONS).filter(name => !sparse || !VOWELS.test(name));
+  const human = sparse ? HUMAN.filter(([name]) => !name.endsWith('Eye')).map(([name, parent, place]) => [name, parent, shortened(place)]) : HUMAN;
+  const hair = makeHair(detail);
+  const clothes = makeClothes({ detail, shaped: !sparse });
+  const swinging = [...hair.chains, ...clothes.chains];
+  const bones = [...human, ...swinging.flatMap(row => row.bones)];
+  const { nodes, numbers, skin } = skeletonOf(pack, bones);
+
+  const colours = palette(pack);
+  const primitive = (name, { part, ...look }, shapes = null) => {
+    const material = colours.add(name, look, ROUGH[name]);
+    return { ...geometryOf(pack, part, numbers), material, ...(shapes && { targets: shapes(part) }) };
   };
+  const expressing = part => faces.map(shape => ({ POSITION: pack.moves(part[`move ${shape}`].flat()), NORMAL: pack.moves(part[`turn ${shape}`].flat()) }));
   const mesh = (name, primitives, extra = {}) => { meshes.push({ name, primitives, ...extra }); nodes.push({ name, mesh: meshes.length - 1, skin: 0 }); return nodes.length - 1; };
   const meshes = [];
   const { Skin, Mouth, Teeth, Brows, Eyes } = makeHead();
-  const face = mesh('Face', [['Skin', Skin], ['Mouth', Mouth], ['Teeth', Teeth], ['Brows', Brows]].map(([name, one]) => primitive(name, one, true)),
-    { extras: { targetNames: Object.keys(EXPRESSIONS) }, weights: Object.keys(EXPRESSIONS).map(() => 0) });
-  const hands = primitive('Skin', { part: makeHands(tone) });
-  materials.pop();
-  const shown = [face, mesh('Hands', [{ ...hands, material: 0 }]), mesh('Eyes', [primitive('Eyes', Eyes)]),
-    ...Object.entries({ ...hair.materials, ...clothes.materials }).map(([name, one]) => mesh(name, [primitive(name, one)]))];
+  const face = mesh('Face', [['Skin', Skin], ['Mouth', Mouth], ['Teeth', Teeth], ['Brows', Brows]].map(([name, one]) => primitive(name, one, expressing)), keyed(faces));
+  const hands = mesh('Hands', [{ ...geometryOf(pack, mine(makeHands(tone, detail)), numbers), material: 0 }]);
+  const shown = [face, hands, mesh('Eyes', [primitive('Eyes', { ...Eyes, part: mine(Eyes.part) })]),
+    ...Object.entries({ ...hair.materials, ...clothes.materials }).map(([name, { shapes, ...one }]) =>
+      mesh(name, [primitive(name, { ...one, part: mine(one.part) }, shapes && (() => movesOf(pack, one.part, shapes)))], shapes && keyed(Object.keys(shapes))))];
 
   const colliders = [];
   const groups = new Map();
@@ -93,20 +95,19 @@ export function makeModel() {
       node: numbers.get(bone), shape: tail ? { capsule: { offset, radius, tail: round(tail) } } : { sphere: { offset, radius } },
     }) - 1) };
   });
-  const expression = (...shapes) => ({ morphTargetBinds: shapes.map(shape => ({ node: face, index: Object.keys(EXPRESSIONS).indexOf(shape), weight: 1 })) });
+  const expression = (...shapes) => ({ morphTargetBinds: shapes.map(shape => ({ node: face, index: faces.indexOf(shape), weight: 1 })) });
   const range = (inputMaxValue, outputScale) => ({ inputMaxValue, outputScale });
   return pack.file({
-    scenes: [{ nodes: [0, ...shown] }], nodes, meshes, materials, skins: [skin], images, textures: images.map((_, source) => ({ source, sampler: 0 })),
-    samplers: [{ magFilter: 9729, minFilter: 9987, wrapS: 33071, wrapT: 33071 }],
+    scenes: [{ nodes: [0, ...shown] }], nodes, meshes, skins: [skin], ...colours.document(),
     extensionsUsed: ['VRMC_vrm', 'VRMC_springBone'],
     extensions: {
       VRMC_vrm: {
-        specVersion: '1.0', meta: META, humanoid: { humanBones: Object.fromEntries(HUMAN.map(([name]) => [name, { node: numbers.get(name) }])) },
-        lookAt: {
+        specVersion: '1.0', meta: { ...META, ...(sparse && { name: `${META.name}, sparse` }) }, humanoid: { humanBones: Object.fromEntries(human.map(([name]) => [name, { node: numbers.get(name) }])) },
+        ...(!sparse && { lookAt: {
           type: 'bone', offsetFromHeadBone: round(sub(enlarged([0, EYES.y, EYES.z]), placeOf('head'))),
           rangeMapHorizontalInner: range(90, 14), rangeMapHorizontalOuter: range(90, 16), rangeMapVerticalDown: range(90, 12), rangeMapVerticalUp: range(90, 12),
-        },
-        expressions: { preset: { ...Object.fromEntries(Object.keys(EXPRESSIONS).map(name => [name, expression(name)])), blink: expression('blinkLeft', 'blinkRight') } },
+        } }),
+        expressions: { preset: { ...Object.fromEntries(faces.map(name => [name, expression(name)])), blink: expression('blinkLeft', 'blinkRight') } },
       },
       VRMC_springBone: {
         specVersion: '1.0', colliders, colliderGroups,
@@ -117,14 +118,4 @@ export function makeModel() {
       },
     },
   });
-}
-
-const round = values => values.map(value => Math.round(value * 1e6) / 1e6);
-const children = list => (list.length > 0 ? { children: list } : {});
-const lanes = (list, pick) => [0, 1, 2, 3].map(lane => (list[lane] ? pick(list[lane]) : 0));
-/** Shares in steps of a byte that still add up to 1. */
-function whole(list) {
-  const steps = list.map(([bone, share]) => [bone, Math.round(share * 255)]);
-  steps[0][1] += 255 - steps.reduce((sum, [, share]) => sum + share, 0);
-  return steps.map(([bone, share]) => [bone, share / 255]);
 }

@@ -16,7 +16,11 @@ function open(bytes) {
   const document = JSON.parse(bytes.subarray(20, 20 + size));
   const start = 28 + size;
   const read = (number) => {
-    const { bufferView, componentType, count, type, normalized } = document.accessors[number];
+    const accessor = document.accessors[number];
+    const { componentType, type, normalized } = accessor;
+    // Of a shape that moves few points, only those are in the file; of one that moves none, nothing.
+    const { bufferView, count } = accessor.sparse ? { bufferView: accessor.sparse.values.bufferView, count: accessor.sparse.count } : accessor;
+    if (bufferView === undefined) return [];
     const [step, get, most] = { 5121: [1, 'readUInt8', 255], 5122: [2, 'readInt16LE', 32767], 5123: [2, 'readUInt16LE', 65535], 5126: [4, 'readFloatLE', 1] }[componentType];
     const from = start + document.bufferViews[bufferView].byteOffset;
     return Array.from({ length: count * { SCALAR: 1, VEC2: 2, VEC3: 3, VEC4: 4, MAT4: 16 }[type] }, (_, at) => bytes[get](from + at * step) / (normalized ? most : 1));
@@ -26,6 +30,8 @@ function open(bytes) {
 const { document, read } = open(figure);
 const { VRMC_vrm: vrm, VRMC_springBone: springs } = document.extensions;
 const primitives = document.meshes.flatMap(mesh => mesh.primitives);
+const sparse = open(files.get('sparse/figure.vrm'));
+const clothes = ['jacket', 'dungarees'].map(name => open(files.get(`garments/${name}.glb`)));
 const nameOf = primitive => document.materials[primitive.material].name;
 
 test('a second run makes the same bytes', () => {
@@ -37,7 +43,8 @@ test('a second run makes the same bytes', () => {
 
 test('the files stay small', () => {
   assert.ok(figure.length < 4 * 1024 * 1024, `${figure.length} bytes`);
-  assert.ok([...files.values()].reduce((sum, { length }) => sum + length, 0) < 5 * 1024 * 1024);
+  for (const garment of ['jacket', 'dungarees']) assert.ok(files.get(`garments/${garment}.glb`).length < 1024 * 1024, garment);
+  assert.ok([...files.values()].reduce((sum, { length }) => sum + length, 0) < 9 * 1024 * 1024);
 });
 
 test('she stands on the ground, 1.55 m tall, with her arms spread', () => {
@@ -58,7 +65,7 @@ test('her face knows all feelings, vowels and lids, and each of them moves somet
   const wanted = ['happy', 'angry', 'sad', 'relaxed', 'surprised', 'aa', 'ih', 'ou', 'ee', 'oh', 'blink', 'blinkLeft', 'blinkRight'];
   const { preset } = vrm.expressions;
   assert.deepEqual(Object.keys(preset).sort(), wanted.sort());
-  const skin = primitives.find(primitive => primitive.targets);
+  const skin = primitives.find(primitive => nameOf(primitive) === 'Skin');
   for (const [name, { morphTargetBinds }] of Object.entries(preset)) for (const { index } of morphTargetBinds) {
     assert.ok(document.accessors[skin.targets[index].POSITION].sparse?.count > 20, name);
   }
@@ -123,6 +130,48 @@ test('motions keep her feet where they stand, end where they can go on and never
       }
       assert.ok(apart(before, now) < 40, `${motion.id} at ${time.toFixed(2)} s`);
       before = now;
+    }
+  }
+});
+
+test('the lists of contents name every file of a package with its fingerprint', () => {
+  for (const folder of ['', 'sparse/']) {
+    const { files: listed, model, extensions } = JSON.parse(files.get(`${folder}avatar.json`));
+    for (const { path, sha256 } of listed) assert.equal(sha256, createHash('sha256').update(files.get(folder + path)).digest('hex'), path);
+    for (const path of [model, ...Object.values(extensions)]) assert.ok(listed.some(one => one.path === path), path);
+  }
+});
+
+test('the sparse figure has shorter arms, and neither eye bones nor mouth shapes', () => {
+  const { humanoid: { humanBones }, expressions: { preset } } = sparse.document.extensions.VRMC_vrm;
+  for (const bone of ['leftEye', 'rightEye']) assert.ok(!(bone in humanBones), bone);
+  for (const vowel of ['aa', 'ih', 'ou', 'ee', 'oh']) assert.ok(!(vowel in preset), vowel);
+  const reach = (one, bones) => ['leftLowerArm', 'leftHand'].reduce((sum, bone) => sum + Math.hypot(...one.nodes[bones[bone].node].translation), 0);
+  assert.ok(reach(sparse.document, humanBones) < reach(document, vrm.humanoid.humanBones) * 0.95);
+});
+
+test('the sliders are modest, and body and clothes know the same ones', () => {
+  const all = [[document, read], ...clothes.map(one => [one.document, one.read])];
+  for (const [one] of all) assert.ok(one.meshes.some(({ extras }) => ['build', 'shoulders'].every(name => extras?.targetNames?.includes(name))));
+  for (const [one, numbers] of all) for (const name of ['build', 'shoulders']) {
+    const ways = one.meshes.flatMap(({ primitives: [part], extras }) => {
+      const number = extras?.targetNames?.indexOf(name) ?? -1;
+      return number < 0 ? [] : numbers(part.targets[number].POSITION);
+    });
+    const most = Math.max(...Array.from({ length: ways.length / 3 }, (_, at) => Math.hypot(...ways.slice(at * 3, at * 3 + 3))));
+    assert.ok(most > 0.004 && most < 0.04, `${name}: ${most}`);
+  }
+});
+
+test('clothes bring their own short skeleton, in another order than hers, with every point on it', () => {
+  const hers = document.skins[0].joints.map(joint => document.nodes[joint].name);
+  for (const { document: one, read: numbers } of clothes) {
+    const mine = one.skins[0].joints.map(joint => one.nodes[joint].name);
+    assert.ok(mine.length < hers.length && mine.every(name => hers.includes(name)));
+    assert.notDeepEqual(mine, hers.filter(name => mine.includes(name)));
+    for (const { primitives: [part] } of one.meshes) {
+      const shares = numbers(part.attributes.WEIGHTS_0);
+      for (let at = 0; at < shares.length; at += 4) assert.ok(Math.abs(shares[at] + shares[at + 1] + shares[at + 2] + shares[at + 3] - 1) < 1e-6);
     }
   }
 });

@@ -3,7 +3,8 @@
 A stage for one human-shaped avatar on a web page. Give it a canvas and a `.vrm` or `.glb` file, and the figure
 breathes, blinks, looks at whoever watches, shows feelings, makes gestures and moves its mouth to a sound. Hair and
 loose clothes swing, hands stay out of the body, and there is a room with four times of day. You can take it by a hand
-and pose it, and ask it for something and hear how it ended.
+and pose it, and ask it for something and hear how it ended. In a room with things in it the figure walks, sits down and
+carries a cup around; it can change clothes, and all of that is still so the next time.
 
 It draws with [three.js](https://threejs.org) and runs in the browser alone: no account, no service, nothing is sent
 anywhere. What the figure says and why it does something is up to your page.
@@ -23,9 +24,11 @@ npm pack
 Then in your project:
 
 ```sh
-npm install ./cgic-psfn-embodiment-0.1.0.tgz three@0.180.0 @pixiv/three-vrm@3.5.4 @pixiv/three-vrm-animation@3.5.4
+npm install ./cgic-psfn-embodiment-0.1.0.tgz three@0.180.0 @pixiv/three-vrm@3.5.4 @pixiv/three-vrm-animation@3.5.4 @dimforge/rapier3d-compat@0.21.0
 npm install --save-dev @types/three@0.180.0   # for TypeScript
 ```
+
+Rapier makes the things in a room solid. It is large, and a page loads it only when a room with things is shown.
 
 ## Smallest example
 
@@ -80,6 +83,8 @@ from another site:
   { "imports": {
     "@cgic/psfn-embodiment": "/node_modules/@cgic/psfn-embodiment/dist/index.js",
     "@cgic/psfn-embodiment/actions": "/node_modules/@cgic/psfn-embodiment/dist/actions.js",
+    "@cgic/psfn-embodiment/worlds": "/node_modules/@cgic/psfn-embodiment/dist/worlds.js",
+    "@dimforge/rapier3d-compat": "/node_modules/@dimforge/rapier3d-compat/dist/rapier.mjs",
     "three": "/node_modules/three/build/three.module.js",
     "three/addons/": "/node_modules/three/examples/jsm/",
     "@pixiv/three-vrm": "/node_modules/@pixiv/three-vrm/lib/three-vrm.module.js",
@@ -106,7 +111,7 @@ in 3D. Its types describe everything; this is what most pages use:
 | `reach(part, place, options?)`, `pin(part, on)`, `held` | The same from a program. `null` lets go; `held` says how many metres are missing |
 | `pose()`, `takePose(pose)` | A pose as JSON, and back. It fits other figures too. `null` returns to the motion |
 | `setStill(still)` | Keeps one pose. This happens by itself for people who prefer reduced motion |
-| `setPaused(paused)`, `dispose()` | Stops drawing for now, or for good |
+| `setPaused(paused)`, `dispose()` | Stops drawing for now, or for good. What the figure carries stays in the hand |
 
 Useful options are `quality` (one of `QUALITY_CHOICES`), `onFailed`, and `onTouch` and `onHover`, which name the part of
 the body under the finger.
@@ -125,6 +130,40 @@ stage.act({
 
 Only `nod` and `head_shake` need no motion file. Any other gesture is a motion with that `gesture`, and without one
 the figure leaves it out.
+
+## A room to live in
+
+`@cgic/psfn-embodiment/worlds` reads avatar packages and rooms and keeps them on the device. It loads no three.js. With
+the folder `sample` of this package at `/sample/`:
+
+```js
+import { firstSnapshot, motionsOf, openAvatar, STUDIO } from '@cgic/psfn-embodiment/worlds';
+
+const avatar = await openAvatar(async path => (await fetch(`/sample/${path}`)).arrayBuffer());
+await stage.load({ data: avatar.model, avatar, motions: motionsOf(avatar) });
+await stage.setScene(STUDIO);
+```
+
+`STUDIO` is a bench, a desk and a cup. A scene of your own is JSON that `parseScene` checks: boxes and cylinders, and
+anchors that say where one stands, sits, takes hold of something or puts it down.
+
+`openAvatar` refuses a package as a whole and says why. Its files end in `.vrm`, `.glb`, `.vrma`, `.json`, `.txt` or `.md`, so
+a licence is called `LICENSE.txt`. Each model, garment and motion may have 4096 nodes, 256 joints, pictures of 4096 points on a
+side, and 256 MB in memory with everything unpacked.
+
+| | |
+| --- | --- |
+| `setScene(scene, { start?, seat?, asset? })` | Puts the figure into a room, or with `null` back to the backdrop. `asset` reads the GLB files that a scene names |
+| `go({ to, target })`, `going`, `halt()` | Walks to an `approach`, sits on a `seat`, or gets up with `{ to: 'standing' }`. A way that is blocked is left, and can be tried again |
+| `objects` | What the hands do with things: `pickUp('right', 'cupGrip')`, `place('right', 'deskPad')`, `state`, `holds`. `null` without a room |
+| `setYielding(on)` | Lets the arms give way when the person pushes them. Arms stop at furniture either way |
+| `touches` | Where the person touches the figure right now |
+| `wardrobe.wear({ garments?, shape? })` | Puts on garments of the package and sets its sliders. If anything about it fails, she keeps what she had on. `choices`, `sliders` and `presets` say what there is |
+| `snapshot()`, `restore(state)` | How the figure and the room are, as plain data, and back. What is in a hand counts where it last stood. A state that does not fit is refused as a whole, and so is one whose room changes meanwhile |
+
+To keep it, `livedIn(world, stage.snapshot())` puts such a state into a `World`, which `WorldStore` saves on the device
+with everything that belongs to it, and `stateOf(world)` gives it back for `restore`. Its `export`
+and `receive` make one file of it and read one. The type `World` says what one consists of.
 
 ## Actions that say how they ended
 
@@ -152,15 +191,23 @@ handle interrupts whatever used it.
   `head_shake`; none while it keeps still.
 - `actions.scheduler.stop()` ends everything and refuses everything until `resume()`.
 - With `anchors` in the second argument a hand can be sent to a place by its name. With `sound` your page plays the
-  lines, and can add mouth shapes with their times. The [demo](https://github.com/CGIC-AI/psfn-framework/tree/main/packages/embodiment/demo) does.
-- `LocalController` is for a few buttons: Hello, Look here, Stop, Resume.
-- `ControllerBridge` lets a program elsewhere direct the figure, over a WebSocket that your page opens:
-  `new ControllerBridge(actions.scheduler, socketChannel(socket), { token, now: () => performance.now() })`. Call its
-  `tend()` in the `step` of the second argument. Ask the person before you connect, and use `wss:`.
+  lines, and can add mouth shapes with their times. A controller then gets to speak only if `sound` has `receive`, which takes
+  the pieces that it streams. The [demo](https://github.com/CGIC-AI/psfn-framework/tree/main/packages/embodiment/demo) does.
+- In a room there are `moveTo`, `sit`, `stand`, `pickUp` and `place` too, with the id of an anchor as `target`.
+- `await actions.unmute()`, called while the person presses something, lets lines be heard: `say` with `mode: 'sound'`,
+  then `actions.speech.play(text, { samples, cues })` with 24 kHz mono samples. A controller streams its own.
+- `LocalController` is for a few buttons: Hello, Look here, Sit, Stand, Pick up cup, Set it down, Stop, Resume. Its
+  `choices` are those that mean something here. What takes several steps goes on only when the step before has worked.
+- `actions.link.connect({ address, token, allows })` lets a program elsewhere direct the figure, once the person has
+  agreed to it. Addresses other than this computer have to be `wss:` and in the `addresses` of the second argument.
+  `allows` says whether it may direct her, get what the person writes to it, and hear of touches. The folder [peer](https://github.com/CGIC-AI/psfn-framework/tree/main/packages/embodiment/peer)
+  has an example with its protocol.
 
-While `StageActions` is in use, leave `act`, `reach` and `setMouth` of that stage to it. A reach counts as done within
+While `StageActions` is in use, leave `act`, `reach`, `look`, `go` and `setMouth` of that stage to it. A reach counts as done within
 2 cm of the wrist. Where her own body is in the way, or the arm too short, it fails as `unreachable`.
-Whatever is cut short by a pause, another figure or a figure that has to keep still fails as `blocked`.
+While the stage is paused, or the graphics card has taken the picture away, everything ends as `cancelled` and is refused
+with `localStop`; afterwards she takes commands again by herself, unless you had called `stop()`. Whatever is cut short by
+another figure or a figure that has to keep still fails as `blocked`.
 
 Immersive views, the camera of a phone and photos are part of the stage as well, but their buttons and styles are
 not: those live in the apps of the repository. `AvatarSource` and `showAvatar` read avatars that a PSFN gateway serves.
@@ -190,6 +237,9 @@ If the files of the package come with a policy of their own, the worker follows 
 | `npm run demo` | The [demo page](demo), on `http://127.0.0.1:18441` |
 | `npm run verify` | Packs the package, installs it in an empty folder, and looks at the figure on three pages: built by Vite, without a build, and from Vite's development server. Needs the Chromium of Playwright |
 | `npm run sample` | Makes the [sample figure](sample) and its motions again. `npm run test:sample` checks them |
+| `npm run lint:avatar -- <folder>` | Checks an avatar package as the engine does when it opens one |
+| `npm run fit -- <folder>` | Puts the sample clothes on in every pose and shape, looks for skin that comes through, and leaves the pictures in the folder |
+| `npm test` | The tests of the sample, the tools and the example controller |
 
 ## License
 

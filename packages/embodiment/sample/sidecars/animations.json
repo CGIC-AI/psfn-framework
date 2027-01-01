@@ -1,0 +1,116 @@
+{
+  "schema": "psfn.sidecar.animations/1",
+  "clips": [
+    {
+      "id": "breathing",
+      "path": "motions/breathing.vrma",
+      "kind": "idle",
+      "loop": true,
+      "mask": "body",
+      "root": "inPlace"
+    },
+    {
+      "id": "hands-folded",
+      "path": "motions/hands-folded.vrma",
+      "kind": "idle",
+      "loop": true,
+      "mask": "body",
+      "root": "inPlace"
+    },
+    {
+      "id": "rise-on-toes",
+      "path": "motions/rise-on-toes.vrma",
+      "kind": "idle",
+      "loop": false,
+      "mask": "body",
+      "root": "inPlace"
+    },
+    {
+      "id": "listening",
+      "path": "motions/listening.vrma",
+      "kind": "listening",
+      "loop": true,
+      "mask": "body",
+      "root": "inPlace"
+    },
+    {
+      "id": "thinking",
+      "path": "motions/thinking.vrma",
+      "kind": "thinking",
+      "loop": true,
+      "mask": "body",
+      "root": "inPlace"
+    },
+    {
+      "id": "talking",
+      "path": "motions/talking.vrma",
+      "kind": "talking",
+      "loop": true,
+      "mask": "body",
+      "root": "inPlace"
+    },
+    {
+      "id": "wave",
+      "path": "motions/wave.vrma",
+      "kind": "gesture",
+      "gesture": "wave",
+      "loop": false,
+      "mask": "body",
+      "root": "inPlace"
+    },
+    {
+      "id": "shrug",
+      "path": "motions/shrug.vrma",
+      "kind": "gesture",
+      "gesture": "shrug",
+      "loop": false,
+      "mask": "body",
+      "root": "inPlace"
+    },
+    {
+      "id": "celebrate",
+      "path": "motions/celebrate.vrma",
+      "kind": "gesture",
+      "gesture": "celebrate",
+      "loop": false,
+      "mask": "body",
+      "root": "inPlace"
+    },
+    {
+      "id": "offer",
+      "path": "motions/offer.vrma",
+      "kind": "gesture",
+      "gesture": "offer",
+      "loop": false,
+      "mask": "body",
+      "root": "inPlace"
+    },
+    {
+      "id": "thanks",
+      "path": "motions/thanks.vrma",
+      "kind": "gesture",
+      "gesture": "thanks",
+      "loop": false,
+      "mask": "body",
+      "root": "inPlace"
+    },
+    {
+      "id": "quiet-joy",
+      "path": "motions/quiet-joy.vrma",
+      "kind": "mood",
+      "expression": "joy",
+      "loop": false,
+      "mask": "body",
+      "root": "inPlace"
+    },
+    {
+      "id": "downcast",
+      "path": "motions/downcast.vrma",
+      "kind": "mood",
+      "expression": "sadness",
+      "loop": false,
+      "mask": "body",
+      "root": "inPlace"
+    }
+  ]
+}

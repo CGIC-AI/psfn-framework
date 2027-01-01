@@ -91,8 +91,8 @@ function clip() {
   return { ...all, positions: all.positions.map(enlarged), weights: all.positions.map(() => [['head', 1]]) };
 }
 
-export function makeHair() {
-  const head = skinOf(cap, [-0.13, CHIN - 0.03, -0.15], [0.13, CHIN + 0.29, 0.13], 0.0056);
+export function makeHair(detail = 1) {
+  const head = skinOf(cap, [-0.13, CHIN - 0.03, -0.15], [0.13, CHIN + 0.29, 0.13], 0.0056 * detail);
   const parts = [{
     ...head, positions: head.positions.map(enlarged), weights: head.positions.map(() => [['head', 1]]),
     colors: head.positions.map(([, y]) => mix(DEEP, BODY, 0.15 + 0.6 * smoothstep(CHIN + 0.1, CHIN + 0.24, y))),

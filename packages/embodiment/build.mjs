@@ -8,5 +8,5 @@ const REPOSITORY = resolve(HERE, '../..');
 const run = (script, ...args) => { execFileSync(process.execPath, [resolve(REPOSITORY, script), ...args], { cwd: HERE, stdio: 'inherit' }); };
 
 run('companion-ui/node_modules/vite/bin/vite.js', 'build', '--config', 'vite.config.ts');
-run('node_modules/tsup/dist/cli-default.js', 'src/index.ts', 'src/actions.ts', '--dts-only', '--format', 'esm', '--out-dir', 'dist', '--tsconfig', 'tsconfig.json', '--no-config');
+run('node_modules/tsup/dist/cli-default.js', 'src/index.ts', 'src/actions.ts', 'src/worlds.ts', '--dts-only', '--format', 'esm', '--out-dir', 'dist', '--tsconfig', 'tsconfig.json', '--no-config');
 copyFileSync(resolve(REPOSITORY, 'LICENSE'), resolve(HERE, 'LICENSE'));

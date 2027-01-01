@@ -3,6 +3,7 @@ import { dress, grid, joined, mirrored } from './part.mjs';
 import { clamp, colour, lerp, mix, smoothstep } from './math.mjs';
 import { blend, chain, hang, lowerBody, shares, upperBody } from './skeleton.mjs';
 import { drawPng } from './png.mjs';
+import { HANGING, SHAPES } from './shapes.mjs';
 
 const CREAM = colour('#f3e7d3');
 const TEAL = colour('#2e7f86');
@@ -11,11 +12,11 @@ const CORAL = colour('#ef7a5c');
 const HONEY = colour('#e9b04a');
 
 /** A picture of bands across. `bands` are [end, colour] from 0 to 1. */
-const bands = (height, list) => drawPng(4, height, (_, at) => list.find(([end]) => at <= end)[1]);
+export const bands = (height, list) => drawPng(4, height, (_, at) => list.find(([end]) => at <= end)[1]);
 
 /* ---- The jumper ---- */
 
-const jumper = union(0.05,
+export const jumper = union(0.05,
   limb([0, 1.16, -0.008], [0, 1.188, -0.008], 0.046, 0.045),
   limb([0, 1.1, -0.006], [0, 0.985, 0], 0.083, 0.086, 1.28),
   limb([0, 0.985, 0], [0, 0.915, 0], 0.088, 0.08, 1.3),
@@ -95,7 +96,7 @@ function makeSkirt() {
 
 /* ---- Legs and boots ---- */
 
-const legs = union(0.03,
+export const legs = union(0.03,
   limb([0, 0.93, 0], [0, 0.84, -0.002], 0.07, 0.083, 1.24),
   both(ball([0.05, 0.83, -0.024], [0.058, 0.062, 0.062])),
   both(limb([0.068, 0.8, 0], [0.073, 0.445, 0.003], 0.064, 0.041)),
@@ -115,17 +116,18 @@ const SOLE = colour('#5a3a34');
 const FLEECE = colour('#f6ecdc');
 const tinted = tone => ({ weights: lowerBody, colors: place => (typeof tone === 'function' ? tone(place) : tone) });
 
-const shoe = () => {
+const shoe = (detail) => {
   const left = joined(
-    dress(skinOf(boot, [0.015, 0.006, -0.085], [0.135, 0.315, 0.13], 0.0068), tinted(([, y]) => mix(LEATHER, SOLE, 0.35 * smoothstep(0.05, 0.02, y)))),
-    dress(skinOf(flat, [0.015, -0.008, -0.085], [0.135, 0.035, 0.13], 0.0055), tinted(SOLE)),
+    dress(skinOf(boot, [0.015, 0.006, -0.085], [0.135, 0.315, 0.13], 0.0068 * detail), tinted(([, y]) => mix(LEATHER, SOLE, 0.35 * smoothstep(0.05, 0.02, y)))),
+    dress(skinOf(flat, [0.015, -0.008, -0.085], [0.135, 0.035, 0.13], 0.0055 * detail), tinted(SOLE)),
     dress(pick(top()), tinted(FLEECE)));
   return joined(left, mirrored(left));
 };
 const pick = ({ positions, normals, indices }) => ({ positions, normals, indices });
 
-/** Everything she wears, by material. */
-export function makeClothes() {
+/** Everything she wears, by material. `detail` is how coarse the meshes are; `shaped` lets them follow the sliders. */
+export function makeClothes({ detail = 1, shaped = true } = {}) {
+  const [tight, hanging] = shaped ? [{ shapes: SHAPES }, { shapes: HANGING }] : [{}, {}];
   const { chains, part } = makeSkirt();
   const wrist = [cuff(true), cuff(false)];
   const knit = joined(...[collar(), hem()].map(ring => ({ ...pick(ring), weights: ring.weights, uvs: ring.positions.map(() => [0.5, 0.25]) })),
@@ -133,11 +135,11 @@ export function makeClothes() {
   return {
     chains,
     materials: {
-      Jumper: { part: dress(skinOf(jumper, [-0.55, 0.8, -0.16], [0.55, 1.24, 0.16], 0.0092), { weights: upperBody, uvs: yoke }), picture: bands(512, JUMPER) },
-      Knit: { part: knit, picture: bands(256, STRIPES) },
-      Skirt: { part: { positions: part.positions, normals: part.normals, indices: part.indices, weights: part.weights, uvs: part.uvs }, picture: bands(512, SKIRT), doubleSided: true },
-      Tights: { part: dress(skinOf(legs, [-0.16, 0.1, -0.13], [0.16, 1.02, 0.12], 0.0105), { weights: lowerBody }), color: colour('#4a3b5c') },
-      Boots: { part: shoe() },
+      Jumper: { part: dress(skinOf(jumper, [-0.55, 0.8, -0.16], [0.55, 1.24, 0.16], 0.0092 * detail), { weights: upperBody, uvs: yoke }), picture: bands(512, JUMPER), ...tight },
+      Knit: { part: knit, picture: bands(256, STRIPES), ...tight },
+      Skirt: { part: { positions: part.positions, normals: part.normals, indices: part.indices, weights: part.weights, uvs: part.uvs }, picture: bands(512, SKIRT), doubleSided: true, ...hanging },
+      Tights: { part: dress(skinOf(legs, [-0.16, 0.1, -0.13], [0.16, 1.02, 0.12], 0.0105 * detail), { weights: lowerBody }), color: colour('#4a3b5c'), ...tight },
+      Boots: { part: shoe(detail) },
     },
   };
 }

@@ -1,0 +1,63 @@
+{
+  "schema": "psfn.sidecar.physics/1",
+  "chains": [
+    {
+      "id": "hair",
+      "roots": [
+        "lock-1-1",
+        "lock-2-1",
+        "lock-3-1",
+        "lock-4-1",
+        "lock-5-1",
+        "lock-6-1",
+        "lock-7-1",
+        "front-1-1",
+        "front-2-1",
+        "tuft-1"
+      ],
+      "owner": "spring",
+      "stiffness": {
+        "min": 0.5,
+        "max": 2
+      },
+      "drag": {
+        "min": 0.5,
+        "max": 1.8
+      },
+      "gravity": {
+        "min": 0.25,
+        "max": 3
+      }
+    },
+    {
+      "id": "skirt",
+      "roots": [
+        "skirt-1-1",
+        "skirt-2-1",
+        "skirt-3-1",
+        "skirt-4-1",
+        "skirt-5-1",
+        "skirt-6-1",
+        "skirt-7-1",
+        "skirt-8-1",
+        "skirt-9-1",
+        "skirt-10-1",
+        "skirt-11-1",
+        "skirt-12-1"
+      ],
+      "owner": "cloth",
+      "stiffness": {
+        "min": 0.5,
+        "max": 2
+      },
+      "drag": {
+        "min": 0.5,
+        "max": 1.8
+      },
+      "gravity": {
+        "min": 0.25,
+        "max": 3
+      }
+    }
+  ]
+}

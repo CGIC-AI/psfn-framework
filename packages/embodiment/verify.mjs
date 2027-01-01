@@ -3,7 +3,7 @@
 // Needs the packages of the repository and of companion-ui. KEEP=1 leaves the folder in place.
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { createReadStream, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { cpSync, createReadStream, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -21,6 +21,8 @@ const PORT = Number(process.env.PORT ?? 18441);
 const ORIGIN = `http://127.0.0.1:${PORT}`;
 const { name: NAME, peerDependencies, exports: entries } = JSON.parse(readFileSync(join(HERE, 'package.json'), 'utf8'));
 const PEERS = Object.keys(peerDependencies);
+/** Makes things solid. Large, so it comes with the first room that has any. */
+const SOLID = '@dimforge/rapier3d-compat';
 /** The policy that the README recommends. */
 const POLICY = /```csp\n(.+?)\n```/su.exec(readFileSync(join(HERE, 'README.md'), 'utf8'))[1].replace(/\s+/gu, ' ');
 
@@ -57,8 +59,10 @@ function inspect(dist) {
     }
     return seen;
   };
-  const needed = [...reached('./actions.js')];
-  claim(needed.every(one => one.startsWith('.')), `the actions load no package ${needed.join(' ')}`);
+  for (const entry of ['actions', 'worlds']) {
+    const needed = [...reached(`./${entry}.js`)].filter(one => !one.startsWith('.'));
+    claim(needed.length === 0, `the ${entry} load no package ${needed.join(' ')}`);
+  }
   for (const ending of ['.wasm', '.glb', '.webp']) claim(files.some(file => file.endsWith(ending)), `${ending} files are files of their own`);
 }
 
@@ -69,7 +73,8 @@ const PAGE = scripts => `<!doctype html>
 </html>
 `;
 const MAIN = `import { createEmbodimentStage } from '${NAME}';
-import { StageActions } from '${NAME}/actions';
+import { LocalController, StageActions } from '${NAME}/actions';
+import { firstSnapshot, livedIn, motionsOf, openAvatar, stateOf, STUDIO } from '${NAME}/worlds';
 
 const canvas = /** @type {HTMLCanvasElement} */ (document.querySelector('canvas'));
 const stage = createEmbodimentStage(canvas, {
@@ -82,7 +87,19 @@ fetch('/figure.vrm').then(async (file) => {
   /** @type {string[]} */
   const results = [];
   actions.connect(({ status }) => { results.push(status); }).submit({ id: 'nod', action: 'gesture', name: 'nod', hand: 'both' });
-  Object.assign(window, { stage, results });
+  /** @type {string[]} */
+  const said = [];
+  const local = new LocalController(actions.scheduler, (line) => { said.push(line); });
+  const live = async () => {
+    const avatar = await openAvatar(async path => (await fetch('/sample/' + path)).arrayBuffer());
+    await stage.load({ data: avatar.model, avatar, motions: motionsOf(avatar) });
+    await stage.setScene(STUDIO);
+    const world = { avatar: avatar.manifest, scene: STUDIO, poses: new Map(), clips: [], files: [], snapshot: firstSnapshot(avatar.manifest.id, STUDIO) };
+    await stage.restore(stateOf(world));
+    await stage.wardrobe?.wear({ garments: ['jacket'] });
+    return () => livedIn(world, /** @type {import('${NAME}').StageState} */ (stage.snapshot())).snapshot;
+  };
+  Object.assign(window, { stage, results, said, local, live });
 });
 `;
 
@@ -105,26 +122,29 @@ function figure() {
 function settle(folder) {
   const [{ filename, files }] = JSON.parse(run(HERE, 'npm', 'pack', '--json', '--pack-destination', folder));
   const packed = files.map(({ path }) => path);
-  claim(['LICENSE', 'README.md', 'package.json', entries['.'].import.slice(2), entries['.'].types.slice(2), entries['./actions'].import.slice(2), entries['./actions'].types.slice(2)].every(path => packed.includes(path)), 'the tarball has scripts, types, licence and README');
-  claim(packed.every(path => /^dist\/|^sample\/(?:README\.md|manifest\.json|[^/]+\.vrm|motions\/[^/]+\.vrma)$|^(?:LICENSE|README\.md|package\.json)$/u.test(path)), 'the tarball has nothing else');
+  claim(['LICENSE', 'README.md', 'package.json', entries['.'].import.slice(2), entries['.'].types.slice(2), ...['./actions', './worlds'].flatMap(entry => [entries[entry].import.slice(2), entries[entry].types.slice(2)])].every(path => packed.includes(path)), 'the tarball has scripts, types, licence and README');
+  claim(packed.every(path => /^dist\/|^sample\/(?:README\.md|(?:manifest|avatar)\.json|[^/]+\.vrm|motions\/[^/]+\.vrma|garments\/[^/]+\.glb|sidecars\/[^/]+\.json)$|^(?:LICENSE|README\.md|package\.json)$/u.test(path)), 'the tarball has nothing else');
   const sample = JSON.parse(readFileSync(join(HERE, 'sample/manifest.json'), 'utf8'));
   const samples = ['manifest.json', sample.model, ...sample.motions.map(({ file }) => file)];
   claim(samples.every(path => packed.includes(`sample/${path}`)), 'the tarball has the sample figure and its motions');
+  const avatar = JSON.parse(readFileSync(join(HERE, 'sample/avatar.json'), 'utf8'));
+  claim(['avatar.json', ...avatar.files.map(({ path }) => path)].every(path => packed.includes(`sample/${path}`)), 'and everything of it as a package with clothes');
 
   const consumer = join(folder, 'consumer');
   mkdirSync(join(consumer, 'public'), { recursive: true });
   const there = name => [name, `file:${join(INTERFACE, 'node_modules', name)}`];
   const pixiv = readdirSync(join(INTERFACE, 'node_modules/@pixiv')).map(name => `@pixiv/${name}`);
-  const typing = ['@types/three', '@types/webxr', '@types/stats.js', '@webgpu/types', '@dimforge/rapier3d-compat', '@tweenjs/tween.js', 'fflate', 'meshoptimizer'];
+  const typing = ['@types/three', '@types/webxr', '@types/stats.js', '@webgpu/types', '@tweenjs/tween.js', 'fflate', 'meshoptimizer'];
   writeFileSync(join(consumer, 'package.json'), JSON.stringify({
     private: true, type: 'module',
-    dependencies: { [NAME]: `file:${join(folder, filename)}`, ...Object.fromEntries(['three', ...pixiv].map(there)) },
+    dependencies: { [NAME]: `file:${join(folder, filename)}`, ...Object.fromEntries(['three', SOLID, ...pixiv].map(there)) },
     devDependencies: Object.fromEntries(typing.map(there)),
   }));
   run(consumer, 'npm', 'install', '--offline', '--install-links', '--ignore-scripts', '--no-audit', '--no-fund', '--loglevel=error');
 
   const write = (file, text) => { writeFileSync(join(consumer, file), text); };
   write('public/figure.vrm', figure());
+  cpSync(join(consumer, 'node_modules', NAME, 'sample'), join(consumer, 'public/sample'), { recursive: true });
   write('page.css', 'html, body { margin: 0; height: 100%; } canvas { display: block; width: 100%; height: 100%; }');
   write('main.js', MAIN);
   write('index.html', PAGE('<script type="module" src="./main.js"></script>'));
@@ -139,6 +159,8 @@ function settle(folder) {
 const MAP = JSON.stringify({ imports: {
   [NAME]: `/node_modules/${NAME}/dist/index.js`,
   [`${NAME}/actions`]: `/node_modules/${NAME}/dist/actions.js`,
+  [`${NAME}/worlds`]: `/node_modules/${NAME}/dist/worlds.js`,
+  [SOLID]: `/node_modules/${SOLID}/dist/rapier.mjs`,
   three: '/node_modules/three/build/three.module.js',
   'three/addons/': '/node_modules/three/examples/jsm/',
   '@pixiv/three-vrm': '/node_modules/@pixiv/three-vrm/lib/three-vrm.module.js',
@@ -147,7 +169,7 @@ const MAP = JSON.stringify({ imports: {
 const MAP_HASH = `'sha256-${createHash('sha256').update(MAP).digest('base64')}'`;
 
 const TYPES = {
-  '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.wasm': 'application/wasm', '.webp': 'image/webp',
+  '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.wasm': 'application/wasm', '.webp': 'image/webp',
 };
 /** Serves files as they are, under the policy of the README. */
 function serve(folder) {
@@ -223,6 +245,13 @@ async function look(browser, address, pictures) {
       room = await read(reader, await page.screenshot({ path: join(pictures, 'apartment.png') }));
     }
     claim(fetched('.glb') && fetched('.webp') && Math.abs(room.wall - studio.wall) >= 40 && room.tall > 0.8, 'then it stands around her');
+    claim(!loaded.some(path => path.includes('rapier')), 'nothing for solid things is loaded before there is a room with things');
+    const state = await page.evaluate(async () => { window.lived = await window.live(); window.local.enter('Pick up cup'); return window.lived(); });
+    claim(loaded.some(path => path.includes('rapier')) && state.garments.join() === 'jacket' && state.avatar === 'sampleFigure', 'the sample figure puts a jacket on in a room with things');
+    await page.waitForFunction(() => window.said.length > 0 || window.stage.objects?.holds('right') === 'cup', undefined, { timeout: 40_000 }).catch(() => undefined);
+    const carrying = await page.evaluate(() => [window.stage.objects?.holds('right'), ...window.said].join(' '));
+    claim(carrying === 'cup', `she walks to the desk and takes the cup: ${carrying} ${complaints.join('\n')}`);
+    await page.screenshot({ path: join(pictures, 'room.png') });
     claim(outside.length === 0, `nothing outside was asked for ${outside.join(' ')}`);
     claim(complaints.length === 0, `no error and nothing against the policy ${complaints.join('\n')}`);
     await reader.close();
@@ -249,12 +278,12 @@ try {
   await new Promise((done) => { server.close(done); server.closeAllConnections(); });
 
   writeFileSync(join(consumer, 'static.html'), PAGE(`<script type="importmap">${MAP}</script><script type="module" src="./main.js"></script>`));
-  writeFileSync(join(consumer, 'figure.vrm'), readFileSync(join(consumer, 'public/figure.vrm')));
+  for (const name of ['figure.vrm', 'sample']) cpSync(join(consumer, 'public', name), join(consumer, name), { recursive: true });
   server = await serve(consumer);
   await look(browser, '/static.html#ultra', pictures('static'));
   await new Promise((done) => { server.close(done); server.closeAllConnections(); });
 
-  rmSync(join(consumer, 'figure.vrm'));
+  for (const name of ['figure.vrm', 'sample']) rmSync(join(consumer, name), { recursive: true });
   const development = await vite.createServer({ ...config, server: { host: '127.0.0.1', port: PORT, strictPort: true } });
   try {
     await development.listen();

@@ -29,7 +29,7 @@ function weigh(place) {
 }
 
 /** Both hands, from inside the cuffs to the tips of the fingers. `tone` colours a place on the skin. */
-export function makeHands(tone) {
-  const left = dress(skinOf(hand, [0.476, 1.11, -0.056], [0.676, 1.172, 0.084], 0.0035), { weights: weigh, colors: tone });
+export function makeHands(tone, detail = 1) {
+  const left = dress(skinOf(hand, [0.476, 1.11, -0.056], [0.676, 1.172, 0.084], 0.0035 * detail), { weights: weigh, colors: tone });
   return joined(left, mirrored(left));
 }

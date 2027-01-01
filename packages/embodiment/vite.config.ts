@@ -36,9 +36,9 @@ export default {
   build: {
     target: 'es2022',
     minify: false,
-    lib: { entry: { index: 'src/index.ts', actions: 'src/actions.ts' }, formats: ['es'] },
+    lib: { entry: { index: 'src/index.ts', actions: 'src/actions.ts', worlds: 'src/worlds.ts' }, formats: ['es'] },
     rollupOptions: {
-      external: [/^three(?:\/|$)/u, /^@pixiv\//u],
+      external: [/^three(?:\/|$)/u, /^@pixiv\//u, /^@dimforge\//u],
       output: { assetFileNames: 'assets/[name][extname]' },
     },
   },

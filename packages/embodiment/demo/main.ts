@@ -3,6 +3,7 @@ import {
   type EmbodimentExpression, type EmbodimentStage, type SavedPose, type StageModel, type StageMotion,
 } from '@cgic/psfn-embodiment';
 import { LocalController, StageActions, type ActionResult } from '@cgic/psfn-embodiment/actions';
+import { STUDIO } from '@cgic/psfn-embodiment/worlds';
 import { hasSample, readFigure, readMotions } from './sample.js';
 import { speak, type Voice } from './voice.js';
 
@@ -20,10 +21,11 @@ const feelings = find<HTMLFieldSetElement>('#feelings');
 const gestures = find<HTMLFieldSetElement>('#gestures');
 const asking = find<HTMLFieldSetElement>('#asking');
 const posing = find<HTMLFieldSetElement>('#posing');
+const clothes = find<HTMLFieldSetElement>('#clothes');
 const file = find<HTMLInputElement>('#file');
 const sample = find<HTMLButtonElement>('#sample');
 
-const title = (word: string): string => `${word[0]!.toUpperCase()}${word.slice(1).replaceAll('_', ' ')}`;
+const title = (word: string): string => `${word[0]!.toUpperCase()}${word.slice(1).replaceAll(/_|(?=[A-Z])/gu, ' ').toLowerCase()}`;
 const say = (text: string): void => { status.textContent = text; };
 const failed = (error: unknown): void => {
   console.error(error);
@@ -86,7 +88,26 @@ function begin(stage: EmbodimentStage): void {
     halt.textContent = stopped ? 'Resume' : 'Stop';
     say('');
   });
-  asking.append(...(['Hello', 'Look here'] as const).map(word => button(word, () => { say(''); local.enter(word); })), halt);
+  const asks = new Map((['Hello', 'Look here', 'Sit', 'Stand', 'Pick up cup', 'Set it down'] as const).map(word => [word, button(word, () => { say(''); local.enter(word); })]));
+  asking.append(...asks.values(), halt);
+  /** Sitting and carrying need a room with things in it. */
+  const offer = (): void => {
+    const { choices } = local;
+    for (const [word, made] of asks) made.hidden = !choices.includes(word);
+  };
+  const soft = find<HTMLInputElement>('#soft');
+  soft.addEventListener('change', () => { stage.setYielding(soft.checked); });
+
+  /** Her ready-made looks. */
+  const dress = (): void => {
+    const { wardrobe } = stage;
+    clothes.hidden = !wardrobe?.presets.length;
+    const title = clothes.firstElementChild!;
+    clothes.replaceChildren(title);
+    if (!wardrobe) return;
+    const change = (next: Parameters<typeof wardrobe.wear>[0]): void => { say(''); wardrobe.wear(next).catch(failed); };
+    clothes.append(...wardrobe.presets.map(({ id, garments, shape }) => button(id, () => { change({ garments, shape }); })));
+  };
 
   let kept: SavedPose | null = null;
   const handles = find<HTMLInputElement>('#handles');
@@ -99,7 +120,10 @@ function begin(stage: EmbodimentStage): void {
   );
 
   choice('light', STAGE_LIGHTS, 'day', (light) => { stage.setLight(light); });
-  choice('room', STAGE_BACKDROPS.filter(room => room !== 'picture'), 'apartment', (room) => { stage.setBackdrop(room).catch(failed); });
+  const rooms = [...STAGE_BACKDROPS.filter(room => room !== 'picture'), 'furnished'] as const;
+  choice('room', rooms, 'apartment', (room) => {
+    Promise.all([stage.setScene(room === 'furnished' ? STUDIO : null), room === 'furnished' ? null : stage.setBackdrop(room)]).then(offer, failed);
+  });
   choice('look', STAGE_LOOKS, 'anime', (look) => { stage.setLook(look); });
   choice('shot', STAGE_SHOTS, 'knees', (shot) => { stage.setShot(shot); });
   const still = find<HTMLInputElement>('#still');
@@ -127,7 +151,9 @@ function begin(stage: EmbodimentStage): void {
       const [model, known] = await Promise.all([read(), motions ??= readMotions()]);
       await stage.load({ ...model, motions: known.filter(({ kind }) => kind === 'idle') }, signal);
       say('');
-      for (const part of [talk, feelings, gestures, asking, posing]) part.disabled = false;
+      offer();
+      dress();
+      for (const part of [talk, feelings, gestures, asking, clothes, posing]) part.disabled = false;
       await stage.addMotions(known.filter(({ kind }) => kind !== 'idle'), signal);
       for (const [gesture, made] of gestureButtons) made.disabled = !actions.scheduler.abilities.gestures.some(({ name }) => name === gesture);
     } catch (error) { if (!signal.aborted) failed(error); }

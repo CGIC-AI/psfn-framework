@@ -1,0 +1,12 @@
+{
+  "schema": "psfn.sidecar.expressions/1",
+  "aliases": {
+    "joy": "happy",
+    "anger": "angry",
+    "sadness": "sad",
+    "relief": "relaxed",
+    "surprise": "surprised"
+  },
+  "vowels": {},
+  "lipsWhileTalking": 0.6
+}

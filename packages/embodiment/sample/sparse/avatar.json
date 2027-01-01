@@ -1,0 +1,20 @@
+{
+  "id": "sampleFigureSparse",
+  "version": 1,
+  "model": "figure.vrm",
+  "rigId": "psfnSampleSparse",
+  "license": "AGPL-3.0-only",
+  "files": [
+    {
+      "path": "figure.vrm",
+      "sha256": "b2f5edd1d50206401e9c8a258341b9fd4e770fc995d056e784a920fa3d1a40a4"
+    },
+    {
+      "path": "sidecars/body.json",
+      "sha256": "cc82f33e9c72a4b4b039dfa9ee0b34f51095c9e01a14a5c8ff95bc8d97f8e282"
+    }
+  ],
+  "extensions": {
+    "body": "sidecars/body.json"
+  }
+}

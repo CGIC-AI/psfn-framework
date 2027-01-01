@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { parseModelUsageQuery } from './model-usage-query.js';
 
 describe('parseModelUsageQuery', () => {
@@ -67,6 +67,19 @@ describe('parseModelUsageQuery', () => {
     });
   });
 
+  it('limits hourly buckets by the elapsed part of the year', () => {
+    const params = new URLSearchParams('range=year&bucket=hour&timezone=UTC');
+    const now = vi.spyOn(Date, 'now');
+    try {
+      now.mockReturnValue(Date.UTC(2026, 0, 2));
+      expect(parseModelUsageQuery(params).ok).toBe(true);
+      now.mockReturnValue(Date.UTC(2026, 6, 14));
+      expect(parseModelUsageQuery(params)).toEqual({ ok: false, error: expect.stringContaining('too many') });
+    } finally {
+      now.mockRestore();
+    }
+  });
+
   it.each([
     ['unknown fields', 'wat=1', 'Unsupported'],
     ['duplicate scalars', 'provider=a&provider=b', 'Duplicate provider'],
@@ -79,7 +92,6 @@ describe('parseModelUsageQuery', () => {
     ['invalid grouping', 'groupBy=channelType,wat', 'Invalid groupBy'],
     ['too many group dimensions', 'groupBy=channelType,model,status', 'at most two'],
     ['invalid timezone', 'range=today&timezone=Not/AZone', 'timezone'],
-    ['abusive buckets', 'range=year&bucket=hour', 'too many'],
     ['excessive event page', 'limit=2001', 'at most 2000'],
     ['excessive top N', 'topN=101', 'at most 100'],
   ])('rejects %s', (_name, query, message) => {

@@ -64,6 +64,8 @@ interface LocalReaction {
 export interface BodyInputs {
   /** Her own avatar, or a file from this device. */
   readonly avatar: OwnAvatar | File | null;
+  readonly modelId?: string | undefined;
+  readonly onModel?: ((id: string) => void) | undefined;
   readonly scene: StageScene;
   /** The person's own picture for behind her; undefined while it is looked for. */
   readonly picture: Blob | null | undefined;
@@ -292,7 +294,7 @@ export function AvatarView({
             />
           </span>
         </div> : body && avatar ? opened && (
-          <CompanionStage avatar={avatar} label={label} active={active} animated={animated} scene={body.scene} picture={body.picture}
+          <CompanionStage avatar={avatar} modelId={body.modelId} onModel={body.onModel} label={label} active={active} animated={animated} scene={body.scene} picture={body.picture}
             turn={body.turn} movements={body.movements}
             touch={reaction} voice={body.voice}
             onScene={body.onScene} onPicture={body.onPicture} onShown={body.onShown} onFramed={body.onFramed}

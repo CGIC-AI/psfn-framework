@@ -12,6 +12,24 @@ vi.mock('../lib/own-picture.js', () => ({
 }));
 
 describe('companion appearance ownership', () => {
+  it('restores a chosen outfit only for its companion and account, and clears it at sign-out', () => {
+    localStorage.clear();
+    const open = () => renderHook(({ id, person }: { id: string; person: string | null }) =>
+      useCompanionDisplay(id, true, person), { initialProps: { id: 'one', person: 'a' as string | null } });
+    const first = open();
+    act(() => first.result.current.rememberModel('coat'));
+    first.unmount();
+    const next = open();
+    expect(next.result.current.modelId).toBe('coat');
+    next.rerender({ id: 'two', person: 'a' });
+    expect(next.result.current.modelId).toBeUndefined();
+    next.rerender({ id: 'one', person: 'b' });
+    expect(next.result.current.modelId).toBeUndefined();
+    next.rerender({ id: 'one', person: null });
+    next.unmount();
+    expect(open().result.current.modelId).toBeUndefined();
+  });
+
   it('keeps models and display choices with their companion across switches', () => {
     const { result, rerender } = renderHook(({ id }) => useCompanionDisplay(id), {
       initialProps: { id: 'companion-one' },

@@ -463,6 +463,12 @@ describe('GitOps', () => {
   // ── Audit logging ──
 
   describe('audit logging', () => {
+    // Keep the fixed audit entries fresh for the count and size tests, too.
+    beforeEach(() => {
+      const now = vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-01-01T00:10:30.000Z'));
+      return () => { now.mockRestore(); };
+    });
+
     it('appends JSONL entries for write operations', () => {
       mockedExecFileSync.mockReturnValue('');
       const ops = createGitOps();
@@ -509,20 +515,15 @@ describe('GitOps', () => {
         auditLine('2026-01-01T00:00:00.000Z', 'old'),
         auditLine('2026-01-01T00:10:00.000Z', 'fresh'),
       ].join('\n') + '\n');
-      const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-01-01T00:10:30.000Z'));
 
-      try {
-        const ops = createGitOps({
-          auditRotation: {
-            maxCount: 100,
-            maxAgeMs: 45_000,
-            maxSizeBytes: 10_000,
-          },
-        });
-        ops.createBranch('feature/rotation-age');
-      } finally {
-        nowSpy.mockRestore();
-      }
+      const ops = createGitOps({
+        auditRotation: {
+          maxCount: 100,
+          maxAgeMs: 45_000,
+          maxSizeBytes: 10_000,
+        },
+      });
+      ops.createBranch('feature/rotation-age');
 
       expect(mockedWriteFileSync).toHaveBeenCalledWith(
         '/repo/data/repo-audit.jsonl',

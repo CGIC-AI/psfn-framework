@@ -284,6 +284,16 @@ into a folder `avatar` in the companion's data root (`COMPANION_DATA_DIR`, or he
 - `deviceClass` is `desktop` or `phone`. `kind` is `idle`, `listening`,
   `thinking`, `talking`, `mood` (needs `expression`) or `gesture` (needs
   `gesture`).
+- To group outfits under a model, use ids of the form
+  `look--<model>--<outfit>--<deviceClass>`. For example,
+  `look--painted--winter-coat--desktop` and `look--painted--winter-coat--phone`
+  show **Painted → Winter coat** at either quality. Use lowercase letters, digits
+  and single hyphens within each name. Match the suffix to the device class.
+  An optional `outfit` label overrides the outfit wording (one line, 1 to 48
+  characters without surrounding whitespace). An ordinary id with an outfit
+  label adds clothing to the original model. Keep the original file first for
+  each device class. The first outfit of each additional model is its default.
+  All models share the motion library.
 - `id` and the roles in `materialRoles` are lowercase names of up to 64
   characters. An `id` is unique in its list. She calls a motion by its `id`, so
   let it say what one sees: `slow-turn`, not `clip-07`.
@@ -349,6 +359,35 @@ quality in the browser (`companion-ui.scene`), for the person who is signed in, 
 deletes them when they sign out. A picture of their own lies in the browser's cache
 storage (`companion-ui.picture`), is never sent anywhere, and goes at the same
 moment. The Garden forgets these choices with the page.
+
+**Model and outfit.** In Companion, open **Avatar → Wardrobe** (the shirt) to choose
+a model and then its outfit. Each control appears when there are alternatives.
+The previous look stays visible until the new file loads. The device remembers
+the last successful choice per companion for the signed-in account and clears
+it on sign-out. Changing quality keeps the matching model and outfit when
+available. A local VRM can carry
+the same surface roles as a packaged model in `material.extras.psfnMaterialRole`.
+Roles listed in the manifest take precedence.
+
+For softer directional shading in Anime mode, a model author can set
+`material.extras.psfnShading` to `"portrait"` on individual glTF materials.
+This keeps the gradients across cheeks, locks and fabric while preserving
+painted edges and eye highlights. Natural mode and unmarked surfaces keep
+their usual lighting.
+
+To keep the iris visible in profile, use the `eye` role and set
+`material.extras.psfnIrisRadius` to the radius in texture coordinates, greater
+than zero and at most 0.4. Centre the disc at (0.5, 0.5) and leave sclera
+around it out to 1.2 times the radius. The colour and roughness maps use the
+same projection in Anime and Natural modes.
+
+Give every primitive sharing this material a `_PSFN_IRIS` float VEC4 for each
+vertex. XYZ is the position relative to the centre of a shallow ellipsoid,
+divided componentwise by its radii. In the bind pose, +Y points up and +Z
+faces the viewer. W holds the depth radius divided by the horizontal radius,
+positive on the model’s left eye and negative on the right. The projection
+follows the eye bone. Keep the original UVs for other viewers. Companion
+uses them when the radius, colour map or vertex data is missing.
 
 **Photo and Selfie.** In the app, open **Avatar → Room and light** (the lamp).
 In Garden Presence, open **Photos**. Choose a starting frame.
@@ -421,8 +460,12 @@ to the companion. Starting XR is a local choice each time.
 
 **Between her movements** she is never quite still, and no event is needed for
 it. She breathes, tips her head, and a small smile comes and goes. Her ears flick
-and turn, and prick up while somebody talks to her. Her tail swings with how she
-feels. A looping motion gives way to the next one of its `kind` after two rounds,
+and follow a glance, most visibly when she is curious. Listening perks them up
+unless her expression holds them down. Curiosity brings a quicker flick of
+the tail tip and grief a slower sweep. A startle shows sooner than grief, the
+eyes lead a smile, and the lids open slowly in relief. The stage reads the
+same expression and intensity for all of these movements. Explicit ear and
+tail poses take priority. A looping motion gives way to the next one of its `kind` after two rounds,
 and several motions of one gesture take turns. An `idle` motion with
 `"loop": false` is something small that she does by herself after 9 to 24 quiet
 seconds, such as stretching.

@@ -297,6 +297,73 @@ describe('her body on the page', () => {
     expect(props.onShown).toHaveBeenCalledExactlyOnceWith(true);
   });
 
+  it('offers outfits for the active model only and remembers successful swaps', async () => {
+    nextStage();
+    show.mockResolvedValue(undefined);
+    const models = ['original', 'coat', 'shirt'].map(id => ({
+      id, deviceClass: 'phone' as const, sha256: 'a'.repeat(64), bytes: 1, materialRoles: {},
+      ...(id === 'original' ? {} : { variant: 'Painted', outfit: id }),
+    }));
+    const avatar = { ...own(), manifest: { ...own().manifest, models } };
+    const onModel = vi.fn();
+    const view = render(<CompanionStage {...props} avatar={avatar} onModel={onModel} />);
+    fireEvent.click(await view.findByRole('button', { name: 'Wardrobe' }));
+    const picker = within(view.getByRole('group', { name: 'Model' }));
+    expect(view.queryByRole('group', { name: 'Outfit' })).toBeNull();
+    fireEvent.click(picker.getByRole('button', { name: 'Painted' }));
+    fireEvent.click(await view.findByRole('button', { name: 'shirt' }));
+    await waitFor(() => expect(onModel.mock.calls).toEqual([['coat'], ['shirt']]));
+    fireEvent.click(picker.getByRole('button', { name: 'Original' }));
+    await waitFor(() => expect(onModel).toHaveBeenLastCalledWith('original'));
+    expect(view.queryByRole('group', { name: 'Outfit' })).toBeNull();
+    expect(engine.create).toHaveBeenCalledTimes(1);
+  });
+
+  it('can still open the original after a previously saved model becomes unavailable', async () => {
+    nextStage();
+    show.mockRejectedValueOnce(new Error('unavailable')).mockResolvedValue(undefined);
+    const models = ['original', 'coat'].map(id => ({
+      id, outfit: id, deviceClass: 'phone' as const, sha256: 'a'.repeat(64), bytes: 1, materialRoles: {},
+    }));
+    const avatar = { ...own(), manifest: { ...own().manifest, models } };
+    const view = render(<CompanionStage {...props} avatar={avatar} modelId="coat" />);
+    fireEvent.click(await view.findByRole('button', { name: 'Wardrobe' }));
+    expect(show.mock.calls.map(call => call[3].modelId)).toEqual(['coat', undefined]);
+    expect(show.mock.calls[0]![3].signal.aborted).toBe(true);
+    expect(view.getByRole('alert').textContent).toMatch(/original model/);
+    expect(view.getByRole('button', { name: 'original' }).getAttribute('aria-pressed')).toBe('true');
+  });
+
+  it('keeps her on stage during a change, recovers from failure and restores her feeling on success', async () => {
+    const { stage } = nextStage();
+    show.mockResolvedValue(undefined);
+    const models = ['Day', 'Night'].map(outfit => ({
+      id: outfit.toLowerCase(), outfit, deviceClass: 'phone' as const, sha256: 'a'.repeat(64), bytes: 1, materialRoles: {},
+    }));
+    const avatar = { ...own(), manifest: { ...own().manifest, models } };
+    const view = render(<CompanionStage {...props} avatar={avatar} movements={[{ action: movement, arrived: Date.now() }]} />);
+    fireEvent.click(await view.findByRole('button', { name: 'Wardrobe' }));
+    const outfits = within(view.getByRole('group', { name: 'Outfit' }));
+    const day = outfits.getByRole('button', { name: 'Day' });
+    const night = outfits.getByRole('button', { name: 'Night' });
+    const original = show.mock.calls[0]![3].signal;
+    show.mockRejectedValueOnce(new Error('offline'));
+    fireEvent.click(night);
+    expect((await view.findByRole('alert')).textContent).toMatch(/change outfits/);
+    expect(day.getAttribute('aria-pressed')).toBe('true');
+    expect(original.aborted).toBe(false);
+    expect(stage.act).toHaveBeenCalledTimes(1);
+    fireEvent.click(night);
+    await waitFor(() => { expect(night.getAttribute('aria-pressed')).toBe('true'); });
+    expect(original.aborted).toBe(true);
+    expect(show.mock.lastCall![3].modelId).toBe('night');
+    expect(stage.act).toHaveBeenCalledTimes(2);
+    expect(stage.dispose).not.toHaveBeenCalled();
+    expect(view.queryByRole('alert')).toBeNull();
+    view.unmount();
+    expect(show.mock.lastCall![3].signal.aborted).toBe(true);
+  });
+
   it('lets a stage that is built anew act out only what is left of her movements', async () => {
     const dance = { ...movement, id: 'two', provenance: 'chosen', motion: 'dance', holdMs: 30_000, keepMs: 600_000 } as const;
     const arrived = Date.now();

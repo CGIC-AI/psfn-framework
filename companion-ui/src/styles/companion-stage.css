@@ -292,6 +292,52 @@
   line-height: 1.15;
 }
 
+.stage-outfits > div {
+  grid-auto-flow: row;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  overflow-wrap: anywhere;
+}
+
+/* Keep notices and approval actions reachable beside the wardrobe and lighting panels. */
+.on-stage:has(.stage-place) .toast-layer {
+  left: max(1rem, env(safe-area-inset-left));
+  width: min(24rem, calc(100vw - 27rem - env(safe-area-inset-right)));
+  transform: none;
+}
+
+@media (max-width: 720px) and (orientation: portrait), (max-width: 720px) and (height > 520px) {
+  .on-stage { --stage-notices: min(22dvh, 11rem); }
+
+  .on-stage:has(.stage-place) .toast-layer {
+    top: calc(var(--corner-top) + 3.4rem);
+    right: calc(1.6rem + 44px);
+    bottom: auto;
+    width: auto;
+    max-height: var(--stage-notices);
+  }
+
+  .on-stage:has(.toast-layer) .stage-place {
+    max-height: calc(100dvh - 12.5rem - var(--corner-top) - env(safe-area-inset-bottom) - var(--stage-notices));
+  }
+}
+
+@media (orientation: landscape) and (max-height: 520px) {
+  .on-stage:has(.stage-place) .toast-layer {
+    width: min(24rem, calc(60vw - 3rem - env(safe-area-inset-left)));
+    max-height: calc(100dvh - 11rem - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+  }
+}
+
+.stage-wardrobe .stage-choice button {
+  min-height: 44px;
+  padding-inline: 0.5rem;
+}
+
+.stage-wardrobe button[aria-disabled="true"] {
+  cursor: progress;
+  opacity: 0.72;
+}
+
 .stage-choice svg {
   width: 1.35rem;
   height: 1.35rem;
@@ -339,7 +385,11 @@ body:has(.on-stage)::after {
     display: inline-flex;
   }
 
-  .stage-controls[data-open="place"] .stage-controls-toggle { display: none; }
+  .stage-controls[data-open="place"] .stage-controls-toggle,
+  .stage-controls[data-open="place"] .stage-wardrobe-toggle,
+  .stage-controls[data-open="wardrobe"] .stage-controls-toggle,
+  .stage-controls[data-open="wardrobe"] .stage-place-toggle,
+  .stage-controls[data-open="shots"] .stage-wardrobe-toggle { display: none; }
 
   .stage-controls:not([data-open="shots"]) .stage-shots {
     display: none;
@@ -350,6 +400,7 @@ body:has(.on-stage)::after {
     position: fixed;
     right: 1rem;
     bottom: calc(8.2rem + env(safe-area-inset-bottom));
+    max-height: calc(100dvh - 15.5rem - env(safe-area-inset-bottom) - env(safe-area-inset-top));
     left: 1rem;
     gap: 0.55rem;
     width: auto;
@@ -397,6 +448,7 @@ body:has(.on-stage)::after {
     left: auto;
     gap: 0.4rem;
     width: min(20rem, 40vw);
+    max-height: calc(100dvh - 5rem - env(safe-area-inset-top));
     padding: 0.7rem;
   }
 }

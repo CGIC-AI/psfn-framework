@@ -18,7 +18,7 @@ test.beforeAll(async () => {
 test.afterAll(async () => { await server?.close(); });
 
 /** A small avatar as the gateway keeps it. Damaged files keep their size and lose their meaning. */
-function keptAvatar() {
+function keptAvatar(wardrobe = false) {
   const files = new Map<string, Buffer>();
   const keep = (data: ArrayBuffer) => {
     const sha256 = createHash('sha256').update(new Uint8Array(data)).digest('hex');
@@ -27,13 +27,23 @@ function keptAvatar() {
   };
   const manifest = {
     schema: 'psfn.avatar/1', name: 'Canopy',
-    models: (['desktop', 'phone'] as const).map(deviceClass => ({ id: deviceClass, deviceClass, materialRoles: {}, ...keep(companionModel()) })),
+    models: (['desktop', 'phone'] as const).map(deviceClass => ({ id: String(deviceClass), deviceClass, materialRoles: {}, ...keep(companionModel()) })),
     motions: [
       { id: 'idle-1', kind: 'idle', loop: true, ...keep(motionFile({ seconds: 2, lift: 0.2 })) },
       { id: 'talking-1', kind: 'talking', loop: true, ...keep(motionFile({ seconds: 3, lift: 0.4 })) },
       { id: 'gesture-wave', kind: 'gesture', gesture: 'wave', loop: false, ...keep(motionFile({ seconds: 2, lift: 1.4 })) },
     ],
   };
+  if (wardrobe) {
+    for (const deviceClass of ['desktop', 'phone'] as const) {
+      for (const outfit of ['coat', 'shirt']) {
+        manifest.models.push({
+          id: `look--painted--${outfit}--${deviceClass}`, deviceClass, materialRoles: {},
+          ...keep(outfit === 'coat' ? companionModel({ moods: false }) : humanoidModel('1')),
+        });
+      }
+    }
+  }
   const asked: string[] = [];
   let damaged = false;
   return {
@@ -437,6 +447,81 @@ test('native Photos respects the remaining budget and drops a late export for an
   await expect(page.locator('.composer-files')).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Send message' })).toBeDisabled();
   expect(frames.filter(frame => frame.resource === 'conversation.interact')).toHaveLength(0);
+});
+
+test('a chosen model and its outfit survive reopening without caching the whole wardrobe', async ({ page }) => {
+  const avatar = keptAvatar(true);
+  await page.route('**/v1/companions/*/avatar/**', route => avatar.answer(route));
+  await attachCluster(page);
+  const open = async () => {
+    await page.getByRole('button', { name: 'Avatar', exact: true }).click();
+    await expect(page.locator('.companion-stage')).toHaveAttribute('data-phase', 'ready');
+    await page.getByRole('button', { name: 'Wardrobe', exact: true }).click();
+  };
+  const models = page.getByRole('group', { name: 'Model' });
+  const outfits = page.getByRole('group', { name: 'Outfit' });
+  const downloads = () => avatar.asked.filter(url => url.includes('/files/'));
+  await open();
+  await expect(models.getByRole('button', { name: 'Original' })).toHaveAttribute('aria-pressed', 'true');
+  await expect(outfits).toHaveCount(0);
+  await expect.poll(downloads).toHaveLength(4);
+  await models.getByRole('button', { name: 'Painted' }).click();
+  await expect(outfits.getByRole('button', { name: 'Coat' })).toHaveAttribute('aria-pressed', 'true');
+  const shirt = outfits.getByRole('button', { name: 'Shirt' });
+  await shirt.click();
+  await expect(shirt).toHaveAttribute('aria-pressed', 'true');
+  await expect.poll(downloads).toHaveLength(6);
+  await openApp(page);
+  await open();
+  await expect(shirt).toHaveAttribute('aria-pressed', 'true');
+  await models.getByRole('button', { name: 'Original' }).click();
+  await expect(outfits).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog', { name: 'Wardrobe' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Wardrobe' })).toBeFocused();
+  expect(downloads()).toHaveLength(6);
+});
+
+test('keeps wardrobe and lighting choices within reach alongside incoming requests', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const avatar = keptAvatar(true);
+  await page.route('**/v1/companions/*/avatar/**', route => avatar.answer(route));
+  const { sockets } = await attachCluster(page);
+  await page.getByRole('button', { name: 'Avatar', exact: true }).click();
+  await page.getByRole('button', { name: 'Wardrobe', exact: true }).click();
+  const panel = page.getByRole('dialog', { name: 'Wardrobe' });
+  const notices = page.getByRole('region', { name: 'Contextual updates' });
+  sockets.get(CANOPY)!.send(JSON.stringify({ schemaVersion: 1, type: 'event', event: {
+    type: 'approval.requested', data: {
+      id: 'reading', title: 'Review request', status: 'pending', requestedAt: new Date().toISOString(),
+      redactedContext: 'A bounded request', sourceSystem: 'tool-access', action: 'read', scope: 'workspace',
+      attribution: { parentId: CANOPY, parentLabel: 'Canopy' }, reason: 'Review requested', grantMode: { kind: 'once' },
+    },
+  } }));
+  const deny = notices.getByRole('button', { name: 'Deny', exact: true });
+  await expect(deny).toBeVisible();
+  await panel.getByRole('button', { name: 'Painted' }).click({ timeout: 5000 });
+  const shirt = panel.getByRole('button', { name: 'Shirt' });
+  await expect(shirt).toBeVisible();
+  for (const [width, height] of [[390, 844], [360, 568], [640, 360], [844, 390], [1024, 768]] as const) {
+    await page.setViewportSize({ width, height });
+    await expect.poll(async () => {
+      const [card, picker] = await Promise.all([notices.boundingBox(), panel.boundingBox()]);
+      return card && picker && (card.y + card.height <= picker.y || card.x + card.width <= picker.x);
+    }).toBe(true);
+    await shirt.click({ trial: true });
+    await deny.click({ trial: true });
+  }
+  await shirt.click();
+  await expect(shirt).toHaveAttribute('aria-pressed', 'true');
+  await page.getByRole('button', { name: 'Wardrobe', exact: true }).click();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole('button', { name: 'Room and light', exact: true }).click();
+  const natural = page.getByRole('dialog', { name: 'Room and light' }).getByRole('button', { name: 'Natural' });
+  await natural.click({ timeout: 5000 });
+  await expect(natural).toHaveAttribute('aria-pressed', 'true');
+  await deny.click();
+  await expect(notices.getByText('Denied', { exact: true })).toBeVisible();
 });
 
 test('device avatar cache rechecks the manifest, repairs a damaged file and clears on sign-out', async ({ page }) => {

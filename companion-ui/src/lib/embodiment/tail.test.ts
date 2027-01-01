@@ -57,4 +57,42 @@ describe('Tail', () => {
     }
     expect(last).toBeGreaterThan(first * 4);
   });
+
+  it('gives a watchful tail a smaller, quicker sweep without changing an explicit command', () => {
+    for (const feeling of ['curiosity', 'surprise', 'realization'] as const) {
+      expect(turns(swing(null, { [feeling]: 1 }))).toBeGreaterThan(turns(swing(null)) * 1.3);
+      expect(swing('curl', { [feeling]: 1 }, 10)).toEqual(swing('curl', {}, 10));
+    }
+    expect(reach(swing(null, { surprise: 1 }, 3))).toBeLessThan(reach(swing(null, {}, 3)));
+  });
+
+  it('hooks just the tip on a startle and lets it relax while the expression holds', () => {
+    const tail = new Tail(() => 0.5);
+    const surprised = new Map([['surprise', 1]] as const);
+    for (let i = 0; i < 12; i++) tail.advance(STEP, null, surprised);
+    expect(tail.turn(LINKS - 1, LINKS).lift).toBeGreaterThan(0.05);
+    expect(Math.abs(tail.turn(0, LINKS).lift)).toBeLessThan(0.002);
+    for (let i = 0; i < 180; i++) tail.advance(STEP, null, surprised);
+    expect(Math.abs(tail.turn(LINKS - 1, LINKS).lift)).toBeLessThan(0.012);
+  });
+
+  it('flicks the tip sooner with curiosity and leaves a grieving tail quiet', () => {
+    const firstFlick = (mood: EmbodimentExpression) => {
+      const tail = new Tail(() => 0.5);
+      const moods = new Map([[mood, 1]]);
+      // A swing alone has bounded lift and side speed. The flick breaks that rhythm.
+      let previous = 0;
+      for (let i = 0; i < 60 * 6; i++) {
+        tail.advance(STEP, null, moods);
+        const tip = tail.turn(11, 12).side;
+        if (Math.abs(tip - previous) > 0.01) return i * STEP;
+        previous = tip;
+      }
+      return Infinity;
+    };
+    expect(firstFlick('curiosity')).toBeLessThan(3);
+    expect(firstFlick('neutral')).toBeGreaterThan(4);
+    expect(firstFlick('neutral')).toBeLessThan(5);
+    expect(firstFlick('grief')).toBe(Infinity);
+  });
 });

@@ -22,6 +22,8 @@ const SCENE_KEY = 'companion-ui.scene';
 interface OwnedScene {
   readonly owner: string | null;
   readonly scene: StageScene;
+  /** Successful choices by companion. Only a fresh authorized manifest can resolve an id. */
+  readonly models: Readonly<Record<string, string>>;
   /** What each companion has picked herself and this page has followed, by the id of the companion. */
   readonly followed: Readonly<Record<string, FollowedPicks>>;
 }
@@ -36,13 +38,14 @@ function onDevice<T>(access: () => T): T | null {
 }
 
 const EMPTY_DISPLAY: DisplayChoice = { mode: null, file: null, spritePack: null };
-const NOBODYS_SCENE: OwnedScene = { owner: null, scene: FIRST_SCENE, followed: {} };
+const NOBODYS_SCENE: OwnedScene = { owner: null, scene: FIRST_SCENE, followed: {}, models: {} };
 
 function keptScene(): OwnedScene {
   const kept = onDevice(() => asObject(JSON.parse(localStorage.getItem(SCENE_KEY) ?? 'null')));
   if (typeof kept?.owner !== 'string') return NOBODYS_SCENE;
   const followed = Object.entries(asObject(kept.followed) ?? {}).map(([companion, picks]) => [companion, parseFollowed(picks)]);
-  return { owner: kept.owner, scene: parseScene(kept), followed: Object.fromEntries(followed) };
+  const models = Object.entries(asObject(kept.models) ?? {}).filter((pair): pair is [string, string] => typeof pair[1] === 'string');
+  return { owner: kept.owner, scene: parseScene(kept), models: Object.fromEntries(models), followed: Object.fromEntries(followed) };
 }
 
 function ownedBy(person: string | null | undefined, kept: OwnedScene): OwnedScene {
@@ -74,13 +77,20 @@ export function useCompanionDisplay(companionId: string | null, hasOwnAvatar = f
     onDevice(() => { localStorage.removeItem(SCENE_KEY); });
     setOwnedScene(NOBODYS_SCENE);
   }, [person]);
-  const { scene: wanted } = ownedBy(person, ownedScene);
+  const { scene: wanted, models } = ownedBy(person, ownedScene);
   // The browser may have thrown the picture away when it needed the space.
   const scene = wanted.backdrop === 'picture' && picture === null ? { ...wanted, backdrop: FIRST_SCENE.backdrop } : wanted;
   useEffect(() => {
-    const { owner, followed } = ownedScene;
-    if (owner) onDevice(() => { localStorage.setItem(SCENE_KEY, JSON.stringify({ owner, ...ownedScene.scene, followed })); });
+    const { owner, followed, models } = ownedScene;
+    if (owner) onDevice(() => { localStorage.setItem(SCENE_KEY, JSON.stringify({ owner, ...ownedScene.scene, followed, models })); });
   }, [ownedScene]);
+  function rememberModel(id: string) {
+    if (!companionId || !person) return;
+    setOwnedScene(before => {
+      const kept = ownedBy(person, before);
+      return { ...kept, models: { ...kept.models, [companionId]: id } };
+    });
+  }
   function setScene(change: Partial<StageScene>) {
     setOwnedScene((before) => {
       const kept = ownedBy(person, before);
@@ -138,6 +148,8 @@ export function useCompanionDisplay(companionId: string | null, hasOwnAvatar = f
     ...selected,
     mode: selected.mode ?? (hasOwnAvatar ? 'model' as const : 'none' as const),
     hasOwnAvatar,
+    modelId: companionId ? models[companionId] : undefined,
+    rememberModel,
     scene,
     setScene,
     follow,

@@ -100,4 +100,16 @@ describe('mood timeline', () => {
     run(moods, 2.8);
     expect(moods.weight('grief')).toBe(1);
   });
+
+  it('registers a startle immediately and takes longer to soften into grief without overshooting', () => {
+    const moods = new MoodTimeline();
+    moods.show('surprise', 1, 2);
+    moods.advance(0.18);
+    expect(moods.weight('surprise')).toBe(1);
+    moods.show('grief', 0.9, 2);
+    moods.advance(0.18);
+    expect(moods.weight('grief')).toBeLessThan(0.25);
+    expect(Math.max(...run(moods, 1))).toBeLessThanOrEqual(1);
+    expect(moods.weights()).toEqual(new Map([['grief', 0.9]]));
+  });
 });

@@ -42,6 +42,8 @@ interface AvatarFile {
 }
 
 interface AvatarModel extends AvatarFile {
+  /** A dressed variant of the same rig, for this device class. */
+  outfit?: string;
   deviceClass: typeof DEVICE_CLASSES[number];
   /** Name of a material in the model -> the role it plays. */
   materialRoles: Readonly<Record<string, string>>;
@@ -101,6 +103,13 @@ function materialRoles(value: unknown, field: string): Record<string, string> {
   }));
 }
 
+function outfit(value: unknown, field: string): { outfit?: string } {
+  if (value === undefined) return {};
+  check(isBoundedString(value, 48) && value === value.trim() && !/[\p{Cc}\p{Zl}\p{Zp}]/u.test(value),
+    field, 'must be a single line of up to 48 characters');
+  return { outfit: value };
+}
+
 /**
  * Reads the operator's `manifest.json`. What a screen receives has no `file`
  * names and is refused here; the gateway has checked it already. Throws on
@@ -140,8 +149,9 @@ export function parseAvatarManifest(value: unknown): OperatorAvatarManifest {
   const manifest: AvatarManifest = {
     schema: SCHEMA,
     name: value.name,
-    models: entriesOf(value.models, 'models', ['deviceClass', 'materialRoles']).map(({ entry, at, shared }) => ({
+    models: entriesOf(value.models, 'models', ['deviceClass', 'materialRoles', 'outfit']).map(({ entry, at, shared }) => ({
       ...shared,
+      ...outfit(entry.outfit, `${at}.outfit`),
       deviceClass: word(entry.deviceClass, `${at}.deviceClass`, DEVICE_CLASSES),
       materialRoles: materialRoles(entry.materialRoles, `${at}.materialRoles`),
     })),

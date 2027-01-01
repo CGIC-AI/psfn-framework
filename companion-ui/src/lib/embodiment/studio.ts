@@ -187,19 +187,28 @@ export class Studio {
 
   /** Prepares a figure for this light and returns its materials. */
   dress(root: Object3D, roles: Readonly<Record<string, string>>): Material[] {
-    const materials = new Set<Material>();
+    const materials = new Map<Material, boolean>();
     root.traverse((object) => {
       if (!(object instanceof Mesh)) return;
       object.castShadow = object.receiveShadow = true;
-      for (const material of [object.material].flat() as Material[]) materials.add(material);
+      // Every primitive sharing the material must supply the iris coordinates.
+      const iris = object.geometry.getAttribute('_psfn_iris');
+      const ready = iris?.itemSize === 4 && iris.count === object.geometry.getAttribute('position')?.count;
+      for (const material of [object.material].flat() as Material[]) {
+        materials.set(material, ready && materials.get(material) !== false);
+      }
     });
     const sharpest = Math.min(4, this.renderer.capabilities.getMaxAnisotropy());
-    for (const material of materials) {
+    for (const [material, iris] of materials) {
       // Cloth curves away from the eye, where a weave would swim without this.
       for (const value of Object.values(material)) if (value instanceof Texture) value.anisotropy = sharpest;
       // Fur and lace end inside a triangle; the graphics card smooths those edges only when it is asked to.
       material.alphaToCoverage = material.alphaTest > 0;
-      const role = roles[material.name];
+      // A local model can carry the same roles as a downloaded one. An
+      // explicit manifest entry always wins over its glTF material extras.
+      const embedded: unknown = material.userData.psfnMaterialRole;
+      const role = Object.hasOwn(roles, material.name) ? roles[material.name]
+        : typeof embedded === 'string' ? embedded : undefined;
       // Baked creases darken a face more than the soft light of this room would.
       if (role === 'skin' && material instanceof MeshStandardMaterial) material.aoMapIntensity = 0.4;
       // Light wanders on between strands. Sheets of hair cannot do that, so they get a softer and paler answer.
@@ -208,9 +217,9 @@ export class Studio {
         material.roughness = Math.max(material.roughness, 0.45);
         material.specularIntensity *= 0.8;
       }
-      paint(material, role, this.paints);
+      paint(material, role, this.paints, iris);
     }
-    return [...materials];
+    return [...materials.keys()];
   }
 
   /** Moves lights and floor to the figure that now stands here. */

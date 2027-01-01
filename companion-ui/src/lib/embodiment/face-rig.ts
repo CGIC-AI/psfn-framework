@@ -1,7 +1,7 @@
 import { Float32BufferAttribute, type BufferAttribute, type BufferGeometry, type InterleavedBufferAttribute, type Mesh } from 'three';
 import { VRMExpression, VRMExpressionMorphTargetBind, type VRM } from '@pixiv/three-vrm';
 import type { EmbodimentExpression } from '../../../../src/shared/contracts/embodiment-action.js';
-import { clamp, smoothstep } from './ease.js';
+import { approach, clamp, smoothstep } from './ease.js';
 import type { Mouth } from './mouth.js';
 
 const VISEMES = ['aa', 'ih', 'ou', 'ee', 'oh'] as const;
@@ -26,6 +26,7 @@ interface Feature {
   /** How far the feeling closes the eyes by itself, 0 to 1. */
   readonly closes: number;
   weight: number;
+  lipWeight: number;
 }
 
 /**
@@ -54,11 +55,11 @@ export class FaceRig {
       // The stage decides how lips and feelings share the mouth, not a switch in the file.
       face.overrideMouth = 'none';
       manager?.registerExpression(lips);
-      this.features.set(face.expressionName, { face, lips, closes, weight: 0 });
+      this.features.set(face.expressionName, { face, lips, closes, weight: 0, lipWeight: 0 });
     }
   }
 
-  apply(moods: ReadonlyMap<EmbodimentExpression, number>, mouth: Mouth, lids: number): void {
+  apply(moods: ReadonlyMap<EmbodimentExpression, number>, mouth: Mouth, lids: number, dt?: number): void {
     const manager = this.vrm.expressionManager;
     if (!manager) return;
     for (const feature of this.features.values()) feature.weight = 0;
@@ -70,9 +71,13 @@ export class FaceRig {
     // A smile stays a hint of a smile between two words instead of snapping back.
     const room = 1 - 0.4 * mouth.talking - 0.45 * mouth.open;
     let closed = 0;
-    for (const { face, lips, closes, weight } of this.features.values()) {
+    for (const feature of this.features.values()) {
+      const { face, lips, closes, weight } = feature;
       face.weight = Math.min(1, weight);
-      lips.weight = face.weight * room;
+      // A smile reaches the lips a beat after the eyes. Only the expression
+      // trails behind. A spoken vowel must still have room on this frame.
+      feature.lipWeight = dt === undefined ? face.weight : approach(feature.lipWeight, face.weight, dt, 0.055);
+      lips.weight = feature.lipWeight * room;
       closed += face.weight * closes;
     }
     for (const name of VISEMES) manager.setValue(name, mouth.shape[name]);

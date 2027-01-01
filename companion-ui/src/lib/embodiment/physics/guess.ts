@@ -17,18 +17,27 @@ const CARRIES = 0.05;
  */
 export function guessPlan(vrm: VRM, roles: Readonly<Record<string, string>>, size: number): PhysicsPlan | null {
   const { soft, loose } = swinging(vrm, roles);
-  const garments = new Map<string, Set<Object3D>>();
   const hair = new Set<string>();
+  const pieces: Piece[] = [];
   vrm.scene.traverse((mesh) => {
     if (!(mesh instanceof SkinnedMesh) || !mesh.visible) return;
-    const name = materialOf(mesh);
-    const role = roles[name];
-    if (role !== 'cloth' && role !== 'hair') return;
+    const material = materialOf(mesh);
     const { corners, bones } = hangingOn(mesh, loose);
-    if (corners < ENOUGH) return;
-    if (role === 'hair') hair.add(name);
-    else if ([...bones].filter(bone => !loose.has(bone.parent!)).length >= CHAINS) garments.set(name, new Set([...garments.get(name) ?? [], ...bones]));
+    if (roles[material] !== 'hair') pieces.push({ material, bones, flows: roles[material] === 'cloth' && corners >= ENOUGH && endsIn(bones) >= CHAINS });
+    else if (corners >= ENOUGH) hair.add(material);
   });
+  const garments = new Map<string, Set<Object3D>>();
+  /** Springs that stop, with those further up that would still carry them around. */
+  const stopped = new Set<Object3D>();
+  // A trim or a lining that hangs on the springs of a garment would stand still without them, so it is simulated as well.
+  for (let next = pieces.filter(({ flows }) => flows); next.length > 0;) {
+    for (const { material, bones } of next) {
+      garments.set(material, new Set([...garments.get(material) ?? [], ...bones]));
+      for (const bone of bones) for (let at: Object3D | null = bone; at && loose.has(at); at = at.parent) stopped.add(at);
+      pieces.splice(pieces.findIndex(piece => piece.bones === bones), 1);
+    }
+    next = pieces.filter(({ bones }) => [...bones].some(bone => stopped.has(bone)));
+  }
   if (soft.size === 0 && garments.size === 0 && hair.size === 0) return null;
   return {
     breeze: [0.2, 0, 0.3], limbs: {},
@@ -40,9 +49,18 @@ export function guessPlan(vrm: VRM, roles: Readonly<Record<string, string>>, siz
       material, free: [{ bone: 'head', along: [0, -1, 0], from: 0.02 * size, to: 0.09 * size, most: 1, only: false }], thick: 0.015 * size, settings: HAIR,
     })),
     tissue: soft.size > 0 ? { nodes: [...soft], full: 0.8, settings: { ...TISSUE, cell: TISSUE.cell * size, reach: 0.014 * size } } : null,
-    springs: [...soft, ...[...garments.values()].flatMap(bones => [...bones])],
+    springs: [...soft, ...stopped],
   };
 }
+
+/** What a mesh hangs on, and whether it is loose cloth by itself. */
+interface Piece { readonly material: string; readonly bones: ReadonlySet<Object3D>; readonly flows: boolean }
+
+/** In how many places these chains end, wherever they begin. */
+const endsIn = (bones: ReadonlySet<Object3D>): number => {
+  const inner = new Set([...bones].map(({ parent }) => parent));
+  return [...bones].filter(bone => !inner.has(bone)).length;
+};
 
 function hangingOn(mesh: SkinnedMesh, loose: ReadonlySet<Object3D>): { corners: number; bones: Set<Object3D> } {
   const { skinIndex, skinWeight } = mesh.geometry.attributes;

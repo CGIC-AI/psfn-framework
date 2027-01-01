@@ -69,7 +69,7 @@ Spring bones decide what swings, and the stage sorts them by where they hang:
 | What it is | How it is recognised | What happens with it |
 | --- | --- | --- |
 | Soft parts | A chain on the trunk or an upper leg whose first bone is named after the part (`breast`, `bust`, `butt`, `belly`, `thigh` …), or a chain of one or two joints that carries skin | Tissue: sways, is pushed aside by an arm, gives way to a finger |
-| A garment | A `cloth` material with at least 60 vertices on three or more spring chains | Cloth: falls on her body, folds, and takes a hand |
+| A garment | A `cloth` material with at least 60 vertices on three or more spring chains, and whatever hangs on the same bones | Cloth: falls on her body, folds, and takes a hand |
 | Hair | A `hair` material with at least 60 vertices on spring chains | Keeps its springs and slides over skin and clothes |
 | Anything else, such as a ribbon, an earring or a cord | | Keeps its springs |
 
@@ -185,7 +185,7 @@ measured. Arms, hands and hair are kept out of her body on all of them.
 | --- | --- | --- | --- | --- |
 | Auto on a computer | yes | yes | yes | yes |
 | Auto on a phone or tablet, with fewer than 4 cores, or in a small view | yes | yes | yes | no |
-| Auto with at most 2 GB of memory, one core, or data saving on | no | no | no | no |
+| Auto or High with at most 2 GB of memory, one core, or data saving on | no | no | no | no |
 | **High** | yes | no | no | no |
 | **Light** | no | no | no | no |
 | **Ultra** | yes | yes | yes | yes |

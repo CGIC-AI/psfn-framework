@@ -131,7 +131,7 @@ describe('a human skeleton without a description', () => {
   });
 
   it('swings what is called hair and nothing of the body', () => {
-    const { scene } = sceneOf(rowsOf(STYLES.Mixamo!));
+    const { scene } = sceneOf([...rowsOf(STYLES.Mixamo!), ...['LeftForeArmTwist', 'CC_Base_L_ForearmTwist01', 'WaistGear', 'Heart'].map((name): Row => [name, 'mixamorig:LeftForeArm', 0, 0])]);
     expect([...humanFrom(scene)!.springBoneManager!.joints].map(({ bone }) => bone.name)).toEqual(['hair_front']);
   });
 

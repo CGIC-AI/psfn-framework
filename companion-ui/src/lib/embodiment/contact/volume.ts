@@ -18,7 +18,7 @@ export interface Reading {
   spot: number;
 }
 
-const UNKNOWN = 65535;
+const UNKNOWN = 0xffffffff;
 
 /**
  * How far every place around one part of a resting body is from its surface, on a grid. Costs nothing to ask,
@@ -28,7 +28,7 @@ export class Volume {
   private readonly size: readonly [number, number, number];
   private readonly low: readonly [number, number, number];
   private readonly far: Float32Array;
-  private readonly nearest: Uint16Array;
+  private readonly nearest: Uint32Array;
 
   /** `members` are the points that make up this part and its surroundings, `cell` is the width of the grid in metres. */
   constructor(private readonly spots: Spots, members: readonly number[], own: (spot: number) => boolean, private readonly cell: number) {
@@ -47,7 +47,7 @@ export class Volume {
     this.size = high.map((value, axis) => Math.max(2, Math.ceil((value + margin - this.low[axis]!) / cell) + 1)) as [number, number, number];
     const nodes = this.size[0] * this.size[1] * this.size[2];
     this.far = new Float32Array(nodes).fill(Infinity);
-    this.nearest = new Uint16Array(nodes).fill(UNKNOWN);
+    this.nearest = new Uint32Array(nodes).fill(UNKNOWN);
     this.nearSurface(members);
     this.fill();
   }

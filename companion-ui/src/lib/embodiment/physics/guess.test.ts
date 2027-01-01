@@ -42,6 +42,28 @@ describe('a plan for a model that brings none', () => {
     expect(hair.some(bone => plan.springs.includes(bone))).toBe(false);
   });
 
+  it('takes along what is sewn to a skirt, and counts chains whose first joint carries nothing', () => {
+    const skirt = wear('Skirt_CLOTH', 4);
+    const roots = skirt.map((bone) => {
+      const root = new Bone();
+      bone.parent!.add(root);
+      root.add(bone);
+      vrm.springBoneManager!.addJoint(new VRMSpringBoneJoint(root, bone));
+      return root;
+    });
+    const trim = wear('Gold trim', 1);
+    skirt[0]!.add(trim[0]!);
+    const ribbon = wear('Ribbon_CLOTH', 1);
+    const plan = guessPlan(vrm, guessRoles(vrm.scene), 1)!;
+    expect(plan.garments.map(({ material }) => material)).toEqual(['Skirt_CLOTH']);
+    expect(new Set(plan.springs)).toEqual(new Set([...skirt, ...roots]));
+    const mesh = vrm.scene.children.find(child => child instanceof SkinnedMesh && (child.material as MeshBasicMaterial).name === 'Gold trim') as SkinnedMesh;
+    mesh.skeleton.bones[0] = skirt[1]!;
+    const sewn = guessPlan(vrm, guessRoles(vrm.scene), 1)!;
+    expect(sewn.garments.map(({ material }) => material)).toEqual(['Skirt_CLOTH', 'Gold trim']);
+    expect(sewn.springs).not.toContain(ribbon[0]);
+  });
+
   it('leaves cords and figures without springs as they are', () => {
     wear('Cord_CLOTH', 1);
     expect(guessPlan(vrm, guessRoles(vrm.scene), 1)).toBeNull();

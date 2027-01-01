@@ -5,8 +5,8 @@ const WORDS: readonly (readonly [role: string, word: RegExp])[] = [
   ['teeth', /teeth|tooth|tongue|mouth|歯|舌|口/iu],
   ['eye', /eye(?!brow|lash|line)|iris|pupil|cornea|sclera|目|瞳/iu],
   ['hair', /hair|brow|lash|eyeline|ponytail|bangs|髪|眉|睫/iu],
-  ['fur', /fur\b|fluff|tail|animal.?ear|尻尾|耳毛/iu],
-  ['skin', /skin|body|face|head|\bears?\b|nail|肌|顔|体/iu],
+  ['fur', /fur\b|fluff|(?<!de)tail|animal.?ear|尻尾|耳毛/iu],
+  ['skin', /skin|body|(?<!sur)face|head|\bears?\b|nail|肌|顔|体/iu],
   ['metal', /metal|gold|silver|steel|chrome|buckle|zipper|金具/iu],
 ];
 const CLOTH = /cloth|outfit|dress|skirt|shirt|tops|bottoms|shoe|onepiece|服/iu;

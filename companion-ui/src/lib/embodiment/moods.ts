@@ -1,4 +1,4 @@
-import type { EmbodimentExpression } from '../../../../src/shared/contracts/embodiment-action.js';
+import type { EmbodimentExpression } from './protocol.js';
 import { smoothstep } from './ease.js';
 
 const ATTACK_SECONDS = 0.4;

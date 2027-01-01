@@ -1,4 +1,4 @@
-import type { EmbodimentExpression, EmbodimentTail } from '../../../../src/shared/contracts/embodiment-action.js';
+import type { EmbodimentExpression, EmbodimentTail } from './protocol.js';
 import { approach, smoothstep } from './ease.js';
 
 /** How a tail moves: how far its tip swings to each side, in radians, and how often in a second. */

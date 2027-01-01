@@ -1,5 +1,5 @@
 import { AnimationMixer, Raycaster, Texture, Vector2, Vector3, WebGLRenderer, type Object3D } from 'three';
-import type { EmbodimentActionPayload } from '../../../../src/shared/contracts/embodiment-action.js';
+import type { EmbodimentActionPayload } from './protocol.js';
 import { createOwnPicture, createStudioWall, type Backdrop } from './backdrop.js';
 import { Companion, measure, type StageMotion } from './companion.js';
 import type { Reaction, TurnState } from './director.js';

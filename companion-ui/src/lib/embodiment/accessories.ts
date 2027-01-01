@@ -1,7 +1,7 @@
 import { Object3D, Quaternion, Vector3 } from 'three';
 import type { GLTF } from 'three/addons/loaders/GLTFLoader.js';
 import { VRMSpringBoneJoint, type VRM } from '@pixiv/three-vrm';
-import type { EmbodimentEars, EmbodimentExpression, EmbodimentTail } from '../../../../src/shared/contracts/embodiment-action.js';
+import type { EmbodimentEars, EmbodimentExpression, EmbodimentTail } from './protocol.js';
 import type { TurnState } from './director.js';
 import { Ears, type EarSide } from './ears.js';
 import { approach } from './ease.js';
@@ -74,22 +74,24 @@ class Held {
 /** Ears, tail and whatever else a file poses along with her moods (glTF extras `psfnCompanion`). */
 export class Accessories {
   private readonly links: number;
-  private readonly ears = new Ears();
-  private readonly tail = new Tail();
+  private readonly ears: Ears;
+  private readonly tail: Tail;
   private readonly heldEars = new Held(OBEY_SECONDS.ears);
   private readonly heldTail = new Held(OBEY_SECONDS.tail);
   private twitches = 0;
   /** True while an ear or the tail is on its way to another pose. */
   moving = false;
 
-  private constructor(private readonly parts: readonly Part[]) {
+  private constructor(private readonly parts: readonly Part[], random: () => number) {
+    this.ears = new Ears(random);
+    this.tail = new Tail(random);
     this.links = parts.filter(({ ear }) => ear === null).length;
   }
 
-  static async read(gltf: GLTF, vrm: VRM): Promise<Accessories> {
+  static async read(gltf: GLTF, vrm: VRM, random: () => number = Math.random): Promise<Accessories> {
     const data = asObject(asObject(gltf.parser.json.extras)?.psfnCompanion);
     // Without this data, or with a later version of it, she is still herself with quiet ears.
-    if (data?.schema !== 'psfn.companion-motion/1') return new Accessories([]);
+    if (data?.schema !== 'psfn.companion-motion/1') return new Accessories([], random);
     const bones = new Map<string, Object3D>();
     for (const [name, value] of Object.entries(asObject(data.bones) ?? {})) {
       const node = asObject(value)?.node;
@@ -122,7 +124,7 @@ export class Accessories {
       };
     });
     refreshSprings(vrm, pivots);
-    return new Accessories(parts);
+    return new Accessories(parts, random);
   }
 
   /** Where her ears and her tail are right now, as far as she has any. */

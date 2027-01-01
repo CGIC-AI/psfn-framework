@@ -1,5 +1,4 @@
-import { COMPANION_SCREEN_BACKDROPS, type CompanionScreen } from '../../../../src/shared/contracts/companion-screen.js';
-import { EMBODIMENT_BACKDROPS, EMBODIMENT_LIGHTS } from '../../../../src/shared/contracts/embodiment-action.js';
+import { COMPANION_SCREEN_BACKDROPS, EMBODIMENT_BACKDROPS, EMBODIMENT_LIGHTS, type CompanionScreen } from './protocol.js';
 import { STAGE_SHOTS, type StageShot } from './framing.js';
 import { asObject } from './json.js';
 import { QUALITY_CHOICES, type QualityChoice } from './quality.js';

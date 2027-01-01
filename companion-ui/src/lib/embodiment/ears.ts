@@ -1,4 +1,4 @@
-import type { EmbodimentEars } from '../../../../src/shared/contracts/embodiment-action.js';
+import type { EmbodimentEars } from './protocol.js';
 import type { TurnState } from './director.js';
 import { approach, clamp, smoothstep } from './ease.js';
 

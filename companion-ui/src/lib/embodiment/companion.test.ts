@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Mesh, Quaternion, Ray, Vector3 } from 'three';
 import type { VRM, VRMHumanBoneName, VRMSpringBoneJoint } from '@pixiv/three-vrm';
-import type { EmbodimentActionPayload } from '../../../../src/shared/contracts/embodiment-action.js';
+import type { EmbodimentActionPayload } from './protocol.js';
 import { Companion, measure } from './companion.js';
 import { loadModel } from './load-model.js';
 import { touchReaction } from '../touch-reactions.js';
@@ -116,7 +116,7 @@ describe('Companion', () => {
         if (phase === 0.5) expect(place(vrm, swing).y).toBeGreaterThan(foot.y + 0.04);
       }
     }
-    companion.advance(STEP, WATCHING, false);
+    run(companion, 0.1);
     bones.forEach((bone, i) => expect(place(vrm, bone).distanceTo(rest[i]!)).toBeLessThan(1e-6));
   });
 
@@ -223,6 +223,36 @@ describe('Companion', () => {
     vi.restoreAllMocks();
     expect(tips[1]!.distanceTo(tips[0]!)).toBeLessThan(1e-6);
     expect(tips[2]!.distanceTo(tips[0]!)).toBeLessThan(1e-6);
+  });
+
+  it('lives the same life on every screen, and shows each picture at its own moment', async () => {
+    const live = async (rates: readonly number[]): Promise<{ shown: number[]; end: Quaternion[] }> => {
+      let chance = 7;
+      const model = await loadModel(companionModel(), signal);
+      const vrm = model.vrm!;
+      const companion = await Companion.from(model, vrm, { random: () => (chance = (chance * 16807) % 2147483647) / 2147483647 });
+      await companion.learn([{ id: 'wave', kind: 'gesture', gesture: 'wave', loop: false, data: motionFile({ seconds: 1, lift: 1.4 }) }], signal);
+      companion.act(action({ gesture: 'wave', expression: 'joy', holdMs: 3000 }));
+      const shown: number[] = [];
+      for (const rate of rates) for (let frame = 0; frame < rate; frame += 1) {
+        companion.advance(1 / rate, WATCHING, false);
+        shown.push(place(vrm, 'leftHand').y);
+      }
+      const end: Quaternion[] = [];
+      vrm.scene.traverse((object) => { if ('isBone' in object) end.push(object.quaternion.clone()); });
+      return { shown, end };
+    };
+    const usual = await live([60, 60, 60]);
+    for (const rates of [[30, 30, 30], [72, 72, 72], [90, 90, 90], [144, 144, 144], [60, 144, 30]]) {
+      const { shown, end } = await live(rates);
+      end.forEach((turn, at) => { expect(turn.angleTo(usual.end[at]!), `bone ${at} at ${rates}`).toBeLessThan(1e-4); });
+      if (rates[0] !== 144) continue;
+      // Between two steps no picture shows the same as the one before it, and none jumps.
+      const moves = shown.slice(20, 80).map((height, at) => Math.abs(height - shown[19 + at]!));
+      const most = Math.max(...usual.shown.slice(8, 34).map((height, at) => Math.abs(height - usual.shown[7 + at]!)));
+      expect(Math.min(...moves)).toBeGreaterThan(0);
+      expect(Math.max(...moves)).toBeLessThan(most * 0.6);
+    }
   });
 
   it('lets two runs of the same gesture blend into each other', async () => {

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import type { EmbodimentActionPayload } from '../../../../src/shared/contracts/embodiment-action.js';
+import type { EmbodimentActionPayload } from './protocol.js';
 import { leftOf } from './movements.js';
 
 const NOW = Date.parse('2026-01-01T00:10:00.000Z');

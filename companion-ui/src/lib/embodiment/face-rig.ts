@@ -1,6 +1,6 @@
 import { Float32BufferAttribute, Quaternion, Vector3, type BufferAttribute, type BufferGeometry, type InterleavedBufferAttribute, type Mesh, type Object3D } from 'three';
 import { VRMExpression, VRMExpressionMorphTargetBind, type VRM } from '@pixiv/three-vrm';
-import type { EmbodimentExpression } from '../../../../src/shared/contracts/embodiment-action.js';
+import type { EmbodimentExpression } from './protocol.js';
 import { clamp, smoothstep } from './ease.js';
 import { asObject } from './json.js';
 import type { Mouth } from './mouth.js';

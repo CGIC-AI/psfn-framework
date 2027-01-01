@@ -1,6 +1,6 @@
 import { Quaternion, Vector3, type Ray } from 'three';
 import type { VRM, VRMHumanBoneName } from '@pixiv/three-vrm';
-import type { CompanionTouchRegion } from '../../../../src/shared/contracts/companion-relay.js';
+import type { CompanionTouchRegion } from './protocol.js';
 
 /** Parts of her that can be touched. */
 export type BodyRegion = CompanionTouchRegion;

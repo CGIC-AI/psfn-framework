@@ -1,4 +1,4 @@
-import type { EmbodimentExpression } from '../../../../src/shared/contracts/embodiment-action.js';
+import type { EmbodimentExpression } from './protocol.js';
 import type { TurnState } from './director.js';
 import { approach } from './ease.js';
 

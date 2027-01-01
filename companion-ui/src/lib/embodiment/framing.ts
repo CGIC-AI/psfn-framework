@@ -1,4 +1,4 @@
-import { COMPANION_SCREEN_SHOTS } from '../../../../src/shared/contracts/companion-screen.js';
+import { COMPANION_SCREEN_SHOTS } from './protocol.js';
 
 /** Where the camera stands for each shot. Pure arithmetic: metres in, metres out. */
 

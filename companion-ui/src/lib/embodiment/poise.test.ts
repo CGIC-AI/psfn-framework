@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { EmbodimentExpression } from '../../../../src/shared/contracts/embodiment-action.js';
+import type { EmbodimentExpression } from './protocol.js';
 import { Poise } from './poise.js';
 
 const STEP = 1 / 60;

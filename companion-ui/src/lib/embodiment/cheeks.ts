@@ -1,6 +1,6 @@
 import { BufferAttribute, Quaternion, SkinnedMesh, Vector3, type BufferGeometry, type Mesh } from 'three';
 import { VRMExpressionMorphTargetBind, type VRM } from '@pixiv/three-vrm';
-import type { EmbodimentBlush, EmbodimentExpression, EmbodimentEyes } from '../../../../src/shared/contracts/embodiment-action.js';
+import type { EmbodimentBlush, EmbodimentExpression, EmbodimentEyes } from './protocol.js';
 import { approach, clamp, smoothstep } from './ease.js';
 
 /** How much each feeling brings the blood to her cheeks. */

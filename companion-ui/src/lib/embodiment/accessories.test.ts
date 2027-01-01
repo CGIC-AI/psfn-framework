@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { Quaternion, Vector3 } from 'three';
 import type { VRM } from '@pixiv/three-vrm';
-import type { EmbodimentExpression } from '../../../../src/shared/contracts/embodiment-action.js';
+import type { EmbodimentExpression } from './protocol.js';
 import { Accessories, type AccessoryWish } from './accessories.js';
 import { loadModel, type LoadedModel } from './load-model.js';
 import { companionModel, humanoidModel } from './model-fixture.js';

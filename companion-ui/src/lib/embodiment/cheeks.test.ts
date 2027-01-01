@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import type { Mesh } from 'three';
-import type { EmbodimentExpression } from '../../../../src/shared/contracts/embodiment-action.js';
+import type { EmbodimentExpression } from './protocol.js';
 import { BLUSHING, Flush, markCheeks } from './cheeks.js';
 import { loadModel } from './load-model.js';
 import { companionModel, FACE } from './model-fixture.js';

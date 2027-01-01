@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { EmbodimentEars } from '../../../../src/shared/contracts/embodiment-action.js';
+import type { EmbodimentEars } from './protocol.js';
 import type { TurnState } from './director.js';
 import { Ears, type EarPose } from './ears.js';
 

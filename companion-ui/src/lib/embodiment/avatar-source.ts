@@ -1,5 +1,4 @@
-import { avatarFilePath, avatarManifestPath } from '../../../../src/shared/contracts/avatar-manifest.js';
-import { EMBODIMENT_EXPRESSIONS, EMBODIMENT_GESTURES } from '../../../../src/shared/contracts/embodiment-action.js';
+import { EMBODIMENT_EXPRESSIONS, EMBODIMENT_GESTURES, avatarFilePath, avatarManifestPath } from './protocol.js';
 import type { StageMotion } from './companion.js';
 import { AvatarCache, retainAvatarOwner } from './avatar-cache.js';
 import { asObject } from './json.js';

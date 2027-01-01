@@ -1,7 +1,8 @@
 import { Box3, Mesh, SkinnedMesh, Vector3, type AnimationClip, type Object3D, type Ray } from 'three';
 import type { VRM, VRMHumanBoneName, VRMSpringBoneColliderGroup, VRMSpringBoneJoint } from '@pixiv/three-vrm';
 import { Accessories } from './accessories.js';
-import type { EmbodimentActionPayload } from '../../../../src/shared/contracts/embodiment-action.js';
+import type { EmbodimentActionPayload } from './protocol.js';
+import { Between } from './between.js';
 import { Blink } from './blink.js';
 import { COMMON, Contact } from './contact/contact.js';
 import { SURFACE } from './contact/strands.js';
@@ -27,6 +28,11 @@ const STANDING = 'standing';
 /** The smile that comes and goes by itself: whose it is, and how strong at most. */
 const HINT = { mood: 'approval', share: 0.3 } as const;
 
+/** She lives in steps of this length, in seconds, on every screen. */
+const STEP = 1 / 60;
+/** What a slow device has to make up for at most in one picture; the clock skips the rest. */
+const MOST_STEPS = 6;
+
 /** Where a hand makes her lean into it. */
 const LEANS_FROM: readonly (BodyRegion | null)[] = ['head', 'forehead', 'nose', 'cheek', 'lips', 'chin', 'ear'];
 
@@ -37,6 +43,8 @@ export interface CompanionOptions {
   readonly physics?: boolean;
   /** Keeps her hands, arms and hair out of her body. Off only to see what the motions alone would do. */
   readonly contact?: boolean;
+  /** Where her small habits get their chance from, 0 to 1. The same numbers make the same life. */
+  readonly random?: () => number;
 }
 
 /** A VRM animation and what it is for. */
@@ -52,12 +60,12 @@ export class Companion {
   hand: Ray | null = null;
   private handOn: BodyRegion | null = null;
   private readonly lean = new Lean();
-  private readonly director = new Director();
-  private readonly gaze = new Gaze();
-  private readonly blink = new Blink();
+  private readonly director: Director;
+  private readonly gaze: Gaze;
+  private readonly blink: Blink;
   private readonly flush = new Flush();
-  private readonly poise = new Poise();
-  private readonly hands = new Hands();
+  private readonly poise: Poise;
+  private readonly hands: Hands;
   private readonly face: FaceRig;
   private readonly body: Body;
   private readonly walk: Walk;
@@ -66,8 +74,17 @@ export class Companion {
   private readonly springs: readonly (readonly [joint: VRMSpringBoneJoint, obstacles: VRMSpringBoneColliderGroup[]])[];
   /** The time she has reached, in milliseconds since 1970. */
   private clock = Date.now();
+  private readonly between: Between;
+  /** Seconds that have passed since her last step. */
+  private owed = 0;
 
-  private constructor(private readonly vrm: VRM, private readonly accessories: Accessories, readonly figure: Figure, private readonly contact: Contact | null, readonly physics: Physics | null, lids: LidPlan) {
+  private constructor(private readonly vrm: VRM, private readonly accessories: Accessories, readonly figure: Figure, private readonly contact: Contact | null, readonly physics: Physics | null, lids: LidPlan, random: () => number) {
+    this.director = new Director(random);
+    this.gaze = new Gaze(random);
+    this.blink = new Blink(random);
+    this.poise = new Poise(random);
+    this.hands = new Hands(random);
+    this.between = new Between(vrm.scene, vrm.humanoid.normalizedHumanBonesRoot);
     this.restingHead = this.headPlace();
     this.springs = [...vrm.springBoneManager?.joints ?? []].map(joint => [joint, joint.colliderGroups]);
     this.walk = new Walk(vrm);
@@ -82,8 +99,8 @@ export class Companion {
     this.body.addClip(cheer.id, standingClip(vrm, true));
   }
 
-  static async from({ gltf }: LoadedModel, vrm: VRM, { roles = {}, physics = false, contact: feels = true }: CompanionOptions = {}): Promise<Companion> {
-    const accessories = await Accessories.read(gltf, vrm);
+  static async from({ gltf }: LoadedModel, vrm: VRM, { roles = {}, physics = false, contact: feels = true, random = Math.random }: CompanionOptions = {}): Promise<Companion> {
+    const accessories = await Accessories.read(gltf, vrm, random);
     const figure = measure(vrm.scene, vrm);
     const size = (figure.eyes - figure.hips) / COMMON;
     const contact = feels ? await Contact.of(vrm, roles, size).catch((error: unknown) => {
@@ -97,7 +114,7 @@ export class Companion {
     }) : null;
     // Simulated flesh gives way further than springs do.
     if (simulated && contact) contact.softness = 0.024;
-    return new Companion(vrm, accessories, figure, contact, simulated, parseLidPlan(gltf.parser.json.extras));
+    return new Companion(vrm, accessories, figure, contact, simulated, parseLidPlan(gltf.parser.json.extras), random);
   }
 
   /** Learns motions one after the other; she can use each of them as soon as it is read. */
@@ -148,12 +165,26 @@ export class Companion {
 
   /** Poses her for the next frame. `eye` is where the person watching looks from. */
   advance(seconds: number, eye: Vector3, still: boolean, stride?: Stride): void {
-    const shown = Math.min(seconds, 0.1);
+    const shown = Math.min(seconds, STEP * MOST_STEPS);
     this.clock += shown * 1000;
     this.catchUp();
-    // In one long step a strand of hair would jump through a shoulder and hang on its far side.
-    const steps = clamp(Math.round(seconds * 60), 1, 6);
-    for (let step = 0; step < steps; step += 1) this.move(shown / steps, eye, still, stride);
+    const { between } = this;
+    // A pose somebody asked for shall be there at once, and feet on a walk belong to the floor of this very picture.
+    if (still || this.poses.layer || stride) {
+      between.restore();
+      const steps = clamp(Math.round(shown / STEP), 1, MOST_STEPS);
+      for (let step = 0; step < steps; step += 1) this.move(shown / steps, eye, still, stride);
+      between.keep(true);
+      this.owed = 0;
+    } else {
+      this.owed += shown;
+      // A screen with the same rhythm shall not miss a step because of the last digit.
+      const steps = Math.max(between.begun ? 0 : 1, Math.floor(this.owed / STEP + 1e-6));
+      if (steps > 0) between.restore();
+      for (let step = 0; step < steps; step += 1) { this.move(STEP, eye, still); between.keep(); }
+      this.owed = Math.max(0, this.owed - steps * STEP);
+      between.show(this.owed / STEP);
+    }
     if (this.physics) {
       this.vrm.scene.updateMatrixWorld();
       this.physics.advance(shown, still, this.hand);

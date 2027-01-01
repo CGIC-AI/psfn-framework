@@ -1,6 +1,4 @@
-import type {
-  EmbodimentActionPayload, EmbodimentBlush, EmbodimentEars, EmbodimentExpression, EmbodimentEyes, EmbodimentGaze, EmbodimentGesture, EmbodimentTail,
-} from '../../../../src/shared/contracts/embodiment-action.js';
+import type { EmbodimentActionPayload, EmbodimentBlush, EmbodimentEars, EmbodimentExpression, EmbodimentEyes, EmbodimentGaze, EmbodimentGesture, EmbodimentTail } from './protocol.js';
 import { smoothstep } from './ease.js';
 import { MoodTimeline, RELEASE_SECONDS } from './moods.js';
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { EmbodimentActionPayload } from '../../../../src/shared/contracts/embodiment-action.js';
+import type { EmbodimentActionPayload } from './protocol.js';
 import { Director, type MotionInfo, type Reaction } from './director.js';
 
 const STEP = 1 / 60;

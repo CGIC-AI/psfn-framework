@@ -1,5 +1,4 @@
-import { EMBODIMENT_HOLD_MS, type EmbodimentActionPayload } from '../../../../src/shared/contracts/embodiment-action.js';
-import { heldFor, holdFor } from '../../../../src/shared/contracts/embodiment-hold.js';
+import { EMBODIMENT_HOLD_MS, heldFor, holdFor, type EmbodimentActionPayload } from './protocol.js';
 
 /** Something her body does, and when this page heard of it. */
 export interface ArrivedMovement {

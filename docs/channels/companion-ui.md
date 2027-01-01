@@ -459,7 +459,30 @@ shared by the gateway, the request-capability classifier, and the adapter:
   into the request-capability authorization flow; `companionUiPromptContent`
   is the exact prompt text source for the three prompt-bearing resources
   (`conversation.interact`, `shards.interact`, `conversation.audio`) and
-  synthesizes the bounded touch pseudo-prompt.
+  says in words what a touch was.
+
+## Touches
+
+A `conversation.touch` body holds `kind`, `region`, `count` (1–20) and
+`durationMs` (0–60 000), and nothing else. Each kind has its places; every other
+pair is refused, here and on `POST /v1/companion/stimuli`:
+
+| Kind | Region |
+| --- | --- |
+| `headpat` | `head` |
+| `petting` | `head`, `cheek`, `ear`, `tail` |
+| `hug` | `body` |
+| `kiss`, `poke` | `cheek` |
+| `hold` | `hand` |
+
+She reads one sentence from a fixed set, in brackets, such as
+`[Your Partner strokes your head for about eight seconds.]`. It says how long the
+touch lasted, or how often it came. `describeCompanionTouch` in
+`src/shared/contracts/companion-relay.ts` writes it for both paths, next to the
+lists; no caller can add words. The gateway sends the sentence and the agent
+compares it with the signed body, so both must run the same release: while only one
+of them is updated, touches are refused. Older threads keep the line they
+were written with (`[Authenticated device touch: …]`).
 
 ## Chat attachments
 
@@ -921,8 +944,9 @@ The client is a React 19 + Vite PWA rooted at `companion-ui/src`:
   toast layer for approval and artifact cards, an Activity drawer (the
   redacted event-bus transparency surface with All / Messages / Artifacts /
   Approvals / Voice / Tools / System / Errors filters), and a Settings
-  drawer. Taps on the sprite are coalesced for three seconds and sent as one
-  bounded `conversation.touch` interaction.
+  drawer. Touches are coalesced until she has been left alone for three seconds
+  and sent as one bounded `conversation.touch` interaction. While a finger is on
+  her, her body answers on the screen and nothing is sent.
 - `CompanionGatewayClient` (`lib/api/gateway-client.ts`) owns the socket:
   connect sends `session.configure`, waits for `session.ready`, validates
   request ids (`validCompanionRequestId`), correlates results, tracks the

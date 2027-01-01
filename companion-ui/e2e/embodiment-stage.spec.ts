@@ -73,6 +73,45 @@ test('simulates her clothes beside the page in the ultra quality, and leaves the
   expect(complaints).toEqual([]);
 });
 
+test('leans into a hand that strokes her head, answers before it lifts, and hands on one message', async ({ page }) => {
+  const complaints = await open(page);
+  // Her head's own small movements stay away.
+  await page.evaluate(() => { let asked = 0; Math.random = () => 0.99 + (asked += 1) * 1e-9; });
+  const touch = await page.evaluateHandle(() => window.fixture.openToTouch());
+  await touch.evaluate(async ({ stage }) => {
+    stage.setShot('face');
+    await stage.load({ data: window.fixture.companionModel() });
+  });
+  const seen = () => touch.evaluate(async ({ canvas, answers, sent }) => (
+    { across: (await window.fixture.look(canvas)).across, answers: [...answers], sent: [...sent] }));
+  const box = await touch.evaluate(({ canvas }) => canvas.getBoundingClientRect().toJSON() as DOMRect);
+  const at = (across: number) => [box.x + box.width * across, box.y + box.height * 0.42] as const;
+  await page.waitForTimeout(1000);
+  const before = await seen();
+  await page.mouse.move(...at(0.5));
+  await page.mouse.down();
+  await page.mouse.move(...at(0.65), { steps: 8 });
+  await page.waitForTimeout(1500);
+  const right = await seen();
+  await page.mouse.move(...at(0.35), { steps: 16 });
+  await page.waitForTimeout(1500);
+  const left = await seen();
+  await page.mouse.up();
+  await page.waitForTimeout(3000);
+  const after = await seen();
+  await touch.evaluate(({ stage }) => { stage.dispose(); });
+
+  expect(before.answers).toEqual([]);
+  expect(right.answers[0]).toBe('petting');
+  expect(left.answers.length).toBeGreaterThan(right.answers.length);
+  expect(left.sent).toEqual([]);
+  expect(right.across).toBeGreaterThan(before.across + 0.004);
+  expect(left.across).toBeLessThan(before.across - 0.004);
+  expect(Math.abs(after.across - before.across)).toBeLessThan(0.002);
+  expect(after.sent).toMatchObject([{ kind: 'petting', region: 'head' }]);
+  expect(complaints).toEqual([]);
+});
+
 test('joins in a motion that arrives while she holds it, and lets go on time although nobody was looking', async ({ page }) => {
   await open(page);
   const hand = await page.evaluate(async () => {

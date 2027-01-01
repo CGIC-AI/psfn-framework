@@ -439,7 +439,8 @@ and previews need `artifact` output, `tool.activity` needs `tool_activity`, and
 `approval.decision` from a satellite without `approvals` is rejected with an
 `error-event`; failures are classified by HTTP status (401/403 auth/scope, 404
 unknown approval, 409 already resolved). Touch payloads are validated enums
-(kind `headpat|petting|hug|kiss`, region `head|cheek|body`, count 1–20,
+(kind `headpat|petting|hug|kiss|hold|poke`, region
+`head|cheek|body|ear|hand|tail`, count 1–20,
 duration 0–60000 ms) and a 429 from PSFN maps to a "cooling down" error
 ([`server.ts`](/apps/satellite-hub/src/ts/hub/server.ts#L449-L512)).
 

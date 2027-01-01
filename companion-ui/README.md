@@ -311,7 +311,7 @@ await showAvatar(stage, source, manifest, { signal });
 stage.setTurn('talking');
 stage.setSpeech(analyser); // a Web Audio AnalyserNode on what she says
 stage.act(action); // an `embodiment.action` as the gateway sends it
-stage.react(reaction); // her first answer to a touch on this screen
+stage.react(reaction); // her first answer to a touch on this screen; `onTouch` tells where she was touched
 stage.dispose();
 ```
 
@@ -327,6 +327,28 @@ height 0, and a way to mix two times of day. `light.ts` holds the lights that fa
 her for every room and time. The apartment in `room/` comes from one Blender script,
 `scripts/build_apartment.py`, which models it and bakes its light; nothing in it is
 from anybody else.
+
+#### Touching her
+
+| On her | Gesture | What the conversation hears |
+| --- | --- | --- |
+| head | tap or a resting finger | `headpat` |
+| head, cheek, ear, tail | stroke | `petting` |
+| cheek | tap / double tap | `poke` / `kiss` |
+| hand | hold | `hold` |
+| body | hold | `hug` |
+
+A tap on an ear makes it twitch, and a tap on her body or hand gets a glance; neither
+is a message. Dragging from her body or hand turns the view, unless the finger has lain
+still there first. Ears and a tail can be touched only on a model that has them
+(`psfnCompanion` in the glTF extras).
+
+`touch.ts` finds the place, `lib/touch-gestures.ts` makes gestures of fingers and
+`lib/touch-reactions.ts` holds her first answers. She answers while the stroke goes on;
+one message follows when it is over. In every quality the stage keeps
+`Companion.hand`, the ray through the finger on her, up to date for each frame. It is
+null while no finger is on her. Her head leans into it, but not with reduced motion or in
+a photo pose.
 
 #### Physics in the Ultra quality
 
@@ -353,7 +375,8 @@ Cloth gets loose between `from` and `to`, in metres below a humanoid bone (or al
 are nodes whose spring bones the simulation replaces. `plan.ts` holds every setting.
 
 `AVATAR_FOLDER=<folder with manifest.json> npm run lab` opens the stage with every choice
-in the address, on port 18431. `lab/add-physics.mjs` writes plans into copies of models,
+in the address, on port 18431. She can be touched there as in the app; the page shows the
+words she would read, and sends nothing. `lab/add-physics.mjs` writes plans into copies of models,
 and `lab/capture.mjs` takes pictures and measures speed on the real graphics card. After a change in `physics/src`, run
 `npm run physics:build` (it needs Rust) and commit the module; `npm run physics:check`
 says whether the two still belong together.
@@ -528,8 +551,8 @@ conversation lists, sidebars, top banners, or always-visible debug panels.
   control, and send button.
 - Floating sprite: reflects high-level local state such as attentive, speaking,
   listening, thinking, tool-use, or error. Tapping her gives immediate local
-  headpat feedback; taps are coalesced for three seconds and sent as one bounded
-  typed interaction.
+  headpat feedback; taps are coalesced until three quiet seconds have passed and sent
+  as one bounded typed interaction.
 - Contextual toast layer: holds errors and approval/artifact cards
   above the composer.
 

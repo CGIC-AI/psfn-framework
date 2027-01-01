@@ -280,8 +280,9 @@ provisional.
 }
 ```
 
-`kind` is `headpat`, `petting`, `hug`, or `kiss`; `region` is `head`, `cheek`,
-or `body`. Counts are limited to 1–20 and duration to 0–60000 ms. Clients must
+`kind` is `headpat` (region `head`), `petting` (`head`, `cheek`, `ear` or
+`tail`), `hug` (`body`), `kiss` or `poke` (`cheek`), or `hold` (`hand`). PSFN
+refuses any other pair. Counts are limited to 1–20 and duration to 0–60000 ms. Clients must
 coalesce rapid taps before sending. The Hub sends no caller-authored prose:
 PSFN validates the enum payload, applies an independent cooldown, and authors
 the primary-user description.

@@ -1120,6 +1120,7 @@ export async function handleMessageForTurn(
       wikiContextBlock,
       disclosureMemorySources: preTurnState.disclosureMemorySources,
       disclosureBiographicalSources: preTurnState.disclosureBiographicalSources,
+      calendarContext: preTurnState.calendarContext,
       disclosureWikiSources: preTurnState.disclosureWikiSources,
       scratchpadBlock: preTurnState.scratchpadBlock,
       turnBudgetCharacteristics,
@@ -1159,6 +1160,7 @@ export async function handleMessageForTurn(
         conversationChannelEpoch: currentChannelClassificationEpoch(conversationScope.channelId),
         memorySources: preTurnState.disclosureMemorySources,
         biographicalSources: preTurnState.disclosureBiographicalSources,
+        calendarSources: preTurnState.calendarContext?.sources,
         wikiSources: preTurnState.disclosureWikiSources,
         toolResultSources: [],
       }));
@@ -1488,6 +1490,7 @@ export async function handleMessageForTurn(
       conversationChannelEpoch: currentChannelClassificationEpoch(conversationScope.channelId),
       memorySources: preTurnState.disclosureMemorySources,
       biographicalSources: preTurnState.disclosureBiographicalSources,
+      calendarSources: preTurnState.calendarContext?.sources,
       wikiSources: preTurnState.disclosureWikiSources,
       toolResultSources: toolResultDisclosureSources,
     });
@@ -1499,6 +1502,7 @@ export async function handleMessageForTurn(
       effectiveSensitivity: generationDisclosureLineage.effectiveSensitivity,
       sourceCount: generationDisclosureLineage.sourceCount,
       wikiSourceCount: preTurnState.disclosureWikiSources.length,
+      calendarSourceCount: preTurnState.calendarContext?.sources.length ?? 0,
       toolResultSourceCount: toolResultDisclosureSources.length,
       hasUnclassifiedSource: generationDisclosureLineage.hasUnclassifiedSource,
       permittedDestinationKinds: generationDisclosureLineage.permittedDestinations.map(constraint => constraint.kind),

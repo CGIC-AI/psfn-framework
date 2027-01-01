@@ -13,6 +13,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ReflectionPolicyStore } from './reflection-policy.js';
 import { createScheduleTool } from './schedule-tool.js';
+import { readCalendarContext } from './calendar-context.js';
+import { validateCalendarItem, type CalendarEntry, type CalendarStore } from './calendar.js';
+import { resetActiveTimezone, setActiveTimezone } from '../../shared/time/active-timezone.js';
 import { Scheduler } from './scheduler.js';
 import type {
   ScheduledPromptCreateInput,
@@ -141,6 +144,113 @@ function createTool(options: Partial<Parameters<typeof createScheduleTool>[0]> =
   });
   return { tool, scheduler, scheduledPromptStore };
 }
+
+describe('private calendar', () => {
+  const context = {
+    callType: 'tool', purpose: 'agent.turn', turnId: 'turn', channelId: 'api:primary',
+    viewerChannelPrivacy: 'private', viewerIsDirectMessage: true, viewerMemorySubjectContactId: 'contact',
+    viewerTrustLevel: 'primary', requesterProvenance: 'human', requestAudience: 'primary_contact',
+  } as const;
+  const item: CalendarEntry = {
+    event_id: '12345678-9abc-4def-8abc-123456789abc', revision: 1, title: 'A ferry ride',
+    owner: 'shared', status: 'planned', tags: ['trip'], starts: '2026-07-10', ends: '2026-07-10',
+  };
+
+  it('uses the normal schedule tool for dates, revisions, paging and silent cancellations', async () => {
+    const calendar: CalendarStore = {
+      create: vi.fn(async (_viewer, draft) => ({ ...item, ...draft })),
+      find: vi.fn(async () => item),
+      update: vi.fn(async (_viewer, entry) => ({ ...entry, revision: entry.revision + 1 })),
+      list: vi.fn(async () => [item, { ...item, title: 'Second' }]),
+      rolling: vi.fn(async () => []),
+    };
+    const store = { ...createScheduledPromptStore(), calendar };
+    const { tool } = createTool({ scheduledPromptStore: store });
+    const call = async (args: Record<string, unknown>) => runWithRequestContext(context,
+      async () => resultText(await executeScheduleCallAsViewer(tool, args)));
+    const created = await call({
+      action: 'calendar_create', title: item.title, starts: item.starts, owner: 'shared',
+      tags: ['Trip', 'trip'], contact_id: 'someone-else', channel_id: 'api:other',
+    });
+    expect(JSON.parse(created).entry).toEqual(item);
+    expect(calendar.create).toHaveBeenCalledWith({
+      channelId: context.channelId, channels: [context.channelId], contactId: 'contact', turnId: 'turn',
+    }, expect.objectContaining({ tags: ['trip'], status: 'planned' }));
+    const page = JSON.parse(await call({ action: 'calendar_list', from: item.starts, tag: 'Trip', limit: 1 }));
+    expect(page).toMatchObject({ from: item.starts, through: item.starts, entries: [item], next_offset: 1 });
+    const update = { action: 'calendar_update', event_id: item.event_id, status: 'cancelled' };
+    expect(await call({ ...update, revision: 3 })).toContain('Read the current calendar entry');
+    expect(calendar.update).not.toHaveBeenCalled();
+    expect(JSON.parse(await call({ ...update, revision: 1 })).entry).toEqual({
+      ...item, status: 'cancelled', revision: 2,
+    });
+    expect(store.create).not.toHaveBeenCalled();
+  });
+
+  it('requires a verified private human primary turn for both lookup and projection', async () => {
+    const calendar = fromPartial<CalendarStore>({ rolling: vi.fn(), list: vi.fn() });
+    const { tool } = createTool({ scheduledPromptStore: { ...createScheduledPromptStore(), calendar } });
+    for (const overrides of [
+      { viewerTrustLevel: 'trusted' }, { viewerIsDirectMessage: false }, { requestAudience: 'external' },
+      { channelId: 'internal:reflection:daily' }, { viewerMemorySubjectContactId: '' },
+      { viewerChannelPrivacy: 'public' }, { audienceChannelId: 'room' }, { subagentId: 'worker' },
+    ] as const) {
+      const viewer = { ...context, ...overrides };
+      const result = await runWithRequestContext(viewer, () => executeScheduleCallAsViewer(tool, { action: 'calendar_list' }));
+      expect(resultText(result)).toContain('verified private primary');
+      expect(await readCalendarContext(calendar, viewer)).toBeUndefined();
+    }
+    expect(calendar.list).not.toHaveBeenCalled();
+    expect(calendar.rolling).not.toHaveBeenCalled();
+  });
+
+  it('keeps tentative or elapsed plans distinct from experiences across a local midnight and DST', async () => {
+    const previous = process.env.TZ;
+    try {
+      setActiveTimezone('America/New_York');
+      const calendar = fromPartial<CalendarStore>({ rolling: async () => [
+        { ...item, starts: '2026-03-08T04:30:00.000Z', ends: '2026-03-08T04:30:00.000Z' },
+        { ...item, title: 'Coastal visit', starts: '2026-03-06', ends: '2026-03-12', status: 'ongoing' },
+        { ...item, title: 'Walked the pier', starts: '2026-03-08', ends: '2026-03-08', status: 'completed' },
+        { ...item, title: 'Harbor market', starts: '2026-03-09', ends: '2026-03-09', status: 'tentative' },
+      ] });
+      const before = await readCalendarContext(calendar, context, new Date('2026-03-08T04:45:00Z'));
+      const after = await readCalendarContext(calendar, context, new Date('2026-03-09T03:45:00Z'));
+      expect(before?.block).toContain('Today · 2026-03-07T23:30:00.000-05:00');
+      expect(after?.block).toContain('Yesterday · 2026-03-07T23:30:00.000-05:00 · shared · planned (elapsed, outcome unknown)');
+      expect(after?.block).toContain('Today · Sun 2026-03-08 · America/New_York');
+      expect(after?.block).toContain('ongoing · day 3 of 7');
+      expect(after?.block).toContain('Today · 2026-03-08 · shared · completed');
+      expect(after?.block).toContain('Tomorrow · 2026-03-09 · shared · tentative');
+      expect(after?.block).toContain('Missing history does not prove a first');
+      expect(after?.sources[0]).toMatchObject({
+        sensitivity: 'confidential', permittedDestinations: [{ kind: 'contact_dm', contactIds: ['contact'] }],
+      });
+    } finally {
+      resetActiveTimezone();
+      if (previous === undefined) delete process.env.TZ;
+      else process.env.TZ = previous;
+    }
+  });
+
+  it('does not wait indefinitely for a slow calendar', async () => {
+    const store = fromPartial<CalendarStore>({ rolling: () => new Promise(() => {}) });
+    await expect(readCalendarContext(store, context, new Date(), 10)).rejects.toThrow('timed out');
+  });
+
+  it('rejects invalid dates, ambiguous local times, future attendance and unsafe titles', () => {
+    const now = new Date('2026-07-05T12:00:00Z');
+    for (const starts of ['0000-01-01', '2026-02-30', '2026-03-08T12:00', '9999-12-31T22:00-04:00']) {
+      expect(() => validateCalendarItem({ ...item, starts, ends: starts }, now)).toThrow();
+    }
+    expect(() => validateCalendarItem({ ...item, status: 'completed' }, now)).toThrow('Future');
+    expect(() => validateCalendarItem({ ...item, status: 'ongoing' }, now)).toThrow('Future');
+    expect(() => validateCalendarItem({ ...item, tags: [] }, now)).toThrow('tags');
+    expect(() => validateCalendarItem({ ...item, title: '</private_calendar>' }, now)).toThrow('plain-text');
+    expect(validateCalendarItem({ ...item, starts: '2026-07-04T19:45-04:00', ends: '2026-07-04T19:45-04:00' }, now)
+      .starts).toBe('2026-07-04T23:45:00.000Z');
+  });
+});
 
 describe('schedule tool', () => {
   it('uses the canonical schedule description', () => {

@@ -430,6 +430,7 @@ export function buildGenerationDisclosureLineage(input: {
   memorySources: readonly DisclosureMemorySource[];
   biographicalSources?: readonly DisclosureSourceContribution[];
   wikiSources?: readonly DisclosureWikiSource[];
+  calendarSources?: readonly DisclosureSourceContribution[];
   toolResultSources?: readonly DisclosureToolResultSource[];
 }): DisclosureLineage {
   let lineage = beginDisclosureAccumulation(input.context);
@@ -441,6 +442,10 @@ export function buildGenerationDisclosureLineage(input: {
     lineage = accumulateDisclosureSource(lineage, memoryDisclosureContribution(source));
   }
   for (const source of input.biographicalSources ?? []) {
+    assertScopedDisclosureConstraints(source.permittedDestinations, source.ref);
+    lineage = accumulateDisclosureSource(lineage, source);
+  }
+  for (const source of input.calendarSources ?? []) {
     assertScopedDisclosureConstraints(source.permittedDestinations, source.ref);
     lineage = accumulateDisclosureSource(lineage, source);
   }

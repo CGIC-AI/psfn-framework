@@ -49,7 +49,7 @@ export const OPERATIONS_TOOL_CONTRACTS = {
       action('world_note', ['world', 'note_text'], ['note_about']),
     ],
     output: 'It returns reference documents, search matches, world notes, or queues a shared-world proposal for operator review; semantic search fails closed when unwired.',
-    guidance: 'Use wiki for structured reference docs, plans, and world notes, not personal projects, wishes, or wardrobe looks (use projects), short-term working notes (use scratchpad), atomic memories (use memory), or personal reflections (use journal).',
+    guidance: 'Use schedule for calendar dates. Use wiki for detailed itineraries, reference docs and world notes, not personal projects, wishes, or wardrobe looks (use projects), short-term working notes (use scratchpad), atomic memories (use memory), or personal reflections (use journal).',
     example: { action: 'search', query: 'greenhouse watering protocol' },
   },
   projects: {
@@ -77,9 +77,12 @@ export const OPERATIONS_TOOL_CONTRACTS = {
     example: { action: 'project_list' },
   },
   schedule: {
-    purpose: 'Manage durable follow-ups, reminders, heartbeat templates, and one-shot scheduled prompts.',
+    purpose: 'Keep a private calendar and manage follow-ups, reminders, templates and scheduled prompts.',
     actions: [
       action('list', [], ['limit', 'contact_id', 'include_activated', 'include_completed', 'include_dismissed']),
+      action('calendar_list', [], ['from', 'through', 'owner', 'tag', 'limit', 'offset']),
+      action('calendar_create', ['title', 'owner', 'starts', 'tags'], ['ends', 'status', 'parent_id']),
+      action('calendar_update', ['event_id', 'revision'], ['title', 'owner', 'starts', 'ends', 'tags', 'status', 'parent_id']),
       action('create_follow_up', ['content', 'channel_id', 'channel_type'], ['priority', 'timing', 'due_at', 'contact_id', 'source_message_id', 'context_summary', 'wake_conditions']),
       action('activate_follow_up', ['follow_up_id'], ['activation_reason']),
       action('create_reminder', ['title', 'content', 'due_at', 'channel_id', 'channel_type'], ['kind', 'classification', 'reminder_schedule', 'reason', 'contact_id', 'source_message_id']),
@@ -92,7 +95,7 @@ export const OPERATIONS_TOOL_CONTRACTS = {
       action('schedule_prompt', ['name', 'prompt'], [], { id: 'schedule_prompt', requiredAnyOf: [['delay_minutes'], ['run_at']], rule: 'supply exactly one timing field' }),
     ],
     output: 'It returns durable identifiers or run state and does not replace untimed active commitments managed through concerns.',
-    guidance: 'Do not invent registry-category verbs; only the concrete actions above are callable.',
+    guidance: 'Calendar dates are silent. Record agreed plans, changes and shared experiences as they arise. Check existing dates before creating. Use calendar_update with status cancelled to cancel. Use reminders for alerts.',
     example: { action: 'schedule_prompt', name: 'check seedlings', prompt: 'Review the greenhouse notes.', delay_minutes: 60 },
   },
   north_star: {

@@ -60,6 +60,7 @@ export async function wireReflectionRuntime(
     runtimeOptions,
   });
 
+  agentLoop.calendarStore = runtimeOptions.scheduledPromptStore?.calendar;
   if (runtimeOptions.scheduledPromptStore) {
     const rehydratedCount = await rehydrateScheduledPromptTasks({
       scheduler,

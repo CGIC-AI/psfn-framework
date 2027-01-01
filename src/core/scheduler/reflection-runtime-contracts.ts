@@ -79,6 +79,7 @@ import type {
 export const DEFERRED_REFLECTION_ACTION_KIND = 'heartbeat.run_template';
 
 export interface ReflectionAgent {
+  calendarStore?: import('./calendar.js').CalendarStore;
   handleMessage(message: SubstrateMessage): Promise<{
     content: string;
     metadata?: {

@@ -210,6 +210,7 @@ export interface TurnExecutionAdapterOptions {
     destination: ArtifactEgressDestination,
   ) => Promise<void>;
   memoryExtractor: MemoryExtractor | null;
+  calendarStore?: import('../../scheduler/calendar.js').CalendarStore;
   wikiRetrieval: WikiRetrievalPort | null;
   placesRegistry?: import('../../../shared/contracts/places-registry.js').PlacesRegistryConfig | undefined;
   /** Fallback situated place for placeless turns (dual-presence seam, vinz.29). */
@@ -271,6 +272,7 @@ export function createTurnExecutionRuntimeAdapter(
       ? { shareApprovedArtifacts: options.shareApprovedArtifacts }
       : {}),
     memoryExtractor: options.memoryExtractor,
+    calendarStore: options.calendarStore,
     wikiRetrieval: options.wikiRetrieval,
     placesRegistry: options.placesRegistry,
     ...(options.resolveSituatedFallbackPlaceId

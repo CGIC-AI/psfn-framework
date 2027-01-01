@@ -395,6 +395,9 @@ export const TOOL_CONFORMANCE_ACTION_REGISTRY:
   },
   schedule: {
     list: safeRead({ action: 'list' }),
+    calendar_list: SCHEMA_ASSERT,
+    calendar_create: SCHEMA_ASSERT,
+    calendar_update: SCHEMA_ASSERT,
     create_follow_up: SCHEMA_ASSERT,
     activate_follow_up: SCHEMA_ASSERT,
     create_reminder: SCHEMA_ASSERT,

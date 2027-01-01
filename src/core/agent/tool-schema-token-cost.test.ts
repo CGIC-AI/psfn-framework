@@ -140,13 +140,14 @@ describe('full callable catalog schema token cost', () => {
       // +148 bytes / +31 tokens after.
       // psfn-framework-efgd5 describes current photo handles on generate_image.
       // +98 bytes / +20 tokens before, +300 bytes / +65 tokens after.
-      beforeTokens: 18_919,
-      afterTokens: 23_145,
-      deltaTokens: 4_226,
-      beforeBytes: 88_418,
-      afterBytes: 105_133,
-      providerSchemaHash: '5049b819e141d1799495f80ff7b1db7ece7ee5d1c5d96c1a532538762ff60d5a',
-      parameterSchemaHash: 'f080635135864e8d8d0866215d50d3598aa4aa24951bc591ee89d4c7b9271c29',
+      // Calendar actions on schedule add 285 tokens before and 387 after descriptions.
+      beforeTokens: 19_204,
+      afterTokens: 23_532,
+      deltaTokens: 4_328,
+      beforeBytes: 89_668,
+      afterBytes: 106_798,
+      providerSchemaHash: '386ac3d8837fedd178e4b33d4b90150d8c139b4b7d0fcc9f4f3169a9dc6a143d',
+      parameterSchemaHash: 'ee039608c9e283016b071843d5d9efad44778ae6ef771785b62a31b0ba2f72e0',
     });
 
     // The additional description tokens affect an uncached request. A stable

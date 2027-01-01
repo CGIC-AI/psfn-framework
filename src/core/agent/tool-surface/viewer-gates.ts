@@ -209,6 +209,9 @@ export const TOOL_VIEWER_GATE_DECISIONS: Readonly<Record<string, Readonly<Record
   },
   schedule: {
     list: inTool('follow-ups and reminders only where canViewerReadStoredSession admits their conversation; planned prompts and reflection templates, whose names the companion chose, as items of an internal channel (schedule-visibility)'),
+    calendar_list: inTool('only private primary contact dates in the verified conversation'),
+    calendar_create: inTool('source and audience derived from the verified primary turn'),
+    calendar_update: inTool('same private audience and expected entry revision'),
     create_follow_up: inTool('refuses a target conversation the viewer cannot read'),
     activate_follow_up: inTool('only follow-ups visible to this conversation'),
     create_reminder: inTool('refuses a target conversation the viewer cannot read'),

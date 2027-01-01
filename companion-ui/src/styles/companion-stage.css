@@ -298,6 +298,16 @@
   overflow-wrap: anywhere;
 }
 
+.stage-wardrobe .stage-choice button {
+  min-height: 44px;
+  padding-inline: 0.5rem;
+}
+
+.stage-wardrobe button[aria-disabled="true"] {
+  cursor: progress;
+  opacity: 0.72;
+}
+
 .stage-choice svg {
   width: 1.35rem;
   height: 1.35rem;
@@ -345,7 +355,11 @@ body:has(.on-stage)::after {
     display: inline-flex;
   }
 
-  .stage-controls[data-open="place"] .stage-controls-toggle { display: none; }
+  .stage-controls[data-open="place"] .stage-controls-toggle,
+  .stage-controls[data-open="place"] .stage-wardrobe-toggle,
+  .stage-controls[data-open="wardrobe"] .stage-controls-toggle,
+  .stage-controls[data-open="wardrobe"] .stage-place-toggle,
+  .stage-controls[data-open="shots"] .stage-wardrobe-toggle { display: none; }
 
   .stage-controls:not([data-open="shots"]) .stage-shots {
     display: none;

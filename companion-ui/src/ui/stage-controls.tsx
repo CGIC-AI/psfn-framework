@@ -56,10 +56,49 @@ function Choice<Word extends string>({ title, words, names, icons, chosen, onCho
 }
 
 interface Wardrobe {
-  readonly options: readonly { id: string; outfit?: string }[];
+  readonly options: readonly { id: string; variant?: string; outfit?: string }[];
+  readonly problem: string | null;
   readonly worn: string;
   readonly changing: string | null;
   choose: (id: string) => void;
+}
+
+function WardrobePicker({ options, worn, changing, choose, problem }: Wardrobe) {
+  const selected = options.find(option => option.id === worn) ?? options[0];
+  const variants = [...new Set(options.map(option => option.variant))];
+  const outfits = options.filter(option => option.variant === selected?.variant);
+  const next = options.find(option => option.id === changing);
+  return (
+    <div className="stage-place stage-wardrobe" role="dialog" aria-label="Wardrobe">
+      {variants.length > 1 && <div className="stage-choice stage-outfits" role="group" aria-label="Model" aria-busy={changing !== null}>
+        <h3>Model</h3>
+        <div>
+          {variants.map(variant => {
+            const first = options.find(option => option.variant === variant)!;
+            const current = selected?.variant === variant;
+            return (
+              <button type="button" key={first.id} aria-pressed={current} aria-disabled={changing !== null}
+                onClick={() => { if (!current && changing === null) choose(first.id); }}>
+                <span>{!current && next?.id === first.id ? 'Loading…' : variant ?? 'Original'}</span>
+              </button>
+            );
+          })}
+        </div>
+      </div>}
+      {outfits.length > 1 && <div className="stage-choice stage-outfits" role="group" aria-label="Outfit" aria-busy={changing !== null}>
+        <h3>Outfit</h3>
+        <div>
+          {outfits.map(({ id, outfit }) => (
+            <button type="button" key={id} aria-pressed={worn === id} aria-disabled={changing !== null}
+              onClick={() => { if (worn !== id && changing === null) choose(id); }}>
+              <span>{changing === id ? 'Changing…' : outfit ?? 'Original'}</span>
+            </button>
+          ))}
+        </div>
+      </div>}
+      {problem && <p role="alert">{problem}</p>}
+    </div>
+  );
 }
 
 const CAMERA_ICONS: Record<RoomMode, LucideIcon> = { live: SwitchCamera, photo: Camera, selfie: ScanFace, scene: GalleryHorizontal };
@@ -95,8 +134,7 @@ function PoseMoment({ poses }: { poses: PhotoPoseControls }) {
 }
 
 /** What she stands in: the room, its light, and how she is drawn. */
-function PlacePanel({ scene, wardrobe, hasPicture, problem, live, poses, onLive, ar, onAR, xr, onXR, onScene, onPicture }: {
-  wardrobe?: Wardrobe | null;
+function PlacePanel({ scene, hasPicture, problem, live, poses, onLive, ar, onAR, xr, onXR, onScene, onPicture }: {
   scene: StageScene;
   hasPicture: boolean;
   problem: string | null;
@@ -119,18 +157,6 @@ function PlacePanel({ scene, wardrobe, hasPicture, problem, live, poses, onLive,
   };
   return (
     <div className="stage-place" role="dialog" aria-label="Room and light">
-      {wardrobe && <div className="stage-choice stage-outfits" role="group" aria-label="Outfit" aria-busy={wardrobe.changing !== null}>
-        <h3>Outfit</h3>
-        <div>
-          {wardrobe.options.map(({ id, outfit }) => (
-            <button type="button" key={id} aria-pressed={wardrobe.worn === id} disabled={wardrobe.changing !== null}
-              onClick={() => { if (wardrobe.worn !== id) wardrobe.choose(id); }}>
-              <Shirt aria-hidden />
-              <span>{wardrobe.changing === id ? 'Changing…' : outfit ?? 'Original'}</span>
-            </button>
-          ))}
-        </div>
-      </div>}
       <Choice title="Room" words={STAGE_BACKDROPS} names={BACKDROP_NAMES} icons={BACKDROP_ICONS} chosen={backdrop} onChoose={place} />
       <BackgroundFile input={fileRef} onPicture={onPicture} />
       {problem && <p role="alert">{problem}</p>}
@@ -182,7 +208,7 @@ function PlacePanel({ scene, wardrobe, hasPicture, problem, live, poses, onLive,
 }
 
 /** How much of her is in the picture, and what she stands in. On a phone one button opens the shots. */
-export function StageControls({ scene, onShot, onCenter, onTracking, onTurn, ...place }: {
+export function StageControls({ scene, wardrobe, onShot, onCenter, onTracking, onTurn, ...place }: {
   wardrobe?: Wardrobe | null;
   scene: StageScene;
   /** The person has a picture of their own for behind her. */
@@ -204,8 +230,9 @@ export function StageControls({ scene, onShot, onCenter, onTracking, onTurn, ...
   onScene: (change: Partial<StageScene>) => void;
   onPicture: (file: File) => void;
 }) {
-  const [open, setOpen] = useState<'shots' | 'place' | null>(null);
+  const [open, setOpen] = useState<'shots' | 'place' | 'wardrobe' | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  const wardrobeButton = useRef<HTMLButtonElement>(null);
   const { live, poses } = place;
   if (live && live.phase !== 'ready') {
     const active = live.phase === 'active';
@@ -300,7 +327,7 @@ export function StageControls({ scene, onShot, onCenter, onTracking, onTurn, ...
       </div>
     );
   }
-  const toggle = (part: 'shots' | 'place'): void => {
+  const toggle = (part: 'shots' | 'place' | 'wardrobe'): void => {
     if (open === 'place' && poses?.selected) poses.choose('');
     setOpen(open === part ? null : part);
   };
@@ -308,8 +335,14 @@ export function StageControls({ scene, onShot, onCenter, onTracking, onTurn, ...
     <div className="stage-controls fades" data-open={open ?? 'nothing'} onKeyDown={(event) => {
       if (event.key !== 'Escape' || !open) return;
       event.preventDefault();
+      if (open === 'wardrobe') wardrobeButton.current?.focus();
       toggle(open);
     }}>
+      {wardrobe && <button type="button" ref={wardrobeButton} className="stage-wardrobe-toggle" aria-label="Wardrobe" title="Wardrobe"
+        aria-expanded={open === 'wardrobe'} onClick={() => { toggle('wardrobe'); }}>
+        {open === 'wardrobe' ? <X aria-hidden /> : <Shirt aria-hidden />}
+      </button>}
+      {wardrobe && open === 'wardrobe' && <WardrobePicker {...wardrobe} />}
       <button type="button" className="stage-place-toggle" aria-label="Room and light" title="Room and light" aria-expanded={open === 'place'}
         onClick={() => { toggle('place'); }}>
         {open === 'place' ? <X aria-hidden /> : <LampFloor aria-hidden />}

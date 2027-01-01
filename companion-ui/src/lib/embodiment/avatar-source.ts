@@ -28,6 +28,7 @@ interface AvatarFile {
 interface AvatarModel extends AvatarFile {
   readonly id: string;
   readonly deviceClass: DeviceClass;
+  readonly variant?: string;
   readonly outfit?: string;
   readonly materialRoles: Readonly<Record<string, string>>;
 }
@@ -49,6 +50,15 @@ const isFile = (value: Record<string, unknown>): value is Record<string, unknown
 const isKnown = (value: unknown, vocabulary: readonly unknown[], wanted: boolean): boolean =>
   wanted ? vocabulary.includes(value) : value === undefined;
 
+// A dressed model can use a structured id in a version 1 manifest. It is
+// still fetched by its verified digest. The words only label the picker.
+function lookLabels(id: string, tier: DeviceClass) {
+  const match = /^look--([a-z0-9]+(?:-[a-z0-9]+)*)--([a-z0-9]+(?:-[a-z0-9]+)*)--(desktop|phone)$/.exec(id);
+  if (!match || match[3] !== tier) return {};
+  const display = (words: string) => words.charAt(0).toUpperCase() + words.slice(1).replaceAll('-', ' ');
+  return { variant: display(match[1]!), outfit: display(match[2]!) };
+}
+
 export function parseAvatarManifest(value: unknown): AvatarManifest {
   const manifest = asObject(value);
   const { name, models, motions } = manifest ?? {};
@@ -62,8 +72,9 @@ export function parseAvatarManifest(value: unknown): AvatarManifest {
     const { id, sha256, bytes, deviceClass } = model;
     const roles = Object.entries(asObject(model.materialRoles) ?? {})
       .filter((role): role is [string, string] => typeof role[1] === 'string');
-    const outfit = typeof model.outfit === 'string' && model.outfit.trim() ? model.outfit : undefined;
-    return [{ id, sha256, bytes, deviceClass, outfit, materialRoles: Object.fromEntries(roles) }];
+    const { variant, outfit: label } = lookLabels(id, deviceClass);
+    const outfit = typeof model.outfit === 'string' && model.outfit.trim() ? model.outfit : label;
+    return [{ id, sha256, bytes, deviceClass, variant, outfit, materialRoles: Object.fromEntries(roles) }];
   });
   if (usable.length === 0) throw new AvatarModelError('This avatar does not contain a model that this app can show.');
   return {
@@ -158,11 +169,21 @@ export class AvatarSource {
   }
 }
 
-/** The first model is the default. Extra quality variants without an outfit name
- * never turn into clothing choices or move a phone to the desktop tier. */
+// The first model in the current tier is the default. Ignore unnamed alternate encodings.
 export function wardrobe({ models }: AvatarManifest, device: DeviceClass): readonly AvatarModel[] {
   const tier = models.some(model => model.deviceClass === device) ? device : models[0]?.deviceClass;
-  return models.filter(model => model.deviceClass === tier).filter((model, index) => index === 0 || model.outfit);
+  return models.filter(model => model.deviceClass === tier).filter((model, index) => index === 0 || model.variant || model.outfit);
+}
+
+/** Resolve only against the current manifest. A phone uses its own file for the same look. */
+export function preferredModel(manifest: AvatarManifest, device: DeviceClass, saved?: string): string | undefined {
+  const pick = manifest.models.find(model => model.id === saved);
+  if (!pick) return undefined;
+  const choices = wardrobe(manifest, device);
+  const group = choices.filter(model => model.variant === pick.variant);
+  return (group.find(model => model.id === saved)
+    ?? group.find(model => model.outfit === pick.outfit)
+    ?? group[0])?.id;
 }
 
 /**

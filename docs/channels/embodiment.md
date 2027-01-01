@@ -284,10 +284,16 @@ into a folder `avatar` in the companion's data root (`COMPANION_DATA_DIR`, or he
 - `deviceClass` is `desktop` or `phone`. `kind` is `idle`, `listening`,
   `thinking`, `talking`, `mood` (needs `expression`) or `gesture` (needs
   `gesture`).
-- A model may have an `outfit` label, such as `Winter coat` (one line, 1 to 48
-  characters without leading or trailing whitespace). The first model for each
-  device class is its default. Give each additional outfit a distinct label and
-  its own model id. Fit every outfit to the same rig and motions.
+- To group outfits under a model, use ids of the form
+  `look--<model>--<outfit>--<deviceClass>`. For example,
+  `look--painted--winter-coat--desktop` and `look--painted--winter-coat--phone`
+  show **Painted → Winter coat** at either quality. Use lowercase letters, digits
+  and single hyphens within each name. Match the suffix to the device class.
+  An optional `outfit` label overrides the outfit wording (one line, 1 to 48
+  characters without surrounding whitespace). An ordinary id with an outfit
+  label adds clothing to the original model. Keep the original file first for
+  each device class. The first outfit of each additional model is its default.
+  All models share the motion library.
 - `id` and the roles in `materialRoles` are lowercase names of up to 64
   characters. An `id` is unique in its list. She calls a motion by its `id`, so
   let it say what one sees: `slow-turn`, not `clip-07`.
@@ -354,10 +360,12 @@ deletes them when they sign out. A picture of their own lies in the browser's ca
 storage (`companion-ui.picture`), is never sent anywhere, and goes at the same
 moment. The Garden forgets these choices with the page.
 
-**Outfit.** In the Companion UI, open **Room and light** to change clothes.
-This choice appears when the current quality tier has more than one outfit.
-The previous outfit stays visible until the new file is ready. Switching
-quality or reopening the stage restores the default. A local VRM can carry
+**Model and outfit.** In Companion, open **Avatar → Wardrobe** (the shirt) to choose
+a model and then its outfit. Each control appears when there are alternatives.
+The previous look stays visible until the new file loads. The device remembers
+the last successful choice per companion for the signed-in account and clears
+it on sign-out. Changing quality keeps the matching model and outfit when
+available. A local VRM can carry
 the same surface roles as a packaged model in `material.extras.psfnMaterialRole`.
 Roles listed in the manifest take precedence.
 

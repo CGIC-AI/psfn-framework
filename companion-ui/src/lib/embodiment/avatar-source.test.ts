@@ -2,7 +2,7 @@
 
 import { createHash } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
-import { AvatarSource, parseAvatarManifest, showAvatar, wardrobe, type AvatarMotion } from './avatar-source.js';
+import { AvatarSource, parseAvatarManifest, preferredModel, showAvatar, wardrobe, type AvatarMotion } from './avatar-source.js';
 import type { StageMotion } from './companion.js';
 import type { EmbodimentStage, StageModel } from './stage.js';
 
@@ -152,6 +152,25 @@ describe('showAvatar', () => {
     await showAvatar(handle, source, parseAvatarManifest(MANIFEST), { signal: life.signal });
     await new Promise(resolve => setTimeout(resolve, 5));
     expect(open.mock.calls.map(([url]) => url.split('/').at(-1))).toEqual([MANIFEST.models[0]!.sha256, MANIFEST.motions[0]!.sha256]);
+  });
+
+  it('groups dressed models by id and matches the chosen outfit across quality tiers', () => {
+    const manifest = parseAvatarManifest({ ...MANIFEST, models: [
+      model('first', 'desktop'), model('first-small', 'phone'),
+      model('look--painted--wool-coat--desktop', 'desktop'),
+      model('look--painted--wool-coat--phone', 'phone'),
+      model('look--painted--linen--desktop', 'desktop'),
+      model('look--other--fleece--phone', 'desktop'),
+      { ...model('look--other--shirt--phone', 'phone'), outfit: 'T-shirt' },
+    ] });
+    expect(wardrobe(manifest, 'desktop').map(option => [option.variant, option.outfit])).toEqual([
+      [undefined, undefined], ['Painted', 'Wool coat'], ['Painted', 'Linen'],
+    ]);
+    expect(wardrobe(manifest, 'phone').at(-1)?.outfit).toBe('T-shirt');
+    expect(preferredModel(manifest, 'phone', 'look--painted--wool-coat--desktop')).toBe('look--painted--wool-coat--phone');
+    expect(preferredModel(manifest, 'phone', 'look--painted--linen--desktop')).toBe('look--painted--wool-coat--phone');
+    expect(preferredModel(manifest, 'desktop', 'look--other--shirt--phone')).toBeUndefined();
+    expect(preferredModel(manifest, 'desktop', 'missing')).toBeUndefined();
   });
 
   it('offers named outfits in the active tier and downloads only the one chosen', async () => {

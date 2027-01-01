@@ -18,7 +18,7 @@ test.beforeAll(async () => {
 test.afterAll(async () => { await server?.close(); });
 
 /** A small avatar as the gateway keeps it. Damaged files keep their size and lose their meaning. */
-function keptAvatar() {
+function keptAvatar(wardrobe = false) {
   const files = new Map<string, Buffer>();
   const keep = (data: ArrayBuffer) => {
     const sha256 = createHash('sha256').update(new Uint8Array(data)).digest('hex');
@@ -27,13 +27,23 @@ function keptAvatar() {
   };
   const manifest = {
     schema: 'psfn.avatar/1', name: 'Canopy',
-    models: (['desktop', 'phone'] as const).map(deviceClass => ({ id: deviceClass, deviceClass, materialRoles: {}, ...keep(companionModel()) })),
+    models: (['desktop', 'phone'] as const).map(deviceClass => ({ id: String(deviceClass), deviceClass, materialRoles: {}, ...keep(companionModel()) })),
     motions: [
       { id: 'idle-1', kind: 'idle', loop: true, ...keep(motionFile({ seconds: 2, lift: 0.2 })) },
       { id: 'talking-1', kind: 'talking', loop: true, ...keep(motionFile({ seconds: 3, lift: 0.4 })) },
       { id: 'gesture-wave', kind: 'gesture', gesture: 'wave', loop: false, ...keep(motionFile({ seconds: 2, lift: 1.4 })) },
     ],
   };
+  if (wardrobe) {
+    for (const deviceClass of ['desktop', 'phone'] as const) {
+      for (const outfit of ['coat', 'shirt']) {
+        manifest.models.push({
+          id: `look--painted--${outfit}--${deviceClass}`, deviceClass, materialRoles: {},
+          ...keep(outfit === 'coat' ? companionModel({ moods: false }) : humanoidModel('1')),
+        });
+      }
+    }
+  }
   const asked: string[] = [];
   let damaged = false;
   return {
@@ -437,6 +447,39 @@ test('native Photos respects the remaining budget and drops a late export for an
   await expect(page.locator('.composer-files')).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Send message' })).toBeDisabled();
   expect(frames.filter(frame => frame.resource === 'conversation.interact')).toHaveLength(0);
+});
+
+test('a chosen model and its outfit survive reopening without caching the whole wardrobe', async ({ page }) => {
+  const avatar = keptAvatar(true);
+  await page.route('**/v1/companions/*/avatar/**', route => avatar.answer(route));
+  await attachCluster(page);
+  const open = async () => {
+    await page.getByRole('button', { name: 'Avatar', exact: true }).click();
+    await expect(page.locator('.companion-stage')).toHaveAttribute('data-phase', 'ready');
+    await page.getByRole('button', { name: 'Wardrobe', exact: true }).click();
+  };
+  const models = page.getByRole('group', { name: 'Model' });
+  const outfits = page.getByRole('group', { name: 'Outfit' });
+  const downloads = () => avatar.asked.filter(url => url.includes('/files/'));
+  await open();
+  await expect(models.getByRole('button', { name: 'Original' })).toHaveAttribute('aria-pressed', 'true');
+  await expect(outfits).toHaveCount(0);
+  await expect.poll(downloads).toHaveLength(4);
+  await models.getByRole('button', { name: 'Painted' }).click();
+  await expect(outfits.getByRole('button', { name: 'Coat' })).toHaveAttribute('aria-pressed', 'true');
+  const shirt = outfits.getByRole('button', { name: 'Shirt' });
+  await shirt.click();
+  await expect(shirt).toHaveAttribute('aria-pressed', 'true');
+  await expect.poll(downloads).toHaveLength(6);
+  await openApp(page);
+  await open();
+  await expect(shirt).toHaveAttribute('aria-pressed', 'true');
+  await models.getByRole('button', { name: 'Original' }).click();
+  await expect(outfits).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog', { name: 'Wardrobe' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Wardrobe' })).toBeFocused();
+  expect(downloads()).toHaveLength(6);
 });
 
 test('device avatar cache rechecks the manifest, repairs a damaged file and clears on sign-out', async ({ page }) => {

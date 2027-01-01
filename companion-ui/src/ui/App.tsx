@@ -216,6 +216,8 @@ export function App({ onAccessSettled }: {
   }, [readAloud, voicePlayback.audible, streamState.connection]);
   const body = {
     avatar: spriteHud ? null : display.file ?? ownAvatar.avatar,
+    modelId: display.modelId,
+    onModel: display.rememberModel,
     scene: display.scene,
     picture: display.picture,
     turn: turnOf(presence),

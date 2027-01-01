@@ -33,6 +33,7 @@ const GIVE: f32 = 1.02;
 pub struct Cloth {
     set: Settings,
     rest: Vec<V>,
+    /// Away from her body, on both sides of a lining.
     rest_normal: Vec<V>,
     skin: Vec<Skin>,
     loose: Vec<f32>,
@@ -49,12 +50,15 @@ pub struct Cloth {
     tethers: Vec<(u32, u32, f32)>,
     free: Vec<u32>,
     triangles: Vec<[u32; 3]>,
-    /// Area normals of the resting pose, to tell how far the cloth has turned.
+    /// Area normals where the bones alone hold the cloth, to tell how far it has turned.
     flat: Vec<V>,
     turned: Vec<V>,
     shown: Vec<V>,
     /// Vertices of the drawn mesh that change, and the point each belongs to.
     pub vertices: Vec<u32>,
+    /// For every rod, how far each point has to stay outside of it. Where a rod is thicker than she is, the
+    /// dress she was fitted with is right and the rod is wrong.
+    apart: Vec<Vec<f32>>,
     of: Vec<u32>,
     drawn_normal: Vec<V>,
     pub positions: Vec<f32>,
@@ -63,7 +67,7 @@ pub struct Cloth {
 }
 
 impl Cloth {
-    pub fn new(set: Settings, vertices: &[V], normals: &[V], skins: &[Skin], loose: &[f32], sink: &[f32], index: &[u32]) -> Cloth {
+    pub fn new(set: Settings, vertices: &[V], normals: &[V], outs: &[V], skins: &[Skin], loose: &[f32], sink: &[f32], index: &[u32], resting: &[Capsule]) -> Cloth {
         let (all_of, first) = mesh::weld(vertices);
         let all_loose: Vec<f32> = first.iter().map(|&vertex| loose[vertex as usize]).collect();
         // Only triangles with a loose corner matter; their other corners hold them.
@@ -85,9 +89,11 @@ impl Cloth {
             if point != u32::MAX { drawn.push(vertex as u32); of.push(point); }
         }
 
+        let outs: Vec<V> = kept.iter().map(|&vertex| outs[vertex as usize]).collect();
+        let faces: Vec<V> = kept.iter().map(|&vertex| normals[vertex as usize]).collect();
         let fabric = mesh::fabric(&triangles);
         let piece = mesh::pieces(count, &fabric.edges);
-        let sewn = if set.stitch > 0.0 { mesh::stitches(&rest, &piece, set.stitch) } else { Vec::new() };
+        let sewn = if set.stitch > 0.0 { mesh::stitches(&rest, &faces, &piece, set.stitch) } else { Vec::new() };
         let held: Vec<bool> = loose.iter().map(|&share| share <= 0.0).collect();
         let threads: Vec<(u32, u32)> = fabric.edges.iter().chain(&sewn).copied().collect();
         let ways = mesh::distances(&rest, &threads, &held);
@@ -103,24 +109,22 @@ impl Cloth {
 
         let mut pos: Vec<V> = rest.iter().zip(&held).map(|(&p, &is)| with_w(p, if is { 0.0 } else { 1.0 })).collect();
         pos.extend([all(0.0); 8]);
-        let mut cloth = Cloth {
-            set, loose, pos, tethers, of,
+        let apart = resting.iter().map(|rod| rest.iter().map(|&p| rod.near(p).2.min(set.thickness)).collect()).collect();
+        Cloth {
+            set, loose, pos, tethers, of, apart,
             sink: kept.iter().map(|&vertex| sink[vertex as usize]).collect(),
             skin: kept.iter().map(|&vertex| skins[vertex as usize]).collect(),
-            rest_normal: kept.iter().map(|&vertex| normals[vertex as usize]).collect(),
+            rest_normal: outs,
             drawn_normal: drawn.iter().map(|&vertex| normals[vertex as usize]).collect(),
             frames: vec![Frame::zero(); count],
             from: rest.clone(), goal: rest.clone(), normal: vec![all(0.0); count],
             speed: vec![all(0.0); count],
             links: Links::new(&links, count as u32),
             free: (0..count as u32).filter(|&point| !held[point as usize]).collect(),
-            flat: Vec::new(), turned: vec![all(0.0); count], shown: rest.clone(),
+            flat: vec![all(0.0); count], turned: vec![all(0.0); count], shown: rest.clone(),
             positions: vec![0.0; drawn.len() * 3], normals: vec![0.0; drawn.len() * 3],
             vertices: drawn, triangles, rest, fresh: true,
-        };
-        area_normals(&cloth.triangles, &cloth.rest, &mut cloth.turned);
-        cloth.flat = cloth.turned.clone();
-        cloth
+        }
     }
 
     pub fn points(&self) -> usize { self.free.len() }
@@ -151,7 +155,7 @@ impl Cloth {
     }
 
     fn simulate(&mut self, world: &World, dt: f32, substeps: u32) {
-        let Settings { reach, damping, drag, friction, thickness, gravity, .. } = self.set;
+        let Settings { reach, damping, drag, friction, gravity, .. } = self.set;
         let h = dt / substeps as f32;
         let contacts = self.contacts(world);
         for substep in 0..substeps {
@@ -190,7 +194,7 @@ impl Cloth {
                 for &point in points {
                     let here = self.pos[point as usize];
                     let (t, away, outside) = is.near(here);
-                    let inside = thickness - outside;
+                    let inside = self.apart[*rod][point as usize] - outside;
                     if inside <= 0.0 { continue; }
                     let out = unit(away);
                     let mut place = add(here, scale(out, inside));
@@ -246,10 +250,13 @@ impl Cloth {
             most = most.max(length(sub(place, self.shown[point])));
             self.shown[point] = place;
         }
-        area_normals(&self.triangles, &self.shown, &mut self.turned);
+        area_normals(&self.triangles, &self.goal, &mut self.flat);
+        area_normals(&self.triangles, &self.pos, &mut self.turned);
         for (at, &point) in self.of.iter().enumerate() {
             let point = point as usize;
-            let normal = swing(self.flat[point], self.turned[point], self.drawn_normal[at]);
+            // The card will carry the normal along with the bones, so it gets one that arrives where it belongs.
+            let frame = &self.frames[point];
+            let normal = frame.back(swing(self.flat[point], self.turned[point], unit(frame.turn(self.drawn_normal[at]))));
             let place = self.shown[point];
             self.positions[at * 3] = x(place);
             self.positions[at * 3 + 1] = y(place);

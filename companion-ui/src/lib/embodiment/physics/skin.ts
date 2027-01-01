@@ -25,10 +25,10 @@ export class Skin {
     }
   }
 
-  /** Metres between a point and the skin below it; endless where there is none. */
-  room(point: Vector3): number {
+  /** The way out of her body, and the metres to the skin below; null where there is none. */
+  below(point: Vector3): { readonly out: Vector3; readonly room: number } | null {
     const [x, y, z] = cellOf(point);
-    let nearest: Spot | null = null;
+    let nearest = null as Spot | null;
     let closest = REACH;
     for (const dx of [-1, 0, 1]) for (const dy of [-1, 0, 1]) for (const dz of [-1, 0, 1]) {
       for (const spot of this.cells.get(keyOf(x + dx, y + dy, z + dz)) ?? []) {
@@ -37,7 +37,7 @@ export class Skin {
       }
     }
     // Skin curves between its vertices, so the plane through the nearest one says more than the way to it.
-    return nearest ? Math.max(0, point.clone().sub(nearest.place).dot(nearest.out) - GAP) : Infinity;
+    return nearest && { out: nearest.out, room: Math.max(0, point.clone().sub(nearest.place).dot(nearest.out) - GAP) };
   }
 }
 

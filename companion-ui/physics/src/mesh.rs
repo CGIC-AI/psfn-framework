@@ -87,8 +87,9 @@ pub fn pieces(count: usize, links: &[(u32, u32)]) -> Vec<u32> {
     (0..count as u32).map(|point| root(&mut parent, point)).collect()
 }
 
-/// Sews buttons, seams and linings to the cloth they lie on: each point to the nearest of another piece within `reach`.
-pub fn stitches(points: &[V], piece: &[u32], reach: f32) -> Vec<(u32, u32)> {
+/// Sews buttons, seams and linings to the cloth they lie on: each point to the nearest one within `reach` that
+/// belongs to another piece or to the other side of a fold.
+pub fn stitches(points: &[V], faces: &[V], piece: &[u32], reach: f32) -> Vec<(u32, u32)> {
     let cell = |p: V| [x(p), y(p), z(p)].map(|value| (value / reach).floor() as i32);
     let mut grid: HashMap<[i32; 3], Vec<u32>> = HashMap::new();
     for (index, &p) in points.iter().enumerate() { grid.entry(cell(p)).or_default().push(index as u32); }
@@ -98,7 +99,7 @@ pub fn stitches(points: &[V], piece: &[u32], reach: f32) -> Vec<(u32, u32)> {
         let mut best = (reach, u32::MAX);
         for dx in -1..=1 { for dy in -1..=1 { for dz in -1..=1 {
             for &other in grid.get(&[cx + dx, cy + dy, cz + dz]).into_iter().flatten() {
-                if piece[other as usize] == piece[index] { continue; }
+                if piece[other as usize] == piece[index] && dot(faces[other as usize], faces[index]) > -0.3 { continue; }
                 let far = length(sub(points[other as usize], p));
                 if far < best.0 { best = (far, other); }
             }

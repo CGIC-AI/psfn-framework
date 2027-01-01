@@ -74,11 +74,17 @@ pub extern "C" fn scene_capsules(scene: &mut Scene) -> *mut f32 { scene.capsules
 #[no_mangle]
 pub extern "C" fn scene_breeze(scene: &mut Scene, x: f32, y: f32, z: f32) { scene.world.breeze = v(x, y, z, 0.0); }
 
+fn rods(numbers: &[f32]) -> Vec<Capsule> {
+    numbers.chunks_exact(8).map(|c| Capsule { a: v(c[0], c[1], c[2], c[3]), b: v(c[4], c[5], c[6], c[7]) }).collect()
+}
+
+/// Adds a garment. The capsules have to be written before, as they are at rest.
+///
 /// # Safety
-/// The pointers must lead to `vertices` points, normals, bone numbers, bone shares, looseness and sink, and `corners` indices.
+/// The pointers must lead to `vertices` points, normals, ways out, bone numbers, bone shares, looseness and sink, and `corners` indices.
 #[no_mangle]
 pub unsafe extern "C" fn cloth_add(
-    scene: &mut Scene, settings: &Settings, vertices: usize, points: *const f32, normals: *const f32,
+    scene: &mut Scene, settings: &Settings, vertices: usize, points: *const f32, normals: *const f32, outs: *const f32,
     bones: *const u16, shares: *const f32, loose: *const f32, sink: *const f32, corners: usize, index: *const u32,
 ) -> u32 {
     let three = |from: *const f32| -> Vec<V> {
@@ -92,8 +98,9 @@ pub unsafe extern "C" fn cloth_add(
     }).collect();
     let index = core::slice::from_raw_parts(index, corners);
     if index.iter().any(|&corner| corner as usize >= vertices) { return u32::MAX; }
+    let resting = rods(&scene.capsules_in);
     scene.cloths.push(Cloth::new(
-        *settings, &three(points), &three(normals), &skins, core::slice::from_raw_parts(loose, vertices), core::slice::from_raw_parts(sink, vertices), index,
+        *settings, &three(points), &three(normals), &three(outs), &skins, core::slice::from_raw_parts(loose, vertices), core::slice::from_raw_parts(sink, vertices), index, &resting,
     ));
     scene.cloths.len() as u32 - 1
 }
@@ -125,9 +132,7 @@ pub extern "C" fn step(scene: &mut Scene, dt: f32) -> f32 {
         *bone = Frame { x: v(m[0], m[1], m[2], 0.0), y: v(m[4], m[5], m[6], 0.0), z: v(m[8], m[9], m[10], 0.0), at: v(m[12], m[13], m[14], 0.0) };
     }
     core::mem::swap(&mut world.capsules, &mut world.capsules_before);
-    for (rod, c) in world.capsules.iter_mut().zip(capsules_in.chunks_exact(8)) {
-        *rod = Capsule { a: v(c[0], c[1], c[2], c[3]), b: v(c[4], c[5], c[6], c[7]) };
-    }
+    world.capsules = rods(capsules_in);
     if !*started { world.capsules_before.clone_from(&world.capsules); *started = true; }
     let dt = dt.clamp(0.0, 1.0 / 15.0);
     world.time = (world.time + dt) % 1000.0;

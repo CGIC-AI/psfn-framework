@@ -4,6 +4,8 @@
 export interface ClothShape {
   readonly positions: Float32Array<ArrayBuffer>;
   readonly normals: Float32Array<ArrayBuffer>;
+  /** Away from her body, also on the inner side of a lining. */
+  readonly outs: Float32Array<ArrayBuffer>;
   readonly bones: Uint16Array<ArrayBuffer>;
   readonly shares: Float32Array<ArrayBuffer>;
   /** 0 holds a vertex to its bones, 1 lets it go as far as `reach`. */
@@ -20,7 +22,8 @@ export type ClothSettings = Readonly<Record<typeof SETTINGS[number], number>>;
 
 export interface FigureShape {
   readonly bones: number;
-  readonly capsules: number;
+  /** Both ends of every limb at rest: place and radius. */
+  readonly capsules: Float32Array<ArrayBuffer>;
   /** Metres a second. */
   readonly breeze: readonly [number, number, number];
   readonly cloths: readonly ClothShape[];
@@ -41,7 +44,7 @@ interface Exports {
   scene_capsules(scene: number): number;
   scene_breeze(scene: number, x: number, y: number, z: number): void;
   scene_reset(scene: number): void;
-  cloth_add(scene: number, settings: number, vertices: number, points: number, normals: number, bones: number, shares: number,
+  cloth_add(scene: number, settings: number, vertices: number, points: number, normals: number, outs: number, bones: number, shares: number,
     loose: number, sink: number, corners: number, index: number): number;
   cloth_size(scene: number, cloth: number): number;
   cloth_points(scene: number, cloth: number): number;
@@ -61,21 +64,27 @@ export class Solver {
   readonly cloths: readonly ClothView[];
   private readonly scene: number;
 
-  private constructor(private readonly wasm: Exports, private readonly shape: Pick<FigureShape, 'bones' | 'capsules'>, figure: FigureShape) {
-    this.scene = wasm.scene_new(shape.bones, shape.capsules, RATE);
+  private constructor(private readonly wasm: Exports, private readonly figure: FigureShape) {
+    this.scene = wasm.scene_new(figure.bones, figure.capsules.length / 8, RATE);
+    this.write(wasm.scene_capsules(this.scene), figure.capsules);
     wasm.scene_breeze(this.scene, ...figure.breeze);
     this.cloths = figure.cloths.map(cloth => this.add(cloth));
   }
 
   static async start(module: BufferSource, figure: FigureShape): Promise<Solver> {
     const { instance } = await WebAssembly.instantiate(module);
-    return new Solver(instance.exports as unknown as Exports, figure, figure);
+    return new Solver(instance.exports as unknown as Exports, figure);
+  }
+
+  /** The memory may have grown and moved since the last time, so no view of it is kept. */
+  private write(pointer: number, values: Float32Array): void {
+    new Float32Array(this.wasm.memory.buffer, pointer, values.length).set(values);
   }
 
   private add(cloth: ClothShape): ClothView {
     const { wasm, scene } = this;
     const vertices = cloth.loose.length;
-    if (cloth.positions.length !== vertices * 3 || cloth.normals.length !== vertices * 3 || cloth.sink.length !== vertices
+    if (cloth.positions.length !== vertices * 3 || cloth.normals.length !== vertices * 3 || cloth.sink.length !== vertices || cloth.outs.length !== vertices * 3
       || cloth.bones.length !== vertices * 4 || cloth.shares.length !== vertices * 4) throw new Error('The parts of a garment do not fit together.');
     const given: [pointer: number, bytes: number][] = [];
     const put = (values: Float32Array | Uint16Array | Uint32Array): number => {
@@ -84,7 +93,7 @@ export class Solver {
       new Uint8Array(wasm.memory.buffer).set(new Uint8Array(values.buffer, values.byteOffset, values.byteLength), pointer);
       return pointer;
     };
-    const id = wasm.cloth_add(scene, put(Float32Array.from(SETTINGS, name => cloth.settings[name])), vertices, put(cloth.positions), put(cloth.normals),
+    const id = wasm.cloth_add(scene, put(Float32Array.from(SETTINGS, name => cloth.settings[name])), vertices, put(cloth.positions), put(cloth.normals), put(cloth.outs),
       put(cloth.bones), put(cloth.shares), put(cloth.loose), put(cloth.sink), cloth.index.length, put(cloth.index));
     for (const [pointer, bytes] of given) wasm.give(pointer, bytes);
     if (id >>> 0 === REFUSED) throw new Error('A garment points at vertices it does not have.');
@@ -97,10 +106,10 @@ export class Solver {
    * `settle` first lets everything come to rest in this pose.
    */
   step(bones: Float32Array, capsules: Float32Array, dt: number, settle = false): number {
-    const { wasm, scene, shape } = this;
-    // The memory may have grown and moved since the last time, so no view of it is kept.
-    new Float32Array(wasm.memory.buffer, wasm.scene_bones(scene), shape.bones * 16).set(bones);
-    new Float32Array(wasm.memory.buffer, wasm.scene_capsules(scene), shape.capsules * 8).set(capsules);
+    const { wasm, scene, figure } = this;
+    if (bones.length !== figure.bones * 16 || capsules.length !== figure.capsules.length) throw new Error('This pose belongs to another figure.');
+    this.write(wasm.scene_bones(scene), bones);
+    this.write(wasm.scene_capsules(scene), capsules);
     if (!settle) return wasm.step(scene, dt);
     wasm.scene_reset(scene);
     let moved = 0;

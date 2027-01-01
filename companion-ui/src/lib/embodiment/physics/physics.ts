@@ -75,7 +75,7 @@ export class Physics {
     const limbs = measureLimbs(vrm, bare, plan.limbs);
     const skin = new Skin(bare);
     const cloths = dressed.map(({ garment, mesh }) => shapeOf(vrm, mesh, garment, skin));
-    const figure: FigureShape = { bones: first.skeleton.bones.length, capsules: limbs.length, breeze: plan.breeze, cloths };
+    const figure: FigureShape = { bones: first.skeleton.bones.length, capsules: writeLimbs(limbs), breeze: plan.breeze, cloths };
     const engine = start();
     try {
       const built = await new Promise<Extract<FromWorker, { kind: 'built' }>>((resolve, reject) => {
@@ -125,9 +125,7 @@ export class Physics {
     skeleton.bones.forEach((bone, index) => {
       matrix.multiplyMatrices(bone.matrixWorld, skeleton.boneInverses[index]!).toArray(free.bones, index * 16);
     });
-    limbs.forEach(({ from, to, radii }, index) => {
-      free.capsules.set([...from.matrixWorld.elements.slice(12, 15), radii[0], ...to.matrixWorld.elements.slice(12, 15), radii[1]], index * 8);
-    });
+    writeLimbs(limbs, free.capsules);
     this.engine.postMessage({ kind: 'step', dt: this.owed, settle: this.settle, ...free },
       [free.bones.buffer, free.capsules.buffer, ...free.results.flatMap(({ positions, normals }) => [positions.buffer, normals.buffer])]);
     this.owed = 0;
@@ -161,6 +159,13 @@ export class Physics {
     this.dead = true;
     this.engine.terminate();
   }
+}
+
+function writeLimbs(limbs: readonly Limb[], into = new Float32Array(limbs.length * 8)): Float32Array<ArrayBuffer> {
+  limbs.forEach(({ from, to, radii }, index) => {
+    into.set([...from.matrixWorld.elements.slice(12, 15), radii[0], ...to.matrixWorld.elements.slice(12, 15), radii[1]], index * 8);
+  });
+  return into;
 }
 
 function wear({ position, normal, vertices }: Garment, { positions, normals }: Result): void {
@@ -207,6 +212,10 @@ function shapeOf(vrm: VRM, mesh: SkinnedMesh, { loose: areas, settings, sink: de
   const shares = numbers(skinWeight, 4);
   const loose = new Float32Array(position.count);
   const sink = new Float32Array(position.count);
+  const normals = numbers(normal, 3);
+  const outs = normals.slice();
+  const [out, side] = [new Vector3(), new Vector3()];
+  const middle = vrm.humanoid.getRawBoneNode('hips')?.getWorldPosition(new Vector3()) ?? new Vector3();
   for (let vertex = 0; vertex < position.count; vertex += 1) {
     point.fromBufferAttribute(position, vertex);
     mesh.applyBoneTransform(vertex, point).applyMatrix4(mesh.matrixWorld);
@@ -215,12 +224,17 @@ function shapeOf(vrm: VRM, mesh: SkinnedMesh, { loose: areas, settings, sink: de
       const mine = !only || [0, 1, 2, 3].reduce((sum, lane) => sum + (under.has(skinIndex.getComponent(vertex, lane)) ? shares[vertex * 4 + lane]! : 0), 0) > 0.5;
       if (mine && share > loose[vertex]!) loose[vertex] = share;
     }
-    if (loose[vertex]) sink[vertex] = Math.min(deepest * loose[vertex]!, skin.room(point));
+    if (!loose[vertex]) continue;
+    const below = skin.below(point);
+    sink[vertex] = Math.min(deepest * loose[vertex]!, below?.room ?? Infinity);
+    if (below) below.out.toArray(outs, vertex * 3);
+    // A lining faces her. Without skin to ask, away from the middle of her body is out.
+    else if (out.fromArray(outs, vertex * 3).dot(side.set(point.x - middle.x, 0, point.z - middle.z)) < 0) out.negate().toArray(outs, vertex * 3);
   }
   // Skins are bound where the file has drawn them, so the solver works in the space of the vertices themselves.
   if (!mesh.bindMatrix.equals(new Matrix4())) throw new Error('A garment with physics must be bound without a transform of its own.');
   return {
-    positions: numbers(position, 3), normals: numbers(normal, 3), bones: Uint16Array.from({ length: position.count * 4 }, (_, at) => skinIndex.getComponent(Math.floor(at / 4), at % 4)),
+    positions: numbers(position, 3), normals, outs, bones: Uint16Array.from({ length: position.count * 4 }, (_, at) => skinIndex.getComponent(Math.floor(at / 4), at % 4)),
     shares, loose, sink, index: Uint32Array.from(index.array), settings,
   };
 }

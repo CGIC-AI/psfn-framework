@@ -127,11 +127,14 @@ describe('Companion UI action target', () => {
   });
 
   it.each([
-    ['headpat', 'head'],
-    ['petting', 'head'],
-    ['hug', 'body'],
-    ['kiss', 'cheek'],
-  ] as const)('preserves the typed %s/%s touch stimulus in the signed action', (kind, region) => {
+    ['headpat', 'head', '[Your Partner gives you a gentle headpat.]'],
+    ['petting', 'head', '[Your Partner gently strokes your head.]'],
+    ['petting', 'tail', '[Your Partner gently strokes your tail.]'],
+    ['hug', 'body', '[Your Partner gives you a gentle hug.]'],
+    ['kiss', 'cheek', '[Your Partner gives you a gentle kiss on the cheek.]'],
+    ['hold', 'hand', '[Your Partner holds your hand for a moment.]'],
+    ['poke', 'cheek', '[Your Partner playfully pokes your cheek.]'],
+  ] as const)('preserves the typed %s/%s touch stimulus in the signed action', (kind, region, words) => {
     const frame = parseCompanionUiActionFrame(raw(
       'conversation.touch',
       'companion.interact',
@@ -139,7 +142,17 @@ describe('Companion UI action target', () => {
     ));
 
     expect(frame.body).toEqual({ kind, region, count: 1, durationMs: 550 });
-    expect(companionUiPromptContent(frame)).toContain(`kind=${kind}, region=${region}`);
+    expect(companionUiPromptContent(frame)).toBe(words);
+  });
+
+  it.each([
+    { kind: 'hug', region: 'tail' }, { kind: 'kiss', region: 'body' }, { kind: 'hold', region: 'head' },
+    { kind: 'petting', region: 'body' }, { kind: 'tickle' }, { region: 'foot' }, { kind: 'toString', region: 'head' },
+    { count: 0 }, { count: 21 }, { count: 1.5 }, { count: '1' }, { durationMs: -1 }, { durationMs: 60_001 }, { note: 'words of its own' },
+  ])('refuses a touch that makes no sense: %j', (change) => {
+    expect(() => parseCompanionUiActionFrame(raw('conversation.touch', 'companion.interact', {
+      kind: 'headpat', region: 'head', count: 1, durationMs: 250, ...change,
+    }))).toThrow(CompanionUiProtocolError);
   });
 
   it('rejects the pre-vocabulary touch body that loses stimulus kind', () => {

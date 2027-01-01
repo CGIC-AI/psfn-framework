@@ -1,5 +1,8 @@
 import { createEmbodimentStage, type EmbodimentStage, type StageOptions } from '../../src/lib/embodiment/index.js';
 import { companionModel, motionFile } from '../../src/lib/embodiment/model-fixture.js';
+import { TouchGestures } from '../../src/lib/touch-gestures.js';
+import type { TouchInteractionInput } from '../../src/lib/touch-interactions.js';
+import { touchReaction } from '../../src/lib/touch-reactions.js';
 
 /** What the page holds on the graphics card, by kind, and how often it asked for a drawing. */
 const held = new Map<string, Set<unknown>>();
@@ -40,12 +43,23 @@ const fixture = {
     document.body.append(canvas);
     return { canvas, stage: createEmbodimentStage(canvas, options) };
   },
+  /** A stage whose companion can be touched as in the app, and what came of it so far. */
+  openToTouch() {
+    const answers: string[] = [];
+    const sent: TouchInteractionInput[] = [];
+    const gestures = new TouchGestures({
+      answer(answer, again) { if (opened.stage.react(touchReaction(answer, again))) answers.push(answer); },
+      send(interaction) { sent.push(interaction); },
+    });
+    const opened = fixture.open({ onTouch: (region, down) => gestures.begin(region, down) });
+    return { ...opened, answers, sent };
+  },
   graphics,
   /**
-   * Share of the picture that shows the fixture's purple, how high it reaches left of her body, the darkest
+   * Share of the picture that shows the fixture's purple and how far to the right its upper half lies, how high it reaches left of her body, the darkest
    * spot on the floor before her, and the colour in the upper left corner.
    */
-  async look(canvas: HTMLCanvasElement): Promise<{ purple: number; hand: number; shade: number; corner: number[] }> {
+  async look(canvas: HTMLCanvasElement): Promise<{ purple: number; across: number; hand: number; shade: number; corner: number[] }> {
     // Asked for after the stage did, so this runs right after its drawing, before the picture is gone.
     await new Promise(requestAnimationFrame);
     const gl = graphics(canvas);
@@ -54,6 +68,7 @@ const fixture = {
     gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
     let purple = 0;
     let shade = 255;
+    const upper: number[] = [];
     const heights: number[] = [];
     for (let at = 0; at < pixels.length; at += 4) {
       const [red = 0, green = 0, blue = 0] = pixels.subarray(at, at + 3);
@@ -64,11 +79,13 @@ const fixture = {
         continue;
       }
       purple += 1;
+      if (up > 0.5) upper.push(across);
       if (across < 0.42) heights.push(up);
     }
     const corner = (Math.floor(height * 0.95) * width + Math.floor(width * 0.05)) * 4;
+    const mean = (values: readonly number[]): number => values.reduce((sum, value) => sum + value, 0) / values.length;
     return {
-      purple: purple / (width * height), hand: heights.reduce((sum, value) => sum + value, 0) / heights.length, shade,
+      purple: purple / (width * height), across: mean(upper), hand: mean(heights), shade,
       corner: [...pixels.subarray(corner, corner + 3)],
     };
   },

@@ -864,6 +864,23 @@ describe('companion relay routes', () => {
       expect(deliveredStimuli).toHaveLength(0);
     });
 
+    it('says in words how somebody touched her, and refuses a kind where it cannot happen', async () => {
+      const held = await request(port, 'POST', '/v1/companion/stimuli', {
+        ...headpatBody(), kind: 'hold', region: 'hand', durationMs: 8_200,
+      }, AUTH);
+      expect(held.status).toBe(200);
+      expect(deliveredStimuli[0]).toMatchObject({
+        content: 'Your Partner holds your hand for about eight seconds.',
+        routing: { stimulus: { kind: 'hold', region: 'hand', durationMs: 8_200 } },
+      });
+      const nonsense = await request(port, 'POST', '/v1/companion/stimuli', {
+        ...headpatBody(), kind: 'hold', region: 'head',
+      }, AUTH);
+      expect(nonsense.status).toBe(400);
+      expect(nonsense.body).toContain('region for hold must be one of: hand');
+      expect(deliveredStimuli).toHaveLength(1);
+    });
+
     it('delivers typed location transitions with fixed response posture and no coordinates', async () => {
       const arrived = await request(port, 'POST', '/v1/companion/stimuli', {
         satelliteId: 'hub-node',

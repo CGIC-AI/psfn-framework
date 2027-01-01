@@ -106,7 +106,7 @@ describe('what a person\'s two channels store', () => {
       { ...answered, content: 'I hear you.' },
       { ...said, content: 'a spoken sentence' },
       { ...answered, content: 'I hear you.' },
-      { ...said, content: '[Authenticated device touch: kind=hug, region=body, count=1, durationMs=200]' },
+      { ...said, content: '[Your Partner gives you a gentle hug.]' },
       { ...answered, content: 'I hear you.' },
       { ...said, content: 'look at this' },
       { ...answered, content: 'I hear you.' },

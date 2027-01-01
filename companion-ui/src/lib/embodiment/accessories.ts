@@ -7,6 +7,7 @@ import { Ears, type EarSide } from './ears.js';
 import { approach } from './ease.js';
 import { asObject } from './json.js';
 import { Tail } from './tail.js';
+import type { TouchSpot } from './touch.js';
 
 const SETTLE_SECONDS = 0.12;
 /** So close to its goal, in radians, nobody sees the rest of the way. */
@@ -21,8 +22,13 @@ const EAR_WORDS: Readonly<Partial<Record<EmbodimentEars, EmbodimentExpression>>>
 };
 const TAIL_WORDS: Readonly<Partial<Record<EmbodimentTail, EmbodimentExpression>>> = { curl: 'love', up: 'joy', low: 'sadness' };
 const PRICKED: EmbodimentExpression = 'surprise';
+/** The length of a last bone that nothing hangs on, in metres. */
+const LAST_BONE = 0.06;
 
 interface Part {
+  readonly bone: Object3D;
+  /** Where the next part begins, seen from this one. */
+  readonly tip: Vector3;
   /** Turns the bone, while the spring of the bone itself keeps swinging freely below it. */
   readonly pivot: Object3D;
   /** Pivot rotation for each feeling. */
@@ -103,19 +109,27 @@ export class Accessories {
       const above: Object3D[] = [];
       bone.traverseAncestors(ancestor => { above.push(ancestor); });
       const onHead = head !== null && above.includes(head);
-      const along = (bone.children[0]?.position.clone() ?? new Vector3(0, 1, 0)).applyQuaternion(bone.quaternion);
+      const tip = bone.children[0]?.position.clone() ?? new Vector3(0, LAST_BONE, 0);
+      const along = tip.clone().applyQuaternion(bone.quaternion);
       const toRoom = bone.parent!.getWorldQuaternion(new Quaternion());
       const outwards = along.clone().applyQuaternion(toRoom).x < 0 ? -1 : 1;
       const left = bone.getWorldPosition(new Vector3()).x > 0;
       const lift = along.clone();
       const axis = onHead ? along.multiplyScalar(outwards) : SWING_AROUND.clone().applyQuaternion(toRoom.invert()).projectOnPlane(along);
       return {
-        pivot: insertPivot(bone, pivots), poses: turns, pose: new Quaternion(), axis: axis.normalize(), lift: lift.cross(axis).normalize(),
+        bone, tip, pivot: insertPivot(bone, pivots), poses: turns, pose: new Quaternion(), axis: axis.normalize(), lift: lift.cross(axis).normalize(),
         ear: onHead ? left ? 'left' : 'right' : null, depth: above.filter(ancestor => posed.has(ancestor)).length,
       };
     });
     refreshSprings(vrm, pivots);
     return new Accessories(parts);
+  }
+
+  /** Where her ears and her tail are right now, as far as she has any. */
+  get spots(): TouchSpot[] {
+    return this.parts.map(({ bone, tip, ear }) => ({
+      region: ear ? 'ear' : 'tail', from: bone.getWorldPosition(new Vector3()), to: bone.localToWorld(tip.clone()),
+    }));
   }
 
   /** `still` leaves only what her feelings and her own wishes do. */

@@ -1,11 +1,12 @@
 import {
-  AnimationClip, AnimationMixer, Euler, MathUtils, Quaternion, QuaternionKeyframeTrack, Vector3,
-  type AnimationAction, type Object3D,
+  AnimationClip, AnimationMixer, Euler, MathUtils, Quaternion, QuaternionKeyframeTrack, Sphere, Vector3,
+  type AnimationAction, type Object3D, type Ray,
 } from 'three';
 import { VRMLookAtExpressionApplier, type VRM, type VRMHumanBoneName } from '@pixiv/three-vrm';
 import type { MotionLayer } from './director.js';
 import type { Figure } from './framing.js';
 import type { Look } from './gaze.js';
+import { HEAD_RADIUS } from './touch.js';
 
 const NECK_SHARE = 0.35;
 /** Bones that turn on top of what the motion gave them. */
@@ -32,6 +33,7 @@ export class Body {
   private readonly front: 1 | -1;
   private readonly eyesInHead: Vector3;
   private readonly halfEyeGap: number;
+  private readonly headRadius: number;
   /** The same skeleton once more, unseen, to try a motion on. */
   private readonly double: Object3D;
   /** What touches the ground when she stands, as points below the bones of her double. */
@@ -47,6 +49,8 @@ export class Body {
     const [left, right] = (['leftEye', 'rightEye'] as const).map(name => this.turned.get(name)?.bone.position);
     this.eyesInHead = left && right ? left.clone().add(right).multiplyScalar(0.5) : new Vector3(0, 0.07, 0.07 * this.front);
     this.halfEyeGap = left && right ? left.distanceTo(right) / 2 : 0;
+    // As large as the volume that feels a touch, which follows the figure too.
+    this.headRadius = HEAD_RADIUS * (figure.eyes - figure.hips) / 0.56;
     this.double = vrm.humanoid.normalizedHumanBonesRoot.clone();
     this.soles = STANDS_ON.flatMap((name) => {
       const bone = this.double.getObjectByName(vrm.humanoid.getNormalizedBoneNode(name)?.name ?? '');
@@ -107,6 +111,20 @@ export class Body {
       yaw: MathUtils.radToDeg(Math.atan2(local.x * this.front, ahead)),
       pitch: MathUtils.radToDeg(Math.atan2(-local.y, Math.hypot(local.x, ahead))),
     };
+  }
+
+  /**
+   * Where a hand meets her head, as the motion holds it: x to her left, y up and z to the front, in head radii from
+   * the middle. Measured before the head turns, so that leaning into the hand does not move the spot.
+   */
+  handOnHead(ray: Ray): Vector3 | null {
+    const head = this.turned.get('head')?.bone;
+    if (!head) return null;
+    head.updateWorldMatrix(true, false);
+    const local = ray.clone().applyMatrix4(head.matrixWorld.clone().invert());
+    const middle = new Vector3(0, this.eyesInHead.y, 0);
+    const spot = local.intersectSphere(new Sphere(middle, this.headRadius), new Vector3()) ?? local.closestPointToPoint(middle, new Vector3());
+    return spot.sub(middle).divideScalar(this.headRadius).multiply(new Vector3(this.front, 1, this.front));
   }
 
   /** `tilt` tips her head towards her left shoulder, in degrees. */

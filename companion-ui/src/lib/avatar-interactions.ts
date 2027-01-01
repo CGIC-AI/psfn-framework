@@ -1,55 +1,38 @@
-import type {
-  TouchInteractionInput,
-  TouchRegion,
-} from './touch-interactions.js';
+import { LONG_PRESS_MS, MOVE_GESTURE_PX } from './embodiment/finger.js';
+import type { TouchRegion, TouchStimulusKind } from './touch-interactions.js';
 
 export type AvatarGesture = 'tap' | 'double-tap' | 'long-press' | 'drag';
 
+/** What a gesture is to her: a touch the conversation hears about, or something only her body answers. */
+export type TouchAnswer = TouchStimulusKind | 'twitch' | 'glance';
+
 export interface AvatarGestureSample {
   readonly durationMs: number;
-  readonly deltaX: number;
-  readonly deltaY: number;
+  /** The furthest the finger has been from where it went down. */
+  readonly distancePx: number;
   readonly sinceLastTapMs: number;
 }
 
 export const DOUBLE_TAP_MS = 340;
-export const LONG_PRESS_MS = 550;
-export const MOVE_GESTURE_PX = 18;
 
-export const AVATAR_REGION_GESTURES: Readonly<Record<TouchRegion, readonly AvatarGesture[]>> = {
-  head: ['tap', 'drag'],
-  cheek: ['double-tap'],
-  body: ['long-press'],
+const MEANINGS: Readonly<Record<TouchRegion, Readonly<Partial<Record<AvatarGesture, TouchAnswer>>>>> = {
+  head: { tap: 'headpat', 'long-press': 'headpat', drag: 'petting' },
+  cheek: { tap: 'poke', 'double-tap': 'kiss', drag: 'petting' },
+  ear: { tap: 'twitch', drag: 'petting' },
+  tail: { drag: 'petting' },
+  hand: { tap: 'glance', 'long-press': 'hold' },
+  body: { tap: 'glance', 'long-press': 'hug' },
 };
 
 /** Port of the Hub Device Studio gesture priority and thresholds. */
-export function classifyAvatarGesture(
-  sample: AvatarGestureSample,
-  supported: readonly AvatarGesture[],
-): AvatarGesture {
-  const distancePx = Math.hypot(sample.deltaX, sample.deltaY);
-  if (distancePx >= MOVE_GESTURE_PX && supported.includes('drag')) return 'drag';
-  if (sample.durationMs >= LONG_PRESS_MS && supported.includes('long-press')) return 'long-press';
-  if (sample.sinceLastTapMs <= DOUBLE_TAP_MS && supported.includes('double-tap')) return 'double-tap';
+export function classifyAvatarGesture(sample: AvatarGestureSample, region: TouchRegion): AvatarGesture {
+  const supported = MEANINGS[region];
+  if (sample.distancePx >= MOVE_GESTURE_PX && supported.drag) return 'drag';
+  if (sample.durationMs >= LONG_PRESS_MS) return 'long-press';
+  if (sample.sinceLastTapMs <= DOUBLE_TAP_MS && supported['double-tap']) return 'double-tap';
   return 'tap';
 }
 
-export function mapAvatarInteraction(
-  region: TouchRegion,
-  gesture: AvatarGesture,
-  durationMs: number,
-): TouchInteractionInput | null {
-  if (region === 'head' && gesture === 'tap') {
-    return { kind: 'headpat', region, durationMs };
-  }
-  if (region === 'head' && gesture === 'drag') {
-    return { kind: 'petting', region, durationMs };
-  }
-  if (region === 'body' && gesture === 'long-press') {
-    return { kind: 'hug', region, durationMs };
-  }
-  if (region === 'cheek' && gesture === 'double-tap') {
-    return { kind: 'kiss', region, durationMs };
-  }
-  return null;
+export function mapAvatarInteraction(region: TouchRegion, gesture: AvatarGesture): TouchAnswer | null {
+  return MEANINGS[region][gesture] ?? null;
 }

@@ -30,8 +30,8 @@ from hub.satellite_claims import (
 
 _LOGGER = logging.getLogger(__name__)
 
-TouchKind = Literal["headpat", "petting", "hug", "kiss"]
-TouchRegion = Literal["head", "cheek", "body"]
+TouchKind = Literal["headpat", "petting", "hug", "kiss", "hold", "poke"]
+TouchRegion = Literal["head", "cheek", "body", "ear", "hand", "tail"]
 TouchResponseMode = Literal["respond", "observe"]
 
 

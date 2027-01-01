@@ -64,7 +64,8 @@ describe('headpat coalescing', () => {
       kind: 'petting',
       region: 'head',
       count: 2,
-      durationMs: 260,
+      // From the beginning of the first stroke to the end of the last.
+      durationMs: 400,
     });
   });
 

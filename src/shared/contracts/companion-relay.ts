@@ -7,6 +7,7 @@ import type {
 import type { ToolCallOutcome } from './tool-call-outcome.js';
 import type { AcacAxis } from './emotion-contracts.js';
 import type { EmbodimentActionPayload } from './embodiment-action.js';
+import { isRecord } from '../utils/types.js';
 
 export type {
   ApprovalAttribution,
@@ -314,29 +315,114 @@ export const COMPANION_TOUCH_STIMULUS_KINDS = [
   'petting',
   'hug',
   'kiss',
+  'hold',
+  'poke',
 ] as const;
 
 export type CompanionTouchStimulusKind = typeof COMPANION_TOUCH_STIMULUS_KINDS[number];
 
-export const COMPANION_TOUCH_REGIONS = ['head', 'cheek', 'body'] as const;
+export const COMPANION_TOUCH_REGIONS = ['head', 'cheek', 'body', 'ear', 'hand', 'tail'] as const;
 
 export type CompanionTouchRegion = typeof COMPANION_TOUCH_REGIONS[number];
+
+/** Where each kind of touch can happen. Any other pair is refused. */
+export const COMPANION_TOUCH_KIND_REGIONS: Readonly<
+  Record<CompanionTouchStimulusKind, readonly CompanionTouchRegion[]>
+> = Object.freeze({
+  headpat: ['head'],
+  petting: ['head', 'cheek', 'ear', 'tail'],
+  hug: ['body'],
+  kiss: ['cheek'],
+  hold: ['hand'],
+  poke: ['cheek'],
+});
+
+/** How much one coalesced touch may say. */
+export const COMPANION_TOUCH_LIMITS = Object.freeze({ count: 20, durationMs: 60_000 });
+
+export interface CompanionTouch {
+  kind: CompanionTouchStimulusKind;
+  region: CompanionTouchRegion;
+  /** How often it happened. */
+  count: number;
+  /** From the first contact to the last, breaks included. */
+  durationMs: number;
+}
+
+export const isCompanionTouchKind = (value: unknown): value is CompanionTouchStimulusKind =>
+  COMPANION_TOUCH_STIMULUS_KINDS.some(kind => kind === value);
+
+export const isCompanionTouchRegion = (value: unknown): value is CompanionTouchRegion =>
+  COMPANION_TOUCH_REGIONS.some(region => region === value);
+
+const isWholeNumberWithin = (value: unknown, least: number, most: number): value is number =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value >= least && value <= most;
+
+export const isCompanionTouchCount = (value: unknown): value is number =>
+  isWholeNumberWithin(value, 1, COMPANION_TOUCH_LIMITS.count);
+
+export const isCompanionTouchDuration = (value: unknown): value is number =>
+  isWholeNumberWithin(value, 0, COMPANION_TOUCH_LIMITS.durationMs);
+
+export const isCompanionTouch = (value: unknown): value is CompanionTouch => isRecord(value)
+  && isCompanionTouchKind(value.kind) && isCompanionTouchRegion(value.region)
+  && COMPANION_TOUCH_KIND_REGIONS[value.kind].includes(value.region)
+  && isCompanionTouchCount(value.count) && isCompanionTouchDuration(value.durationMs);
+
+const NUMBER_WORDS = [
+  'no', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve', 'thirteen',
+  'fourteen', 'fifteen', 'sixteen', 'seventeen', 'eighteen', 'nineteen', 'twenty',
+] as const;
+const TENS: Readonly<Record<number, string>> = { 30: 'thirty', 40: 'forty', 50: 'fifty' };
+const inWords = (value: number): string => NUMBER_WORDS[value] ?? TENS[value] ?? String(value);
+
+/** Nobody counts a touch that is over at once. The longest one a message can carry may have lasted longer. */
+function roughTime(durationMs: number): string | null {
+  if (durationMs >= COMPANION_TOUCH_LIMITS.durationMs) return 'a minute or more';
+  const seconds = Math.round(durationMs / 1000);
+  if (seconds < 2) return null;
+  if (seconds > 54) return 'about a minute';
+  return `about ${inWords(seconds > 20 ? Math.round(seconds / 10) * 10 : seconds)} seconds`;
+}
+
+/**
+ * What she reads when her Partner has touched her: one of a fixed set of sentences, made from the typed touch alone.
+ * Every path to her uses it, so no caller can put words of its own here. The gateway signs a touch and the agent
+ * compares the sentence, so both have to come from the same release.
+ */
+export function describeCompanionTouch({ kind, region, count, durationMs }: CompanionTouch): string {
+  const time = roughTime(durationMs);
+  const often = count === 1 ? '' : count === 2 ? ' twice' : ` ${inWords(count)} times`;
+  // Once: how long it lasted. Several times: how often, and over what time.
+  const extent = count === 1 ? (time ? ` for ${time}` : '') : `${often}${time ? ` over ${time}` : ''}`;
+  switch (kind) {
+    case 'headpat':
+      if (count > 1) return `Your Partner gives you ${inWords(count)} gentle headpats.`;
+      return time ? `Your Partner rests a hand on your head${extent}.` : 'Your Partner gives you a gentle headpat.';
+    case 'petting':
+      return `Your Partner ${extent ? '' : 'gently '}strokes your ${region}${extent}.`;
+    case 'hug':
+      return extent ? `Your Partner hugs you${extent}.` : 'Your Partner gives you a gentle hug.';
+    case 'kiss':
+      return count > 1 ? `Your Partner kisses your ${region}${often}.` : `Your Partner gives you a gentle kiss on the ${region}.`;
+    case 'hold':
+      return `Your Partner holds your ${region}${extent || ' for a moment'}.`;
+    case 'poke':
+      return `Your Partner playfully pokes your ${region}${often}.`;
+  }
+}
 
 export const COMPANION_LOCATION_TRANSITIONS = ['left', 'arrived'] as const;
 
 export type CompanionLocationTransition = typeof COMPANION_LOCATION_TRANSITIONS[number];
 
 /** Body of `POST /v1/companion/stimuli`. No caller-authored prompt text is accepted. */
-export interface CompanionTouchStimulusRequest {
+export interface CompanionTouchStimulusRequest extends CompanionTouch {
   satelliteId: string;
   endpointId: string;
   claimType: string;
   sessionId: string;
   deviceId: string;
-  kind: CompanionTouchStimulusKind;
-  region: CompanionTouchRegion;
-  count: number;
-  durationMs: number;
   responseMode: 'respond' | 'observe';
 }
 

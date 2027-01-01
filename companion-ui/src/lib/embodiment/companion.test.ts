@@ -366,7 +366,7 @@ describe('Companion', () => {
     expect(drawn.distanceTo(tail())).toBeLessThan(0.01);
   });
 
-  it('can be touched on the head, a cheek and the body', async () => {
+  it('can be touched on the head, a cheek, a hand and the body', async () => {
     const { vrm, companion } = await open();
     companion.advance(STEP, WATCHING, true);
     const eyes = place(vrm, 'leftEye').add(place(vrm, 'rightEye')).multiplyScalar(0.5);
@@ -377,12 +377,99 @@ describe('Companion', () => {
     expect(companion.touched(from(eyes.clone().add(new Vector3(0, 0.08, 0))))).toBe('head');
     expect(companion.touched(from(eyes.clone().add(new Vector3(0.042, -0.045, 0))))).toBe('cheek');
     expect(companion.touched(from(place(vrm, 'chest')))).toBe('body');
-    expect(companion.touched(from(place(vrm, 'leftHand')))).toBe('body');
+    expect(companion.touched(from(place(vrm, 'leftLowerArm')))).toBe('body');
+    for (const side of ['left', 'right'] as const) expect(companion.touched(from(place(vrm, `${side}Hand`)))).toBe('hand');
     expect(companion.touched(from(eyes.clone().add(new Vector3(0.6, 0, 0))))).toBeNull();
     expect(companion.touched(from(new Vector3(0, 2.05, 0)))).toBeNull();
     // From behind there is no cheek to kiss.
     const behind = new Vector3(0.042, eyes.y - 0.045, -3);
     expect(companion.touched(new Ray(behind, new Vector3(0, 0, 1)))).toBe('head');
+  });
+
+  it.each([true, false])('feels a touch on ears and tail only where she has them (%s)', async (moods) => {
+    const { vrm, companion } = await open(companionModel({ moods }));
+    companion.advance(STEP, WATCHING, true);
+    const named = (name: string): Vector3 => vrm.scene.getObjectByName(name)!.getWorldPosition(new Vector3());
+    const at = (target: Vector3, z: number): Ray => new Ray(new Vector3(target.x, target.y, z), new Vector3(0, 0, -Math.sign(z)));
+    const ear = named('ear').add(new Vector3(0, 0.03, 0));
+    expect(companion.touched(at(ear, 3))).toBe(moods ? 'ear' : 'head');
+    const tail = named('tail-mid');
+    // It hangs behind her, so from the front her body is in the way.
+    expect(companion.touched(at(tail, -3))).toBe(moods ? 'tail' : 'body');
+    expect(companion.touched(at(tail, 3))).toBe('body');
+    // Another hand or ear on the far side of her is not what a finger meets.
+    const through = new Ray(ear.clone().setX(-3).setY(place(vrm, 'leftEye').y), new Vector3(1, 0, 0));
+    expect(companion.touched(through)).toBe('head');
+  });
+
+  describe('with a hand on her head', () => {
+    /** Turn of the head against how her motion holds it, in degrees: towards her left shoulder, and downward. */
+    const tilted = (vrm: VRM): number => {
+      const up = new Vector3(0, 1, 0).applyQuaternion(vrm.humanoid.getNormalizedBoneNode('head')!.getWorldQuaternion(new Quaternion()));
+      return Math.atan2(up.x, up.y) * 180 / Math.PI;
+    };
+    const handAt = (vrm: VRM, side: number, up = 0.1): Ray => {
+      const head = place(vrm, 'head');
+      return new Ray(new Vector3(head.x + side, head.y + up, 3), new Vector3(0, 0, -1));
+    };
+    /** As the stage does it: the finger stays where it is in the room. */
+    const hold = (companion: Companion, ray: Ray | null, seconds: number, still = false): void => {
+      for (let time = 0; time < seconds; time += STEP) { companion.feel(ray); companion.advance(STEP, WATCHING, still); }
+    };
+    beforeEach(() => { vi.spyOn(Math, 'random').mockReturnValue(0.99); });
+    afterEach(() => { vi.restoreAllMocks(); });
+
+    it.each(['0', '1'] as const)('leans into it on both sides, and lets go softly, on a VRM %s', async (version) => {
+      const { vrm, companion } = await open(humanoidModel(version));
+      run(companion, 1);
+      const rest = tilted(vrm);
+      for (const side of [1, -1]) {
+        hold(companion, handAt(vrm, side * 0.09), 1.5);
+        expect(companion.hand).not.toBeNull();
+        const lean = (tilted(vrm) - rest) * side;
+        expect(lean).toBeGreaterThan(4);
+        expect(lean).toBeLessThan(13);
+      }
+      const before = tilted(vrm);
+      hold(companion, null, STEP / 2);
+      expect(companion.hand).toBeNull();
+      expect(Math.abs(tilted(vrm) - before)).toBeLessThan(0.5);
+      hold(companion, null, 4);
+      expect(Math.abs(tilted(vrm) - rest)).toBeLessThan(0.3);
+    });
+
+    it('keeps her eyes on the person meanwhile', async () => {
+      const { vrm, companion } = await open();
+      companion.act(action({ gaze: 'partner', holdMs: 30_000 }));
+      hold(companion, handAt(vrm, 0.09), 2);
+      expect(facing(vrm, 'leftEye').angleTo(WATCHING.clone().sub(place(vrm, 'leftEye')))).toBeLessThan(0.1);
+    });
+
+    it('stays still in a still picture and in a photo pose', async () => {
+      const { vrm, companion } = await open();
+      run(companion, 1, { still: true });
+      let rest = tilted(vrm);
+      hold(companion, handAt(vrm, 0.09), 1, true);
+      expect(companion.hand).not.toBeNull();
+      expect(tilted(vrm)).toBeCloseTo(rest, 5);
+      companion.poses.choose('portrait');
+      run(companion, 0.5);
+      rest = tilted(vrm);
+      hold(companion, handAt(vrm, 0.09), 1);
+      expect(tilted(vrm)).toBeCloseTo(rest, 3);
+    });
+
+    it('has no hand where the finger has slid off her, and none after she is gone', async () => {
+      const { vrm, companion } = await open();
+      run(companion, 0.5);
+      companion.feel(handAt(vrm, 0.05));
+      expect(companion.hand).toBeInstanceOf(Ray);
+      companion.feel(handAt(vrm, 0.8));
+      expect(companion.hand).toBeNull();
+      companion.feel(handAt(vrm, 0.05));
+      companion.dispose();
+      expect(companion.hand).toBeNull();
+    });
   });
 });
 
@@ -391,7 +478,7 @@ it('feels a touch on ears that stand high above the head', async () => {
   model.gltf.scene.traverse((object) => { if (object instanceof Mesh) object.geometry.boundingBox?.max.setY(2.15); });
   const companion = await Companion.from(model, model.vrm!);
   companion.advance(STEP, WATCHING, true);
-  expect(companion.touched(new Ray(new Vector3(0.08, 2.05, 3), new Vector3(0, 0, -1)))).toBe('head');
+  expect(companion.touched(new Ray(new Vector3(0, 2.05, 3), new Vector3(0, 0, -1)))).toBe('head');
 });
 
 describe('measure', () => {

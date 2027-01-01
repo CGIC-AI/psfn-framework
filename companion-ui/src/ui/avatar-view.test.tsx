@@ -1,7 +1,9 @@
 import { act, cleanup, fireEvent, render } from '@testing-library/react';
 import type { ComponentProps } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { KeepStroke } from '../lib/embodiment/finger.js';
 import { FIRST_SCENE } from '../lib/embodiment/scene.js';
+import type { TouchRegion } from '../lib/touch-interactions.js';
 import { buildSpriteManifest } from '../lib/sprites/manifest.js';
 import { AvatarView } from './avatar-view.js';
 import type { CompanionStage } from './companion-stage.js';
@@ -66,7 +68,7 @@ describe('avatar view interactions', () => {
     expect(view.queryByText(/Tap or stroke/)).toBeNull();
     const head = view.getByRole('button', { name: /head: tap or drag/i });
 
-    fireEvent.pointerDown(head, { pointerId: 1, clientX: 40, clientY: 40 });
+    fireEvent.pointerDown(head, { isPrimary: true, pointerId: 1, clientX: 40, clientY: 40 });
     fireEvent.pointerUp(head, { pointerId: 1, clientX: 40, clientY: 40 });
 
     expect(view.onInteraction).toHaveBeenCalledTimes(1);
@@ -80,7 +82,7 @@ describe('avatar view interactions', () => {
     const view = renderAvatar(timeSource(2_000, 2_180));
     const head = view.getByRole('button', { name: /head: tap or drag/i });
 
-    fireEvent.pointerDown(head, { pointerId: 2, clientX: 20, clientY: 20 });
+    fireEvent.pointerDown(head, { isPrimary: true, pointerId: 2, clientX: 20, clientY: 20 });
     fireEvent.pointerUp(head, { pointerId: 2, clientX: 38, clientY: 20 });
 
     expect(view.onInteraction).toHaveBeenCalledWith({
@@ -93,7 +95,7 @@ describe('avatar view interactions', () => {
     const view = renderAvatar(timeSource(3_000, 3_550));
     const body = view.getByRole('button', { name: /body: long press/i });
 
-    fireEvent.pointerDown(body, { pointerId: 3, clientX: 50, clientY: 90 });
+    fireEvent.pointerDown(body, { isPrimary: true, pointerId: 3, clientX: 50, clientY: 90 });
     fireEvent.pointerUp(body, { pointerId: 3, clientX: 50, clientY: 90 });
 
     expect(view.onInteraction).toHaveBeenCalledWith({
@@ -104,13 +106,13 @@ describe('avatar view interactions', () => {
 
   it('waits for a second cheek tap before emitting one kiss', () => {
     const view = renderAvatar(timeSource(4_000, 4_060, 4_300, 4_360));
-    const cheek = view.getByRole('button', { name: /cheek: double tap/i });
+    const cheek = view.getByRole('button', { name: /cheek: tap, double tap/i });
 
-    fireEvent.pointerDown(cheek, { pointerId: 4, clientX: 46, clientY: 48 });
+    fireEvent.pointerDown(cheek, { isPrimary: true, pointerId: 4, clientX: 46, clientY: 48 });
     fireEvent.pointerUp(cheek, { pointerId: 4, clientX: 46, clientY: 48 });
     expect(view.onInteraction).not.toHaveBeenCalled();
 
-    fireEvent.pointerDown(cheek, { pointerId: 5, clientX: 46, clientY: 48 });
+    fireEvent.pointerDown(cheek, { isPrimary: true, pointerId: 5, clientX: 46, clientY: 48 });
     fireEvent.pointerUp(cheek, { pointerId: 5, clientX: 46, clientY: 48 });
 
     expect(view.onInteraction).toHaveBeenCalledTimes(1);
@@ -118,6 +120,36 @@ describe('avatar view interactions', () => {
       kind: 'kiss', region: 'cheek', durationMs: 60,
     });
     expect(view.getByRole('status').dataset.reaction).toBe('kiss');
+  });
+
+  it.each([
+    ['the right button', { button: 2, isPrimary: true }],
+    ['a second finger', { button: 0, isPrimary: false }],
+  ])('does not take %s for a touch', (_name, init) => {
+    vi.useFakeTimers();
+    try {
+      const onTouching = vi.fn();
+      const onInteraction = vi.fn();
+      const view = render(<AvatarView animated label="Companion" manifest={null} onInteraction={onInteraction} onTouching={onTouching} state="attentive" />);
+      const head = view.getByRole('button', { name: /head: tap or drag/i });
+
+      // The menu of the page may swallow the release, so none comes here.
+      fireEvent.pointerDown(head, { pointerId: 1, clientX: 40, clientY: 40, ...init });
+      act(() => { vi.advanceTimersByTime(2_000); });
+      fireEvent.pointerMove(window, { pointerId: 1, clientX: 90, clientY: 40 });
+      fireEvent.pointerUp(window, { pointerId: 1, clientX: 90, clientY: 40 });
+
+      expect(onTouching).not.toHaveBeenCalled();
+      expect(view.queryByRole('status')).toBeNull();
+      expect(onInteraction).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('opens no menu over her, which would swallow the end of a touch', () => {
+    const head = renderAvatar(timeSource(0)).getByRole('button', { name: /head: tap or drag/i });
+    expect(fireEvent.contextMenu(head)).toBe(false);
   });
 
   it('uses the full-body avatar expression entry when sprite sheets are available', () => {
@@ -160,9 +192,9 @@ describe('touching her 3D body', () => {
     return {
       ...view, clock, onInteraction,
       again: (next: Partial<ComponentProps<typeof AvatarView>>) => { view.rerender(<AvatarView {...props} {...next} />); },
-      /** Touches a region; true when the stroke is hers and does not turn the view. */
-      touch(region: 'head' | 'cheek' | 'body') {
-        let kept = false;
+      /** Touches a region and says whether the stroke is hers, so that it does not turn the view. */
+      touch(region: TouchRegion) {
+        let kept: KeepStroke = false;
         const down = pointer('pointerdown');
         // The page hears the same event after the canvas did.
         act(() => { kept = body().onTouch(region, down); window.dispatchEvent(down); });
@@ -189,9 +221,31 @@ describe('touching her 3D body', () => {
     expect(onInteraction).toHaveBeenCalledTimes(2);
   });
 
+  it('lets her feel a stroke while it goes on, and sends it once', () => {
+    const { touch, then, onInteraction } = renderBody();
+    touch('ear');
+    then('pointermove', 100, { clientX: 140 });
+    expect(body().touch).toMatchObject({ kind: 'petting', again: false });
+    expect(onInteraction).not.toHaveBeenCalled();
+    then('pointerup', 900, { clientX: 100 });
+    expect(body().touch).toMatchObject({ kind: 'petting', again: true });
+    expect(onInteraction).toHaveBeenCalledExactlyOnceWith({ kind: 'petting', region: 'ear', durationMs: 1_000 });
+  });
+
+  it('lets go when her body is exchanged under the finger', () => {
+    const onTouching = vi.fn();
+    const { touch, then, onInteraction, again } = renderBody({ onTouching });
+    touch('head');
+    expect(onTouching).toHaveBeenLastCalledWith(true);
+    again({ body: { ...inputs, avatar: new File(['another'], 'other.vrm') } });
+    expect(onTouching).toHaveBeenLastCalledWith(false);
+    then('pointerup', 80);
+    expect(onInteraction).not.toHaveBeenCalled();
+  });
+
   it('takes a still hand on the body for a hug, and a moving one for a turn of the view', () => {
     const { touch, then, onInteraction } = renderBody();
-    expect(touch('body')).toBe(false);
+    expect(touch('body')).toBe('once still');
     then('pointermove', 300, { clientX: 130 });
     then('pointerup', 400, { clientX: 101 });
     expect(onInteraction).not.toHaveBeenCalled();

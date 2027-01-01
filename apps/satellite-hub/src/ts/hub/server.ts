@@ -15,6 +15,8 @@ import { AsyncQueue } from "../shared/async-queue.js";
 import { startPrivateArtifactRetention } from "../shared/private-artifacts.js";
 import type { HubConfig } from "../shared/env.js";
 import {
+  TOUCH_REGIONS,
+  TOUCH_STIMULUS_KINDS,
   decodeAudioChunk,
   encodeAudioChunk,
   type ClientToHubMessage,
@@ -775,8 +777,8 @@ class RealtimeConnection {
       return;
     }
     if (
-      !["headpat", "petting", "hug", "kiss"].includes(message.kind)
-      || !["head", "cheek", "body"].includes(message.region)
+      !TOUCH_STIMULUS_KINDS.includes(message.kind)
+      || !TOUCH_REGIONS.includes(message.region)
       || !Number.isInteger(message.count)
       || message.count < 1
       || message.count > 20

@@ -106,6 +106,7 @@ function isGenericUserCopySurface(file) {
   if (file.startsWith('src/core/identity/')) return true;
   if (file.startsWith('src/core/agent/tool-surface/descriptions/')) return true;
   if (file === 'src/channels/api/server/companion-touch-stimulus-route.ts') return true;
+  if (file === 'src/shared/contracts/companion-relay.ts') return true;
   if (GENERIC_USER_COPY_FILES.has(file)) return true;
 
   const basename = path.posix.basename(file);

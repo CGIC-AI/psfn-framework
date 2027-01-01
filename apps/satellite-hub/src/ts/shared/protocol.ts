@@ -132,9 +132,14 @@ export interface TurnEndMessage {
   reason: string;
 }
 
-export type TouchStimulusKind = "headpat" | "petting" | "hug" | "kiss";
+/** Mirrors the framework's touch contract. PSFN decides which kind fits which region. */
+export const TOUCH_STIMULUS_KINDS = ["headpat", "petting", "hug", "kiss", "hold", "poke"] as const;
 
-export type TouchRegion = "head" | "cheek" | "body";
+export type TouchStimulusKind = typeof TOUCH_STIMULUS_KINDS[number];
+
+export const TOUCH_REGIONS = ["head", "cheek", "body", "ear", "hand", "tail"] as const;
+
+export type TouchRegion = typeof TOUCH_REGIONS[number];
 
 export interface TouchInteractionMessage {
   type: "touch.interaction";

@@ -10,7 +10,7 @@
   import { fullScreen } from '$companion/full-screen.js';
   import { TOUCH_REACTIONS } from '$companion/touch-reactions.js';
   import type { PassthroughState } from '$companion/embodiment/passthrough.js';
-  import type { EmbodimentStage } from '$companion/embodiment/index.js';
+  import type { BodyRegion, EmbodimentStage } from '$companion/embodiment/index.js';
   import { STAGE_SHOTS } from '$companion/embodiment/framing.js';
   import { AvatarModelError } from '$companion/embodiment/model-file.js';
   import { leftOf } from '$companion/embodiment/movements.js';
@@ -42,6 +42,11 @@
   type Status = { phase: 'loading'; percent: number }
     | { phase: 'ready' | 'interrupted' | 'no_avatar' }
     | { phase: 'failed'; message: string };
+
+  /** What she feels here in the live room. The Garden answers a touch on the screen alone, and tells nobody. */
+  const ROOM_TOUCHES = {
+    head: 'headpat', cheek: 'petting', ear: 'petting', tail: 'petting', hand: 'hold', body: 'hug',
+  } as const satisfies Record<BodyRegion, keyof typeof TOUCH_REACTIONS>;
 
   let frame = $state<HTMLDivElement | null>(null);
   let stage = $state.raw<EmbodimentStage | null>(null);
@@ -120,7 +125,7 @@
             live = next;
             canvas.setAttribute('aria-label', next.phase === 'active' ? roomLabel(label, next.mode) : instructions);
           },
-          onTouch: region => live?.phase === 'active' && created.react(TOUCH_REACTIONS[region === 'head' ? 'headpat' : region === 'cheek' ? 'petting' : 'hug']),
+          onTouch: region => live?.phase === 'active' && created.react(TOUCH_REACTIONS[ROOM_TOUCHES[region]]),
           onPassthrough: next => { xr = next; },
           onFramed: (next) => { framing = next; },
         });

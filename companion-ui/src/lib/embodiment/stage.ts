@@ -3,7 +3,9 @@ import type { EmbodimentActionPayload } from '../../../../src/shared/contracts/e
 import { createOwnPicture, createStudioWall, type Backdrop } from './backdrop.js';
 import { Companion, measure, type StageMotion } from './companion.js';
 import type { Reaction, TurnState } from './director.js';
+import type { KeepStroke } from './finger.js';
 import type { Figure, StageInsets, StageShot } from './framing.js';
+import { Hand } from './hand.js';
 import { hifiFeatures, type HifiFeatures } from './hifi.js';
 import type { Hifi } from './hifi/index.js';
 import { LiveRoom, type LiveRoomState } from './live-room.js';
@@ -38,8 +40,8 @@ export interface StageOptions {
   readonly quality?: QualityChoice;
   /** Parts of the `ultra` quality to leave out. Other qualities have none of them. */
   readonly features?: Partial<HifiFeatures>;
-  /** She was touched. Return true to keep the stroke; otherwise it turns the view. */
-  readonly onTouch?: (region: BodyRegion, event: PointerEvent) => boolean;
+  /** She was touched. Says whether the stroke is hers; otherwise it turns the view. */
+  readonly onTouch?: (region: BodyRegion, event: PointerEvent) => KeepStroke;
   /** Another part of her is in the picture than before, or it has become a still one or a moving one. */
   readonly onFramed?: (framing: StageFraming) => void;
   /** The graphics card took the picture away (true) or gave it back (false). */
@@ -151,6 +153,10 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
   /** What `onFramed` has told last. */
   let framed: StageFraming | null = null;
 
+  const hand = new Hand({
+    settled() { view.turnable = false; },
+    released() { performer?.companion?.feel(null); },
+  });
   let headsetBusy = false;
   let floorTap: PointerEvent | null = null;
   let roomMode: RoomMode | undefined;
@@ -237,6 +243,8 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
   function play(current: Performer, elapsed: number): void {
     const { companion, governor } = current;
     const calm = still || lessMotion.matches;
+    // She moves under the finger, and the camera does too.
+    if (hand.at) companion?.feel(cast(hand.at).ray);
     // A still picture is hardly ever drawn, so it needs no saving; and another size would empty it.
     if (!calm && governor.frame(elapsed)) sharpen(governor);
     const room = live.view;
@@ -297,6 +305,7 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
   }
 
   function fail(error: unknown): void {
+    hand.release();
     live.close();
     void passthrough.leave();
     quickLook.clear();
@@ -307,7 +316,7 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
     options.onFailed?.(error);
   }
 
-  function cast(event: PointerEvent): Raycaster {
+  function cast(event: Pick<PointerEvent, 'clientX' | 'clientY'>): Raycaster {
     const camera = live.view?.camera ?? view.camera;
     const { left, top, width, height } = canvas.getBoundingClientRect();
     const caster = new Raycaster();
@@ -320,9 +329,17 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
     if (!performer || live.view?.photo || !event.isPrimary || event.button !== 0) return;
     const { companion } = performer;
     if (!live.view && (!companion || !options.onTouch)) return;
-    const region = live.view?.measured && live.view.frameId === undefined ? null : companion?.touched(cast(event).ray);
-    if (region) view.turnable = !options.onTouch?.(region, event);
-    else if (live.view) floorTap = event;
+    const { ray } = cast(event);
+    const region = live.view?.measured && live.view.frameId === undefined ? null : companion?.touched(ray);
+    if (region) {
+      const keep = options.onTouch?.(region, event) ?? false;
+      view.turnable = keep !== true;
+      // Where touch is not offered she does not feel it either.
+      if (keep) {
+        hand.touch(event, keep);
+        companion?.feel(ray);
+      }
+    } else if (live.view) floorTap = event;
   }
 
   canvas.addEventListener('pointerup', event => {
@@ -432,6 +449,7 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
   canvas.addEventListener('webglcontextlost', (event) => {
     event.preventDefault();
     lost = true;
+    hand.release();
     live.close();
     void passthrough.leave();
     run();
@@ -450,7 +468,7 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
   }, { signal: ended });
   document.addEventListener('visibilitychange', run, { signal: ended });
   lessMotion.addEventListener('change', () => { stale = true; }, { signal: ended });
-  for (const type of ['pointerup', 'pointercancel']) {
+  for (const type of ['pointerup', 'pointercancel', 'blur']) {
     window.addEventListener(type, () => { view.turnable = true; }, { signal: ended });
   }
   const observer = new ResizeObserver(resize);
@@ -464,6 +482,7 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
     },
     load: (model, signal) => queue(async (own) => {
       const next = await prepare(model, own);
+      hand.release();
       if (performer) {
         live.close();
         quickLook.clear(true);
@@ -514,6 +533,7 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
       if (next === paused) return;
       paused = next;
       if (paused) {
+        hand.release();
         live.close();
         void passthrough.leave();
       }
@@ -524,6 +544,7 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
       if (ended.aborted) return;
       life.abort(new DOMException('The stage was disposed.', 'AbortError'));
       clearTimeout(giveUp);
+      hand.release();
       live.close();
       quickLook.clear();
       observer.disconnect();

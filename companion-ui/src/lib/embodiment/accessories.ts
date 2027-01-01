@@ -74,30 +74,46 @@ class Held {
 /** Ears, tail and whatever else a file poses along with her moods (glTF extras `psfnCompanion`). */
 export class Accessories {
   private readonly links: number;
-  private readonly ears: Ears;
-  private readonly tail: Tail;
-  private readonly heldEars = new Held(OBEY_SECONDS.ears);
-  private readonly heldTail = new Held(OBEY_SECONDS.tail);
+  private ears!: Ears;
+  private tail!: Tail;
+  private heldEars!: Held;
+  private heldTail!: Held;
   private twitches = 0;
   /** True while an ear or the tail is on its way to another pose. */
   moving = false;
 
-  private constructor(private readonly parts: readonly Part[], random: () => number) {
-    this.ears = new Ears(random);
-    this.tail = new Tail(random);
+  private constructor(private readonly parts: readonly Part[], private readonly random: () => number) {
+    this.reset();
     this.links = parts.filter(({ ear }) => ear === null).length;
   }
 
-  static async read(gltf: GLTF, vrm: VRM, random: () => number = Math.random): Promise<Accessories> {
-    const data = asObject(asObject(gltf.parser.json.extras)?.psfnCompanion);
+  /** As she came. */
+  reset(): void {
+    this.ears = new Ears(this.random);
+    this.tail = new Tail(this.random);
+    this.heldEars = new Held(OBEY_SECONDS.ears);
+    this.heldTail = new Held(OBEY_SECONDS.tail);
+    this.twitches = 0;
+    for (const { pose } of this.parts) pose.identity();
+  }
+
+  /** `joints` are ears and tails by the names of their nodes, for a file that says nothing about feelings. */
+  static async read(gltf: GLTF, vrm: VRM, random: () => number = Math.random, joints: readonly { readonly id: string; readonly node: string }[] = []): Promise<Accessories> {
+    const said = asObject(asObject(gltf.parser.json.extras)?.psfnCompanion);
     // Without this data, or with a later version of it, she is still herself with quiet ears.
-    if (data?.schema !== 'psfn.companion-motion/1') return new Accessories([], random);
+    const data = said?.schema === 'psfn.companion-motion/1' ? said : {};
     const bones = new Map<string, Object3D>();
     for (const [name, value] of Object.entries(asObject(data.bones) ?? {})) {
       const node = asObject(value)?.node;
       const bone: unknown = Number.isInteger(node) ? await gltf.parser.getDependency('node', node as number) : null;
       if (bone instanceof Object3D) bones.set(name, bone);
     }
+    const nodes = gltf.parser.json.nodes as readonly { readonly name?: string }[];
+    for (const { id, node } of joints) {
+      const bone: unknown = await gltf.parser.getDependency('node', nodes.findIndex(({ name }) => name === node));
+      if (bone instanceof Object3D && !bones.has(id) && ![...bones.values()].includes(bone)) bones.set(id, bone);
+    }
+    if (bones.size === 0) return new Accessories([], random);
     const poses = Object.entries(asObject(data.poses) ?? {});
     const head = vrm.humanoid.getRawBoneNode('head');
     const posed = new Set(bones.values());
@@ -207,6 +223,8 @@ function refreshSprings({ scene, springBoneManager }: VRM, pivots: ReadonlyMap<O
     const child = joint.child && (pivots.get(joint.child) ?? joint.child);
     const renewed = new VRMSpringBoneJoint(joint.bone, child, joint.settings, joint.colliderGroups);
     renewed.center = joint.center;
+    // Whoever tunes the springs holds on to these.
+    renewed.settings = joint.settings;
     springBoneManager.deleteJoint(joint);
     springBoneManager.addJoint(renewed);
   }

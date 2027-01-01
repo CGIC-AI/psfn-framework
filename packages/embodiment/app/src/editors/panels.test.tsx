@@ -34,6 +34,8 @@ const problem = (): string => screen.getAllByRole('alert').map(({ textContent })
 async function open(panel: ReactNode, heading: string): Promise<void> {
   render(<StrictMode>{panel}</StrictMode>);
   await screen.findByRole('heading', { name: heading });
+  // The handles are there a moment after the words.
+  await act(async () => { await new Promise((done) => { setTimeout(done); }); });
 }
 
 it('turns the handles on while a panel is there, and off when it goes', async () => {
@@ -285,6 +287,18 @@ it('answers a drag with the new room, and refuses one that leaves it', async () 
   expect(problem()).toBe('');
   await waitFor(() => { expect(app.room.scene).toBe(app.project.world.scene); });
   expect(app.project.undoable).toBe('Move desk');
+});
+
+it('calls a thing what the person calls it, and keeps its id', async () => {
+  const app = fakeApp();
+  await open(<RoomPanel {...app} />, 'Things');
+  press(/^Cup/u);
+  type(await screen.findByRole('textbox', { name: 'What you call it' }), 'Zoë’s mug');
+  press('Rename');
+  expect(app.project.world.scene.objects.find(({ id }) => id === 'cup')).toMatchObject({ name: 'Zoë’s mug' });
+  expect(app.project.undoable).toBe('Rename cup');
+  expect(within(screen.getByRole('list', { name: 'Things' })).getByRole('button', { name: /^Zoë’s mug/u })).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Remove Zoë’s mug' })).toBeTruthy();
 });
 
 it('leaves her the bench that she sits on', async () => {
@@ -585,10 +599,14 @@ it('changes her shape when the slider is let go, and saves looks', async () => {
   press('Wear it');
   await waitFor(() => { expect(app.project.world.snapshot.shape).toEqual({ build: 0.5 }); });
   cleanup();
+  localStorage.clear();
   await open(look(app), 'Clothes');
   press('Mine');
   press('Remove');
   expect(screen.queryByRole('button', { name: 'Mine' })).toBeNull();
+  expect(app.project.world.snapshot.looks).toEqual({});
+  act(() => { app.project.undo(); });
+  expect(Object.keys(app.project.world.snapshot.looks!)).toEqual(['mine']);
 });
 
 it('tunes what swings within what its author allows, and resets it', async () => {
@@ -599,8 +617,27 @@ it('tunes what swings within what its author allows, and resets it', async () =>
   fireEvent.change(drag, { target: { value: '1.5' } });
   fireEvent.keyUp(drag, { key: 'ArrowRight' });
   expect(app.wardrobe.springs).toEqual({ hair: { drag: 1.5 } });
+  expect(app.project.world.snapshot.springs).toEqual({ hair: { drag: 1.5 } });
   press('Reset hair');
   expect(app.wardrobe.springs).toEqual({});
+  act(() => { app.project.undo(); });
+  expect(app.wardrobe.springs).toEqual({ hair: { drag: 1.5 } });
+  expect(drag.value).toBe('1.5');
+});
+
+it('hands over to a world what an older version kept in the browser, with the first change', async () => {
+  const app = fakeApp();
+  const mine = { ...app.wardrobe.saved(), garments: ['jacket'] };
+  localStorage.setItem('psfn-embodiment.looks.sampleRig', JSON.stringify({ looks: { mine }, springs: { hair: { drag: 1.5 } } }));
+  await open(look(app), 'Clothes');
+  expect(screen.getByRole('button', { name: 'Mine' })).toBeTruthy();
+  expect(app.project.world.snapshot.looks).toBeUndefined();
+  press('Reset hair');
+  expect(app.project.world.snapshot).toMatchObject({ looks: { mine }, springs: {} });
+  cleanup();
+  localStorage.setItem('psfn-embodiment.looks.sampleRig', JSON.stringify({ looks: { broken: 1 }, springs: {} }));
+  await open(look(fakeApp()), 'Clothes');
+  expect(screen.queryByRole('button', { name: 'Broken' })).toBeNull();
 });
 
 it('passes light and quality on to the app', async () => {

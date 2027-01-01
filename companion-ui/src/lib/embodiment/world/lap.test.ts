@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { expect, it } from 'vitest';
@@ -61,3 +62,39 @@ it('lays a skirt over her knees and onto the seat, and lets it hang again when s
   expect(Math.abs(Math.max(...again.map(({ y }) => y)) - Math.max(...hanging.map(({ y }) => y)))).toBeLessThan(0.05);
   expect(around(again, ({ y }) => y)).toBeLessThan(0.1);
 });
+
+it('moves the ears and the tail of the sample with what she feels, and keeps the tail out of the bench and her legs while she sits', async () => {
+  const shop = await Workshop.open(name => readFileSync(resolve(import.meta.dirname, '../objects', SAMPLE, name)));
+  const { companion, room, vrm } = shop;
+  const place = (name: string): Vector3 => { vrm.scene.updateMatrixWorld(); return vrm.scene.getObjectByName(name)!.getWorldPosition(new Vector3()); };
+  const feel = (expression: 'neutral' | 'joy' | 'sadness' | 'fear'): { readonly tail: number; readonly ear: number } => {
+    companion.act({ id: `${expression} ${companion.posture}`, timestamp: '', provenance: 'chosen', expression, intensity: 1, holdMs: 60_000 } as Parameters<typeof companion.act>[0]);
+    shop.run(3);
+    // How high the tail ends over where it grows, and how far the tip of an ear stands out above its root.
+    return { tail: place('tail-7').y - place('tail-1').y, ear: vrm.scene.getObjectByName('ear-left-1')!.localToWorld(new Vector3(0, 0.1, 0)).y - place('ear-left-1').y };
+  };
+  const calm = feel('neutral');
+  const joy = feel('joy');
+  expect(joy.tail).toBeGreaterThan(calm.tail + 0.08);
+  expect(feel('sadness').tail).toBeLessThan(calm.tail - 0.03);
+  expect(feel('fear').ear).toBeLessThan(calm.ear - 0.01);
+
+  feel('neutral');
+  expect(companion.go({ to: 'seat', target: 'benchSeat' })).toBe(true);
+  shop.run(12);
+  expect(companion.posture).toBe('seated');
+  const [, , deep] = room.place('bench')!.p;
+  const links = [2, 3, 4, 5, 6, 7];
+  for (const feeling of ['neutral', 'joy', 'sadness', 'fear'] as const) {
+    feel(feeling);
+    shop.run(2, () => {
+      const [hip, knee] = [shop.bone('leftUpperLeg'), shop.bone('leftLowerLeg')];
+      for (const link of links) {
+        const { x, y, z } = place(`tail-${link}`);
+        // It is about 4 cm thick around its bones, and furniture is felt to its own surface.
+        if (Math.abs(x) < 0.6 && Math.abs(z - deep) < 0.225) expect(y, `${feeling}: tail-${link}`).toBeGreaterThan(0.46 + 0.02);
+        expect(y > hip.y - 0.1 && z > Math.min(hip.z + 0.05, knee.z), `${feeling}: tail-${link} lies in her lap`).toBe(false);
+      }
+    });
+  }
+}, 30_000);

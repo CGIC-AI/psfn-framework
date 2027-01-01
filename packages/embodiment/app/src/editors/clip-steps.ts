@@ -72,14 +72,14 @@ export function renameClip(world: World, from: string, to: string): World {
   const { activity } = snapshot;
   return {
     ...world, clips: clips.map(clip => (clip.id === from ? { ...clip, id: to } : clip)),
-    snapshot: activity?.clip === from ? { ...snapshot, activity: { ...activity, clip: to } } : snapshot,
+    snapshot: activity?.clip === from && !activity.of ? { ...snapshot, activity: { ...activity, clip: to } } : snapshot,
   };
 }
 
 /** If she does this by herself right now, she stops. */
 export function removeClip(world: World, id: string): World {
   const { activity, ...snapshot } = world.snapshot;
-  return { ...world, clips: world.clips.filter(clip => clip.id !== id), snapshot: { ...snapshot, ...(activity && activity.clip !== id && { activity }) } };
+  return { ...world, clips: world.clips.filter(clip => clip.id !== id), snapshot: { ...snapshot, ...(activity && (activity.of || activity.clip !== id) && { activity }) } };
 }
 
 export const freeClip = (world: World, name: string): string => freeId(name, id => world.clips.some(clip => clip.id === id));

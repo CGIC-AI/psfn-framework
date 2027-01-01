@@ -8,3 +8,4 @@ export type { SaveState } from './autosave.js';
 export { digestOf } from './bytes.js';
 export { WorldStore } from './store.js';
 export type { Arrival, Assets, Opened, SavedWorld, SaveResult, WorldEntry, WorldWriter } from './store.js';
+export { rigIdOf } from './skeleton.js';

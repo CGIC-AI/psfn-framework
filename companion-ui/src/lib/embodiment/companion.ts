@@ -34,6 +34,8 @@ import type { Legs } from './world/legs.js';
 import { turnTo, type Standing } from './world/place.js';
 import type { FigureBody } from './objects/figure.js';
 import type { LiveObjects } from './objects/live.js';
+import type { Sidecars } from './sidecars/formats.js';
+import type { Places } from './wardrobe/places.js';
 import type * as World from './world/index.js';
 import type { Lap } from './world/lap.js';
 import type { Room } from './world/room.js';
@@ -45,10 +47,10 @@ const HINT = { mood: 'approval', share: 0.3 } as const;
 
 /** She lives in steps of this length, in seconds, on every screen. */
 const STEP = 1 / 60;
-/** What a slow device has to make up for at most in one picture; the clock skips the rest. */
+/** What a slow device has to make up for at most in one picture. The rest is left out and counted, and what she does jumps over it. */
 const MOST_STEPS = 6;
 
-/** Milliseconds without a picture after which nobody is drawing her. */
+/** Milliseconds that the clock on the wall has to be ahead before she heeds it: nobody was drawing her then. */
 const UNSEEN = 500;
 
 /** How firm a touch is that nobody can measure. */
@@ -78,6 +80,10 @@ export interface CompanionOptions {
   readonly contact?: boolean;
   /** Where her small habits get their chance from, 0 to 1. The same numbers make the same life. */
   readonly random?: () => number;
+  /** What her package says about her beside the model. What it does not say stays as with everybody. */
+  readonly traits?: Pick<Partial<Sidecars>, 'body' | 'expressions' | 'behavior'>;
+  /** The places on her that the package names. */
+  readonly places?: Places | null;
 }
 
 /** A VRM animation and what it is for. */
@@ -113,12 +119,12 @@ export class Companion {
   sees = true;
   private readonly crane: Look = { yaw: 0, pitch: 0 };
   private readonly lean = new Lean();
-  private readonly director: Director;
-  private readonly gaze: Gaze;
-  private readonly blink: Blink;
-  private readonly flush = new Flush();
-  private readonly poise: Poise;
-  private readonly hands: Hands;
+  private director!: Director;
+  private gaze!: Gaze;
+  private blink!: Blink;
+  private flush = new Flush();
+  private poise!: Poise;
+  private hands!: Hands;
   private readonly face: FaceRig;
   private readonly body: Body;
   private readonly walk: Walk;
@@ -157,17 +163,18 @@ export class Companion {
   /** The time she has reached, in milliseconds since 1970. */
   private clock = Date.now();
   private readonly between: Between;
-  /** Steps that she has taken so far. Her body moves with no other clock. */
+  /** What she can do, for when she begins anew. */
+  private readonly learned: MotionInfo[] = [];
+  /** Steps of 1/60 s that she has taken so far, and those that were left out. Her body moves with no other clock. */
   steps = 0;
-  /** Seconds that have passed since her last step. */
+  dropped = 0;
+  /** Called after each step, when her bones are where it has put them and no picture lies in between. */
+  stepped: (() => void) | null = null;
+  /** Seconds that have passed since her last step; less than none after one that came early. */
   private owed = 0;
 
-  private constructor(private readonly vrm: VRM, private readonly accessories: Accessories, readonly figure: Figure, private senses: Senses, private readonly learnAgain: (roles: Roles) => Promise<Senses>, lids: LidPlan, random: () => number) {
-    this.director = new Director(random);
-    this.gaze = new Gaze(random);
-    this.blink = new Blink(random);
-    this.poise = new Poise(random);
-    this.hands = new Hands(random);
+  private constructor(private readonly vrm: VRM, private readonly accessories: Accessories, readonly figure: Figure, private senses: Senses, private readonly learnAgain: (roles: Roles) => Promise<Senses>, lids: LidPlan, private readonly random: () => number, private readonly traits: NonNullable<CompanionOptions['traits']>, private readonly places: Places | null) {
+    this.wake();
     this.between = new Between(vrm.scene, vrm.humanoid.normalizedHumanBonesRoot);
     this.restingHead = this.headPlace();
     this.springs = springsOf(vrm);
@@ -175,11 +182,11 @@ export class Companion {
     this.single = new OneArm(vrm.humanoid);
     this.upright = new Upright(vrm);
     this.stoop = new Stoop(vrm, this.size);
-    this.body = new Body(vrm, this.figure);
+    this.body = new Body(vrm, this.figure, places?.sight);
     this.posing = Posing.of(vrm, this.figure);
     const { position, quaternion } = vrm.scene;
     this.rest = { place: position.clone(), turn: quaternion.clone(), head: vrm.scene.worldToLocal(this.restingHead.clone()) };
-    this.face = new FaceRig(vrm, lids);
+    this.face = new FaceRig(vrm, lids, traits.expressions);
     markCheeks(vrm);
     const standing = standingClip(vrm);
     const rest = { id: STANDING, kind: 'idle', loop: true, duration: standing.duration } as const;
@@ -189,8 +196,41 @@ export class Companion {
     this.body.addClip(cheer.id, standingClip(vrm, true));
   }
 
-  static async from({ gltf }: LoadedModel, vrm: VRM, { roles = {}, physics = false, contact: feels = true, random = Math.random }: CompanionOptions = {}): Promise<Companion> {
-    const accessories = await Accessories.read(gltf, vrm, random);
+  /** Her habits, as on her first day. */
+  private wake(): void {
+    const { random, traits } = this;
+    this.director = new Director(random, traits.behavior);
+    for (const motion of this.learned) this.director.addMotion(motion);
+    this.gaze = new Gaze(random, traits.behavior?.eyeContact);
+    this.blink = new Blink(random);
+    this.poise = new Poise(random);
+    this.hands = new Hands(random);
+  }
+
+  /**
+   * As she was when she came: no pose, no pins, nothing that she was asked for, and no steps taken. She keeps her motions and
+   * her clothes, and stands where the file has her until `enter`. With the same numbers from `random` she lives the same life.
+   */
+  reset(): void {
+    this.enter(null);
+    this.feel(null);
+    this.focus = null;
+    this.posed = null;
+    this.posing?.reset();
+    this.poses.choose('');
+    this.single.reset();
+    this.mouth.cue(null);
+    this.wake();
+    this.accessories.reset();
+    this.lean.rest();
+    this.flush = new Flush();
+    Object.assign(this.crane, { yaw: 0, pitch: 0 });
+    this.steps = this.dropped = this.owed = 0;
+    this.clock = Date.now();
+  }
+
+  static async from({ gltf }: LoadedModel, vrm: VRM, { roles = {}, physics = false, contact: feels = true, random = Math.random, traits = {}, places = null }: CompanionOptions = {}): Promise<Companion> {
+    const accessories = await Accessories.read(gltf, vrm, random, traits.body?.joints);
     const figure = measure(vrm.scene, vrm);
     const size = (figure.eyes - figure.hips) / COMMON;
     const free = springsOf(vrm);
@@ -210,7 +250,7 @@ export class Companion {
       if (simulated && contact) contact.softness = 0.024;
       return { contact, physics: simulated };
     };
-    return new Companion(vrm, accessories, figure, await learn(roles), learn, parseLidPlan(gltf.parser.json.extras), random);
+    return new Companion(vrm, accessories, figure, await learn(roles), learn, parseLidPlan(gltf.parser.json.extras), random, traits, places);
   }
 
   /** What simulates her cloth and flesh. */
@@ -275,13 +315,17 @@ export class Companion {
   async learn(motions: readonly StageMotion[], signal: AbortSignal): Promise<void> {
     for (const { data, ...motion } of motions) {
       this.add(motion, await loadMotion(data, this.vrm, signal));
-      if (motion.kind === 'idle') this.director.dropMotion(STANDING);
+      if (motion.kind !== 'idle') continue;
+      this.director.dropMotion(STANDING);
+      const own = this.learned.findIndex(({ id }) => id === STANDING);
+      if (own >= 0) this.learned.splice(own, 1);
     }
   }
 
   private add(motion: Omit<MotionInfo, 'duration'>, clip: AnimationClip): void {
     this.body.addClip(motion.id, clip);
     const info = { ...motion, duration: clip.duration };
+    this.learned.push(info);
     this.director.addMotion(info);
     this.single.add(info, clip);
     this.poses.add(info);
@@ -299,12 +343,18 @@ export class Companion {
     return this.director.react(reaction);
   }
 
+  /** The idle motion of her package that she is in or goes back to. Null while she has only the quiet stand that everybody has. */
+  get idle(): string | null { return this.director.idle === STANDING ? null : this.director.idle; }
+
+  /** Goes on with one of her idle motions. False when she does not have it. */
+  settle(id: string): boolean { return this.director.settle(id); }
+
   /** The gestures she knows. */
   get gestures(): readonly EmbodimentGesture[] { return this.director.gestures; }
 
   /** How her newest gesture is going. */
   get gesture(): GestureState {
-    if (Date.now() - this.clock > UNSEEN) this.catchUp();
+    this.catchUp();
     return this.director.gesture;
   }
 
@@ -312,16 +362,22 @@ export class Companion {
 
   /** Her gestures of one arm, beside what the rest of her does. */
   get arms(): OneArmGestures {
-    if (this.single.active && Date.now() - this.clock > UNSEEN) this.catchUp();
+    if (this.single.active) this.catchUp();
     return this.single;
   }
 
-  /** What she does goes on by the clock, also while nobody draws her and where a picture takes long. */
+  /** What she does goes on by the clock, also while nobody draws her. It gets there in one jump, whatever it was. */
   private catchUp(): void {
     const missed = Date.now() - this.clock;
-    // Her time runs a little ahead between two pictures. More than that is a clock that was set back.
-    if (missed > 0 || missed < -1_000) this.clock += missed;
-    if (missed > 0) { this.director.skip(missed / 1000); this.single.skip(missed / 1000); }
+    // The clock on the wall does not tick as evenly as the screen, and somebody may set it back.
+    if (missed <= UNSEEN && missed >= -1_000) return;
+    this.clock += missed;
+    if (missed > 0) this.skip(missed / 1000);
+  }
+
+  private skip(seconds: number): void {
+    this.director.skip(seconds);
+    this.single.skip(seconds);
   }
 
   /**
@@ -406,12 +462,16 @@ export class Companion {
   get seat(): string | null { return this.stray ? null : this.travel?.seatId ?? null; }
   /** Where she stands in the room, and how she is turned. */
   get standing(): Standing { return this.stray ? HOME : this.stood.after; }
+  /** She stands where she cannot get away from, and refuses to go anywhere. */
+  get stuck(): boolean { return this.travels && this.travel!.stuck; }
+  /** The closest place where she has room. Null when she does not travel. */
+  get aside(): Standing | null { return this.travels ? this.travel!.aside : null; }
   /** True while her legs are busy. */
   get moving(): boolean { return this.travels && this.travel!.moving; }
 
   /** Sends her somewhere; `going` tells how that is. False when a foot, her hips or her whole body are held or pinned, her hands are busy with a thing, or there is no room. */
   go(order: Order): boolean {
-    if (!this.travels || this.rooted || SIDES.some(side => this.live?.hands.busy(side))) return false;
+    if (!this.travels || this.travel!.stuck || this.rooted || SIDES.some(side => this.live?.hands.busy(side))) return false;
     this.leaveHands();
     this.travel!.go(order);
     return true;
@@ -452,6 +512,9 @@ export class Companion {
     return same ? posed : now;
   }
 
+  /** How many touches there are: of the person, and of things in the room. */
+  get contacts(): number { return Math.max(this.touches.length, this.live?.hands.touches.length ?? 0); }
+
   /** What holds her legs, so that she cannot go anywhere. */
   private get rooted(): boolean {
     return this.posed !== null || this.posing?.score != null || (this.posing?.held.some(({ effector, owner, frame }) => owner !== SEAT && (isFoot(effector) || effector === 'hips' || frame === 'world')) ?? false);
@@ -463,7 +526,7 @@ export class Companion {
   }
 
   touched(ray: Ray): BodyRegion | null {
-    return touchedRegion(ray, this.vrm, this.figure.crown - this.restingHead.y, this.accessories.spots);
+    return touchedRegion(ray, this.vrm, this.figure.crown - this.restingHead.y, [...this.accessories.spots, ...this.places?.spots ?? []]);
   }
 
   /** The finger that took hold of her, for every frame anew. Beside her body it may still lie on loose cloth or hair. */
@@ -482,31 +545,40 @@ export class Companion {
 
   /** Poses her for the next frame. `eye` is where the person watching looks from. */
   advance(seconds: number, eye: Vector3, still: boolean, stride?: Stride): void {
-    const shown = Math.min(seconds, STEP * MOST_STEPS);
-    this.clock += shown * 1000;
+    const { between, jump } = this;
+    this.clock += seconds * 1000;
     this.catchUp();
-    const { between } = this;
-    // A pose somebody asked for shall be there at once, and feet on a walk belong to the floor of this very picture.
-    const { jump } = this;
+    this.owed += seconds;
+    // A screen with the same rhythm shall not miss a step because of the last digit.
+    const due = Math.max(0, Math.floor(this.owed / STEP + 1e-6));
+    const late = Math.max(0, due - MOST_STEPS);
+    if (late > 0) { this.dropped += late; this.skip(late * STEP); }
+    const shown = seconds - late * STEP;
+    this.owed -= due * STEP;
     if (jump) this.land(still);
-    if (((still || this.poses.layer) && !this.moving) || stride) {
+    // What somebody asked to see shall be there at once, and nothing leads over to it.
+    const fixed = (still || this.poses.layer !== undefined) && !this.moving;
+    if (stride) {
       this.restore();
+      // Feet on a walk belong to the floor of this very picture, so here alone the steps are as long as the picture.
       const steps = clamp(Math.round(shown / STEP), 1, MOST_STEPS);
       for (let step = 0; step < steps; step += 1) this.move(shown / steps, eye, still, stride);
+      this.steps += due - late;
       between.keep(true);
-      this.live?.show(1);
-      this.stood.before = this.stood.after;
-      this.owed = 0;
+      this.show(1);
     } else {
-      this.owed += shown;
-      // A screen with the same rhythm shall not miss a step because of the last digit.
-      const steps = Math.max(between.begun ? 0 : 1, Math.floor(this.owed / STEP + 1e-6));
+      const steps = Math.max(jump || !between.begun ? 1 : 0, due - late);
       if (steps > 0) this.restore();
-      for (let step = 0; step < steps; step += 1) { this.move(STEP, eye, still); between.keep(jump && step === 0); }
-      this.owed = Math.max(0, this.owed - steps * STEP);
-      between.show(this.owed / STEP);
-      this.stand(this.owed / STEP);
-      this.live?.show(this.owed / STEP);
+      else if (fixed && seconds === 0) { this.restore(); this.move(0, eye, still); between.keep(true); }
+      for (let step = 0; step < steps; step += 1) {
+        this.move(STEP, eye, still);
+        between.keep(fixed || (jump && step === 0));
+        this.steps += 1;
+        this.stepped?.();
+      }
+      // A step that came early is missing later, so that she keeps the time of the screen.
+      if (steps > due - late) this.owed = Math.max(-STEP, this.owed - STEP);
+      this.show(fixed ? 1 : Math.max(0, this.owed / STEP));
     }
     if (this.physics) {
       this.vrm.scene.updateMatrixWorld();
@@ -515,6 +587,13 @@ export class Companion {
       // Where a moment is held and no time passes, her cloth hangs as it did until somebody lets it fall anew.
       if (seconds > 0 || !still) this.physics.advance(shown, still, this.hand);
     }
+  }
+
+  /** Shows her somewhere between her last two steps, with all that she carries. */
+  private show(share: number): void {
+    this.between.show(share);
+    this.stand(share);
+    this.live?.show(share);
   }
 
   /** Back to where she was after her last step. */
@@ -550,7 +629,6 @@ export class Companion {
   private move(dt: number, eye: Vector3, still: boolean, stride?: Stride): void {
     const { body, director, gaze, blink, flush, mouth, poise, hands, posing, legs } = this;
     const travel = this.travels ? this.travel : null;
-    this.steps += 1;
     director.advance(dt, still);
     mouth.advance(dt);
     // In the reverse order of how they come on top of each other.

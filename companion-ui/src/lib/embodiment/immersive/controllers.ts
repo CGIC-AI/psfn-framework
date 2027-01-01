@@ -2,15 +2,19 @@ import { Group, Quaternion, Ray, Vector3 } from 'three';
 import type { Effector } from '../reach/effectors.js';
 import { Beam } from './beam.js';
 import { Hold } from './hold.js';
-import type { Handle, ImmersiveHost, Pose } from './host.js';
+import type { Handle, ImmersiveHost, Pose, RoomThing } from './host.js';
 import { Landing } from './landing.js';
+import { isRail } from './panel-layout.js';
 import type { Panel, PanelHit } from './panel.js';
 import { arc } from './stride.js';
+import { thingAlong, thingNear } from './things.js';
 import { Touching } from './touching.js';
 import type { Free, Viewpoint } from './viewpoint.js';
 
 /** How close to a handle a hand has to be to take it, in metres. */
 const REACH = 0.12;
+/** The same for the surface of a thing. */
+const TOUCH = 0.06;
 /** How far beside a handle a ray may pass, as a share of the way there, and at least in metres. */
 const AIM = { share: 0.045, least: 0.035 } as const;
 /** A controller that nobody has seen for so long is lost, in seconds. Until then it only waits: an arm may have been in between. */
@@ -19,6 +23,10 @@ const PATIENCE = 0.25;
 const STICK = { pushed: 0.7, back: 0.35, idle: 0.15 } as const;
 /** Metres in a second that a stick moves something along its ray. */
 const DEPTH_SPEED = 0.9;
+/** Radians in a second that it turns a thing on a ray around the vertical. */
+const TURN_SPEED = 1.8;
+/** Nobody can touch her through a wall of things, so what is this much closer than her middle comes first, in metres. */
+const BEFORE_HER = 0.15;
 /** A hand that holds something and moves no more than this has kept still. */
 const STILL = { metres: 0.01, radians: 0.06 } as const;
 /** A snap turn. */
@@ -26,9 +34,9 @@ const TURN = Math.PI / 6;
 
 /** What one press began. It ends exactly once: whoever ends it takes it off the controller first. */
 interface Deed {
-  readonly kind: 'press' | 'panel' | 'grab' | 'touch';
+  readonly kind: 'press' | 'panel' | 'grab' | 'thing' | 'touch';
   readonly by: 'select' | 'squeeze';
-  /** Of the button or of the part of her. */
+  /** Of the button, of the part of her or of the thing. */
   readonly id?: string;
   /** How long the ray is meanwhile. Null hides it. */
   readonly length: () => number | null;
@@ -38,6 +46,8 @@ interface Deed {
   /** The person was put somewhere else. Without this it ends there. */
   readonly rebase?: () => void;
   readonly deepen?: (by: number) => void;
+  /** Turns it to the left for more than 0. */
+  readonly spin?: (by: number) => void;
 }
 
 interface Controller {
@@ -59,6 +69,7 @@ interface Controller {
   /** What its ray meets in this picture. */
   hit: PanelHit | null;
   handle: Handle | null;
+  thing: RoomThing | null;
 }
 
 export interface ControllerTools {
@@ -68,6 +79,8 @@ export interface ControllerTools {
   readonly free: Free;
   /** Presses a button of the panel. */
   readonly press: (id: string) => void;
+  /** Draws the knob of a rail there, 0 to 1. */
+  readonly slide: (id: string, to: number) => void;
   /** Moves the person, in the way that is comfortable for them. */
   readonly jump: (act: () => void) => void;
 }
@@ -77,6 +90,8 @@ export class Controllers {
   readonly root = new Group();
   private readonly all = new Map<XRInputSource, Controller>();
   private readonly landing = new Landing();
+  /** The part of her that was taken last. */
+  last: Effector | null = null;
 
   constructor(private readonly session: XRSession, private readonly tools: ControllerTools, signal: AbortSignal) {
     this.root.add(this.landing.root);
@@ -93,10 +108,19 @@ export class Controllers {
     }
   }
 
-  get holding(): boolean { return this.deeds('grab').length > 0; }
+  get holding(): boolean { return this.deeds('grab').length > 0 || this.deeds('thing').length > 0; }
+  /** Something hangs on a ray, so it can be brought nearer. */
+  get reeling(): boolean { return [...this.all.values()].some(({ deed }) => isHeld(deed) && deed.deepen !== undefined); }
   /** Parts of her that are held, and those that a press would take. */
   get held(): ReadonlySet<string> { return new Set(this.deeds('grab').map(({ id }) => id!)); }
   get pointed(): ReadonlySet<Effector> { return new Set([...this.all.values()].flatMap(({ handle, deed }) => (handle && !deed ? [handle.effector] : []))); }
+  /** Things that are held, and those that a press would take. */
+  get things(): ReadonlyMap<string, { readonly held: boolean }> {
+    const all = new Map<string, { readonly held: boolean }>();
+    for (const { thing, deed } of this.all.values()) if (thing && !deed) all.set(thing.object.id, { held: false });
+    for (const { id } of this.deeds('thing')) all.set(id!, { held: true });
+    return all;
+  }
   /** Buttons under a ray, and those that are pressed down. */
   get hovered(): ReadonlySet<string> { return new Set([...this.all.values()].flatMap(({ hit, deed }) => (hit?.button && (!deed || deed.kind === 'press') ? [hit.button.control.id] : []))); }
   get pressed(): ReadonlySet<string> { return new Set(this.deeds('press').map(({ id }) => id!)); }
@@ -118,14 +142,15 @@ export class Controllers {
   act(dt: number): void {
     for (const controller of this.all.values()) {
       const { aim, grip, held, beam, unseen } = controller;
-      if (unseen > 0) { beam.root.visible = false; controller.hit = controller.handle = null; continue; }
+      if (unseen > 0) { beam.root.visible = false; controller.hit = controller.handle = controller.thing = null; continue; }
       const ray = rayOf(aim);
       controller.hit = this.tools.panel.hit(ray);
       controller.handle = this.pick(controller, ray);
+      controller.thing = this.pickThing(controller, ray);
       this.steer(controller, ray, dt);
       if (controller.deed && !controller.deed.step()) this.finish(controller, false);
-      const { deed, hit, handle } = controller;
-      const points = hit?.distance ?? (handle ? handle.at.distanceTo(aim.position) : null);
+      const { deed, hit, handle, thing } = controller;
+      const points = hit?.distance ?? (handle ? handle.at.distanceTo(aim.position) : thing && thingAlong([thing], ray)?.distance) ?? null;
       beam.show(aim, held ? grip : null, {
         length: deed ? deed.length() : points, busy: deed !== null,
         ray: controller.stick !== 'aims' && (!deed || deed.length() !== null),
@@ -134,12 +159,23 @@ export class Controllers {
   }
 
   /** Takes back everything that is held, pressed or touched. */
-  cancel(kind?: Deed['kind']): void {
+  cancel(): void {
+    this.giveBack();
+    for (const controller of this.all.values()) { this.finish(controller, false); this.stopAiming(controller, 'spent'); }
+  }
+  /** Takes back only what was done to her and to the things. */
+  giveBack(): void { for (const controller of this.all.values()) if (isHeld(controller.deed)) this.finish(controller, false); }
+
+  /** Shows no hands, because nobody may use them now. */
+  hide(): void {
     for (const controller of this.all.values()) {
-      if (!kind || controller.deed?.kind === kind) this.finish(controller, false);
-      if (!kind) this.stopAiming(controller, 'spent');
+      controller.beam.root.visible = false;
+      controller.hit = controller.handle = controller.thing = null;
     }
   }
+
+  /** Everything that hangs on a ray comes nearer for less than 0, or goes further away, in metres. */
+  deepen(by: number): void { for (const { deed } of this.all.values()) if (isHeld(deed)) deed.deepen?.(by); }
 
   dispose(): void {
     this.cancel();
@@ -156,7 +192,7 @@ export class Controllers {
     if (known) return known;
     const pose = (): Pose => ({ position: new Vector3(), rotation: new Quaternion() });
     const controller: Controller = {
-      source, beam: new Beam(), near: pose(), aim: pose(), grip: pose(), held: false, measured: false, unseen: Infinity, deed: null, stick: 'free', hit: null, handle: null,
+      source, beam: new Beam(), near: pose(), aim: pose(), grip: pose(), held: false, measured: false, unseen: Infinity, deed: null, stick: 'free', hit: null, handle: null, thing: null,
     };
     controller.beam.root.visible = false;
     this.root.add(controller.beam.root);
@@ -203,21 +239,28 @@ export class Controllers {
     // Some only exist while they are pressed, so no picture has asked for them yet.
     if (controller.unseen > 0 && !(space && this.read(controller, frame, space))) return;
     const ray = rayOf(controller.aim);
-    if (by === 'squeeze' && controller.held) {
-      const handle = nearest(this.untaken(), at => at.distanceTo(controller.grip.position), REACH);
-      if (handle) { controller.deed = this.grab(controller, by, handle.effector); return; }
-    }
     const hit = panel.hit(ray);
+    const at = by === 'squeeze' && controller.held ? this.atHand(controller, hit) : null;
+    if (at) { controller.deed = 'effector' in at ? this.grab(controller, by, at.effector) : this.carry(controller, by, at.object.id); return; }
     if (hit) {
       if (by === 'squeeze' || hit.title) controller.deed = this.carryPanel(controller, by, view);
       else if (hit.button && !hit.button.control.disabled) controller.deed = this.pressDown(controller, by, hit.button.control.id);
       return;
     }
     if (by === 'squeeze') return;
-    if (host.grabbing()) {
-      const handle = this.pick(controller, ray);
-      if (handle) controller.deed = this.grab(controller, by, handle.effector);
-    } else controller.deed = this.touch(controller, by, ray);
+    const handle = this.pick(controller, ray);
+    const thing = this.pickThing(controller, ray);
+    if (handle) controller.deed = this.grab(controller, by, handle.effector);
+    else if (thing) controller.deed = this.carry(controller, by, thing.object.id);
+    else if (!host.grabbing()) controller.deed = this.touch(controller, by, ray);
+  }
+
+  /** What a hand closes on: the nearer one of a handle and a thing. The panel comes first, unless it is further away than they are. */
+  private atHand({ grip }: Controller, hit: PanelHit | null): Handle | RoomThing | null {
+    const most = Math.min(REACH, hit?.distance ?? REACH);
+    const handle = nearest(this.untaken(), at => at.distanceTo(grip.position), most);
+    const thing = thingNear(this.loose(), grip.position, Math.min(TOUCH, most, handle?.at.distanceTo(grip.position) ?? TOUCH));
+    return thing?.thing ?? handle;
   }
 
   private finish(controller: Controller | undefined, meant: boolean, by?: Deed['by']): void {
@@ -228,6 +271,15 @@ export class Controllers {
   }
 
   private pressDown(controller: Controller, by: Deed['by'], id: string): Deed {
+    const { panel, slide } = this.tools;
+    const rail = panel.hit(rayOf(controller.aim))?.button;
+    const draw = (): void => {
+      const hit = panel.hit(rayOf(controller.aim));
+      const to = hit && panel.share(id, hit);
+      if (to !== null) slide(id, to);
+    };
+    // The knob goes along with the ray, and stays where it was last.
+    if (rail && isRail(rail.control)) return { kind: 'press', by, id, step: () => { draw(); return true; }, rebase: () => undefined, length: () => controller.hit?.distance ?? null, end: () => undefined };
     return {
       kind: 'press', by, id, step: () => true, rebase: () => undefined,
       length: () => controller.hit?.distance ?? null,
@@ -259,6 +311,7 @@ export class Controllers {
     const grabbing = host.grabbing();
     const start = grabbing?.take(effector);
     if (!grabbing || !start) return null;
+    this.last = effector;
     const direct = by === 'squeeze';
     const hand = direct ? controller.grip : controller.aim;
     const hold = new Hold(hand, start);
@@ -278,6 +331,34 @@ export class Controllers {
       // Somebody who only pressed has chosen it, and moved nothing.
       end: (meant) => { grabbing.letGo(effector, meant && strayed); },
       ...(!direct && { deepen: (way: number) => { hold.deepen(way); } }),
+    };
+  }
+
+  /** A thing in a hand goes along with it, and one on a ray keeps its turn until the stick says otherwise. */
+  private carry(controller: Controller, by: Deed['by'], id: string): Deed | null {
+    const { host } = this.tools;
+    const things = host.things();
+    const start = things?.take(id);
+    if (!things || !start) return null;
+    const direct = by === 'squeeze';
+    const hand = direct ? controller.grip : controller.aim;
+    const hold = new Hold(hand, start);
+    const turn = start.rotation.clone();
+    let strayed = false;
+    return {
+      kind: 'thing', by, id, rebase: () => { hold.rebase(hand); },
+      length: () => (direct ? null : hold.target.position.distanceTo(hand.position)),
+      step: () => {
+        const { position, rotation } = hold.follow(hand);
+        if (direct) turn.copy(rotation);
+        strayed ||= position.distanceTo(start.position) > STILL.metres || turn.angleTo(start.rotation) > STILL.radians;
+        return host.things() === things && things.lead(id, position, turn);
+      },
+      end: (meant) => { things.letGo(id, meant && strayed); },
+      ...(!direct && {
+        deepen: (way: number) => { hold.deepen(way); },
+        spin: (angle: number) => { turn.premultiply(new Quaternion().setFromAxisAngle(UP, angle)); },
+      }),
     };
   }
 
@@ -301,6 +382,7 @@ export class Controllers {
     const [x, y] = stickOf(controller.source);
     if (deed?.deepen) {
       if (Math.abs(y) > STICK.idle) deed.deepen(-y * DEPTH_SPEED * dt);
+      if (Math.abs(x) > STICK.idle) deed.spin?.(-x * TURN_SPEED * dt);
       // A stick that is still pushed when the thing is let go shall not send anybody away.
       controller.stick = 'spent';
       return;
@@ -335,11 +417,33 @@ export class Controllers {
     return this.tools.host.grabbing()?.handles().filter(({ effector }) => !held.has(effector)) ?? [];
   }
 
+  private loose(): readonly RoomThing[] {
+    const held = this.deeds('thing').map(({ id }) => id);
+    return this.tools.host.things()?.all().filter(({ object: { id } }) => !held.includes(id)) ?? [];
+  }
+
+  /** The thing that a press would take, in the same way. Handles lie over everything, and she herself comes before what is behind her. */
+  private pickThing(controller: Controller, ray: Ray): RoomThing | null {
+    const { host, panel } = this.tools;
+    const hit = panel.hit(ray);
+    if (controller.held) {
+      const at = this.atHand(controller, hit);
+      if (at) return 'object' in at ? at : null;
+    }
+    if (hit || controller.handle) return null;
+    const along = thingAlong(this.loose(), ray);
+    if (!along) return null;
+    const { x, z } = host.standing().at;
+    const her = Math.hypot(x - ray.origin.x, z - ray.origin.z);
+    return along.distance > her - BEFORE_HER && host.touchable.region(ray) ? null : along.thing;
+  }
+
   /** The handle that a press would take: by the hand that is at it, or else by the ray, unless the panel is in between. */
-  private pick({ grip, held }: Controller, ray: Ray): Handle | null {
+  private pick(controller: Controller, ray: Ray): Handle | null {
+    const hit = this.tools.panel.hit(ray);
+    const close = controller.held ? this.atHand(controller, hit) : null;
+    if (close || hit) return close && 'effector' in close ? close : null;
     const handles = this.untaken();
-    const close = held ? nearest(handles, at => at.distanceTo(grip.position), REACH) : null;
-    if (close || this.tools.panel.hit(ray)) return close;
     return nearest(handles, (at) => {
       const far = at.clone().sub(ray.origin).dot(ray.direction);
       return far > 0 ? ray.distanceToPoint(at) / Math.max(AIM.least, far * AIM.share) : Infinity;
@@ -355,6 +459,10 @@ function nearest(handles: readonly Handle[], away: (at: Vector3) => number, most
   }
   return found;
 }
+
+const UP = new Vector3(0, 1, 0);
+/** Whether it is about her or a thing, and not about the panel. */
+const isHeld = (deed: Deed | null): deed is Deed => deed?.kind === 'grab' || deed?.kind === 'thing';
 
 const rayOf = ({ position, rotation }: Pose): Ray => new Ray(position.clone(), new Vector3(0, 0, -1).applyQuaternion(rotation));
 

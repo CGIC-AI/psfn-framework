@@ -13,6 +13,12 @@ export function Notices({ onMore }: { readonly onMore: (section: Section) => voi
   const unsaved = project?.status === 'failed' ? project.failure : null;
   return (
     <div className="notices">
+      {engine.broken !== null && (
+        <div className="notice problem" role="alert">
+          <p>{engine.broken} What you have saved is safe.</p>
+          <button type="button" disabled={engine.progress !== null} onClick={() => { void engine.restart(); }}>Start the picture again</button>
+        </div>
+      )}
       {project && late && !preview && (
         <div className="notice problem" role="alert">
           <p>{NOT_SAVED[project.failure === 'conflict' ? 'conflict' : 'readOnly']} You can look around here, but nothing is saved.</p>

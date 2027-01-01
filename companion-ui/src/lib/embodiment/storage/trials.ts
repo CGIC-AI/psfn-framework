@@ -4,6 +4,7 @@ import { resume } from '../documents/snapshot.js';
 import type { World } from '../documents/world.js';
 import { companionModel } from '../model-fixture.js';
 import { digestOf } from './bytes.js';
+import FIRST from './first-world.json' with { type: 'json' };
 import { openDatabase, transact, type StoreName } from './database.js';
 import type { Revision } from './revision.js';
 import { WorldStore, type Assets, type SavedWorld, type SaveResult, type WorldWriter } from './store.js';
@@ -52,6 +53,20 @@ async function started(): Promise<Awaited<ReturnType<typeof begin>> & { writer: 
 async function behind<T>(stores: StoreName[], run: Parameters<typeof transact<T>>[3]): Promise<T> {
   const db = await openDatabase(DB);
   try { return await transact(db, stores, 'readwrite', run); } finally { db.close(); }
+}
+/** Puts other documents in the place of those that the first revision names. */
+async function replaceDocuments(texts: Readonly<Partial<Record<'snapshot' | 'scene' | 'clip', string>>>): Promise<readonly string[]> {
+  const first = await record(1);
+  const digests: Record<string, string> = {};
+  for (const [kind, text] of Object.entries(texts)) {
+    const bytes = new TextEncoder().encode(text);
+    const digest = digests[kind] = await digestOf(bytes);
+    await behind(['documents'], async (at) => { at('documents').put(bytes.buffer, digest); });
+  }
+  await behind(['revisions'], async (at) => {
+    at('revisions').put({ ...first, snapshot: digests.snapshot ?? first.snapshot, documents: first.documents.map(one => ({ ...one, sha256: digests[one.kind] ?? one.sha256 })) });
+  });
+  return Object.values(digests);
 }
 const keys = (name: StoreName): Promise<string[]> => behind([name], store => new Promise((resolve) => {
   const all = store(name).getAllKeys();
@@ -229,6 +244,61 @@ export const TRIALS = {
     same((await ready(able)).migrated, false, 'the new one');
     claim((await keys('documents')).includes(sha256), 'the old one is kept with the revision before');
     claim(world.clips.length === 1, 'there was one clip');
+  },
+
+  async 'goes on with the open world when an older document cannot be brought up to date'() {
+    const { world, assets, writer } = await started();
+    const text = JSON.stringify({ schema: 'psfn.clip/0', id: 'greeting', frames: [] });
+    const [digest] = await replaceDocuments({ clip: text });
+    const everything = async (): Promise<unknown> => [await record(1), ...await Promise.all((['blobs', 'documents', 'heads'] as const).map(keys))];
+    const before = await everything();
+    const broken = await open({ migrations: { 'psfn.clip/0': () => { throw new Error('This step does not work'); } } });
+    same(await broken.load('home'), { state: 'damaged', head: 1, prior: null }, 'the world');
+    same(await everything(), before, 'what is stored');
+    const bytes = await behind(['documents'], store => new Promise<ArrayBuffer>((resolve) => {
+      const one = store('documents').get(digest!);
+      one.onsuccess = () => { resolve(one.result as ArrayBuffer); };
+    }));
+    same(new TextDecoder().decode(bytes), text, 'the old document');
+    // Whoever has it open works on, and saves a whole world again.
+    same([writer.canWrite, told(await writer.save(dressed(world, 'coat'), assets))], [true, { ok: true, id: 'home', revision: 2 }], 'the open one');
+    same(await wears(broken), 'coat', 'afterwards');
+  },
+
+  async 'reads what the first version has saved, and writes it anew'() {
+    const { store, world, assets, writer } = await started();
+    const old = (kind: string): string => Object.values(FIRST.documents).find(text => text.includes(`"psfn.${kind}/1"`))!;
+    const digests = await replaceDocuments({ snapshot: old('snapshot'), scene: old('scene') });
+    const saved = await ready(store);
+    same([saved.migrated, plain(saved.world)], [true, plain(world)], 'the old world');
+    same((await writer.save(saved.world, assets)).ok, true, 'the save');
+    same((await ready(store)).migrated, false, 'the new one');
+    const kept = await keys('documents');
+    claim(digests.every(one => kept.includes(one)), 'the old ones are kept with the revision before');
+  },
+
+  async 'gives a world another name and keeps its id'() {
+    const { store, world, assets, writer } = await started();
+    same((await store.worlds()).saved, [{ id: 'home', revision: 1 }], 'without a name');
+    same(await store.rename('home', 'Our flat'), { ok: false, reason: 'readOnly' }, 'while somebody has it open');
+    await writer.release();
+    same(told(await store.rename('home', 'Our flat')), { ok: true, id: 'home', revision: 2 }, 'the new name');
+    same((await store.worlds()).saved, [{ id: 'home', revision: 2, name: 'Our flat' }], 'in the list');
+    const saved = await ready(store);
+    same([saved.world.snapshot.name, saved.world.snapshot.garments], ['Our flat', world.snapshot.garments], 'in the world');
+    same(await store.rename('home', 'Our\nflat'), { ok: false, reason: 'invalid', references: [{ by: 'snapshot', id: 'snapshot', at: 'name', to: 'Our\nflat' }] }, 'a name over two lines');
+    same(await store.rename('elsewhere', 'Our flat'), { ok: false, reason: 'missing' }, 'a world that is not there');
+    const next = await store.write(saved);
+    claim(next.canWrite, 'nobody holds it any more');
+    await next.save(saved.world, assets);
+    await next.release();
+    // It goes along, and there it is known before the world is opened.
+    const there = await WorldStore.open({ name: 'there' });
+    await there.receive((await store.export('home')).archive);
+    await there.activate('home');
+    same((await there.worlds()).saved, [{ id: 'home', revision: 1, name: 'Our flat' }], 'elsewhere');
+    same(told(await store.rename('home', '')), { ok: true, id: 'home', revision: 4 }, 'without a name again');
+    same((await store.worlds()).saved, [{ id: 'home', revision: 4 }], 'in the list again');
   },
 
   async 'refuses a database of a later version and leaves it as it is'() {

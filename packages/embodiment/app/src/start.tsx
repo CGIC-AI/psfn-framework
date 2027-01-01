@@ -47,7 +47,7 @@ function Resume({ resumable }: { readonly resumable: NonNullable<Resumable> }) {
   const engine = useEngine();
   const [asked, setAsked] = useState(false);
   const { id, found } = resumable;
-  const name = worldTitle(id);
+  const name = worldTitle(id, found.state === 'ready' ? found.saved.world.snapshot.name : undefined);
   if (found.state === 'ready') {
     if (engine.noPicture) return null;
     return (

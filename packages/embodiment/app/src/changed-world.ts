@@ -27,6 +27,8 @@ export function carryOver(now: World, from: World, to: World): World {
   const seated = place.seat !== undefined && seats.includes(place.seat);
   const held = pose === undefined ? undefined : to.poses.get(pose) ?? now.poses.get(pose);
   const { activity } = take('activity');
+  const { name } = take('name');
+  const { looks, springs } = take('looks', 'springs');
   return {
     avatar: pick('avatar'), scene, clips: pick('clips'), files: pick('files'),
     poses: held && !to.poses.has(pose!) ? new Map([...to.poses, [pose!, held]]) : to.poses,
@@ -36,6 +38,7 @@ export function carryOver(now: World, from: World, to: World): World {
       garments: take('garments').garments, shape: take('shape').shape,
       props: take('props').props.filter(({ id }) => scene.objects.some(object => object.id === id && object.mass > 0)),
       ...(held && { pose: pose! }), ...(activity && { activity }),
+      ...(name !== undefined && { name }), ...(looks && { looks }), ...(springs && { springs }),
     },
   };
 }

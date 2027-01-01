@@ -57,6 +57,30 @@ describe('director', () => {
     expect(subject.layers).toMatchObject([{ motion: { id: 'listening-1' }, weight: 1 }]);
   });
 
+  it('tells which loop she idles in, also while she does something else, and begins again with it', () => {
+    const two: MotionInfo = { id: 'idle-2', kind: 'idle', loop: true, duration: 8 };
+    const subject = director([...LIBRARY, two]);
+    expect(subject.idle).toBe('idle-1');
+    subject.setTurn('talking');
+    run(subject, 2);
+    expect([main(subject), subject.idle]).toEqual(['talking-1', 'idle-1']);
+
+    const next = director([...LIBRARY, two]);
+    expect(next.settle('idle-2')).toBe(true);
+    // At once: whoever opens a world does not see her change into it.
+    expect(next.layers).toMatchObject([{ motion: { id: 'idle-2' }, weight: 1 }]);
+    run(next, 3);
+    expect([main(next), next.idle]).toEqual(['idle-2', 'idle-2']);
+    for (const none of ['gone', 'talking-1', 'gesture-wave']) expect(next.settle(none)).toBe(false);
+    expect(next.idle).toBe('idle-2');
+
+    // Also where her package says how often each of them gets its turn.
+    const weighed = new Director(FIRST, { idle: { 'idle-1': 0, 'idle-2': 1 }, gestures: [] });
+    for (const motion of [...LIBRARY, two]) weighed.addMotion(motion);
+    weighed.advance(0);
+    expect([main(weighed), weighed.idle]).toEqual(['idle-2', 'idle-2']);
+  });
+
   it('never jumps when a cross-fade is interrupted half way', () => {
     const subject = director();
     subject.setTurn('talking');

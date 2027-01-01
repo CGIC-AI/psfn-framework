@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { Autosave, type SaveState } from './autosave.js';
 
@@ -89,19 +90,18 @@ it('saves at once when asked, with what changed during a save under way', async 
 
 it('saves when the page is hidden, and not when nothing has changed', () => {
   const { autosave, save } = begin();
-  const visible = vi.spyOn(document, 'visibilityState', 'get');
-  const end = autosave.watch(document);
-  const turn = (state: DocumentVisibilityState): void => { visible.mockReturnValue(state); document.dispatchEvent(new Event('visibilitychange')); };
+  const page = Object.assign(new EventTarget(), { visibilityState: 'visible', defaultView: new EventTarget() });
+  const end = autosave.watch(page as unknown as Document);
+  const turn = (state: DocumentVisibilityState): void => { page.visibilityState = state; page.dispatchEvent(new Event('visibilitychange')); };
   turn('hidden');
   expect(save).not.toHaveBeenCalled();
   turn('visible');
   autosave.touch();
-  document.dispatchEvent(new Event('visibilitychange'));
+  turn('visible');
   expect(save).not.toHaveBeenCalled();
   turn('hidden');
   expect(save).toHaveBeenCalledOnce();
   end();
-  visible.mockRestore();
 });
 
 it('leaves everything alone once it is closed', async () => {

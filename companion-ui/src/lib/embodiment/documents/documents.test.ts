@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { expect, it } from 'vitest';
+import FIRST from '../storage/first-world.json' with { type: 'json' };
 import { STUDIO } from '../world/studio.js';
 import { parseAvatar } from './avatar.js';
 import { parseClip } from './clip.js';
@@ -13,6 +14,7 @@ import { brokenReferences, rootOf, type World } from './world.js';
 type Loose = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
 const [A, B, C] = ['a', 'b', 'c'].map(letter => letter.repeat(64)) as [string, string, string];
 const world = sampleWorld({ bytes: 10, sha256: A });
+const LOOK = { schema: 'psfn.look/1', rigId: 'sampleRig', garments: ['jacket'], shape: { sleeves: 0.5 }, springs: { hair: { drag: 1.5 } } } as const;
 const INDEX = {
   schema: TRANSFER_SCHEMA, worldId: 'home', revision: 3, snapshotHash: B,
   documents: [{ kind: 'avatar', id: 'sample', sha256: C }, { kind: 'scene', id: 'studio', sha256: C }],
@@ -23,7 +25,7 @@ const INDEX = {
 };
 
 it.each([
-  ['a snapshot', parseSnapshot, world.snapshot], ['the first snapshot', parseSnapshot, firstSnapshot('sample', STUDIO)],
+  ['a snapshot', parseSnapshot, world.snapshot], ['a snapshot with everything', parseSnapshot, { ...world.snapshot, name: '我的家 2', looks: { winter: LOOK }, springs: { hair: { drag: 1.5 } }, activity: { clip: 'breathing', until: 5, of: 'avatar' } }], ['the first snapshot', parseSnapshot, firstSnapshot('sample', STUDIO)],
   ['a clip', parseClip, GREETING], ['an avatar', parseAvatar, world.avatar], ['an index', parseTransfer, INDEX],
 ] as const)('reads %s as it is', (_, parse, value) => { expect(parse(JSON.parse(JSON.stringify(value)))).toEqual(value); });
 
@@ -35,7 +37,7 @@ const refuses = (name: string, parse: (value: unknown) => unknown, good: unknown
   });
 };
 refuses('a snapshot', parseSnapshot, world.snapshot, [
-  ['another version', (s) => { s.schema = 'psfn.snapshot/2'; }],
+  ['another version', (s) => { s.schema = 'psfn.snapshot/3'; }],
   ['a field that must never be saved', (s) => { s.transcript = []; }],
   ['a speed', (s) => { s.props[0].velocity = [0, 0, 0]; }],
   ['a seat while she stands', (s) => { s.posture = 'standing'; }],
@@ -47,6 +49,13 @@ refuses('a snapshot', parseSnapshot, world.snapshot, [
   ['a slider without a name', (s) => { s.shape[''] = 0; }],
   ['a root that is no place', (s) => { s.root.p[1] = Number.NaN; }],
   ['a time that is none', (s) => { s.activity.until = -1; }],
+  ['a motion of nobody', (s) => { s.activity.of = 'scene'; }],
+  ['a name that ends in a space', (s) => { s.name = 'Home '; }],
+  ['a name over two lines', (s) => { s.name = 'Home\nsweet'; }],
+  ['a look that is none', (s) => { s.looks = { winter: { ...LOOK, shape: { build: 3 } } }; }],
+  ['a look without a name', (s) => { s.looks = { '': LOOK }; }],
+  ['more looks than anybody has', (s) => { s.looks = Object.fromEntries(Array.from({ length: 65 }, (_, at) => [`look${at}`, LOOK])); }],
+  ['a spring that goes wild', (s) => { s.springs = { hair: { stiffness: 40 } }; }],
 ]);
 refuses('a clip', parseClip, GREETING, [
   ['no keys', (c) => { c.keys = []; }],
@@ -154,4 +163,14 @@ it('tells what is newer from what is broken, and brings up to date what is older
   expect(readDocument('avatar', writeJson({ ...world.avatar, version: 2 })).state).toBe('newer');
   expect(readDocument('avatar', writeJson(world.avatar)).state).toBe('read');
   expect(readDocument('clip', writeJson({ ...GREETING, schema: 'psfn.scene/1' })).state).toBe('broken');
+});
+it('reads the first version of a snapshot and of a room, and nothing newer than its own', () => {
+  const old = Object.values(FIRST.documents).map(text => JSON.parse(text) as Loose);
+  for (const [kind, now] of [['snapshot', world.snapshot], ['scene', world.scene]] as const) {
+    const first = old.find(({ schema }) => schema === `psfn.${kind}/1`)!;
+    expect(readDocument(kind, writeJson(first))).toEqual({ state: 'read', value: now, migrated: true });
+    // What only the second version may say does not come in through the first either, when it is wrong.
+    expect(readDocument(kind, writeJson({ ...first, more: 1 })).state).toBe('broken');
+    expect(readDocument(kind, writeJson({ ...first, schema: `psfn.${kind}/3` })).state).toBe('newer');
+  }
 });

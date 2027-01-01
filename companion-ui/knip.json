@@ -29,5 +29,6 @@
     "lab/**/*.ts",
     "runtime-e2e/**/*.{ts,tsx}",
     "vite/**/*.{ts,tsx}"
-  ]
+  ],
+  "ignoreDependencies": ["ajv"]
 }

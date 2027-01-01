@@ -143,7 +143,7 @@ let since = performance.now();
 requestAnimationFrame(function count(now) {
   frames += 1;
   if (now - since > 1000) {
-    report.textContent = `${(frames * 1000 / (now - since)).toFixed(0)} frames/s${stage?.stats ? `\n${stage.stats.points} points, ${stage.stats.milliseconds.toFixed(2)} ms` : ''}${(stage?.held ?? [])
+    report.textContent = `${(frames * 1000 / (now - since)).toFixed(0)} frames/s${stage?.stats?.points ? `\n${stage.stats.points} points, ${stage.stats.milliseconds?.toFixed(2)} ms` : ''}${(stage?.held ?? [])
       .map(({ effector, pinned, missing }) => `\n${effector}${pinned ? ' pinned' : ''}, ${(missing * 100).toFixed(1)} cm off`).join('')}`;
     frames = 0;
     since = now;

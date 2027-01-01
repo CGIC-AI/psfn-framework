@@ -1,5 +1,6 @@
 import { stateOf, type Assets, type World } from '@cgic/psfn-embodiment/worlds';
 import type { EmbodimentStage } from '@cgic/psfn-embodiment';
+import { looksOf } from './editors/kept-looks.js';
 import { modelOf } from './figure.js';
 import { unlessAborted } from './one-at-a-time.js';
 
@@ -28,6 +29,8 @@ function readAsset(path: string, files: World['files'], assets: Assets): Promise
 /** Shows only what is different, so that taking back a garment does not move her. */
 export async function showChange(stage: EmbodimentStage, before: World, after: World): Promise<void> {
   const [from, to] = [stateOf(before), stateOf(after)];
+  const [{ springs: swung }, { springs }] = [looksOf(before), looksOf(after)];
+  if (!isSame(swung, springs)) stage.wardrobe?.tune(springs);
   if (!isSame(before.scene, after.scene)) await (await stage.editing()).room.show(after.scene);
   const { garments, shape, pose } = to;
   if (!isSame([from.garments, from.shape], [garments, shape])) await stage.wardrobe?.wear({ garments, shape });

@@ -1,5 +1,5 @@
 import { resolve } from 'node:path';
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type CDPSession, type Page } from '@playwright/test';
 import type {} from './fixtures/embodiment-stage.js';
 import { startDevServer } from './fixtures/dev-server.js';
 
@@ -7,6 +7,22 @@ import { startDevServer } from './fixtures/dev-server.js';
 let server: Awaited<ReturnType<typeof startDevServer>>;
 test.beforeAll(async () => { server = await startDevServer(); });
 test.afterAll(async () => { await server?.close(); });
+
+/** What the page still has after the browser has thrown away everything that nobody holds. */
+async function alive(browser: CDPSession): Promise<Record<string, number>> {
+  const counts: Record<string, number> = {};
+  for (const kind of ['AnimationAction', 'AnimationMixer', 'Skeleton', 'Worker', 'ImageBitmap', 'AudioBufferSourceNode']) {
+    const { result: { objectId } } = await browser.send('Runtime.evaluate', { expression: `window.fixture.kinds.${kind}.prototype`, objectGroup: 'count' });
+    const { objects } = await browser.send('Runtime.queryObjects', { prototypeObjectId: objectId!, objectGroup: 'count' });
+    const { result } = await browser.send('Runtime.callFunctionOn', { objectId: objects.objectId!, functionDeclaration: 'function () { return this.length; }', returnByValue: true });
+    counts[kind] = result.value as number;
+  }
+  await browser.send('Runtime.releaseObjectGroup', { objectGroup: 'count' });
+  await browser.send('HeapProfiler.collectGarbage');
+  const { metrics } = await browser.send('Performance.getMetrics');
+  for (const { name, value } of metrics) if (name === 'Nodes' || name === 'JSEventListeners') counts[name] = value;
+  return counts;
+}
 
 async function open(page: Page) {
   const complaints: string[] = [];
@@ -62,23 +78,24 @@ test('simulates her clothes beside the page in the ultra quality, and leaves the
       stage.setShot('full');
       await stage.load({ data: fixture.companionModel({ skirt: true }) });
       if (quality === 'ultra') await until(() => (stage.stats?.milliseconds ?? 0) > 0);
-      stats.push({ stats: stage.stats, purple: (await fixture.look(canvas)).purple });
+      // Forces may move her arms in every quality but the light one.
+      stage.setYielding(true);
+      stats.push({ stats: stage.stats, yields: stage.yielding, purple: (await fixture.look(canvas)).purple });
       stage.dispose();
     }
     return stats;
   });
-  expect(seen[0]!.stats).toBeNull();
+  expect(seen[0]!.stats!.points).toBeNull();
   expect(seen[1]!.stats!.points).toBeGreaterThan(50);
   expect(seen[1]!.stats!.milliseconds).toBeGreaterThan(0);
   expect(seen[1]!.purple).toBeGreaterThan(0.02);
+  expect(seen.map(({ stats, yields }) => [stats?.profile, yields])).toEqual([['low', false], ['high', true]]);
   expect(complaints).toEqual([]);
 });
 
 test('leans into a hand that strokes her face, answers before it lifts, and hands on one message', async ({ page }) => {
   const complaints = await open(page);
-  // Her head's own small movements stay away.
-  await page.evaluate(() => { let asked = 0; Math.random = () => 0.99 + (asked += 1) * 1e-9; });
-  const touch = await page.evaluateHandle(() => window.fixture.openToTouch());
+  const touch = await page.evaluateHandle(() => window.fixture.openToTouch({ random: window.fixture.quiet }));
   await touch.evaluate(async ({ stage }) => {
     stage.setShot('face');
     await stage.load({ data: window.fixture.companionModel() });
@@ -115,12 +132,11 @@ test('leans into a hand that strokes her face, answers before it lifts, and hand
 
 test('does not lean into a hand where touch is not offered', async ({ page }) => {
   const complaints = await open(page);
-  await page.evaluate(() => { let asked = 0; Math.random = () => 0.99 + (asked += 1) * 1e-9; });
   const touch = await page.evaluateHandle(() => {
     const touched: string[] = [];
     const hovered: (string | null)[] = [];
     return { ...window.fixture.open({
-      onTouch: (region) => { touched.push(region); return false; }, onHover: (region) => { hovered.push(region); },
+      random: window.fixture.quiet, onTouch: (region) => { touched.push(region); return false; }, onHover: (region) => { hovered.push(region); },
     }), touched, hovered };
   });
   await touch.evaluate(async ({ stage }) => {
@@ -324,6 +340,90 @@ test('leaves nothing behind when models change and when the stage closes', async
   expect(complaints.filter(text => !text.includes('Context Lost'))).toEqual([]);
 });
 
+test('holds as much after each of twenty changes of the figure as after the first, in a room with cloth, sound and somebody who acts', async ({ page }) => {
+  test.setTimeout(240_000);
+  const complaints = await open(page);
+  const browser = await page.context().newCDPSession(page);
+  await browser.send('Performance.enable');
+  const scene = await page.evaluateHandle(async () => {
+    const { fixture } = window;
+    const { stage } = fixture.open({ quality: 'light', features: { physics: true } });
+    const acting = fixture.direct(stage);
+    const measuring = fixture.measureStage(stage);
+    return { ...acting, stage, measuring };
+  });
+  await page.mouse.click(5, 5);
+  await scene.evaluate(({ actions }) => actions.unmute());
+  const cycle = async () => {
+    const counted = await scene.evaluate(async ({ stage, measuring, actions }) => {
+      const { fixture } = window;
+      await stage.load({
+        data: fixture.companionModel({ skirt: true }),
+        motions: [{ id: 'idle', kind: 'idle', loop: true, data: fixture.motionFile() }, { id: 'wave', kind: 'gesture', gesture: 'wave', loop: false, data: fixture.motionFile({ seconds: 1, lift: 1.4 }) }],
+      });
+      if (!stage.room) await stage.setScene(fixture.room);
+      const said = await fixture.speak(actions);
+      await new Promise(resolve => { setTimeout(resolve, 200); });
+      const { bodies, skeletons, heap, peak } = measuring.read()!;
+      return { said, held: fixture.held(), bodies, skeletons, heap, peak };
+    });
+    return { ...counted, alive: await alive(browser) };
+  };
+  await cycle();
+  await cycle();
+  const { heap: ignored, peak: first, ...usual } = await cycle();
+  expect(usual.said).toBe('succeeded');
+  expect(usual.bodies).toBeGreaterThan(0);
+  expect(usual.alive).toMatchObject({ Worker: 1, AudioBufferSourceNode: 0 });
+  const heaps: number[] = [];
+  for (let change = 1; change <= 20; change += 1) {
+    const { heap, peak, ...now } = await cycle();
+    expect(now, `change ${change}`).toEqual(usual);
+    // The most there ever was is another question than what is still held.
+    expect(peak.heap).toBeGreaterThanOrEqual(heap as number);
+    expect(peak.textures).toBe(first.textures);
+    heaps.push((await browser.send('Runtime.getHeapUsage')).usedSize);
+  }
+  expect(heaps.at(-1)! - heaps[4]!).toBeLessThan(3_000_000);
+  await scene.evaluate(({ actions, measuring, stage }) => { measuring.dispose(); actions.dispose(); stage.dispose(); });
+  await page.waitForTimeout(500);
+  expect(await alive(browser)).toMatchObject({ Worker: 0, AnimationAction: 0, Skeleton: 0 });
+  expect(complaints.filter(text => !text.includes('Context Lost'))).toEqual([]);
+});
+
+test('gives back everything of a figure that could not be read, early or late, and keeps the one before', async ({ page }) => {
+  await open(page);
+  const seen = await page.evaluate(async () => {
+    const { fixture } = window;
+    const { canvas, stage } = fixture.open({ quality: 'light' });
+    stage.setShot('full');
+    const good = () => ({ data: fixture.companionModel() });
+    await stage.load(good());
+    await stage.load(good());
+    const settle = () => new Promise(resolve => { setTimeout(resolve, 300); });
+    await settle();
+    const before = fixture.held();
+    const broken = [
+      { data: fixture.companionModel().slice(0, 2000) },
+      // She is there and only her motion is none.
+      { ...good(), motions: [{ id: 'idle', kind: 'idle' as const, loop: true, data: new ArrayBuffer(64) }] },
+    ];
+    const outcomes: string[] = [];
+    const held = [];
+    for (const model of broken) {
+      outcomes.push(await stage.load(model).then(() => 'shown', () => 'refused'));
+      await settle();
+      held.push(fixture.held());
+    }
+    const { purple } = await fixture.look(canvas);
+    stage.dispose();
+    return { before, held, outcomes, purple };
+  });
+  expect(seen.outcomes).toEqual(['refused', 'refused']);
+  for (const held of seen.held) expect(held).toEqual(seen.before);
+  expect(seen.purple).toBeGreaterThan(0.02);
+});
+
 test('draws her in the ultra quality whatever she is made of, and keeps nothing and loses nothing', async ({ page }) => {
   test.setTimeout(180_000);
   const complaints = await open(page);
@@ -412,6 +512,285 @@ test('comes back after the graphics card dropped the picture', async ({ page }) 
   expect(found.interruptions).toEqual([true, false]);
   expect(found.drawnWithoutCard).toBe(0);
   expect(found.after.purple).toBeGreaterThan(found.before.purple * 0.9);
+});
+
+test('goes through three pauses, three hidden pages and three lost contexts with one loop, one hand and no lost time', async ({ page }) => {
+  await open(page);
+  const seen = await page.evaluate(async () => {
+    const { fixture } = window;
+    const { canvas, stage } = fixture.open({ quality: 'light', random: fixture.quiet });
+    const wait = (ms: number) => new Promise(resolve => { setTimeout(resolve, ms); });
+    await stage.load({ data: fixture.companionModel() });
+    await stage.load({ data: fixture.companionModel() });
+    const { actions } = fixture.direct(stage);
+    let beats = 0;
+    stage.beat.join(() => { beats += 1; });
+    /** For each picture: how often the page asked for one, and how often everybody was called. */
+    const loops = async () => {
+      const [from, before] = [fixture.frames(), beats];
+      await wait(500);
+      const to = fixture.frames();
+      return { asked: (to.asked - from.asked) / (to.served - from.served), beats: (beats - before) / (to.served - from.served), ran: to.served > from.served };
+    };
+    let hidden = false;
+    Object.defineProperty(document, 'hidden', { get: () => hidden });
+    const hide = (on: boolean) => { hidden = on; document.dispatchEvent(new Event('visibilitychange')); };
+    const loss = fixture.graphics(canvas).getExtension('WEBGL_lose_context')!;
+    const ways = {
+      paused: (on: boolean) => { stage.setPaused(on); },
+      hidden: hide,
+      lost: (on: boolean) => { if (on) loss.loseContext(); else loss.restoreContext(); },
+    };
+    const before = await loops();
+    const cycles = [];
+    for (const [name, interrupt] of Object.entries(ways)) {
+      for (let cycle = 0; cycle < 3; cycle += 1) {
+        const reached = stage.reach('rightHand', [-0.3, 1.1, 0.3]);
+        await wait(100);
+        const led = stage.held.length;
+        interrupt(true);
+        await wait(50);
+        const free = stage.held.length;
+        const { steps, dropped } = stage.stats!;
+        await wait(700);
+        const meanwhile = stage.steps - steps;
+        // What the first picture afterwards makes up for.
+        const first = new Promise<number>((resolve) => { stage.watch({ begin: () => undefined, end: (picture) => { stage.watch(null); resolve(picture.steps); } }); });
+        interrupt(false);
+        cycles.push({ name, reached, led, free, meanwhile, first: await first, late: stage.stats!.dropped - dropped, ...await loops() });
+      }
+    }
+    const { losses } = stage.stats!;
+    const { purple } = await fixture.look(canvas);
+    actions.dispose();
+    stage.dispose();
+    return { before, cycles, losses, purple };
+  });
+  expect(seen.before).toEqual({ asked: 1, beats: 1, ran: true });
+  expect(seen.cycles).toHaveLength(9);
+  for (const cycle of seen.cycles) {
+    expect(cycle, cycle.name).toMatchObject({ reached: true, led: 1, free: 0, meanwhile: 0, late: 0, asked: 1, beats: 1, ran: true });
+    expect(cycle.first, cycle.name).toBeLessThanOrEqual(1);
+  }
+  expect(seen.losses).toBe(3);
+  expect(seen.purple).toBeGreaterThan(0.02);
+});
+
+test('gives up with a reason when the graphics card stays away or goes again and again, and a new stage works', async ({ page }) => {
+  await open(page);
+  const seen = await page.evaluate(async () => {
+    const { fixture } = window;
+    const wait = (ms: number) => new Promise(resolve => { setTimeout(resolve, ms); });
+    const failures: string[] = [];
+    const start = async () => {
+      const opened = fixture.open({ quality: 'light', onFailed: (error) => { failures.push((error as Error).message); } });
+      await opened.stage.load({ data: fixture.companionModel() });
+      return { ...opened, loss: fixture.graphics(opened.canvas).getExtension('WEBGL_lose_context')! };
+    };
+    const away = await start();
+    away.loss.loseContext();
+    await wait(9000);
+    const early = [...failures];
+    await wait(2000);
+    const late = [...failures];
+    away.stage.dispose();
+    const often = await start();
+    for (let time = 0; time < 4; time += 1) {
+      often.loss.loseContext();
+      await wait(200);
+      if (time < 3) { often.loss.restoreContext(); await wait(200); }
+    }
+    often.stage.dispose();
+    const again = await start();
+    await wait(200);
+    const { purple } = await fixture.look(again.canvas);
+    again.stage.dispose();
+    return { early, late, failures, purple };
+  });
+  expect(seen.early).toEqual([]);
+  expect(seen.late).toEqual(['The 3D view was interrupted. Reload the model to continue.']);
+  expect(seen.failures).toHaveLength(2);
+  expect(seen.failures[1]).toContain('again and again');
+  expect(seen.purple).toBeGreaterThan(0.005);
+});
+
+test('says that there is no picture when the graphics card takes every order and draws nothing', async ({ page }) => {
+  await open(page);
+  const seen = await page.evaluate(() => {
+    const { fixture } = window;
+    const attempt = () => { try { fixture.open().stage.dispose(); return 'opened'; } catch (error) { return (error as Error).message; } };
+    const card = WebGL2RenderingContext.prototype;
+    const draw = card.drawArrays;
+    card.drawArrays = () => undefined;
+    // A browser has only a few contexts, so none of these may stay.
+    const broken = Array.from({ length: 18 }, attempt);
+    card.drawArrays = draw;
+    const held = fixture.held();
+    return { broken: [...new Set(broken)], held, working: attempt() };
+  });
+  expect(seen.broken).toEqual(['3D rendering is unavailable on this device. You can still use sprites or chat.']);
+  expect(seen.held).toMatchObject({ Program: 0, Shader: 0 });
+  expect(seen.working).toBe('opened');
+});
+
+test('draws a phone with a fast screen sixty times a second and a small stage thirty times, and both live at the same pace', async ({ page }) => {
+  await page.addInitScript(() => {
+    // A screen of 120 Hz that is never late.
+    const waiting = new Map<number, FrameRequestCallback>();
+    let [id, moment] = [0, performance.now()];
+    window.requestAnimationFrame = (task) => { waiting.set(id += 1, task); return id; };
+    window.cancelAnimationFrame = (which) => { waiting.delete(which); };
+    setInterval(() => {
+      while (moment + 1000 / 120 < performance.now()) {
+        moment += 1000 / 120;
+        const tasks = [...waiting.values()];
+        waiting.clear();
+        for (const task of tasks) task(moment);
+      }
+    }, 4);
+  });
+  await open(page);
+  const seen = await page.evaluate(async () => {
+    const { fixture } = window;
+    const found = [];
+    for (const options of [{ quality: 'light' as const }, { quality: 'light' as const, hud: true }]) {
+      const { canvas, stage } = fixture.open(options);
+      canvas.style.width = canvas.style.height = '60px';
+      await stage.load({ data: fixture.companionModel() });
+      await new Promise(resolve => { setTimeout(resolve, 500); });
+      const from = { ...stage.stats!, at: performance.now() };
+      await new Promise(resolve => { setTimeout(resolve, 2000); });
+      const { pictures, steps } = stage.stats!;
+      const seconds = (performance.now() - from.at) / 1000;
+      found.push({ pictures: (pictures - from.pictures) / seconds, steps: (steps - from.steps) / seconds });
+      stage.dispose();
+    }
+    return found;
+  });
+  const [phone, small] = seen;
+  expect(phone!.pictures).toBeGreaterThan(50);
+  expect(phone!.pictures).toBeLessThan(64);
+  expect(small!.pictures).toBeGreaterThan(25);
+  expect(small!.pictures).toBeLessThan(33);
+  for (const { steps } of seen) expect(Math.abs(steps - 60)).toBeLessThan(6);
+});
+
+test('keeps a pin, a reach, a line and its outcome while the quality changes under them', async ({ page }) => {
+  test.setTimeout(120_000);
+  const complaints = await open(page);
+  const scene = await page.evaluateHandle(async () => {
+    const { fixture } = window;
+    const { stage } = fixture.open({ quality: 'high' });
+    await stage.load({ data: fixture.companionModel() });
+    return { ...fixture.direct(stage), stage };
+  });
+  await page.mouse.click(5, 5);
+  await scene.evaluate(({ actions }) => actions.unmute());
+  const seen = await scene.evaluate(async ({ stage, actions, session, results }) => {
+    const { fixture } = window;
+    const until = async (done: () => boolean) => { for (let tries = 0; tries < 300 && !done(); tries += 1) await new Promise(resolve => { setTimeout(resolve, 50); }); };
+    stage.pin('leftHand', true);
+    session.submit({ id: 'reach', action: 'reach', hand: 'right', target: { x: -0.35, y: 1.3, z: 0.4 }, durationMs: 2500 });
+    await until(() => stage.held.length === 2 && stage.held.every(({ missing }) => missing < 0.02));
+    const from = stage.stats!.levels.length;
+    // The page is so busy that pictures come late, until less is drawn.
+    let busy = true;
+    const burn = () => { const end = performance.now() + 45; while (performance.now() < end); if (busy) requestAnimationFrame(burn); };
+    requestAnimationFrame(burn);
+    const line = fixture.speak(actions);
+    let most = 0;
+    const watch = setInterval(() => { most = Math.max(most, ...stage.held.map(({ missing }) => missing)); }, 20);
+    await until(() => stage.stats!.levels.length > from && results.length >= 3);
+    const pinned = stage.held.find(({ effector }) => effector === 'leftHand');
+    clearInterval(watch);
+    busy = false;
+    const said = await line;
+    const changes = stage.stats!.levels.length - from;
+    actions.dispose();
+    stage.dispose();
+    return { changes, most, pinned: pinned?.pinned, said, results };
+  });
+  expect(seen.changes).toBeGreaterThan(0);
+  expect(seen.most).toBeLessThan(0.02);
+  expect(seen.pinned).toBe(true);
+  expect(seen.said).toBe('succeeded');
+  expect(seen.results).toEqual(['reach accepted', 'reach running', 'reach succeeded']);
+  expect(complaints).toEqual([]);
+});
+
+test('begins anew with the same figure, and the same seed makes the same pictures of her', async ({ page }) => {
+  await open(page);
+  const seen = await page.evaluate(async () => {
+    const { fixture } = window;
+    const { stage } = fixture.open({ quality: 'light', seed: 11 });
+    await stage.load({ data: fixture.companionModel() });
+    await stage.setScene(fixture.room);
+    const begun = stage.standing;
+    const cup = stage.room!.place('cup')!.p;
+    const wait = (ms: number) => new Promise(resolve => { setTimeout(resolve, ms); });
+    await wait(300);
+    stage.pin('leftHand', true);
+    stage.room!.move('cup', { p: [1.6, 0.81, -0.3], q: [0, 0, 0, 1] });
+    stage.reach('rightHand', [0.3, 1.1, 0.3]);
+    await wait(300);
+    const before = { steps: stage.steps, held: stage.held.length };
+    const done = stage.reset();
+    await done;
+    const after = { steps: stage.steps, held: stage.held.length, seed: stage.seed, same: JSON.stringify(stage.standing) === JSON.stringify(begun), cup: Math.hypot(...stage.room!.place('cup')!.p.map((value, axis) => value - cup[axis]!)) < 0.002 };
+    await wait(300);
+    const on = stage.steps;
+    const { stage: other } = fixture.open();
+    const seeds = [other.seed, fixture.open().stage.seed];
+    stage.dispose();
+    stage.dispose();
+    await wait(100);
+    return { before, after, on, seeds, gone: stage.stats };
+  });
+  expect(seen.before.steps).toBeGreaterThan(20);
+  expect(seen.before.held).toBe(2);
+  expect(seen.after).toMatchObject({ held: 0, seed: 11, same: true, cup: true });
+  expect(seen.after.steps).toBeLessThan(seen.before.steps);
+  expect(seen.on).toBeGreaterThan(5);
+  expect(seen.seeds[0]).not.toBe(seen.seeds[1]);
+  expect(seen.gone).toBeNull();
+});
+
+test('tells what a picture costs, and what it cannot find out', async ({ page }) => {
+  const complaints = await open(page);
+  const seen = await page.evaluate(async () => {
+    const { fixture } = window;
+    const { canvas, stage } = fixture.open();
+    const nobody = stage.stats;
+    await stage.load({ data: fixture.companionModel({ skirt: true }) });
+    const measuring = fixture.measureStage(stage, { queuedSpeech: () => 0.5 });
+    const pictures: Parameters<Parameters<typeof measuring.record>[0] & object>[0][] = [];
+    measuring.record((picture) => { pictures.push(picture); });
+    await new Promise(resolve => { setTimeout(resolve, 1500); });
+    stage.pin('head', true);
+    const measured = measuring.read()!;
+    const timed = fixture.graphics(canvas).getExtension('EXT_disjoint_timer_query_webgl2') !== null;
+    measuring.record(null);
+    const { length } = pictures;
+    const held = fixture.held();
+    await new Promise(resolve => { setTimeout(resolve, 300); });
+    measuring.dispose();
+    stage.dispose();
+    return { nobody, measured, pictures, timed, quiet: pictures.length === length, held };
+  });
+  expect(seen.nobody).toBeNull();
+  const { measured, pictures, timed } = seen;
+  expect(pictures.length).toBeGreaterThan(5);
+  expect(pictures.reduce((sum, { steps }) => sum + steps, 0)).toBeGreaterThan(20);
+  for (const { calls, drawMs, gpuMs } of pictures) { expect(calls).toBeGreaterThan(1); expect(drawMs).toBeGreaterThan(0); if (!timed) expect(gpuMs).toBe('unavailable'); }
+  if (timed) expect(pictures.at(-1)!.gpuMs).toBeGreaterThan(0);
+  expect(measured).toMatchObject({ compositorMs: 'unavailable', queuedSpeech: 0.5, views: 1, losses: 0, bodies: null, owners: [{ effector: 'head', pinned: true }] });
+  expect(measured.stepMs).toBeGreaterThan(0);
+  expect(measured.triangles).toBeGreaterThan(50);
+  expect(measured.textures.bytes).toBeGreaterThan(1000);
+  expect(measured.skeletons).toBeGreaterThan(0);
+  expect(measured.held.textures).toBeLessThanOrEqual(seen.held.Texture!);
+  expect(seen.quiet).toBe(true);
+  expect(complaints).toEqual([]);
 });
 
 test('is sharp although the graphics card went away while she was loading', async ({ page }) => {

@@ -1,10 +1,14 @@
 // @vitest-environment node
 import { spawn, type ChildProcess } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { createInterface } from 'node:readline';
 import { resolve } from 'node:path';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import { StreamedSpeech } from '../speech/speech.js';
 import type { SoundTimeline } from '../speech/timeline.js';
+import type { ActionName } from './catalog.js';
 import type { CueTrack } from './cues.js';
 import type { ControllerResult } from './messages.js';
 import type { SoundState } from './performer.js';
@@ -17,8 +21,12 @@ import { ControllerLink } from './socket.js';
  * own. Her body is a fake that plays sound on a clock that runs as fast as the real one.
  */
 const PEER = resolve(import.meta.dirname, '../../../../../packages/embodiment/peer');
+/** Of the line that the controller speaks. */
+const SAMPLES = (JSON.parse(readFileSync(resolve(PEER, 'line.spoken.json'), 'utf8')) as { readonly samples: number }).samples;
 const PAGE = 'http://127.0.0.1:18441';
 const ALL = { commands: true, text: true, contact: true };
+/** Complete, or this file does not compile. */
+const EVERY: Readonly<Record<ActionName, true>> = { lookAt: true, express: true, gesture: true, say: true, reach: true, moveTo: true, sit: true, stand: true, pickUp: true, place: true };
 const ending: (() => void)[] = [];
 afterAll(() => { for (const end of ending.splice(0)) end(); });
 
@@ -72,16 +80,17 @@ function page(origin = PAGE) {
   const body = new SpeakingBody();
   const scheduler = new ActionScheduler(body, (error) => { throw error; });
   const results: ControllerResult[] = [];
+  const calls: string[] = [];
   const link = new ControllerLink(scheduler, {
     addresses: [], page: PAGE, speech: () => body.voice, onResult: (result) => { results.push(result); },
     // Node names no origin by itself, a browser does.
-    open: address => new WebSocket(address, { headers: { origin } } as unknown as string[]),
+    open: (address) => { calls.push(address); return new WebSocket(address, { headers: { origin } } as unknown as string[]); },
   });
   let owed = performance.now();
   const clock = setInterval(() => { for (; owed < performance.now(); owed += 1000 / 60) { scheduler.step(); link.tend(); } }, 5);
   ending.push(() => { clearInterval(clock); link.disconnect(); });
   const told = (): string[] => results.map(result => `${result.id} ${result.status}${'reason' in result ? ` ${result.reason}` : ''}`);
-  return { body, scheduler, link, results, told };
+  return { body, scheduler, link, results, told, calls };
 }
 
 describe.concurrent('the example controller at the other end of a socket', () => {
@@ -95,7 +104,7 @@ describe.concurrent('the example controller at the other end of a socket', () =>
     expect(link.destination).toBe(peer.address());
     await until(() => peer.lines.includes('line succeeded'));
     expect(peer.lines).toContain('gesture succeeded');
-    expect(body.tracks).toEqual([{ samples: 56_040, stopped: true }]);
+    expect(body.tracks).toEqual([{ samples: SAMPLES, stopped: true }]);
     expect(body.mouths.some(mouth => mouth !== null && mouth.oh! > 0.7)).toBe(true);
     expect(body.mouths.at(-1)).toBeNull();
     await until(() => peer.lines.filter(line => line === 'sit failed blocked').length === 2);
@@ -105,12 +114,29 @@ describe.concurrent('the example controller at the other end of a socket', () =>
     expect(link.tell('reach')).toBe(true);
     await until(() => peer.lines.includes('reach succeeded'));
     expect(body.mistakes).toEqual([]);
-    expect(peer.lines.join()).not.toContain('good to see');
+    for (const action of Object.keys(EVERY)) expect(peer.lines, action).toContain(`${action} succeeded`);
+    // What it writes down is how things went. The words of a line, its sound and what the person wrote are not in it.
+    for (const line of peer.lines) expect(line).toMatch(/^(?:address ws:\/\/127\.0\.0\.1:\d+\/|token [0-9a-f]{32}|connected|done|[a-zA-Z]+ (?:succeeded|(?:failed|cancelled|rejected) [a-zA-Z]+))$/u);
+  }, 15_000);
+
+  it('takes back what is under way when the person writes so, and does not go on with its plan', async () => {
+    const peer = await controller('peer');
+    const { body, link, told } = page();
+    link.connect({ address: peer.address(), token: peer.token(), allows: ALL });
+    await until(() => body.voice.state().phase === 'playing');
+    expect(link.tell('Stop')).toBe(true);
+    await until(() => peer.lines.includes('line cancelled interrupted') && peer.lines.includes('done'));
+    expect(body.going.size).toBe(0);
+    expect(body.tracks[0]!.stopped).toBe(true);
+    expect(told().filter(line => line.endsWith('cancelled interrupted')).length).toBeGreaterThanOrEqual(2);
+    expect(peer.lines.some(line => line.startsWith('sit '))).toBe(false);
+    expect(link.tell('reach')).toBe(true);
+    await until(() => peer.lines.includes('reach succeeded'));
   }, 15_000);
 
   it('falls silent when the controller is lost in the middle of a line, and begins anew with the next one', async () => {
     const peer = await controller('peer');
-    const { body, link, told } = page();
+    const { body, link, told, calls } = page();
     link.connect({ address: peer.address(), token: peer.token(), allows: ALL });
     await until(() => body.voice.state().phase === 'playing');
     peer.kill();
@@ -120,12 +146,16 @@ describe.concurrent('the example controller at the other end of a socket', () =>
     expect(body.tracks[0]!.stopped).toBe(true);
     await until(() => told().filter(line => line.endsWith('cancelled disconnected')).length >= 2);
     expect(link.tell('hello')).toBe(false);
+    // Long enough for anybody who would try again by himself.
+    await new Promise((done) => { setTimeout(done, 1500); });
+    expect(calls).toHaveLength(1);
+    expect(link.phase).toBe('off');
 
     const next = await controller('peer');
     link.connect({ address: next.address(), token: next.token(), allows: ALL });
     await until(() => next.lines.includes('line succeeded'));
-    expect(body.tracks.map(({ samples }) => samples)[1]).toBe(56_040);
-    expect(body.tracks[0]!.samples).toBeLessThan(56_040);
+    expect(body.tracks.map(({ samples }) => samples)[1]).toBe(SAMPLES);
+    expect(body.tracks[0]!.samples).toBeLessThan(SAMPLES);
     expect(body.mistakes).toEqual([]);
   }, 15_000);
 
@@ -189,6 +219,26 @@ describe.concurrent('a controller that misbehaves', () => {
     }));
     expect(log).not.toHaveBeenCalled();
   }, 15_000);
+
+  it('cannot send her on to another address', async () => {
+    const asked: string[] = [];
+    const listen = async (name: string, answer: string): Promise<number> => {
+      const server = createServer((_request, response) => { asked.push(name); response.end(); });
+      server.on('upgrade', (_request, socket) => { asked.push(name); socket.end(answer); });
+      await new Promise<void>((done) => { server.listen(0, '127.0.0.1', done); });
+      ending.push(() => { server.close(); });
+      return (server.address() as AddressInfo).port;
+    };
+    const other = await listen('other', 'HTTP/1.1 400 Bad Request\r\n\r\n');
+    const first = await listen('first', `HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:${other}/\r\nContent-Length: 0\r\n\r\n`);
+    const { link, body } = page();
+    link.connect({ address: `ws://127.0.0.1:${first}/`, token: 'secret', allows: ALL });
+    await until(() => link.phase === 'off');
+    await new Promise((done) => { setTimeout(done, 300); });
+    expect(asked).toEqual(['first']);
+    expect(link.ending).toBe('connection lost');
+    expect(body.begun).toBe(0);
+  });
 
   it('is given up after five seconds without a welcome', async () => {
     const rude = await controller('rude');

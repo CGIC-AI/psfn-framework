@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from 'vitest';
 import { changeScene, type RoomEdit } from '../documents/room-edits.js';
 import { displaced } from './displaced.js';

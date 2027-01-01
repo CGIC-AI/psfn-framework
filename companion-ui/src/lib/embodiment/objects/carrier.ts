@@ -28,6 +28,8 @@ const NEARER = 0.001;
 const STALLED = 30;
 /** How high she lifts something off the ground it stood on, and from how high she puts it down, in metres. */
 const LIFT = 0.1;
+/** How fast she brings what she has lifted to herself, in metres per second. */
+const HOME = 0.25;
 /** From here it is let go, in metres above the surface. */
 const LOWERED = 0.0015;
 /** Steps in which the fingers close and open. */
@@ -43,6 +45,8 @@ export class Carrier {
   private task: Task | null = null;
   /** What it holds, how the wrist is seen from there, and where that is led while nothing else happens. */
   private held: { readonly prop: Prop; readonly grasp: Grasp; readonly seen: Pose; readonly wrist: Pose } | null = null;
+  /** Where that wrist is on its way to; null once it is there. */
+  private near: Vector3 | null = null;
   private grasp: Grasp | null = null;
   /** How much of her fingers belongs to the grasp, whether it is going there, and how far they are closed. */
   private share = 0;
@@ -64,7 +68,7 @@ export class Carrier {
     const prop = this.room.props.get(object.id);
     const grasp = prop && object.mass <= HEAVIEST ? graspOf(this.side, this.body.hands[this.side], this.body.size, object, anchor.local) : null;
     if (!prop || !grasp) return 'unsupported';
-    if (this.task || this.held || !this.room.rests(prop)) return 'busy';
+    if (this.task || this.held || !this.room.rests(prop) || !this.body.free(this.side)) return 'busy';
     if (!this.fits(compose(prop.pose, grasp.wrist, newPose()))) return 'blocked';
     this.begin(this.picking(prop, grasp));
     return null;
@@ -74,7 +78,7 @@ export class Carrier {
   place(surface: string): CarryRefusal | null {
     const found = this.anchor(surface, 'surface');
     if (!found) return 'missingTarget';
-    if (!this.held || this.task) return 'busy';
+    if (!this.held || this.task || !this.body.free(this.side)) return 'busy';
     const spot = compose(this.room.poses.get(found.object.id)!, newPose(found.anchor.local), newPose()).place;
     if (!this.open(spot)) return 'blocked';
     this.begin(this.placing(spot));
@@ -104,7 +108,7 @@ export class Carrier {
       this.letGo();
     }
     if (this.task) this.advance();
-    else if (this.held && !body.lead(side, this.held.wrist)) this.stay();
+    else if (this.held) this.carry(this.held.wrist);
     this.share = clamp(this.share + (this.takes ? 1 : -1) / CLOSES, 0, 1);
     if (this.share > 0 && this.grasp) {
       const { open, closed } = this.grasp;
@@ -115,6 +119,7 @@ export class Carrier {
 
   private begin(task: Task): void {
     this.task = task;
+    this.near = null;
     this.state = 'running';
     // At once, so that the thing has its owner before anybody else asks for it.
     this.body.read(`${this.side}Hand`, this.wrist);
@@ -133,13 +138,31 @@ export class Carrier {
     this.state = state;
   }
 
+  /** Keeps what it holds where it is, or brings it to where she stands straight with it. */
+  private carry({ place }: Pose): void {
+    if (this.near) {
+      const way = this.near.clone().sub(place);
+      place.addScaledVector(way, Math.min(1, HOME * STEP / Math.max(way.length(), 1e-9)));
+      if (place.equals(this.near)) this.near = null;
+    }
+    if (!this.body.lead(this.side, this.held!.wrist)) this.stay();
+  }
+
+  /** Where she wants the wrist once the thing is clear of what it stood on. She stays as she is when something is on the way there. */
+  private home({ prop, wrist }: NonNullable<Carrier['held']>): Vector3 | null {
+    const near = this.body.ease(this.side, wrist.place);
+    return this.room.sweep(prop.collider.shape, prop.pose, near.clone().sub(wrist.place), 0) ? null : near;
+  }
+
   /** From here on the hand stays where it is, with the thing upright. So it goes along with a person who leads the hand. */
   private stay(): void {
     const { prop, seen, wrist } = this.held!;
     compose(this.upright(prop, prop.pose.place, 0), seen, wrist);
+    this.near = null;
   }
 
   private letGo(): void {
+    this.near = null;
     if (this.held) this.room.release(this.held.prop);
     this.held = null;
     this.takes = false;
@@ -162,6 +185,7 @@ export class Carrier {
       failed = yield* this.glide(() => lifted);
       if (failed) return failed;
       clear = true;
+      this.near = this.home(this.held);
       return 'succeeded';
     } finally {
       if (!clear) {

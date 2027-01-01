@@ -1,17 +1,22 @@
 import { AnimationMixer, PerspectiveCamera, Raycaster, Texture, Vector2, Vector3, WebGLRenderer, type Object3D } from 'three';
 import type { EmbodimentActionPayload, EmbodimentGesture } from './protocol.js';
+import { Beat, isDue } from './beat.js';
 import { createOwnPicture, createStudioWall, type Backdrop } from './backdrop.js';
 import type { Touch } from './actions/policy.js';
+import { seeded } from './chance.js';
 import { Companion, measure, type StageMotion } from './companion.js';
 import type { GestureState, Reaction, TurnState } from './director.js';
 import type { KeepStroke } from './finger.js';
+import { reallyDraws } from './first-draw.js';
 import type { Figure, StageInsets, StageShot } from './framing.js';
 import { Hand } from './hand.js';
+import { PictureGovernor } from './governor.js';
 import { chooseFeatures, drawsRich, type HifiFeatures } from './hifi.js';
 import type { Hifi } from './hifi/index.js';
 import type { Editing, Immersive } from './editing/types.js';
 import type * as Headset from './immersive/index.js';
 import { LiveRoom, type LiveRoomState } from './live-room.js';
+import type { LevelChange, StageInsides, StageStats, StageWatcher } from './measures.js';
 import type { PhotoPoseControls } from './photo-poses.js';
 import type { RoomEditor, RoomReport } from './editing/room.js';
 import type { RoomMode } from './room-modes.js';
@@ -26,13 +31,14 @@ import type { MouthShape, SpeechSource } from './mouth.js';
 import { Passthrough, type PassthroughState } from './passthrough.js';
 import { QuickLook, type QuickLookState } from './quick-look.js';
 import { Picture } from './picture.js';
-import { chooseDeviceClass, PictureGovernor, readDevice, type DeviceClass, type QualityChoice } from './quality.js';
+import { chooseDeviceClass, chooseProfile, readDevice, type DeviceClass, type QualityChoice } from './quality.js';
 import type { ClipSubject, StageClipPlayer } from './editing/clip-player.js';
 import type { PoseSubject, StagePoseEditing } from './editing/pose-editing.js';
 import { Handling } from './reach/handling.js';
-import type { Held, ReachOptions } from './reach/posing.js';
+import type { Held, PoseFit, ReachOptions } from './reach/posing.js';
 import { movedPose, type SavedPose } from './reach/saved-pose.js';
 import type { Effector } from './reach/effectors.js';
+import type { DebugView } from './debug/index.js';
 import { disposeScenes } from './resources.js';
 import { guessRoles } from './roles.js';
 import { FIRST_SCENE, type StageBackdrop, type StageFraming, type StageLight, type StageLook } from './scene.js';
@@ -41,7 +47,7 @@ import { Studio } from './studio.js';
 import type { BodyRegion } from './touch.js';
 import { View } from './view.js';
 import type { AvatarPackage } from './sidecars/package.js';
-import type { Wardrobe } from './wardrobe/index.js';
+import type { Places, Wardrobe } from './wardrobe/index.js';
 import type * as World from './world/index.js';
 import type { RoomView } from './world/furniture.js';
 import { headingOf, type Standing } from './world/place.js';
@@ -64,6 +70,10 @@ export interface StageOptions {
   readonly hud?: boolean;
   /** How much this device shall do; it cannot be changed later. */
   readonly quality?: QualityChoice;
+  /** Where her small habits come from, as a whole number. The same one makes the same life, step for step, if she is asked for the same things. Without it every stage has one of its own. */
+  readonly seed?: number;
+  /** Gives the numbers from 0 to 1 itself, instead of the seed. */
+  readonly random?: () => number;
   /** Parts to add or leave out, whatever the quality and the device say. */
   readonly features?: Partial<HifiFeatures>;
   /** False lets her hands and hair sink into her, to compare. */
@@ -86,9 +96,6 @@ export interface StageOptions {
   /** The stage has stopped for good and waits to be disposed. */
   readonly onFailed?: (error: unknown) => void;
 }
-
-/** What the simulation costs, for a page that measures it. */
-export interface StageStats { readonly points: number; readonly milliseconds: number }
 
 /** What whoever stands on the stage can do right now. */
 export interface StageAbilities {
@@ -134,8 +141,19 @@ export interface StageObjects {
 }
 
 export interface EmbodimentStage {
-  /** Null while nothing is simulated. */
+  /** What the stage counts, put together when it is asked for. Null while nobody is there. `measureStage` finds out more. */
   readonly stats: StageStats | null;
+  /** Lets somebody stand beside every picture, to measure it; one at a time. Null ends that. */
+  watch: (watcher: StageWatcher | null) => void;
+  /** The one animation loop. Whoever wants to do something for every picture joins it instead of starting another one. */
+  readonly beat: Pick<Beat, 'join'>;
+  readonly seed: number;
+  /**
+   * Begins anew with the same figure: no pose, no pins, nothing that was asked for, and no steps taken. She stands or sits
+   * where she came into the room, and its things are back where the scene has them. What she wears and the view stay. With the same
+   * seed the same life begins again. The promise waits for what makes the things solid.
+   */
+  reset: () => Promise<void>;
   /** The kind of model that suits this device and the chosen quality. */
   readonly deviceClass: DeviceClass;
   /** Shows a model as soon as it can move fluently; the one before stays until then. */
@@ -176,6 +194,13 @@ export interface EmbodimentStage {
   readonly going: Going;
   /** Takes that back. She goes on to the closer place where she is held up. */
   halt: () => void;
+  /**
+   * True when something was put where she stands and no way leads out. Orders to go somewhere fail as blocked meanwhile. It ends when the
+   * thing is taken away, or with `setFree`.
+   */
+  readonly stuck: boolean;
+  /** Puts her at the closest place where she has room, standing, with empty hands. False when the room has none, or she does not travel. */
+  setFree: () => Promise<boolean>;
   readonly posture: Posture;
   /** The anchor of the seat she uses. */
   readonly seat: string | null;
@@ -187,7 +212,7 @@ export interface EmbodimentStage {
   readonly sees: boolean;
   /** Her hands among the things. Null without a room, and while nobody here can use them. */
   readonly objects: StageObjects | null;
-  /** Lets her arms give way to whoever pushes them, in this room and the next ones. At first they do not. */
+  /** Lets her arms give way to whoever pushes them, in this room and the next ones. At first they do not, and in the low profile they never do. */
   setYielding: (on: boolean) => void;
   /** Whether they do. False again by itself when the simulation got out of hand. */
   readonly yielding: boolean;
@@ -195,6 +220,10 @@ export interface EmbodimentStage {
   readonly touches: readonly Touch[];
   /** Her clothes and her build. Null for somebody who came without a package. */
   readonly wardrobe: Wardrobe | null;
+  /** Places on her that her package names, to fix something to them or to see where they are. Null without a package. */
+  readonly places: Pick<Places, 'ids' | 'at' | 'fix'> | null;
+  /** The idle motion of her package that she is in, or goes back to. A world can keep it with `idling`; null when there is none. */
+  readonly idle: string | null;
   /** How she and the room are right now; null while nobody is here. What she holds is meant where it last stood, and a way she is on where it began. */
   snapshot: () => StageState | null;
   /**
@@ -236,10 +265,20 @@ export interface EmbodimentStage {
   reach: (effector: Effector, target: readonly [x: number, y: number, z: number] | null, options?: ReachOptions) => boolean;
   /** Keeps a part of her where it is now, through everything else, or frees it. False when nobody can be posed. */
   pin: (effector: Effector, on: boolean) => boolean;
+  /**
+   * Draws over everything what the engine works with: the shapes that her physics knows, how far her arms looked ahead and what they met, and where
+   * her parts and her arms shall be and where they are. It costs time, and is loaded only when somebody asks for it.
+   */
+  debug: (on: boolean) => Promise<void>;
   /** What is held or pinned right now, and how much is missing to where it shall be. */
   readonly held: readonly Held[];
   /** How she holds herself right now, with her pins, as JSON; null when nobody can be posed. */
   pose: () => SavedPose | null;
+  /**
+   * Whether a saved pose can be held by whoever stands here, without changing anything: made for this very build, made for another one but within her
+   * reach, or refused, and why. Null when nobody can be posed.
+   */
+  poseFit: (pose: SavedPose) => PoseFit | null;
   /** Lets her hold a saved pose instead of her motion; null gives her back to it and frees all pins. Either ends a clip that she shows. False, and no change, when the pose is broken or does not fit her. */
   takePose: (pose: SavedPose | null) => boolean;
   dispose: () => void;
@@ -252,8 +291,10 @@ interface Performer {
   /** Null for a plain model, which can only be looked at. */
   readonly companion: Companion | null;
   readonly wardrobe: Wardrobe | null;
+  readonly places: Places | null;
   readonly governor: PictureGovernor;
   advance: (dt: number, eye: Vector3, still: boolean, stride?: Stride) => void;
+  reset: () => void;
   dispose: () => void;
 }
 
@@ -262,6 +303,13 @@ const MAX_PIXEL_RATIO = 2;
 const SPARE_PIXELS = 6_000_000;
 /** A graphics context that has not come back by then will not. */
 const GIVE_UP_MS = 10_000;
+/** A context that goes away again and again is given up at this many times within so long. */
+const LOSSES = { most: 4, ms: 60_000 } as const;
+/** Pictures a second at most. A faster screen of a phone costs battery and heat, and nobody has shown that it is seen here. */
+const RATE = { hud: 30, phone: 60, desktop: Infinity } as const;
+/** So many changes of the quality are remembered. */
+const CHANGES = 32;
+const UNAVAILABLE = '3D rendering is unavailable on this device. You can still use sprites or chat.';
 const NO_INSETS: StageInsets = { top: 0, bottom: 0 };
 const ORIGIN: Readonly<Vector3> = new Vector3();
 /** How late the camera comes after her when she walks, in seconds. */
@@ -276,8 +324,15 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
   try {
     renderer = new WebGLRenderer({ canvas, alpha: true, antialias: true, powerPreference: options.hud ? 'low-power' : 'high-performance' });
   } catch {
-    throw new AvatarModelError('3D rendering is unavailable on this device. You can still use sprites or chat.');
+    throw new AvatarModelError(UNAVAILABLE);
   }
+  if (!reallyDraws(renderer)) {
+    renderer.dispose();
+    renderer.forceContextLoss();
+    throw new AvatarModelError(UNAVAILABLE);
+  }
+  // One picture takes several passes, and all of them count.
+  renderer.info.autoReset = false;
   const life = new AbortController();
   const { signal: ended } = life;
   // Registered before the camera controls, so a touch on her can hold them back.
@@ -285,6 +340,10 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
   const device = readDevice(renderer.capabilities.maxTextureSize);
   const deviceClass = chooseDeviceClass(options.quality ?? 'auto', device);
   const features = chooseFeatures(options.quality ?? 'auto', device, options.hud, options.features);
+  const rate = RATE[options.hud ? 'hud' : deviceClass];
+  const seed = (options.seed ?? Math.floor(Math.random() * 2 ** 32)) >>> 0;
+  const beat = new Beat();
+  const profile = chooseProfile(options.quality ?? 'auto', device, options.hud);
   const hifi = drawsRich(features) ? features : null;
   let behind: Backdrop = createStudioWall();
   let place = 0;
@@ -296,7 +355,7 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
     camera: () => lens(),
     cast: point => cast(point).ray,
     changed() { stale = true; },
-    holding(on) { view.enabled = !on && !live.view; },
+    holding(on) { view.enabled = !on && !live.view && !inside; },
   });
   studio.scene.add(handling.handles.group);
   /** What editors use. Null until one asks for it. */
@@ -309,7 +368,7 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
   const gone = new PerspectiveCamera();
   const carried = new Vector3();
   /** The room she is in, and what it looks like. */
-  let room: { readonly now: Room; readonly world: typeof World; readonly view: RoomView; readonly life: AbortController; readonly asset: SceneOptions['asset'] } | null = null;
+  let room: { readonly now: Room; readonly world: typeof World; readonly view: RoomView; readonly life: AbortController; readonly options: SceneOptions } | null = null;
   /** Rearranging that room, once somebody has asked for it. */
   let arranging: RoomEditor | null = null;
   /** Counts what was asked for, because a room takes a moment to come. */
@@ -333,8 +392,22 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
   let stale = true;
   /** How far the camera thinks that she has carried her head. */
   const headMoved = new Vector3();
-  let frame = 0;
+  /** Ends her part in the loop. */
+  let leave: (() => void) | null = null;
+  /** When the last picture was drawn, and when the loop last came by. */
   let last = 0;
+  let seen = 0;
+  let pictures = 0;
+  let drawMs: number | null = null;
+  let stepMs: number | null = null;
+  /** What `watcher` is told of the picture that is being made. */
+  let simulated = { ms: 0, steps: 0, dropped: 0 };
+  let drawnAt = 0;
+  let levels: readonly LevelChange[] = [];
+  let watcher: StageWatcher | null = null;
+  let debugging: DebugView | null = null;
+  let debugs = 0;
+  const losses: number[] = [];
   let giveUp: ReturnType<typeof setTimeout> | undefined;
   let working: Promise<unknown> = Promise.resolve();
   /** What `onFramed` has told last. */
@@ -413,14 +486,15 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
     } else if (passthrough.presenting) run();
     wasPresenting = passthrough.presenting;
   }, (elapsed, camera, eye) => {
+    beat.pulse(performance.now());
     if (!performer || lost || paused || performer.companion?.refitting) return;
     const calm = still || lessMotion.matches;
     reportFraming('full', calm);
     studio.advance(elapsed);
     elsewhere(performer, true);
-    performer.advance(elapsed, eye, calm);
+    simulate(performer, elapsed, eye, calm);
     underfoot(performer);
-    picture.drawPassthrough(camera);
+    draw(performer, () => { picture.drawPassthrough(camera); });
   });
   let wasPresenting = false;
 
@@ -433,10 +507,13 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
     return { posing, handle: effector => companion.handle(effector), size: companion.size, standing: companion.standing, assume: pose => companion.assume(pose) };
   }
 
+  /** Where the person looks from. */
+  const watching = (): Vector3 => (inside ? insideEye : lens().position);
+
   /** Who can show a clip. */
   function actor(): ClipSubject | null {
     const companion = performer?.companion;
-    if (!companion?.posing || companion.posture !== 'standing' || companion.moving || companion.refitting || live.busy || live.view || passthrough.presenting || inside || lost) return null;
+    if (!companion?.posing || companion.posture !== 'standing' || companion.moving || companion.refitting || live.busy || live.view || passthrough.presenting || lost) return null;
     const known = actors.get(companion);
     if (known) return known;
     const subject: ClipSubject = {
@@ -447,7 +524,7 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
       set focus(at) { companion.focus = at; },
       get mask() { return companion.mask; },
       set mask(mask) { companion.mask = mask; },
-      settle() { companion.advance(0, lens().position, true); },
+      settle() { companion.advance(0, watching(), true); },
       rest() { companion.physics?.anew(); },
       drape() {
         const { physics } = companion;
@@ -464,7 +541,7 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
   }
 
   function anchor(id: string): Vector3 | null {
-    if (id === 'viewer') return lens().position.clone();
+    if (id === 'viewer') return watching().clone();
     const at = room?.now.anchor(id)?.world.p;
     return at ? new Vector3(...at) : null;
   }
@@ -473,14 +550,17 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
 
   /** Draws only while somebody can see it. */
   function run(): void {
-    cancelAnimationFrame(frame);
+    leave?.();
+    leave = null;
     last = 0;
-    if (!passthrough.presenting && !inside && performer && !paused && !document.hidden && visible()) frame = requestAnimationFrame(tick);
+    beat.follows = passthrough.presenting || inside;
+    if (!passthrough.presenting && !inside && performer && !paused && !document.hidden && visible()) leave = beat.join(tick);
   }
 
   function tick(now: number): void {
-    frame = requestAnimationFrame(tick);
-    if (options.hud && last && now - last < 1000 / 30 - 1) return;
+    const interval = now - seen;
+    seen = now;
+    if (last && !isDue(now - last, interval, rate)) return;
     const elapsed = last === 0 ? 0 : (now - last) / 1000;
     last = now;
     step(elapsed);
@@ -488,6 +568,35 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
 
   function step(elapsed: number): void {
     try { if (performer) play(performer, elapsed); } catch (error) { fail(error); }
+  }
+
+  const insides = (): StageInsides => ({ renderer, scene: studio.scene, bodies: performer?.companion?.objects?.hands.room.world.bodies.len() ?? null, losses: losses.length });
+
+  /** Her steps for one picture, with a look at the clock before and after. */
+  function simulate(current: Performer, elapsed: number, eye: Vector3, calm: boolean, stride?: Stride): void {
+    const { companion } = current;
+    const before = { steps: companion?.steps ?? 0, dropped: companion?.dropped ?? 0 };
+    const from = performance.now();
+    current.advance(elapsed, eye, calm, stride);
+    const ms = performance.now() - from;
+    simulated = { ms, steps: (companion?.steps ?? 0) - before.steps, dropped: (companion?.dropped ?? 0) - before.dropped };
+    if (simulated.steps > 0) stepMs = ms / simulated.steps;
+  }
+
+  /** Everything that one picture sends to the graphics card. */
+  function draw({ companion, governor: { level } }: Performer, paint: () => void): void {
+    const { render } = renderer.info;
+    debugging?.update({ things: companion?.objects?.hands.seen() ?? null, parts: companion?.posing?.parts.values() ?? [] });
+    renderer.info.reset();
+    watcher?.begin(insides());
+    const from = performance.now();
+    paint();
+    const at = performance.now();
+    drawMs = at - from;
+    pictures += 1;
+    const { ms: simulationMs, steps, dropped } = simulated;
+    watcher?.end({ at, interval: drawnAt && at - drawnAt, steps, dropped, simulationMs, drawMs, calls: render.calls, triangles: render.triangles, level }, insides());
+    drawnAt = at;
   }
 
   function reportFraming(shot: StageShot, calm: boolean): void {
@@ -539,7 +648,11 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
     handling.lead();
     hover(companion);
     // A still picture is hardly ever drawn, so it needs no saving; and another size would empty it.
-    if (!calm && governor.frame(elapsed)) sharpen(governor);
+    if (!calm && governor.frame(elapsed)) {
+      sharpen(governor);
+      levels = [...levels.slice(1 - CHANGES), { at: performance.now(), level: governor.level }];
+    }
+    if (companion?.physics) companion.physics.spare = governor.step.spare;
     const real = live.view;
     elsewhere(current, real !== null);
     if (real) {
@@ -550,13 +663,14 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
       const stride = real.advance(elapsed, calm);
       reportFraming(real.photo?.shot ?? 'full', calm);
       const relit = studio.advance(elapsed);
-      current.advance(elapsed, real.camera.position, calm, stride);
+      simulate(current, elapsed, real.camera.position, calm, stride);
       underfoot(current);
-      if (real.backdrop) {
+      const { backdrop } = real;
+      if (backdrop) {
         if (relit) picture.refresh();
-        picture.advance(real.backdrop.camera, elapsed);
-        picture.draw(real.camera, real.backdrop.distance, governor.step.glow, real.backdrop.camera);
-      } else picture.drawPassthrough(real.camera);
+        picture.advance(backdrop.camera, elapsed);
+        draw(current, () => { picture.draw(real.camera, backdrop.distance, governor.step.glow, backdrop.camera); });
+      } else draw(current, () => { picture.drawPassthrough(real.camera); });
       live.afterDraw();
       return;
     }
@@ -571,7 +685,7 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
     if (relit) picture.refresh();
     const camera = lens();
     const changing = [moved, follows, stale, !calm, companion?.posing?.active ?? false, companion?.moving ?? false, expressing(), relit, picture.advance(camera, elapsed)];
-    const move = (): void => { current.advance(elapsed, camera.position, calm); };
+    const move = (): void => { simulate(current, elapsed, camera.position, calm); };
     if (clips) clips.advance(move); else move();
     // After her: what she carries is where her hand is in this picture.
     const furnished = room?.view.follow() ?? false;
@@ -581,8 +695,7 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
     poses?.show();
     arranging?.draw();
     underfoot(current);
-    if (options.hud) picture.drawPassthrough(camera);
-    else picture.draw(camera, view.distance, governor.step.glow);
+    draw(current, () => { if (options.hud) picture.drawPassthrough(camera); else picture.draw(camera, view.distance, governor.step.glow); });
   }
 
   function sharpen({ step: { pixels, shadow, rich: detail } }: PictureGovernor): void {
@@ -644,7 +757,20 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
 
   /** Everything that the room around the person needs of this stage. */
   async function openHeadset(): Promise<ReturnType<typeof Headset.createImmersive>> {
-    const { createImmersive, createGrabbing } = await import('./immersive/index.js');
+    const { createArranging, createCarrying, createImmersive, createGrabbing, HeadsetPace } = await import('./immersive/index.js');
+    const pace = new HeadsetPace(deviceClass, profile);
+    /** Pictures a second, as soon as the headset has told. */
+    let hertz: number | undefined;
+    /** What is drawn follows how fast the headset is. The flat page sets its own again with its next size. */
+    const spare = (): void => {
+      const { step: { shadow, rich: detail, spare: coarse } } = pace;
+      studio.setShadowSize(shadow);
+      rich?.setDetail(detail, shadow);
+      const physics = performer?.companion?.physics;
+      if (physics) physics.spare = coarse;
+    };
+    const carrying = createCarrying(() => room?.now ?? null, () => performer?.companion?.objects ?? null);
+    let arranged: { readonly by: RoomEditor; readonly things: Headset.RoomThings } | null = null;
     let grabbed: { readonly companion: Companion; readonly grabbing: Headset.Grabbing } | null = null;
     return createImmersive({
       renderer, scene: studio.scene,
@@ -660,6 +786,7 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
       room: () => room?.now ?? null,
       floored: () => room !== null || behind.solid,
       advance(elapsed, eye) {
+        beat.pulse(performance.now());
         insideEye.copy(eye);
         // She is changing. Meanwhile nobody may move her or look at her.
         const changes = performer?.companion?.refitting ?? false;
@@ -670,14 +797,17 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
         const shown = paused ? 0 : elapsed;
         studio.advance(shown);
         elsewhere(performer, false);
-        performer.advance(shown, eye, calm);
+        const current = performer;
+        const move = (): void => { simulate(current, shown, eye, calm); };
+        if (clips) clips.advance(move); else move();
         room?.view.follow();
         underfoot(performer);
       },
-      draw(camera) { picture.drawAround(camera, insideEye); },
+      draw(camera) { if (performer) draw(performer, () => { picture.drawAround(camera, insideEye); }); else picture.drawAround(camera, insideEye); },
       grabbing() {
         const companion = performer?.companion;
-        if (!handling.enabled || !companion?.posing) return null;
+        // A motion leads all of her.
+        if (!handling.enabled || !companion?.posing || clips?.state) return null;
         if (grabbed?.companion !== companion) {
           grabbed = {
             companion, grabbing: createGrabbing({ posing: companion.posing, handle: effector => companion.handle(effector), size: companion.size }, {
@@ -693,12 +823,34 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
         begin: (region, event) => (options.onTouch?.(region, event) ?? false) !== false,
         feel(ray) { performer?.companion?.feel(ray); },
       },
-      pause(on) { resting = on; if (on) performer?.companion?.letGo(); },
+      things() {
+        if (!room || clips?.state) return null;
+        if (!arranging?.enabled) return carrying;
+        if (arranged?.by !== arranging) arranged = { by: arranging, things: createArranging(() => room && { room: room.now, view: room.view }, arranging) };
+        return arranged.things;
+      },
+      detail() {
+        const next = pace.enter(hertz);
+        spare();
+        return next;
+      },
+      paced(elapsed, told = hertz) {
+        if (told && told !== hertz) pace.rate = hertz = told;
+        if (pace.paced(elapsed)) spare();
+        return pace.foveation;
+      },
+      pause(on) {
+        resting = on;
+        if (on) performer?.companion?.letGo();
+        // Whoever speaks or acts for her hears of it now, because the next picture may be far away.
+        beat.pulse(performance.now());
+      },
       presenting(on) {
         inside = on;
         view.enabled = !on;
         hand.release();
         letGo();
+        if (arranging) arranging.group.visible = false;
         if (!on) {
           if (performer) performer.root.visible = true;
           picture.refresh();
@@ -712,6 +864,8 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
 
   function touch(event: PointerEvent): void {
     floorTap = null;
+    // Who stands in the room has only their hands there.
+    if (inside) return;
     if (arranging?.touch(event) || handling.touch(event)) return;
     if (!performer || live.view?.photo || !event.isPrimary || event.button !== 0) return;
     const { companion } = performer;
@@ -746,9 +900,12 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
     const materialRoles = Object.keys(told).length > 0 ? told : guessRoles(root);
     let companion: Companion | null = null;
     let wardrobe: Wardrobe | null = null;
+    let places: Places | null = null;
     const mixer = new AnimationMixer(root);
+    let random = options.random ?? seeded(seed);
     const dispose = (): void => {
       wardrobe?.dispose();
+      places?.dispose();
       companion?.dispose();
       mixer.stopAllAction();
       mixer.uncacheRoot(root);
@@ -757,22 +914,28 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
     try {
       if (model.vrm) {
         if (avatar) {
-          const { Wardrobe } = await import('./wardrobe/index.js');
+          const { Places, Wardrobe } = await import('./wardrobe/index.js');
           signal.throwIfAborted();
           const roles: Record<string, string> = { ...materialRoles };
           wardrobe = new Wardrobe(model.vrm, avatar, {
             dress: (garment, materials) => warmUp(garment, Object.assign(roles, materials), ended),
             async refit(swap) { await companion?.refit(swap, roles); clips?.again(); stale = true; },
           });
+          places = new Places(model.vrm, avatar.sidecars, { dress: thing => warmUp(thing, guessRoles(thing), ended), changed: () => { stale = true; } });
         }
-        companion = await Companion.from(model, model.vrm, { roles: materialRoles, physics: features.physics, contact: options.contact !== false });
+        companion = await Companion.from(model, model.vrm, { roles: materialRoles, physics: features.physics, contact: options.contact !== false, random: () => random(), traits: avatar?.sidecars, places });
         await companion.learn(motions, signal);
       } else if (model.gltf.animations[0]) mixer.clipAction(model.gltf.animations[0]).play();
       const figure = companion?.figure ?? measure(root, null);
       await warmUp(root, materialRoles, signal);
       return {
-        root, companion, wardrobe, figure, dispose,
+        root, companion, wardrobe, places, figure, dispose,
         governor: new PictureGovernor(deviceClass),
+        reset() {
+          random = options.random ?? seeded(seed);
+          companion?.reset();
+          mixer.setTime(0);
+        },
         advance(dt, eye, calm, stride) {
           if (companion) {
             companion.advance(dt, eye, calm, stride);
@@ -829,6 +992,34 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
     return companion.takeUp().catch((error: unknown) => { console.error('She cannot touch the things around her.', error); });
   }
 
+  async function debug(on: boolean): Promise<void> {
+    const asked = debugs += 1;
+    if (on === (debugging !== null)) return;
+    if (!on) {
+      debugging!.dispose();
+      debugging = null;
+      performer?.companion?.objects?.hands.sleep();
+      stale = true;
+      return;
+    }
+    const { DebugView: View } = await import('./debug/index.js');
+    if (ended.aborted || asked !== debugs) return;
+    studio.scene.add((debugging = new View()).group);
+    stale = true;
+  }
+
+  async function setFree(): Promise<boolean> {
+    const { companion = null } = performer ?? {};
+    const at = companion?.aside;
+    if (!companion || !at) return false;
+    letGo();
+    const handy = inhabit(companion, at);
+    carried.copy(companion.travelled);
+    stale = true;
+    await handy;
+    return !companion.stuck;
+  }
+
   function snapshot(): StageState | null {
     const { companion = null, wardrobe = null } = performer ?? {};
     if (!companion) return null;
@@ -869,20 +1060,42 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
     }
     const handy = inhabit(companion!, mine && { x, z, yaw: headingOf(q) }, seat);
     if (pose) companion!.assume(pose);
+    if (state.idle !== undefined) companion!.settle(state.idle);
     carried.copy(companion!.travelled);
     brought = state;
     stale = true;
     await handy;
   }
 
-  async function setScene(scene: Scene | null, { start, seat, asset }: SceneOptions = {}): Promise<void> {
+  async function reset(): Promise<void> {
+    const { companion = null } = performer ?? {};
+    if (!performer) return;
+    hand.release();
+    letGo();
+    performer.reset();
+    reportPoses();
+    levels = [];
+    pictures = 0;
+    for (const { id, world } of room?.now.objects ?? []) if (room!.now.place(id) !== world) room!.now.move(id, world);
+    brought = null;
+    stale = true;
+    if (!companion) return;
+    companion.setTurn(turn);
+    companion.yielding = yielding;
+    const handy = room && inhabit(companion, room.options.start, room.options.seat);
+    carried.copy(companion.travelled);
+    await handy;
+  }
+
+  async function setScene(scene: Scene | null, options: SceneOptions = {}): Promise<void> {
+    const { start, seat, asset } = options;
     const asked = rooms += 1;
     const world = scene && await import('./world/index.js');
     if (ended.aborted || asked !== rooms) return;
     room?.life.abort();
     room?.view.dispose();
     const now = world && new world.Room(scene!);
-    const mine = room = now && { now, world, asset, view: new world.RoomView(now, (added) => { paper(added); }), life: new AbortController() };
+    const mine = room = now && { now, world, options, view: new world.RoomView(now, (added) => { paper(added); }), life: new AbortController() };
     if (mine) {
       paper(mine.view.root);
       mine.view.shade();
@@ -911,7 +1124,7 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
   }
 
   /** Brings the better look of one thing. She can use the plain one meanwhile, and for good if this fails. */
-  async function furnish({ view: into, asset, life: { signal } }: NonNullable<typeof room>, id: string, path: string): Promise<void> {
+  async function furnish({ view: into, options: { asset }, life: { signal } }: NonNullable<typeof room>, id: string, path: string): Promise<void> {
     try {
       const model = await modelOf(asset, path, signal);
       if (!model) return;
@@ -933,15 +1146,16 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
     const rearranging = arranging = createRoomEditing({
       canvas,
       subject() {
-        if (!room || live.busy || live.view || passthrough.presenting || inside || paused || lost) return null;
+        if (!room || live.busy || live.view || passthrough.presenting || paused || lost) return null;
         const companion = performer?.companion;
         return { room: room.now, view: room.view, inside: companion ? { figure: companion.figure, standing: companion.standing, seat: companion.seat } : null };
       },
+      around: () => inside,
       camera: () => lens(),
       cast: point => cast(point).ray,
       changed,
-      holding(on) { view.enabled = !on && !live.view; },
-      model: (path, signal) => modelOf(room?.asset, path, signal),
+      holding(on) { view.enabled = !on && !live.view && !inside; },
+      model: (path, signal) => modelOf(room?.options.asset, path, signal),
       async stand(at) { if (performer?.companion) await inhabit(performer.companion, at); },
       async takeUp() { if (performer?.companion && !performer.companion.objects) await performer.companion.takeUp().catch((error: unknown) => { console.error('She cannot touch the things around her.', error); }); },
       report(report) { options.onRoomReport?.(report); },
@@ -991,6 +1205,12 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
     leaveHeadset();
     run();
     options.onInterrupted?.(true);
+    const now = performance.now();
+    losses.push(now);
+    if (now - (losses.at(-LOSSES.most) ?? -Infinity) < LOSSES.ms) {
+      fail(new AvatarModelError('The 3D view was interrupted again and again. Reload the model to try once more.'));
+      return;
+    }
     giveUp = setTimeout(() => { fail(new AvatarModelError('The 3D view was interrupted. Reload the model to continue.')); }, GIVE_UP_MS);
   }, { signal: ended });
   canvas.addEventListener('webglcontextrestored', () => {
@@ -1003,7 +1223,14 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
     resize();
     options.onInterrupted?.(false);
   }, { signal: ended });
-  document.addEventListener('visibilitychange', run, { signal: ended });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+      floorTap = null;
+      hand.release();
+      letGo();
+    }
+    run();
+  }, { signal: ended });
   lessMotion.addEventListener('change', () => { stale = true; }, { signal: ended });
   for (const type of ['pointerup', 'pointercancel', 'blur']) {
     window.addEventListener(type, () => { view.turnable = true; }, { signal: ended });
@@ -1014,9 +1241,21 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
   return {
     deviceClass,
     get stats() {
-      const physics = performer?.companion?.physics;
-      return physics ? { points: physics.points, milliseconds: physics.milliseconds } : null;
+      if (!performer) return null;
+      const { companion, governor: { level } } = performer;
+      const { memory: { geometries, textures }, render: { calls, triangles }, programs } = renderer.info;
+      return {
+        points: companion?.physics?.points ?? null, milliseconds: companion?.physics?.milliseconds ?? null,
+        steps: companion?.steps ?? 0, dropped: companion?.dropped ?? 0, stepMs, pictures, drawMs, calls, triangles,
+        deviceClass, profile, level, levels, contacts: companion?.contacts ?? 0,
+        owners: companion?.posing?.held.map(({ effector, owner, pinned }) => ({ effector, owner, pinned })) ?? [],
+        held: { geometries, textures, programs: programs?.length ?? 0 }, losses: losses.length, seed,
+      };
     },
+    watch(next) { watcher = next; },
+    beat,
+    seed,
+    reset: () => queue(reset),
     load: (model, signal) => queue(async (own) => {
       const next = await prepare(model, own);
       hand.release();
@@ -1071,16 +1310,20 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
     go(order) { stale = true; return !paused && !lost && !resting && (performer?.companion?.go(order) ?? false); },
     get going() { return performer?.companion?.going ?? 'none'; },
     halt() { performer?.companion?.halt(); },
+    get stuck() { return performer?.companion?.stuck ?? false; },
+    setFree,
     get posture() { return performer?.companion?.posture ?? 'standing'; },
     get seat() { return performer?.companion?.seat ?? null; },
     get standing() { return performer?.companion?.standing ?? null; },
     look(at) { if (performer?.companion) { performer.companion.focus = at && new Vector3(...at); stale = true; } },
     get sees() { return performer?.companion?.sees ?? false; },
     get objects() { return performer?.companion?.things ?? null; },
-    setYielding(on) { yielding = on; if (performer?.companion) performer.companion.yielding = on; },
+    setYielding(on) { yielding = on && features.yielding; if (performer?.companion) performer.companion.yielding = yielding; },
     get yielding() { return performer?.companion?.yielding ?? yielding; },
     get touches() { return performer?.companion?.touches ?? []; },
     get wardrobe() { return performer?.wardrobe ?? null; },
+    get places() { return performer?.places ?? null; },
+    get idle() { return performer?.companion?.idle ?? null; },
     snapshot,
     restore: (state, signal) => queue(own => restore(state, own), signal),
     setLight(light) { studio.set({ light }); },
@@ -1134,6 +1377,8 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
     },
     get held() { return performer?.companion?.posing?.held ?? []; },
     pose: () => performer?.companion?.posing?.saved() ?? null,
+    debug,
+    poseFit: pose => performer?.companion?.posing?.fit(pose) ?? null,
     takePose(pose) {
       const companion = performer?.companion;
       if (!companion || (pose !== null && !companion.posing?.takes(pose))) return false;
@@ -1151,6 +1396,7 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
       poses?.dispose();
       clips?.dispose();
       handling.dispose();
+      debugging?.dispose();
       arranging?.dispose();
       live.close();
       quickLook.clear();
@@ -1161,7 +1407,7 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
       // Shaders that are still being compiled have to finish before their materials may go.
       void Promise.all([working, passthrough.dispose(), headset?.then(room => room.dispose()).catch(() => undefined)]).then(() => {
         performer?.dispose();
-        performer = null;
+        picture.root = performer = null;
         room?.view.dispose();
         picture.dispose();
         behind.dispose();

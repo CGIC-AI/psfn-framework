@@ -21,6 +21,8 @@ export function humanFrom(scene: Group): VRM | null {
   const trunk = at('head').sub(at('hips'));
   // Lying on its back, or upside down.
   if (trunk.y < trunk.length() * 0.7) return null;
+  // Nothing that turns a limb would turn a mirrored or a stretched one the right way.
+  if ([...bones.values()].some(bone => !isEven(bone))) return null;
 
   const stand = new Group();
   stand.name = 'stand';
@@ -49,6 +51,13 @@ export function humanFrom(scene: Group): VRM | null {
     ...(face && { expressionManager: face }),
     ...(springs && { springBoneManager: springs }),
   });
+}
+
+/** As in the check of a file: the same size in every direction, up to what exporters round. */
+function isEven(bone: Object3D): boolean {
+  const { x, y, z } = bone.getWorldScale(new Vector3());
+  const [least, most] = [Math.min(x, y, z), Math.max(x, y, z)];
+  return least > 0 && most / least <= 1.02;
 }
 
 /** Motions start from arms held out to the sides and legs straight down; many models rest with their arms lowered. */

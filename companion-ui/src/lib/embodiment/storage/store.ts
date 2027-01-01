@@ -1,3 +1,4 @@
+import { called } from '../documents/looks.js';
 import type { FileRef } from '../documents/transfer.js';
 import { isNewer, type Migrations } from '../documents/versions.js';
 import type { Reference, World } from '../documents/world.js';
@@ -44,7 +45,12 @@ export type SaveResult =
     | 'failed' }
   | { readonly ok: false; readonly reason: 'invalid'; readonly references: readonly Reference[] };
 
-export interface WorldEntry { readonly id: string; readonly revision: number }
+export interface WorldEntry {
+  readonly id: string;
+  readonly revision: number;
+  /** What the person calls it. Without a name only the id is there to be shown. */
+  readonly name?: string;
+}
 /** A world that has arrived from elsewhere. It is not in use before `activate`. */
 export interface Arrival {
   readonly id: string;
@@ -73,7 +79,7 @@ export class WorldStore {
   async worlds(): Promise<{ readonly saved: readonly WorldEntry[]; readonly arrived: readonly string[] }> {
     return transact(this.db, ['heads', 'imports'], 'readonly', async (store) => {
       const [heads, imports] = await Promise.all([ask(store('heads').getAll()), ask(store('imports').getAllKeys())]);
-      return { saved: (heads as Head[]).map(({ world, revision }) => ({ id: world, revision })), arrived: imports.map(String) };
+      return { saved: (heads as Head[]).map(({ world, revision, name }) => ({ id: world, revision, ...(name !== undefined && { name }) })), arrived: imports.map(String) };
     });
   }
 
@@ -113,6 +119,16 @@ export class WorldStore {
   async write({ id, revision, life = '' }: Pick<SavedWorld, 'id' | 'revision' | 'life'> | { readonly id: string; readonly revision: 0; readonly life?: undefined }): Promise<WorldWriter> {
     const release = await lock(`${this.db.name} ${id}`);
     return new WorldWriter((world, assets, expected) => this.commit(world, assets, { id, expected, parent: expected.revision }), id, { revision, life }, release);
+  }
+
+  /** Gives a world that is not open another name, as a revision of its own. Empty takes it away. Whoever has it open changes it there, with `called`. */
+  async rename(id: string, name: string): Promise<SaveResult> {
+    const found = await this.load(id);
+    if (found.state !== 'ready') return { ok: false, reason: 'missing' };
+    const world = called(found.saved.world, name);
+    if (!world) return { ok: false, reason: 'invalid', references: [{ by: 'snapshot', id: 'snapshot', at: 'name', to: name }] };
+    const writer = await this.write(found.saved);
+    try { return await writer.save(world, found.saved.assets); } finally { await writer.release(); }
   }
 
   /** Deletes a world and everything that only it needs, or an arrival that is not wanted. */
@@ -187,7 +203,7 @@ export class WorldStore {
     const record = await this.arrived(id);
     const whole = record && await this.read(record);
     if (!whole || whole === 'newer') return { ok: false, reason: 'missing' };
-    return this.attempt(() => this.swap(record, NOTHING, true));
+    return this.attempt(() => this.swap(record, NOTHING, true, whole.world.snapshot.name));
   }
 
   private async arrived(id: string): Promise<Revision | null> {
@@ -207,7 +223,7 @@ export class WorldStore {
       for (let tries = 0; ; tries += 1) {
         const staged = await this.stage(plan, packed.documents, assets);
         if (!staged) return { ok: false, reason: 'missing' };
-        const result = await this.swap({ ...plan, schema: REVISION_SCHEMA, revision: expected.revision + 1, savedAt: this.now() }, expected, false);
+        const result = await this.swap({ ...plan, schema: REVISION_SCHEMA, revision: expected.revision + 1, savedAt: this.now() }, expected, false, world.snapshot.name);
         // Another page may have swept away what nobody named yet.
         if (result.ok || result.reason !== 'missing' || tries === 3) return result;
       }
@@ -232,7 +248,7 @@ export class WorldStore {
   }
 
   /** The moment in which a new revision becomes the newest. Until then, and when it fails, the one before is. */
-  private async swap(record: Revision, expected: State, arrived: boolean): Promise<SaveResult> {
+  private async swap(record: Revision, expected: State, arrived: boolean, name: string | undefined): Promise<SaveResult> {
     const { world: id, revision } = record;
     return transact(this.db, ALL, 'readwrite', async (store): Promise<SaveResult> => {
       const head = await ask(store('heads').get(id)) as Head | undefined;
@@ -243,7 +259,7 @@ export class WorldStore {
       if ((await Promise.all(keys.map(ask))).includes(undefined)) return { ok: false, reason: 'missing' };
       await ask(store('revisions').add(record));
       const life = head?.life ?? crypto.randomUUID();
-      await ask(store('heads').put({ world: id, revision, life } satisfies Head));
+      await ask(store('heads').put({ world: id, revision, life, ...(name !== undefined && { name }) } satisfies Head));
       if (arrived) await ask(store('imports').delete(id));
       return { ok: true, id, revision, life };
     });
@@ -298,7 +314,8 @@ export class WorldStore {
   }
 }
 
-interface Head extends State { readonly world: string }
+/** The name is that of the snapshot, so that a list of worlds does not have to read them. */
+interface Head extends State { readonly world: string; readonly name?: string }
 const rangeOf = (id: string): IDBKeyRange => IDBKeyRange.bound([id], [id, []]);
 
 type Release = () => Promise<void>;

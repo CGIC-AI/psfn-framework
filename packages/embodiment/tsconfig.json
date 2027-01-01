@@ -11,6 +11,12 @@
       "@cgic/psfn-embodiment/worlds": [
         "./src/worlds.ts"
       ],
+      "ajv/dist/2020.js": [
+        "../../companion-ui/node_modules/ajv/dist/2020"
+      ],
+      "typescript": [
+        "../../companion-ui/node_modules/typescript"
+      ],
       "vitest": [
         "../../companion-ui/node_modules/vitest"
       ],
@@ -33,6 +39,7 @@
   },
   "include": [
     "src/**/*.ts",
+    "contracts/**/*.ts",
     "app/**/*.ts",
     "app/**/*.tsx",
     "demo/**/*.ts",

@@ -21,6 +21,8 @@ export interface StageState {
   readonly props: readonly PropPlace[];
   /** The saved pose that she holds instead of her own motion. */
   readonly pose?: SavedPose;
+  /** The idle motion of hers that she begins with, as in `EmbodimentStage.idle`. Only for `restore`; one that she does not know is left out. */
+  readonly idle?: string;
 }
 
 /** Closer than this is the same place: a thing sinks a little when it is set down. In metres and radians. */

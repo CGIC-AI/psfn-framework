@@ -1,12 +1,15 @@
+// @vitest-environment node
 import { inspect } from 'node:util';
 import { describe, expect, it, vi } from 'vitest';
 import { ControllerBridge, type BridgeOptions, type TextChannel } from './bridge.js';
-import type { ActionResult } from './catalog.js';
+import type { ActionName, ActionResult, Command } from './catalog.js';
+import type { CueTrack } from './cues.js';
 import { LocalController } from './local.js';
 import { bytesOf, parseFrame, PROTOCOL, type ControllerResult, type SpeechChunk } from './messages.js';
 import { FakePerformer } from './performer-fixture.js';
 import type { Touch } from './policy.js';
 import { ActionScheduler } from './scheduler.js';
+import { StreamedSpeech } from '../speech/speech.js';
 
 interface Frame { v: number; session: string; seq: number; kind: string; body: Record<string, unknown> }
 const SESSION = 'takeSeat';
@@ -428,13 +431,46 @@ describe('the controller bridge', () => {
 
   it('writes nothing to the console, and keeps no token', () => {
     const spies = (['log', 'info', 'warn', 'error', 'debug'] as const).map(name => vi.spyOn(console, name).mockImplementation(() => undefined));
-    const call = dial(true, { allows: { commands: true, text: true, contact: true }, touches: () => [{ source: 'user', region: 'head', intensity: 1 }] });
-    call.say('command', LINE); call.say('command', { id: 7 }); call.bridge.tell('Private');
-    call.step(5);
+    const clock = { now: 0, get heard() { return this.now; }, running: true, open: () => ({ play: () => undefined, stop: () => undefined }) };
+    const voice = new StreamedSpeech(clock);
+    const call = dial(true, { allows: { commands: true, text: true, contact: true }, touches: () => [{ source: 'user', region: 'head', intensity: 1 }], speech: () => voice });
+    Object.assign(call.body, { startSound: (text: string, cues: CueTrack) => { voice.start(text, cues); }, sound: () => voice.state(), stopSound: () => { voice.stop(); } });
+    call.say('command', { ...LINE, mode: 'sound' }); call.say('command', { id: 7 }); call.bridge.tell('Private');
+    call.step();
+    const pcm = btoa('\0'.repeat(4800));
+    for (let piece = 0; piece < 3; piece += 1) call.say('audio', { id: 'line', offset: piece * 2400, pcm, final: false, cues: [] });
+    for (let at = 0; at < 5; at += 1) { clock.now += 1 / 60; call.step(); }
+    expect(call.kinds()).toContain('result line running');
+    call.say('audio', { id: 'line', offset: 1, pcm, final: false, cues: [] });
+    call.step(2);
+    expect(call.kinds()).toContain('result line failed streamError');
     expect(inspect(call.bridge, { depth: 3 })).not.toContain('example-token');
     call.raw('{');
     call.step(5);
     for (const spy of spies) { expect(spy).not.toHaveBeenCalled(); spy.mockRestore(); }
+  });
+
+  it('does everything that there is for the page and for a program far away', () => {
+    const every: { readonly [Name in ActionName]: Omit<Command & { readonly action: Name }, 'id' | 'action'> } = {
+      lookAt: { target: 'viewer', durationMs: 100 }, express: { name: 'joy', weight: 1, durationMs: 100 }, gesture: { name: 'wave', hand: 'left' },
+      say: { text: 'A line.', mode: 'caption' }, reach: { hand: 'left', target: 'shelf', durationMs: 100 }, moveTo: { target: 'door' },
+      sit: { target: 'stool' }, stand: {}, pickUp: { hand: 'right', target: 'handle' }, place: { hand: 'right', target: 'shelf' },
+    };
+    const { body, scheduler, say, step, kinds } = dial();
+    body.playing = body.way = body.work = false;
+    const own: string[] = [];
+    const session = scheduler.connect(({ id, status }) => { own.push(`${id} ${status}`); });
+    for (const [action, fields] of Object.entries(every)) {
+      session.submit({ id: action, action, ...fields });
+      step(150);
+      say('command', { id: action, action, ...fields });
+      step(150);
+      for (const status of ['accepted', 'running', 'succeeded']) {
+        expect(own, action).toContain(`${action} ${status}`);
+        expect(kinds(), action).toContain(`result ${action} ${status}`);
+      }
+    }
+    expect(body.mistakes).toEqual([]);
   });
 
   it('makes no difference between a button in the page and a program far away', () => {
@@ -482,6 +518,24 @@ describe('the controller in the page', () => {
     controller.enter('Look here');
     scheduler.step();
     expect(lines).toEqual(['Looking did not work: something else is still going on there.']);
+  });
+
+  it('greets aloud where sound is on and somebody has recorded the line, and otherwise with the line to read', () => {
+    const body = new FakePerformer();
+    const scheduler = new ActionScheduler(body);
+    const spoken = { text: 'Hello, aloud.', samples: new Int16Array(100), cues: [] };
+    const play = vi.fn(() => true);
+    let player: { play: typeof play } | null = { play };
+    const controller = new LocalController(scheduler, () => undefined, { gesture: 'wave', expression: 'joy', line: 'Hello.', spoken }, undefined, () => player);
+    const said = (): unknown => { controller.enter('Hello'); scheduler.step(); const line = body.going.get('voice'); scheduler.stop(); scheduler.resume(); scheduler.step(); return line; };
+    expect(said()).toBe('Hello, aloud.');
+    expect(play.mock.calls).toEqual([['Hello, aloud.', spoken]]);
+    player = null;
+    expect(said()).toBe('Hello.');
+    player = { play };
+    body.abilities = { ...body.abilities, say: ['caption'] };
+    expect(said()).toBe('Hello.');
+    expect(play).toHaveBeenCalledOnce();
   });
 
   it('greets with the hand that carries nothing, and with none when both do', () => {

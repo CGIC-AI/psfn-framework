@@ -2,6 +2,13 @@ import type { EmbodimentActionPayload, EmbodimentBlush, EmbodimentEars, Embodime
 import { smoothstep } from './ease.js';
 import { MoodTimeline, RELEASE_SECONDS } from './moods.js';
 
+/** What suits her in particular, as her package says. */
+export interface Manners {
+  /** How often each idle motion gets its turn, 0 to 1. One that is not named counts as 1. */
+  readonly idle: Readonly<Record<string, number>>;
+  readonly gestures: readonly EmbodimentGesture[];
+}
+
 /** What the conversation is doing right now; the page already knows, the stage only follows. */
 export type TurnState = 'idle' | 'listening' | 'thinking' | 'talking';
 
@@ -62,6 +69,7 @@ export class Director {
   private live: (MotionLayer & { from: number })[] = [];
   private fade: { time: number; seconds: number } = { time: 0, seconds: 0 };
   private loops = 0;
+  private idles: string | null = null;
   private queue: MotionInfo[] = [];
   private turn: TurnState = 'idle';
   private acting: { movement: Movement; chosen: boolean; left: number } | null = null;
@@ -75,7 +83,7 @@ export class Director {
   /** True once the newest gesture was broken off, and before there was one. */
   private cut = true;
 
-  constructor(private readonly random: () => number = Math.random) { this.quiet = this.between(...QUIET); }
+  constructor(private readonly random: () => number = Math.random, private readonly manners: Manners | null = null) { this.quiet = this.between(...QUIET); }
 
   get layers(): readonly MotionLayer[] { return this.live; }
 
@@ -108,9 +116,9 @@ export class Director {
   /** How much of that gesture still shows; less than 1 only after it was broken off. */
   get headShare(): number { return smoothstep((this.head?.left ?? HEAD_BACK) / HEAD_BACK); }
 
-  /** The gestures she knows: those of the head, and those she has a motion for. */
+  /** The gestures she knows: those of the head, and those that suit her and that she has a motion for. */
   get gestures(): readonly EmbodimentGesture[] {
-    const known = this.motions.flatMap(({ kind, loop, gesture }) => (kind === 'gesture' && !loop && gesture ? [gesture] : []));
+    const known = this.motions.flatMap(({ kind, loop, gesture }) => (kind === 'gesture' && !loop && gesture && (this.manners?.gestures.includes(gesture) ?? true) ? [gesture] : []));
     return [...new Set<EmbodimentGesture>(['nod', 'head_shake', ...known])];
   }
 
@@ -139,6 +147,22 @@ export class Director {
   /** True while she comes back from it. */
   get recovering(): boolean {
     return this.current?.motion.loop === true && this.live.some(({ motion }) => !motion.loop);
+  }
+
+  /** The loop that she idles in, or goes back to once nothing else is asked of her. Null before the first one. */
+  get idle(): string | null {
+    return this.motions.some(({ id }) => id === this.idles) ? this.idles : null;
+  }
+
+  /** Begins with this loop at once, without a way into it. False when it is no idle motion of hers. */
+  settle(id: string): boolean {
+    const motion = this.motions.find(one => one.id === id && one.kind === 'idle' && one.loop);
+    if (!motion) return false;
+    this.live = [{ motion, slot: 0, time: 0, weight: 1, from: 1 }];
+    this.fade = { time: 0, seconds: 0 };
+    this.loops = 0;
+    this.lastVariant.set('idle', this.idles = id);
+    return true;
   }
 
   /** Motions may arrive while she is already on screen; the next one that fits is used at once. */
@@ -237,6 +261,7 @@ export class Director {
     this.head = this.nextHead = null;
     const idle = this.motions.find(motion => motion.kind === 'idle' && motion.loop);
     this.live = idle ? [{ motion: idle, slot: 0, time: 0, weight: 1, from: 1 }] : [];
+    if (idle) this.idles = idle.id;
   }
 
   private get current(): MotionLayer | undefined { return this.live.at(-1); }
@@ -277,7 +302,9 @@ export class Director {
       if (this.fidget(dt) || this.loops < LOOPS_PER_VARIANT || choices.length < 2) return;
     }
     const next = this.another(this.state, choices);
-    if (next) this.start(next, single ? FADES.back : FADES.loop);
+    // Where some get more turns than others, it may be the same one again.
+    if (next && next === playing?.motion) this.loops = 0;
+    else if (next) this.start(next, single ? FADES.back : FADES.loop);
   }
 
   /** Nobody stands still for long. True when she has just begun to do something small. */
@@ -287,17 +314,26 @@ export class Director {
     if (this.quiet > 0) return false;
     this.quiet = this.between(...QUIET);
     const next = this.another('fidget', this.motions.filter(motion => motion.kind === 'idle' && !motion.loop));
-    if (next) this.start(next, FADES.back);
-    return next !== undefined;
+    if (!next || (this.manners && this.random() >= (this.manners.idle[next.id] ?? 1))) return false;
+    this.start(next, FADES.back);
+    return true;
   }
 
   /** One of these motions, and never the same twice in a row. */
   private another(group: string, choices: readonly MotionInfo[]): MotionInfo | undefined {
+    if (this.manners && choices.some(({ id, kind, loop }) => kind === 'idle' && loop && this.manners!.idle[id] !== undefined)) return this.weighed(choices, this.manners.idle);
     const others = choices.filter(({ id }) => id !== this.lastVariant.get(group));
     const from = others.length ? others : choices;
     const next = from[Math.min(from.length - 1, Math.floor(this.random() * from.length))];
     if (next) this.lastVariant.set(group, next.id);
     return next;
+  }
+
+  /** One of these motions, each as often as it should have its turn. */
+  private weighed(choices: readonly MotionInfo[], shares: Manners['idle']): MotionInfo | undefined {
+    const often = ({ id }: MotionInfo): number => shares[id] ?? 1;
+    let left = this.random() * choices.reduce((sum, one) => sum + often(one), 0);
+    return choices.find(one => (left -= often(one)) < 0) ?? choices[0];
   }
 
   private between(low: number, high: number): number { return low + (high - low) * this.random(); }
@@ -318,6 +354,7 @@ export class Director {
     this.live.push({ motion, slot, time: 0, weight: first ? 1 : 0, from: 0 });
     this.fade = { time: 0, seconds: first ? 0 : seconds };
     this.loops = 0;
+    if (motion.kind === 'idle' && motion.loop) this.idles = motion.id;
     if (motion.kind === 'mood') this.moods.holdAtLeast(motion.duration - RELEASE_SECONDS);
   }
 }

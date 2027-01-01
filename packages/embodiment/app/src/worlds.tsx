@@ -31,9 +31,9 @@ export function Worlds({ close }: { readonly close: () => void }) {
       <h2>Your worlds</h2>
       {kept?.saved.length === 0 && <p className="soft">There are none yet.</p>}
       <ul className="worlds">
-        {kept?.saved.map(({ id }) => {
+        {kept?.saved.map(({ id, name: given }) => {
           const here = id === open;
-          const name = worldTitle(id);
+          const name = worldTitle(id, given);
           return (
             <li key={id} data-open={here ? '' : undefined}>
               <span className="name"><strong>{name}</strong>{here && <small>Open now</small>}</span>
@@ -59,7 +59,7 @@ export function Worlds({ close }: { readonly close: () => void }) {
                   setAsked(null);
                   void engine.rename(id, wanted);
                 }}>
-                  <label className="field"><span>New name for {name}</span><input name="name" defaultValue={name} required maxLength={48} autoFocus autoComplete="off" /></label>
+                  <label className="field"><span>New name for {name}</span><input name="name" defaultValue={name} required maxLength={64} autoFocus autoComplete="off" /></label>
                   <div className="row"><button type="submit" className="main">Rename</button><button type="button" onClick={() => { setAsked(null); }}>Cancel</button></div>
                 </form>
               )}

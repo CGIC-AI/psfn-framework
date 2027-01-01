@@ -15,7 +15,7 @@ import { useEditing, useHeard, useWorld } from './use.js';
 const STEPS = ['0', '0.05', '0.1', '0.25'] as const;
 const ANGLES = ['0', '5', '15', '45'] as const;
 const FULL = 'There is no free place for it near her. Make the room larger or move something.';
-const DOING: Readonly<Record<RoomEdit['kind'], string>> = { add: 'Add', move: 'Move', resize: 'Resize', weigh: 'Change the weight of', anchors: 'Change the anchors of', remove: 'Remove' };
+const DOING: Readonly<Record<RoomEdit['kind'], string>> = { add: 'Add', move: 'Move', resize: 'Resize', weigh: 'Change the weight of', anchors: 'Change the anchors of', remove: 'Remove', name: 'Rename' };
 const nameOf = (edit: RoomEdit): string => `${DOING[edit.kind]} ${title(edit.kind === 'add' ? edit.object.id : edit.id).toLowerCase()}`;
 
 export function RoomPanel({ project, stage }: EditorProps) {
@@ -109,8 +109,8 @@ export function RoomPanel({ project, stage }: EditorProps) {
   const { size: [width, depth], spawn } = scene;
   const heading = headingOf(spawn.q);
   const start = (x: number, z: number, degrees: number): void => { resize('Move where she starts', { spawn: { p: [x, 0, z], q: turnOf([0, degrees, 0]) } }); };
-  const items = scene.objects.flatMap(({ id, mass, anchors }) => [
-    { id, note: mass > 0 ? `${mass} kg` : 'Fixed' },
+  const items = scene.objects.flatMap(({ id, name, mass, anchors }) => [
+    { id, ...(name !== undefined && { name }), note: mass > 0 ? `${mass} kg` : 'Fixed' },
     ...(object?.id === id ? anchors.map(anchor => ({ id: anchor.id, note: title(anchor.kind), within: true })) : []),
   ]);
 

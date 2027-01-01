@@ -1,5 +1,5 @@
 import {
-  editRoom, parseScene, roomProblems, rootOf, type AnchorKind, type Edited, type RoomProblem, type Scene, type SceneAnchor, type SceneObject, type Transform,
+  editRoom, parseScene, roomProblems, rootOf, startProblems, type AnchorKind, type Edited, type RoomProblem, type Scene, type SceneAnchor, type SceneObject, type Transform,
   type World,
 } from '@cgic/psfn-embodiment/worlds';
 import { title } from '../words.js';
@@ -101,7 +101,15 @@ export function withoutSpareFiles(world: World): World {
 function problem({ id, reason }: RoomProblem): string {
   const name = id === 'spawn' ? 'The place where she starts' : title(id);
   if (reason === 'outside') return `${name} would be outside of the room.`;
+  if (reason === 'noWay') return `${name}: she would find no way there.`;
+  if (reason === 'noSupport') return `${name} hangs in the air and will fall.`;
   return reason === 'belowFloor' ? `${name} would reach through the floor.` : `${name}: she would have no room to stand there.`;
+}
+
+/** What the person should know about a room that has been opened; null when everything in it is in order. */
+export function warningOf(scene: Scene): string | null {
+  const problems = startProblems(scene);
+  return problems.length > 0 ? `Something in this room is not right. ${[...new Set(problems.map(problem))].join(' ')}` : null;
 }
 
 type Refused = Extract<Edited<World>, { ok: false }>;

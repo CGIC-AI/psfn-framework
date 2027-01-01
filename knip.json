@@ -29,6 +29,7 @@
         "admin-ui/**",
         "companion-ui/**",
         "apps/satellite-hub/**",
+        "packages/embodiment/contracts/**",
         "tools/evals/**"
       ],
       "ignoreDependencies": [

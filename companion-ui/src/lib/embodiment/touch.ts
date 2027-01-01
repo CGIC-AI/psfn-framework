@@ -12,6 +12,8 @@ export interface TouchSpot {
   readonly region: BodyRegion;
   readonly from: Vector3;
   readonly to: Vector3;
+  /** In metres, where somebody has said so. */
+  readonly radius?: number;
 }
 
 const LIMBS: readonly (readonly [VRMHumanBoneName, VRMHumanBoneName, number])[] = [
@@ -133,6 +135,6 @@ export function touchedRegion(ray: Ray, { humanoid, meta }: VRM, crown: number, 
       ?? (wrist && elbow && wrist.clone().add(wrist.clone().sub(elbow).setLength(HAND_LENGTH * scale)));
     feel('hand', wrist, fingers, HAND_RADIUS, SHOWS_THROUGH);
   }
-  for (const { region: part, from, to } of spots) feel(part, from, to, SPOT_RADIUS[part] ?? 0, part === 'ear' ? SHOWS_THROUGH : 0);
+  for (const { region: part, from, to, radius } of spots) feel(part, from, to, radius === undefined ? SPOT_RADIUS[part] ?? 0 : radius / scale, part === 'ear' ? SHOWS_THROUGH : 0);
   return region;
 }

@@ -27,8 +27,10 @@ export type RoomReport =
 /** What the stage does for whoever edits its room. */
 export interface RoomEditingHost {
   readonly canvas: HTMLCanvasElement;
-  /** Null while there is no room, or while somebody else says what is drawn, such as a headset. */
+  /** Null while there is no room, or while somebody else says what is drawn. */
   readonly subject: () => RoomSubject | null;
+  /** True while the person is in the room with a headset. Then only `take` moves something, and no finger or key of the page. */
+  readonly around?: () => boolean;
   readonly camera: () => PerspectiveCamera;
   readonly cast: (point: Point) => Ray;
   /** Something looks different now. */

@@ -7,8 +7,8 @@ export const title = (word: string): string => {
   const plain = word.replaceAll(/_|-|(?<=[a-z])(?=[A-Z])/gu, ' ').trim().toLowerCase();
   return plain.charAt(0).toUpperCase() + plain.slice(1);
 };
-/** The name of a world as the person has typed it. Only spaces had to go. */
-export const worldTitle = (id: string): string => id.replaceAll('-', ' ');
+/** What the person calls a world. One that was never named is called after its id, in which spaces had to go. */
+export const worldTitle = (id: string, name?: string): string => name ?? id.replaceAll('-', ' ');
 
 export const said = (error: unknown): string => (error instanceof Error && error.message ? error.message : 'Something went wrong.');
 

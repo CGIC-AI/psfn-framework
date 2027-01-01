@@ -33,7 +33,10 @@ async function borrowed(): Promise<readonly StageMotion[]> {
 
 /** What she has to do without, in plain words. */
 export async function lacks(world: World, assets: Assets): Promise<readonly string[]> {
-  try { return missingIn((await packageOf(world, assets)).names); } catch (error) {
+  try {
+    const { names, sidecars } = await packageOf(world, assets);
+    return missingIn(names, sidecars);
+  } catch (error) {
     return [`some of its details could not be checked (${error instanceof Error ? error.message : 'unknown reason'})`];
   }
 }

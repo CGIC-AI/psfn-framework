@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -260,6 +261,78 @@ describe('Travel', () => {
     stage.go({ to: 'approach', target: 'deskFront' });
     expect(stage.companion.going).toBe('there');
     stage.expectSteady();
+  });
+
+  it('does not step back to a seat when a board hangs there at the height of her hips', async () => {
+    const board = (z: number): SceneObject => ({ ...box('board', 0, z, 1, 0.1), size: [1, 0.1, 0.1], world: { p: [0, 0.95, z], q: [0, 0, 0, 1] } });
+    const stage = await Stage.open('VRM 1', { ...STUDIO, objects: [...STUDIO.objects, board(2.8)] });
+    const { companion, room } = stage;
+    companion.go({ to: 'seat', target: 'benchSeat' });
+    // It comes while she is on her way: behind her when she turns her back to the seat, and clear of where she stands until then.
+    stage.run(15, { until: () => Math.hypot(companion.standing.x, companion.standing.z) > 0.2 });
+    const { p: [x, , z] } = room.anchor('benchSeat')!.world;
+    room.move('board', { p: [x, 0.95, z], q: [0, 0, 0, 1] });
+    stage.run(15, { until: () => companion.going !== 'going' });
+    expect(companion.going).toBe('blocked');
+    expect(companion.posture).toBe('standing');
+    stage.run(1);
+    room.move('board', { p: [0, 0.95, 2.8], q: [0, 0, 0, 1] });
+    stage.go({ to: 'seat', target: 'benchSeat' });
+    expect(companion.going).toBe('there');
+    stage.expectSteady();
+  });
+
+  it('says that she is stuck when something is put where she stands, goes nowhere meanwhile, and can be put beside it', async () => {
+    const stage = await Stage.open('VRM 1', { ...STUDIO, objects: [...STUDIO.objects, box('crate', -2.4, 2.4, 0.5, 0.5)] });
+    const { companion, room } = stage;
+    const order = { to: 'approach', target: 'deskFront' } as const;
+    expect(companion.stuck).toBe(false);
+    room.move('crate', { p: [0, 0.5, 0], q: [0, 0, 0, 1] });
+    expect(companion.stuck).toBe(true);
+    expect(companion.go(order)).toBe(false);
+    stage.run(1);
+    expect(companion.posture).toBe('standing');
+    expect(companion.standing).toMatchObject({ x: 0, z: 0 });
+    const aside = companion.aside!;
+    companion.enter(home(room), aside);
+    expect(companion.stuck).toBe(false);
+    expect(Math.hypot(aside.x, aside.z)).toBeLessThan(1);
+    stage.closest = Infinity;
+    stage.go(order);
+    expect(companion.going).toBe('there');
+    stage.expectSteady();
+    // The same when it is only taken away again.
+    room.move('crate', { p: [1.12, 0.5, 0], q: [0, 0, 0, 1] });
+    expect(companion.stuck).toBe(true);
+    room.move('crate', { p: [-2.4, 0.5, 2.4], q: [0, 0, 0, 1] });
+    expect(companion.stuck).toBe(false);
+    expect(companion.go(order)).toBe(true);
+  });
+
+  it('begins beside a thing that stands where the room lets somebody in', async () => {
+    const stage = await Stage.open('VRM 1', { ...STUDIO, objects: [...STUDIO.objects, box('crate', 0, 0, 0.5, 0.5)] });
+    const { x, z } = stage.companion.standing;
+    expect(stage.companion.stuck).toBe(false);
+    expect(Math.hypot(x, z)).toBeGreaterThan(0.4);
+    expect(Math.hypot(x, z)).toBeLessThan(1);
+    stage.go({ to: 'approach', target: 'deskFront' });
+    expect(stage.companion.going).toBe('there');
+    stage.expectSteady();
+  });
+
+  it.each([0.2, 0.24])('goes only through a door that leaves her %f m and 3 cm more on either side', (radius) => {
+    const foot = { x: 0, z: 0, yaw: 0 };
+    const build = { radius, height: 1.6, size: 1, stance: { left: { ...foot, x: 0.08 }, right: { ...foot, x: -0.08 } }, hips: 0.9, ankle: 0.08, above: 0.05, under: 0.1, thigh: 0.4, shin: 0.4 };
+    /** One door in a wall across the room, its middle on that of a cell of the floor. */
+    const through = (width: number): Travel['going'] => {
+      const [low, high] = [0.05 - width / 2, 0.05 + width / 2];
+      const walls = [box('low', 0.72, (low - 3) / 2, 0.06, low + 3), box('high', 0.72, (high + 3) / 2, 0.06, 3 - high)];
+      const travel = new Travel(new Room({ ...STUDIO, objects: [...STUDIO.objects, ...walls] }), build, null);
+      travel.go({ to: 'approach', target: 'deskFront' });
+      return travel.going;
+    };
+    expect(through(2 * (radius + 0.03) - 0.004)).toBe('blocked');
+    expect(through(2 * (radius + 0.03) + 0.004)).toBe('going');
   });
 
   it('looks for another way once when something gets in between, and gives up the second time', async () => {

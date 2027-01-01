@@ -48,6 +48,14 @@ const HOPELESS = 26;
 const WATCHED = 2;
 /** A page that was away this long has not missed a movement. */
 const LONGEST = 1 / 15;
+/** Two pictures longer than this take more time than the solver makes up for at once, and a worker has time to spare between them anyway. */
+const SPARED = 1 / 28;
+/**
+ * How long one answer may take while the page draws, in seconds, before her newest pose is asked for instead. Coming to
+ * rest takes many steps at once. After so many misses in a row nobody waits any more.
+ */
+const OVERDUE = { step: 0.5, settle: 5 } as const;
+const MISSES = 4;
 /** Round volumes besides her own limbs that cloth stays out of, such as a seat. Where there is none it lies far below the floor. */
 const OTHERS = 9;
 
@@ -63,8 +71,14 @@ export class Physics {
   others: readonly (readonly number[])[] = [];
   /** How far the bones of a skirt have been laid over her lap, 0 to 1. It follows them instead of the simulation then. */
   laid = 0;
-  private readonly scratch: { bones: Float32Array<ArrayBuffer>; capsules: Float32Array<ArrayBuffer>; results: readonly Result[] } | null;
-  private free: Physics['scratch'] = null;
+  /** What travels to the solver and back. Null while it is there. */
+  private free: Pick<Extract<ToWorker, { kind: 'step' }>, 'bones' | 'capsules' | 'results'> | null;
+  /** Counts how often she was put somewhere else. What was computed before that is not worn. */
+  private generation = 0;
+  /** The question that an answer is awaited for, for how long in seconds, and how many were given up since the last answer. */
+  private asked = { tick: 0, settle: false };
+  private waited = 0;
+  private misses = 0;
   /** Time that passed while the solver was busy. */
   private owed = 0;
   private settle = true;
@@ -74,6 +88,14 @@ export class Physics {
   private typical = 0;
   private watched = 0;
   private pace = 0;
+  /**
+   * While the picture needs the time more, the solver is asked only for every second one. The one in between
+   * shows cloth halfway, so it goes on from where it hangs and never stops and starts.
+   */
+  spare = false;
+  /** For how many pictures an answer lasts, and how many of them are left. */
+  private span = 1;
+  private lasts = 0;
 
   private constructor(
     private readonly engine: Engine, private readonly joints: Joints, private readonly limbs: readonly Limb[], private readonly parts: readonly Part[],
@@ -82,11 +104,14 @@ export class Physics {
     /** Brings back the springs the solver has replaced. */
     private readonly release: () => void,
   ) {
-    this.scratch = {
-      bones: new Float32Array(joints.bones.length * 16), capsules: withOthers(limbs, []),
-      results: parts.map(({ vertices }) => ({ positions: new Float32Array(vertices.length * 3), normals: new Float32Array(vertices.length * 3) })),
+    this.free = this.blank();
+  }
+
+  private blank(): NonNullable<Physics['free']> {
+    return {
+      bones: new Float32Array(this.joints.bones.length * 16), capsules: withOthers(this.limbs, []),
+      results: this.parts.map(({ vertices }) => ({ positions: new Float32Array(vertices.length * 3), normals: new Float32Array(vertices.length * 3) })),
     };
-    this.free = this.scratch;
   }
 
   /**
@@ -170,7 +195,11 @@ export class Physics {
   get busy(): boolean { return !this.dead && this.free === null; }
 
   /** Lets everything come to rest in the next pose instead of swinging there. Until that is done it hangs as it did. */
-  anew(): void { this.settle = true; }
+  anew(): void {
+    this.settle = true;
+    this.generation += 1;
+    this.lasts = 0;
+  }
 
   /** Called once for every picture, when her pose is final. `hand` is the ray through a finger on her. */
   advance(dt: number, still: boolean, hand: Ray | null = null): void {
@@ -180,38 +209,70 @@ export class Physics {
       this.still = true;
       return;
     }
-    if (this.still) { this.still = false; this.settle = true; }
+    if (this.still) { this.still = false; this.anew(); }
     this.owed = Math.min(LONGEST, this.owed + dt);
-    const { free, joints, limbs } = this;
+    this.span = this.spare && dt <= SPARED ? 2 : 1;
+    if (this.lasts > 0 && this.free) {
+      this.lasts -= 1;
+      this.dress(this.free.results, 1 / (this.lasts + 1));
+      if (this.lasts > 0) return;
+    }
+    const { joints, limbs } = this;
+    const free = this.free ?? this.giveUpOn(dt);
     if (!free) return;
     this.free = null;
+    this.waited = 0;
+    this.asked = { tick: this.asked.tick + 1, settle: this.settle };
     const matrix = new Matrix4();
     joints.bones.forEach((bone, index) => {
       matrix.multiplyMatrices(bone.matrixWorld, joints.home[index]!).toArray(free.bones, index * 16);
     });
     withOthers(limbs, this.others, free.capsules);
-    this.engine.postMessage({ kind: 'step', dt: this.owed, settle: this.settle, rate: RATES[this.pace]!, touch: hand && [...hand.origin.toArray(), ...hand.direction.toArray()] satisfies Touch, ...free },
+    this.engine.postMessage({ kind: 'step', generation: this.generation, tick: this.asked.tick, dt: this.owed, settle: this.settle, rate: RATES[this.pace]!, touch: hand && [...hand.origin.toArray(), ...hand.direction.toArray()] satisfies Touch, ...free },
       [free.bones.buffer, free.capsules.buffer, ...free.results.flatMap(({ positions, normals }) => [positions.buffer, normals.buffer])]);
     this.watched += this.settle ? 0 : this.owed;
     this.owed = 0;
     this.settle = false;
   }
 
+  /** Room for another question once the last one has waited too long. Time in which nothing is drawn does not count. */
+  private giveUpOn(dt: number): Physics['free'] {
+    this.waited += Math.min(LONGEST, dt);
+    if (this.waited < OVERDUE[this.asked.settle ? 'settle' : 'step']) return null;
+    this.misses += 1;
+    if (this.misses === MISSES) {
+      this.stop('It has not answered for too long.');
+      return null;
+    }
+    this.settle ||= this.asked.settle;
+    return this.blank();
+  }
+
   private receive(message: FromWorker): void {
     if (this.dead) return;
     if (message.kind !== 'stepped') { this.stop(message.kind === 'failed' ? message.reason : 'The physics answered out of turn.'); return; }
     const { bones, capsules, results } = message;
+    // Something newer has been asked for meanwhile.
+    if (message.tick !== this.asked.tick || this.free) return;
+    this.misses = 0;
     this.free = { bones, capsules, results };
     this.milliseconds = message.milliseconds;
     if (!this.keepsUp()) return;
-    if (this.still) return;
+    if (this.still || message.generation !== this.generation) return;
     this.moving = message.moved > QUIET;
-    this.parts.forEach((part, index) => { wear(part, results[index]!, part.back, this.laid); });
+    this.parts.forEach((part, index) => { unfold(part, results[index]!, this.laid); });
+    if (this.span > 1) this.lasts = this.span;
+    else this.dress(results);
+  }
+
+  private dress(results: readonly Result[], share = 1): void {
+    this.parts.forEach((part, index) => { wear(part, results[index]!, share); });
   }
 
   /** Takes larger steps where the device is too slow, and hands cloth and flesh back to the springs where that is not enough. */
   private keepsUp(): boolean {
-    this.typical = this.watched === 0 ? this.milliseconds : approach(this.typical, this.milliseconds, 1, 30);
+    const each = this.milliseconds / this.span;
+    this.typical = this.watched === 0 ? each : approach(this.typical, each, 1, 30);
     if (this.watched < WATCHED || this.typical < SLOW) return true;
     if (this.pace < RATES.length - 1) {
       this.pace += 1;
@@ -228,7 +289,7 @@ export class Physics {
   /** As her bones alone would move her. */
   private rest(): void {
     this.moving = false;
-    for (const part of this.parts) wear(part, part.rest, null);
+    for (const part of this.parts) wear(part, part.rest);
   }
 
   private stop(reason: string): void {
@@ -296,26 +357,28 @@ function writeLimbs(limbs: readonly Limb[], into = new Float32Array(limbs.length
   return into;
 }
 
-function wear({ position, normal, vertices, skirt, rest }: Part, { positions, normals }: Result, back: Ways | null, laid = 0): void {
-  if (vertices.length === 0) return;
-  const [places, directions] = [position.array, normal.array];
+/** From where the solver has the vertices to where the file counts them, and as far back to their bones as a skirt is `laid`. */
+function unfold({ back, skirt, rest }: Part, { positions, normals }: Result, laid: number): void {
   carry(positions, back);
   carry(normals, back, true);
-  if (skirt && laid > 0) {
-    for (let at = 0; at < positions.length; at += 1) {
-      const share = laid * skirt[Math.floor(at / 3)]!;
-      positions[at]! += (rest.positions[at]! - positions[at]!) * share;
-      normals[at]! += (rest.normals[at]! - normals[at]!) * share;
-    }
+  if (!skirt || laid === 0) return;
+  for (let at = 0; at < positions.length; at += 1) {
+    const share = laid * skirt[Math.floor(at / 3)]!;
+    positions[at]! += (rest.positions[at]! - positions[at]!) * share;
+    normals[at]! += (rest.normals[at]! - normals[at]!) * share;
   }
+}
+
+/** `share` is how far it goes from what is worn already. */
+function wear({ position, normal, vertices }: Part, { positions, normals }: Result, share = 1): void {
+  if (vertices.length === 0) return;
+  const [places, directions] = [position.array, normal.array];
   for (let at = 0, from = 0; at < vertices.length; at += 1, from += 3) {
     const to = vertices[at]! * 3;
-    places[to] = positions[from]!;
-    places[to + 1] = positions[from + 1]!;
-    places[to + 2] = positions[from + 2]!;
-    directions[to] = normals[from]!;
-    directions[to + 1] = normals[from + 1]!;
-    directions[to + 2] = normals[from + 2]!;
+    for (let axis = 0; axis < 3; axis += 1) {
+      places[to + axis] = places[to + axis]! * (1 - share) + positions[from + axis]! * share;
+      directions[to + axis] = directions[to + axis]! * (1 - share) + normals[from + axis]! * share;
+    }
   }
   const first = vertices[0]! * 3;
   for (const attribute of [position, normal]) {

@@ -1,0 +1,55 @@
+{
+  "revision": {
+    "schema": "psfn.revision/1",
+    "world": "home",
+    "revision": 4,
+    "parent": 3,
+    "savedAt": 1000,
+    "snapshot": "c6faf41dc0c4ffd1d5fca8fd60bb3974133949027d1a7ff654e5ab3c554a68df",
+    "documents": [
+      {
+        "kind": "avatar",
+        "id": "sample",
+        "sha256": "23984b0885487224071e59dff5424af25fe3d1d24a386373bbd5709651a9a87c"
+      },
+      {
+        "kind": "scene",
+        "id": "studio",
+        "sha256": "77fe8386c243cd61dc53ea58a923ff7270ee0884d38ef4311104ffe164c887b1"
+      },
+      {
+        "kind": "pose",
+        "id": "low",
+        "sha256": "238aa134b0fe9d70a4f79be4995749ff70878ecc0c99ceed07487bfd4bfd8f38"
+      },
+      {
+        "kind": "pose",
+        "id": "high",
+        "sha256": "77db2585d2e7776e9cece5449750d788f627e6dd294f0f3b1b81a45b4f9e43d0"
+      },
+      {
+        "kind": "clip",
+        "id": "greeting",
+        "sha256": "d6dac82d29cb320b6215878eb67d6853f23c64aab771a2c2d83966e197cd8e60"
+      }
+    ],
+    "files": [
+      {
+        "ownerKind": "avatar",
+        "ownerId": "sample",
+        "path": "figure.vrm",
+        "bytes": 10572,
+        "sha256": "b908acecb62cec85267bdda6c798f13489d829d210a0ae16b05c402bcd17ea98",
+        "mayShare": false
+      }
+    ]
+  },
+  "documents": {
+    "23984b0885487224071e59dff5424af25fe3d1d24a386373bbd5709651a9a87c": "{\"id\":\"sample\",\"version\":1,\"model\":\"figure.vrm\",\"rigId\":\"sampleRig\",\"license\":\"AGPL-3.0-only\",\"files\":[{\"path\":\"figure.vrm\",\"sha256\":\"b908acecb62cec85267bdda6c798f13489d829d210a0ae16b05c402bcd17ea98\"}]}",
+    "77fe8386c243cd61dc53ea58a923ff7270ee0884d38ef4311104ffe164c887b1": "{\"schema\":\"psfn.scene/1\",\"id\":\"studio\",\"size\":[6,6],\"spawn\":{\"p\":[0,0,0],\"q\":[0,0,0,1]},\"objects\":[{\"id\":\"bench\",\"shape\":\"box\",\"size\":[1.2,0.46,0.45],\"world\":{\"p\":[0,0.23,-1.6],\"q\":[0,0,0,1]},\"mass\":0,\"anchors\":[{\"id\":\"benchSeat\",\"kind\":\"seat\",\"local\":{\"p\":[0,0.23,0.05],\"q\":[0,0,0,1]}},{\"id\":\"benchFront\",\"kind\":\"approach\",\"local\":{\"p\":[0,-0.23,0.62],\"q\":[0,0,0,1]}}]},{\"id\":\"desk\",\"shape\":\"box\",\"size\":[0.6,0.76,1.2],\"world\":{\"p\":[1.7,0.38,0],\"q\":[0,0,0,1]},\"mass\":0,\"anchors\":[{\"id\":\"deskFront\",\"kind\":\"approach\",\"local\":{\"p\":[-0.58,-0.38,0],\"q\":[0,0.7071067811865476,0,0.7071067811865476]}},{\"id\":\"deskPad\",\"kind\":\"surface\",\"local\":{\"p\":[-0.16,0.38,-0.12],\"q\":[0,0,0,1]}}]},{\"id\":\"cup\",\"shape\":\"cylinder\",\"size\":[0.08,0.1,0.08],\"world\":{\"p\":[1.54,0.81,0.12],\"q\":[0,0.7071067811865476,0,0.7071067811865476]},\"mass\":0.25,\"anchors\":[{\"id\":\"cupGrip\",\"kind\":\"grip\",\"local\":{\"p\":[0,0,-0.04],\"q\":[0,0,0,1]}}]}]}",
+    "238aa134b0fe9d70a4f79be4995749ff70878ecc0c99ceed07487bfd4bfd8f38": "{\"schema\":\"psfn.pose/1\",\"height\":0.9,\"hips\":[0,0,0],\"bones\":{\"rightUpperArm\":[0,0,0,1]},\"pins\":[{\"effector\":\"leftFoot\",\"at\":[0.1,0.08,0],\"turn\":[0,0,0,1]}]}",
+    "77db2585d2e7776e9cece5449750d788f627e6dd294f0f3b1b81a45b4f9e43d0": "{\"schema\":\"psfn.pose/1\",\"height\":0.9,\"hips\":[0,0,0],\"bones\":{\"rightUpperArm\":[0,0,0.8414709848078965,0.5403023058681398]},\"pins\":[{\"effector\":\"leftFoot\",\"at\":[0.1,0.08,0],\"turn\":[0,0,0,1]}]}",
+    "d6dac82d29cb320b6215878eb67d6853f23c64aab771a2c2d83966e197cd8e60": "{\"schema\":\"psfn.clip/1\",\"id\":\"greeting\",\"duration\":120,\"keys\":[{\"tick\":0,\"pose\":\"low\",\"focus\":\"viewer\",\"expressions\":[{\"id\":\"joy\",\"weight\":0.2}]},{\"tick\":60,\"pose\":\"high\",\"focus\":\"cupGrip\",\"expressions\":[{\"id\":\"joy\",\"weight\":1},{\"id\":\"surprise\",\"weight\":0.5}]},{\"tick\":90,\"pose\":\"low\",\"expressions\":[]}]}",
+    "c6faf41dc0c4ffd1d5fca8fd60bb3974133949027d1a7ff654e5ab3c554a68df": "{\"schema\":\"psfn.snapshot/1\",\"avatar\":\"sample\",\"scene\":\"studio\",\"root\":{\"p\":[0,0,0],\"q\":[0,0,0,1]},\"posture\":\"seated\",\"garments\":[\"jacket\"],\"shape\":{\"sleeves\":0.5},\"props\":[{\"id\":\"cup\",\"world\":{\"p\":[1.54,0.81,-0.12],\"q\":[0,0,0,1]}}],\"seat\":\"benchSeat\",\"pose\":\"low\",\"activity\":{\"clip\":\"greeting\",\"until\":1000000}}"
+  }
+}

@@ -74,6 +74,18 @@ async function showNew(page: Page, name = 'Somebody new.vrm'): Promise<void> {
   await expect(page.getByRole('region', { name: 'Preview' })).toBeVisible({ timeout: 30_000 });
 }
 
+/** What the newest save says that she does by herself. */
+const savedActivity = (page: Page) => page.evaluate(async () => {
+  const done = <T,>(request: IDBRequest<T>) => new Promise<T>((resolve, reject) => { request.onsuccess = () => { resolve(request.result); }; request.onerror = () => { reject(request.error!); }; });
+  const db = await done(indexedDB.open('psfn-worlds'));
+  const from = db.transaction(['revisions', 'documents']);
+  const revisions = await done(from.objectStore('revisions').getAll()) as { revision: number; snapshot: string }[];
+  const newest = revisions.reduce((a, b) => (a.revision > b.revision ? a : b));
+  const bytes = await done(from.objectStore('documents').get(newest.snapshot)) as ArrayBuffer;
+  db.close();
+  return (JSON.parse(new TextDecoder().decode(bytes)) as { activity?: unknown }).activity;
+});
+
 /** What she is to do is told in numbers, as somebody without a pointer would. */
 async function fill(page: Page, label: string, value: string): Promise<void> {
   const field = page.getByLabel(new RegExp(`^${label} (?:m|°)`, 'u')).first();
@@ -149,15 +161,21 @@ test('shows her in a furnished room, without asking anybody else for anything', 
 test('comes back as it was left: what she wears, and where she sits', async ({ page }) => {
   await trySample(page);
   await wear(page, 'Jacket');
+  await page.getByLabel('Name').fill('Going out');
+  await button(page, 'Save look').click();
   await mode(page, 'Interact').click();
   await button(page, 'Sit').click();
   await expect(page.getByRole('log')).toContainText('Sit down: done.', { timeout: 25_000 });
   await expect(status(page)).toHaveText('Not saved yet');
   await expect(status(page)).toHaveText('Saved', { timeout: 10_000 });
   await page.reload();
+  // What belongs to the world is saved with it and not beside it.
+  expect(await page.evaluate(() => Object.keys(localStorage))).toEqual(['psfn-embodiment.settings']);
+  expect(await savedActivity(page)).toMatchObject({ of: 'avatar' });
   await resume(page);
   await mode(page, 'Look').click();
   await expect(page.getByRole('radio', { name: 'Jacket' })).toBeChecked();
+  await expect(button(page, 'Going out')).toBeVisible();
   await mode(page, 'Interact').click();
   // Only somebody who sits can get up.
   await button(page, 'Stand').click();
@@ -425,24 +443,87 @@ test('is silent until somebody asks for sound, and then says a line to its end',
   await button(page, 'Turn sound on').click();
   await expect(button(page, 'Mute')).toBeVisible();
   await button(page, 'Say hello aloud').click();
-  await expect(page.getByRole('status', { name: 'Caption' })).toHaveText('Hello. It is good to see you.');
+  await expect(page.getByRole('status', { name: 'Caption' })).toHaveText("Hello! It's good to see you.");
   await expect(page.getByRole('log')).toContainText('She has said hello.', { timeout: 10_000 });
+});
+
+test('measures the pictures that she really gets, and draws what the engine works with when asked', async ({ page }) => {
+  await trySample(page);
+  await button(page, 'Settings and more').click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('button', { name: 'Diagnostics' }).click();
+  const line = (name: string) => dialog.locator('.measured > div').filter({ hasText: name }).locator('dd');
+  await expect(line('Time of a picture')).toContainText('a second', { timeout: 10_000 });
+  await expect(line('Steps left out')).toHaveText(/^\d+ of [1-9]\d*$/u);
+  await expect(line('Her lips follow')).toHaveText('nothing');
+  const choice = dialog.getByLabel('Draw the solid shapes');
+  await choice.check();
+  await page.waitForTimeout(500);
+  await expect(choice).toBeChecked();
+  await expect(line('Last error')).toHaveText('none');
+});
+
+test('greets aloud with a wave once sound is on, and in writing before', async ({ page }) => {
+  await page.addInitScript(() => {
+    const { start } = AudioBufferSourceNode.prototype;
+    Object.assign(window, { played: 0 });
+    AudioBufferSourceNode.prototype.start = function (...given) {
+      Object.assign(window, { played: (window as unknown as { played: number }).played + (this.buffer?.duration ?? 0) });
+      start.apply(this, given);
+    };
+  });
+  const played = () => page.evaluate(() => (window as unknown as { played: number }).played);
+  const log = page.getByRole('log');
+  await trySample(page);
+  await button(page, 'Hello').click();
+  await expect(page.getByRole('status', { name: 'Caption' })).toHaveText("Hello! It's good to see you.");
+  await expect(log).toContainText('Wave: done.', { timeout: 15_000 });
+  expect(await played()).toBe(0);
+  await button(page, 'Turn sound on').click();
+  await expect(button(page, 'Mute')).toBeVisible();
+  await button(page, 'Hello').click();
+  await expect(log).toContainText('Say a line: done.', { timeout: 15_000 });
+  expect(await played()).toBeGreaterThan(1);
+});
+
+test('brings her back at the press of a button when the graphics card has gone for good', async ({ page }) => {
+  await trySample(page);
+  await wear(page, 'Jacket');
+  await expect(status(page)).toHaveText('Saved', { timeout: 10_000 });
+  await page.locator('canvas').evaluate((canvas: HTMLCanvasElement) => { canvas.getContext('webgl2')!.getExtension('WEBGL_lose_context')!.loseContext(); });
+  await expect(button(page, 'Start the picture again')).toBeEnabled({ timeout: 20_000 });
+  // The card is still away at the first attempt.
+  await page.evaluate(() => {
+    const { getContext } = HTMLCanvasElement.prototype;
+    HTMLCanvasElement.prototype.getContext = (() => { HTMLCanvasElement.prototype.getContext = getContext; return null; }) as typeof getContext;
+  });
+  await button(page, 'Start the picture again').click();
+  await expect(button(page, 'Start the picture again')).toBeEnabled();
+  await button(page, 'Start the picture again').click();
+  await expect(button(page, 'Start the picture again')).toHaveCount(0, { timeout: 30_000 });
+  await expect(page.locator('.waiting[data-on]')).toHaveCount(0, { timeout: 30_000 });
+  await expect(page.locator('canvas')).toHaveCount(1);
+  await expect(page.getByRole('radio', { name: 'Jacket' })).toBeChecked();
+  expect((await page.locator('canvas').screenshot()).length).toBeGreaterThan(20_000);
+  await mode(page, 'Interact').click();
+  await button(page, 'Look here').click();
+  await expect(page.getByRole('log')).toContainText('Look at you: done.', { timeout: 15_000 });
 });
 
 test('renames a world, and removes one only after asking', async ({ page }) => {
   await trySample(page);
   await button(page, /^Worlds\./u).click();
   await button(page, 'Rename Sample').click();
-  await page.getByLabel('New name for Sample').fill('Winter room');
+  await page.getByLabel('New name for Sample').fill('Zoë, in winter');
   await page.getByRole('dialog').getByRole('button', { name: 'Rename', exact: true }).click();
-  await expect(button(page, 'Export Winter room')).toBeVisible();
+  await expect(button(page, 'Export Zoë, in winter')).toBeVisible();
   await expect(button(page, 'Export Sample')).toHaveCount(0);
   await page.reload();
   await button(page, 'Worlds').click();
-  await button(page, 'Remove Winter room').click();
+  await button(page, 'Remove Zoë, in winter').click();
   await button(page, 'Keep it').click();
-  await expect(button(page, 'Open Winter room')).toBeVisible();
-  await button(page, 'Remove Winter room').click();
+  await expect(button(page, 'Open Zoë, in winter')).toBeVisible();
+  await button(page, 'Remove Zoë, in winter').click();
   await button(page, 'Remove it').click();
   await expect(page.getByText('There are none yet.')).toBeVisible();
 });

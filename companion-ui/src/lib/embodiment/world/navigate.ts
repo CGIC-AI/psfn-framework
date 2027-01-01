@@ -75,6 +75,11 @@ export class Floor {
   /** Whether she can stand at `a`, or go straight on to `b`. */
   clear(a: Spot, b: Spot = a): boolean { return this.holds(a) && this.holds(b) && this.obstacles.every(one => gapTo(one, a, b) >= this.room); }
 
+  /** Whether she stands free or can at least get to a free place close by, without coming closer to anything. */
+  escapes(from: Spot): boolean {
+    return this.clear(from) || this.middles.some(spot => Math.hypot(spot[0] - from[0], spot[1] - from[1]) <= ESCAPE && this.clear(spot) && this.leaves(from, spot));
+  }
+
   /** The corners of the shortest way, both ends included, or null when there is none. The same room always gives the same way. */
   path(from: Spot, to: Spot): Spot[] | null {
     if (!this.clear(to)) return null;

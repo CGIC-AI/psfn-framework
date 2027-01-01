@@ -11,6 +11,8 @@ export interface Target {
   readonly turn: Quaternion | null;
   /** 0 to 1: how much of the way from the motion to that place she goes. */
   readonly weight: number;
+  /** The same for the turn, as a share of `weight`. Without it all of it. */
+  readonly turnWeight?: number;
   /** A pin holds against everything that only pulls. */
   readonly pin: boolean;
 }
@@ -19,9 +21,16 @@ export type Targets = Readonly<Partial<Record<Effector, Target>>>;
 /** While her feet are planted her hips do not turn away from them, however the motion spins. */
 export interface Planted { readonly hips: Quaternion; readonly weight: number }
 
-/** Passes in which all goals pull on hips and spine together, and how many of them belong to the pins alone. */
+/** Passes in which all goals pull on hips and spine together, at most, and the share of them that belongs to the pins alone. */
 const PASSES = 20;
-const LAST_WORD = 4;
+const LAST_WORD = 0.2;
+/** What counts as in its place, and what counts as no change from one pass to the next, as shares of the length of a leg. */
+const THERE = 1e-4;
+const STILL = 1e-5;
+/** How much more a pin counts than what only pulls. */
+const FIRST = 50;
+/** She goes all the way back to an earlier pass that was better by this much, by the same measure. */
+const BETTER = 5;
 const SIDES = ['left', 'right'] as const;
 type Side = typeof SIDES[number];
 
@@ -58,8 +67,8 @@ const NECK = 1;
 /** Her hips turn so far from planted feet before they turn back, in radians. */
 const TWIST = 0.5;
 
-const ARM = { cone: 2.15, hinge: 2.6 } as const;
-const LEG = { cone: 1.62, hinge: 2.6 } as const;
+const ARM = { cone: 2.15, twist: 1.5, hinge: 2.6 } as const;
+const LEG = { cone: 1.62, twist: 0.75, hinge: 2.6 } as const;
 
 interface Arm { readonly limb: Limb; readonly side: Side; readonly shoulder: number; readonly joints: readonly [number, number, number] }
 interface Leg { readonly limb: Limb; readonly side: Side; readonly joints: readonly [number, number, number] }
@@ -92,16 +101,19 @@ export class Solver {
   private readonly pulled = new Vector3();
   private readonly shift = new Vector3();
   private readonly base = new Quaternion();
+  /** The best pass so far, and the one before, to see whether anything still changes. */
+  private readonly best = { bend: new Vector3(), shift: new Vector3(), cost: 0 };
+  private readonly before = { bend: new Vector3(), shift: new Vector3() };
   private readonly carried = new Quaternion();
 
-  constructor(private readonly skeleton: Skeleton) {
+  constructor(private readonly skeleton: Skeleton, private readonly passes = PASSES) {
     const { index, joints, front } = skeleton;
     this.stance = new Stance(skeleton);
     this.motion = new Stance(skeleton);
     const length = (name: JointName): number => joints[index[name]]!.offset.length();
     // She looks along z or against it; her left is where her left arm is.
     const as = (side: Side, out: number, up: number, ahead: number): Vector3 => new Vector3(out * (side === 'left' ? front : -front), up, ahead * front).normalize();
-    const limb = (side: Side, parts: readonly [JointName, JointName, JointName], [out, up, ahead]: readonly [number, number, number], bend: readonly [number, number, number], range: Pick<LimbPlan, 'cone' | 'hinge'>): Limb => {
+    const limb = (side: Side, parts: readonly [JointName, JointName, JointName], [out, up, ahead]: readonly [number, number, number], bend: readonly [number, number, number], range: Pick<LimbPlan, 'cone' | 'twist' | 'hinge'>): Limb => {
       const aim = as(side, out, up, ahead);
       const pole = as(side, ...bend);
       return new Limb({ upper: length(parts[1]), lower: length(parts[2]), aim, bend: pole.addScaledVector(aim, -pole.dot(aim)).normalize(), ...range });
@@ -143,15 +155,52 @@ export class Solver {
       this.soles[side].copy(motion.places[ankle]!);
       if (target) this.soles[side].lerp(target.place, target.weight);
     }
-    for (let pass = 0; pass < PASSES; pass += 1) {
-      this.carry(targets);
-      this.pull(targets, pass);
-      this.keepFeet(targets);
-    }
-    this.carry(targets);
+    this.settle(targets);
     for (const arm of this.arms) this.reach(arm, targets[`${arm.side}Hand`], dt);
     for (const leg of this.legs) this.stand(leg, targets[`${leg.side}Foot`], dt);
     stance.write(into);
+  }
+
+  /** Finds hips and back from which every goal is as close as it gets: first the pins, then what only pulls. */
+  private settle(targets: Targets): void {
+    const { best, before, bend, shift, scale } = this;
+    best.cost = Infinity;
+    for (let pass = 0; pass < this.passes; pass += 1) {
+      this.carry(targets);
+      const cost = this.cost(targets);
+      if (cost <= best.cost) { best.cost = cost; best.bend.copy(bend); best.shift.copy(shift); }
+      before.bend.copy(bend);
+      before.shift.copy(shift);
+      this.pull(targets, pass / this.passes);
+      this.keepFeet(targets);
+      if (cost < THERE && before.bend.distanceTo(bend) < STILL && before.shift.distanceTo(shift) < STILL * scale) break;
+    }
+    this.carry(targets);
+    // Little by little, or she would jump where two passes are as good as each other.
+    const back = smoothstep((this.cost(targets) - best.cost) / BETTER);
+    if (back === 0) return;
+    bend.lerp(best.bend, back);
+    shift.lerp(best.shift, back);
+    this.carry(targets);
+  }
+
+  /** How far she is from what is asked, as a share of the length of her legs. What the worst pin misses counts so much more that no other goal gets ahead of it. */
+  private cost(targets: Targets): number {
+    const { motion, stance } = this;
+    let [pin, grab] = [0, 0];
+    const off = (target: Target, far: number): void => { if (target.pin) pin = Math.max(pin, far); else grab = Math.max(grab, far); };
+    for (const { side, limb, joints: [upper, , wrist] } of this.arms) {
+      const target = targets[`${side}Hand`];
+      if (!target) continue;
+      want.copy(motion.places[wrist]!).lerp(target.place, target.weight);
+      off(target, limb.off(stance.turns[this.chest]!, stance.places[upper]!, want, motion.places[upper]!.distanceTo(motion.places[wrist]!)));
+    }
+    for (const { side, limb, joints: [thigh, , ankle] } of this.legs) {
+      const target = targets[`${side}Foot`];
+      if (target) off(target, limb.off(stance.turns[0]!, stance.places[thigh]!, this.soles[side], motion.places[thigh]!.distanceTo(motion.places[ankle]!)));
+    }
+    for (const [target, at] of [[targets.head, this.head], [targets.hips, 0]] as const) if (target) off(target, this.missing(motion.places[at]!, target, stance.places[at]!));
+    return (pin * FIRST + grab) / this.scale;
   }
 
   /** Where the hips want to be before anything else pulls, and how they are turned. */
@@ -165,7 +214,7 @@ export class Solver {
       if (away > TWIST) base.slerp(turn.copy(planted.hips).slerp(base, held / away), planted.weight);
     }
     if (!target) return;
-    if (target.turn) base.slerp(target.turn, target.weight);
+    if (target.turn) base.slerp(target.turn, turning(target));
     this.shift.copy(target.place).sub(motion.places[0]!).multiplyScalar(target.weight);
   }
 
@@ -180,7 +229,7 @@ export class Solver {
     }
     // She keeps her head as level as her neck allows.
     const level = other.copy(motion.turns[head]!).premultiply(carried);
-    if (targets.head?.turn) level.slerp(targets.head.turn, targets.head.weight);
+    if (targets.head?.turn) level.slerp(targets.head.turn, turning(targets.head));
     const above = neck >= 0 ? neck : chest;
     rigid.copy(motion.turns[head]!).premultiply(turn.copy(motion.turns[chest]!).invert().premultiply(stance.turns[chest]!));
     level.multiply(rigid.invert());
@@ -226,10 +275,10 @@ export class Solver {
   }
 
   /** Every goal that is still too far away asks back and hips for a little more. */
-  private pull(targets: Targets, pass: number): void {
-    const pinsOnly = pass >= PASSES - LAST_WORD;
+  private pull(targets: Targets, done: number): void {
+    const pinsOnly = done >= 1 - LAST_WORD;
     // First she bows to something low, and what is then still missing makes her crouch.
-    const sink = GAINS.sink * (0.2 + pass / PASSES);
+    const sink = GAINS.sink * (0.2 + done);
     const { motion, stance, pulled, shift, arms, legs, scale } = this;
     const held = targets.hips;
     help.set(0, 0, 0);
@@ -358,7 +407,7 @@ export class Solver {
     if (!target.turn) return;
     // Half of a twist comes from the forearm, as its two bones do it.
     const hand = stance.turns[wrist]!;
-    const away = other.copy(hand).slerp(target.turn, target.weight).multiply(turn.copy(hand).invert());
+    const away = other.copy(hand).slerp(target.turn, turning(target)).multiply(turn.copy(hand).invert());
     if (away.w < 0) away.set(-away.x, -away.y, -away.z, -away.w);
     const rod = push.copy(stance.places[wrist]!).sub(stance.places[lower]!).normalize();
     const twist = 2 * Math.atan2(rod.dot(tilt.set(away.x, away.y, away.z)), away.w);
@@ -375,7 +424,7 @@ export class Solver {
     const foot = stance.turns[ankle]!;
     // A foot on the ground stays flat on it, one that is lifted goes along with the shin.
     if (!target) other.copy(motion.turns[ankle]!);
-    else if (target.turn) other.copy(motion.turns[ankle]!).slerp(target.turn, target.weight);
+    else if (target.turn) other.copy(motion.turns[ankle]!).slerp(target.turn, turning(target));
     else return;
     other.multiply(turn.copy(foot).invert());
     foot.premultiply(limit(other, ANKLE));
@@ -395,6 +444,8 @@ export class Solver {
     stance.turns[end]!.copy(motion.turns[end]!).premultiply(limb.lowerTurn);
   }
 }
+
+const turning = ({ weight, turnWeight = 1 }: Target): number => weight * turnWeight;
 
 /** Nears a limit without ever hitting it. */
 const soft = (value: number, most: number): number => most * Math.tanh(value / most);

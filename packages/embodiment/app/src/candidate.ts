@@ -1,4 +1,4 @@
-import { checkFile, digestOf, firstSnapshot, openAvatar, STUDIO, WORLD_LIMITS, ZipReader, type Assets, type AvatarDocument, type World } from '@cgic/psfn-embodiment/worlds';
+import { checkFile, digestOf, firstSnapshot, openAvatar, rigIdOf, STUDIO, WORLD_LIMITS, ZipReader, type Assets, type AvatarDocument, type World } from '@cgic/psfn-embodiment/worlds';
 import { readNotes } from './model-notes.js';
 import { said } from './words.js';
 
@@ -56,7 +56,7 @@ export async function fromModel(file: File): Promise<Candidate> {
   const sha256 = await digestOf(data);
   const { title, license, lines, mayShare } = readNotes(data);
   const name = title ?? file.name.replace(/\.[^.]+$/u, '');
-  const avatar: AvatarDocument = { id: nameFrom(name), version: 1, model: path, rigId: `rig-${sha256.slice(0, 16)}`, license, files: [{ path, sha256 }] };
+  const avatar: AvatarDocument = { id: nameFrom(name), version: 1, model: path, rigId: await rigIdOf(data), license, files: [{ path, sha256 }] };
   const assets = new Map([[sha256, data]]);
   return { title: name, world: furnished(avatar, assets, mayShare), assets, notes: lines };
 }

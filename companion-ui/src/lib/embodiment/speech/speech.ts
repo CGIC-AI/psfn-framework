@@ -45,7 +45,7 @@ function decode(pcm: unknown): Int16Array | null {
   return samples.length > 0 && samples.length <= SPEECH.chunk ? samples : null;
 }
 
-const isCue = (value: unknown): value is Cue => {
+export const isCue = (value: unknown): value is Cue => {
   const cue = asObject(value);
   return cue !== null && hasKeys(cue, ['at', 'vowel', 'weight']) && typeof cue.at === 'number' && typeof cue.weight === 'number';
 };
@@ -68,6 +68,7 @@ class Line {
   }
 
   get begun(): boolean { return this.received > 0; }
+  get spoken(): boolean { return this.cues.spoken; }
 
   /** A wrong piece ends the line. */
   add({ offset, pcm, final, cues }: SpeechChunk): void {
@@ -129,6 +130,12 @@ class Line {
   /** Seconds of sound that were received and are not yet handed to the device. */
   private get ahead(): number {
     return this.stretches.length === 0 ? this.received / SPEECH.rate : Math.max(0, this.timeOf(this.received) - this.timeline.now);
+  }
+
+  /** Seconds of it that have arrived and are not heard yet. */
+  get queued(): number {
+    if (this.end) return 0;
+    return this.stretches.length === 0 ? this.received / SPEECH.rate : Math.max(0, this.timeOf(this.received) - this.timeline.heard);
   }
 
   private check(): void {
@@ -202,6 +209,12 @@ export class StreamedSpeech implements LineSound {
     line.take(samples, cues, true);
     return true;
   }
+
+  /** What moves her lips in the line under way: cues that came with it, or only how loud it is, which is less exact. Null until its sound has come. */
+  get lips(): 'cues' | 'loudness' | null { return this.line?.begun ? this.line.spoken ? 'cues' : 'loudness' : null; }
+
+  /** Seconds of sound that have arrived and are not heard yet, for whoever measures. */
+  get queued(): number { return this.line?.queued ?? 0; }
 
   /** How loud she is heard right now, 0 to 1: give it to `setSpeech`, and lines without cues move her mouth too. */
   readonly loudness = (): number => this.line?.loudness() ?? 0;

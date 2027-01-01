@@ -61,7 +61,7 @@ export function removePose(world: World, id: string): World {
   const { activity, ...snapshot } = world.snapshot;
   const rest: World = {
     ...world, poses, clips,
-    snapshot: { ...snapshot, ...(activity && clips.some(clip => clip.id === activity.clip) && { activity }) },
+    snapshot: { ...snapshot, ...(activity && (activity.of || clips.some(clip => clip.id === activity.clip)) && { activity }) },
   };
   return snapshot.pose === id ? holdPose(rest, pose) : rest;
 }

@@ -39,7 +39,8 @@ export function brokenReferences({ snapshot, avatar, scene, poses, clips, files 
   if (snapshot.seat) now(anchorIn(scene, snapshot.seat)?.kind === 'seat', 'seat', snapshot.seat);
   if (snapshot.pose) now(poses.has(snapshot.pose), 'pose', snapshot.pose);
   for (const { id } of snapshot.props) now(scene.objects.some(object => object.id === id && object.mass > 0), 'props', id);
-  if (snapshot.activity) now(clips.some(({ id }) => id === snapshot.activity!.clip), 'activity', snapshot.activity.clip);
+  // A motion of her package stands in its files, and is looked up there when she begins it.
+  if (snapshot.activity && !snapshot.activity.of) now(clips.some(({ id }) => id === snapshot.activity!.clip), 'activity', snapshot.activity.clip);
   clips.forEach((clip, index) => {
     check(clips.findIndex(({ id }) => id === clip.id) === index, 'clip', clip.id, 'id', clip.id);
     for (const { tick, pose, focus } of clip.keys) {

@@ -9,7 +9,7 @@ import { Carrier, type CarryRefusal, type CarryState } from './carrier.js';
 import { armLinks, Chain, type ChainFailure } from './chain.js';
 import { ArmGuard, newArm, type ArmPose } from './guard.js';
 import { copyPose, newPose, relative, type Pose } from './pose.js';
-import { groups, ObjectRoom, poseOf, STEP } from './room.js';
+import { groups, ObjectRoom, poseOf, STEP, type Sweep } from './room.js';
 import { Segments, type Segment } from './segments.js';
 
 export type { ObjectBody } from './body.js';
@@ -35,6 +35,14 @@ const WEIGHT = { felt: 0.12, most: 1, gravity: 9.81 } as const;
 /** Steps in which it comes to feel that: more than its muscles take to come to their strength. */
 const GROWS = 60;
 
+/** What `RoomObjects.seen` shows, in the room: the outlines of all solid bodies as pairs of points with a colour each, where
+ *  the guards of her arms looked in the last step, and shoulder, elbow, wrist and fingertips as they shall be and as they are. */
+export interface ObjectsSeen {
+  readonly shapes: { readonly vertices: Float32Array; readonly colors: Float32Array };
+  readonly sweeps: readonly Sweep[];
+  readonly arms: readonly { readonly side: Side; readonly yields: boolean; readonly wanted: readonly Vector3[]; readonly actual: readonly Vector3[] }[];
+}
+
 interface Arm {
   readonly guard: ArmGuard;
   /** The same for where forces have moved the arm to. */
@@ -59,15 +67,14 @@ type OperatorProxy = { readonly body: RigidBody; readonly collider: Collider };
 export class RoomObjects {
   private readonly segments: Segments;
   private readonly arms: Readonly<Record<Side, Arm>>;
-  private readonly before: ReadonlyMap<string, Pose>;
-  private readonly shown: Map<string, Pose>;
+  private readonly before = new Map<string, Pose>();
+  private readonly shown = new Map<string, Pose>();
   private readonly operators = new Map<string, OperatorProxy>();
   /** What the hands of the person touched in the last step. Two parts of one region are in there twice. */
   touches: readonly Overlap[] = [];
 
   constructor(readonly room: ObjectRoom, private readonly body: ObjectBody) {
-    const copies = (): Map<string, Pose> => new Map([...room.poses].map(([id, pose]) => [id, copyPose(pose, newPose())]));
-    [this.before, this.shown] = [copies(), copies()];
+    this.learn();
     const segments = this.segments = new Segments(room, body);
     const make = (side: Side): Arm => {
       const parts = [segments.parts.get(`${side}UpperArm`)!, segments.parts.get(`${side}LowerArm`)!, segments.parts.get(`${side}Hand`)!] as const;
@@ -92,7 +99,7 @@ export class RoomObjects {
   show(share: number): void {
     for (const [id, pose] of this.shown) {
       const [from, to] = [this.before.get(id)!, this.room.poses.get(id)];
-      if (!to) { this.shown.delete(id); continue; }
+      if (!to) { this.shown.delete(id); this.before.delete(id); continue; }
       pose.place.lerpVectors(from.place, to.place, share);
       pose.turn.slerpQuaternions(from.turn, to.turn, share);
     }
@@ -110,6 +117,14 @@ export class RoomObjects {
   holds(side: Side): string | null { return this.arms[side].carrier.holds; }
   /** Whether a hand has something in it or to do. */
   busy(side: Side): boolean { return this.holds(side) !== null || this.state(side) === 'running'; }
+  /** Somebody has edited the room, as `ObjectRoom.change` wants to know it. Her hands go on with what they hold. */
+  change(scene: Scene, place: (id: string) => Transform): void {
+    this.room.change(scene, place);
+    this.learn();
+  }
+  private learn(): void {
+    for (const [id, pose] of this.room.poses) for (const known of [this.before, this.shown]) if (!known.has(id)) known.set(id, copyPose(pose, newPose()));
+  }
   /** Somebody else has moved a thing, in one jump. */
   put(id: string, to: Transform): void {
     this.room.put(id, to);
@@ -162,6 +177,7 @@ export class RoomObjects {
 
   step(): void {
     const { segments, room, body } = this;
+    if (room.sweeps) room.sweeps.length = 0;
     for (const [id, pose] of room.poses) copyPose(pose, this.before.get(id)!);
     segments.read();
     for (const side of SIDES) {
@@ -224,6 +240,22 @@ export class RoomObjects {
     }
     return found;
   }
+
+  /** Everything that decides where her arms are, for somebody who wants to see it. Asking for it turns the sweeps on, `sleep` off again. */
+  seen(): ObjectsSeen {
+    this.room.sweeps ??= [];
+    const { vertices, colors } = this.room.world.debugRender();
+    return {
+      shapes: { vertices, colors }, sweeps: this.room.sweeps,
+      arms: SIDES.map((side) => {
+        const { parts, pose, chain: { active } } = this.arms[side];
+        const ends = (poses: readonly Pose[]): Vector3[] => [...poses.map(({ place }) => place.clone()), parts[2].rod.clone().applyQuaternion(poses[2]!.turn).add(poses[2]!.place)];
+        // What forces move is asked itself. Anything else is where its guard has left it.
+        return { side, yields: active, wanted: ends(parts.map(({ wanted }) => wanted)), actual: ends(active ? parts.map(({ body: moved }) => poseOf(moved, newPose())) : armOf(pose)) };
+      }),
+    };
+  }
+  sleep(): void { this.room.sweeps = null; }
 
   /** Puts down what she holds and frees the memory of the room. */
   dispose(): void {

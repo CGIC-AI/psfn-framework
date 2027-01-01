@@ -1,5 +1,6 @@
 import { asObject } from '../json.js';
 import { AvatarModelError, inspectModel } from '../model-file.js';
+import { checkSkeleton, type Rows } from './skeleton.js';
 
 /** What a model from elsewhere may need, after section 7.4 of the specification. */
 const MODEL_LIMITS = { nodes: 4096, joints: 256, side: 4096, resident: 256 * 1024 * 1024 } as const;
@@ -50,7 +51,7 @@ export function checkModel(data: ArrayBuffer): void {
   });
   const viewAt = (index: unknown): typeof views[number] => views[whole(index)] ?? fail('The model refers to data that it does not have.');
 
-  const accessors = all(document, 'accessors').map(({ bufferView, byteOffset, componentType, type, count: given, sparse }) => {
+  const accessors = all(document, 'accessors').map(({ bufferView, byteOffset, componentType, type, count: given, sparse, normalized }) => {
     const unit = SIZES[componentType as number] ?? fail('The model has numbers of an unknown kind.');
     const size = unit * (WIDTHS[String(type)] ?? fail('The model has numbers of an unknown kind.'));
     const count = whole(given);
@@ -71,7 +72,7 @@ export function checkModel(data: ArrayBuffer): void {
       fits(viewAt(places?.bufferView), whole(places?.byteOffset ?? 0), place, place, many);
       fits(viewAt(values?.bufferView), whole(values?.byteOffset ?? 0), size, size, many);
     }
-    return { count, unit, offset, bytes: few ? null : view?.bytes ?? null };
+    return { count, unit, offset, bytes: few ? null : view?.bytes ?? null, kind: componentType as number, width: WIDTHS[String(type)]!, stride: whole(view?.stride ?? size), share: normalized === true };
   });
   const checked = new Map<number, number>();
   for (const { attributes, indices } of all(document, 'meshes').flatMap(mesh => all(mesh, 'primitives'))) {
@@ -88,6 +89,20 @@ export function checkModel(data: ArrayBuffer): void {
     if (Math.max(width, height) > MODEL_LIMITS.side) fail(`The model has a picture with more than ${MODEL_LIMITS.side} points on a side.`);
     needs(width * height * TEXEL);
   }
+  checkSkeleton(document ?? {}, index => rowsOf(accessors[whole(index)] ?? fail('The model refers to data that it does not have.')));
+}
+
+/** What normalized numbers of each kind are a share of. */
+const WHOLES: Readonly<Record<number, number>> = { 5121: 255, 5123: 65_535 };
+/** The numbers themselves; null for some that are compressed or of a kind that no skin has. */
+function rowsOf({ count, unit, offset, bytes, kind, width, stride, share }: {
+  readonly count: number; readonly unit: number; readonly offset: number; readonly bytes: Uint8Array<ArrayBuffer> | null; readonly kind: number; readonly width: number; readonly stride: number; readonly share: boolean;
+}): Rows | null {
+  const get = ({ 5121: 'getUint8', 5123: 'getUint16', 5126: 'getFloat32' } as const)[kind as 5126];
+  if (!bytes || !get) return null;
+  const file = new DataView(bytes.buffer, bytes.byteOffset + offset);
+  const whole = share ? WHOLES[kind] ?? 1 : 1;
+  return { count, width, at: (row, column) => file[get](row * stride + column * unit, true) / whole };
 }
 
 /** The largest number in a list of points; -1 for one that is empty or compressed. */

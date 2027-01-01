@@ -259,9 +259,9 @@ const rigChildren = (node: object | undefined): number[] => (node as { children:
 /**
  * A VRM animation that raises the right arm by `lift` radians and lowers it again. All the while the body is `rise`
  * higher and `forward` further to the front than it stands at rest, and at half time `hop` higher still. `grip` is how
- * many radians the right forefinger bends meanwhile, or all the time with `held`.
+ * many radians the right forefinger bends meanwhile, or all the time with `held`. With `face` it also smiles and looks aside.
  */
-export function motionFile({ seconds = 1, lift = 1, rise = 0, hop = 0, forward = 0, grip = 0, held = false } = {}): ArrayBuffer {
+export function motionFile({ seconds = 1, lift = 1, rise = 0, hop = 0, forward = 0, grip = 0, held = false, face = false } = {}): ArrayBuffer {
   const pack = packer();
   const times = pack.add([0, seconds / 2, seconds], 'SCALAR', { min: [0], max: [seconds] });
   const turn = [0, 0, -Math.sin(lift / 2), Math.cos(lift / 2)];
@@ -270,18 +270,22 @@ export function motionFile({ seconds = 1, lift = 1, rise = 0, hop = 0, forward =
   const open = held ? fist : [0, 0, 0, 1];
   const bent = pack.add([...open, ...fist, ...open], 'VEC4');
   const translation = pack.add([0, 1 + rise, forward, 0, 1 + rise + hop, forward, 0, 1 + rise, forward], 'VEC3');
+  const smile = pack.add([0, 0, 0, 1, 0, 0, 0, 0, 0], 'VEC3');
+  const [happy, eyes] = [BONES.length, BONES.length + 1];
   return pack.file({
-    scenes: [{ nodes: [0] }], nodes: rig(BONES, 0),
+    scenes: [{ nodes: face ? [0, happy, eyes] : [0] }], nodes: [...rig(BONES, 0), ...(face ? [{ name: 'happy' }, { name: 'eyes' }] : [])],
     animations: [{
-      samplers: [{ input: times, output: rotation }, { input: times, output: translation }, { input: times, output: bent }],
+      samplers: [{ input: times, output: rotation }, { input: times, output: translation }, { input: times, output: bent }, { input: times, output: smile }],
       channels: [
         { sampler: 0, target: { node: nodeOf(BONES, 0, 'rightUpperArm'), path: 'rotation' } },
         { sampler: 1, target: { node: 0, path: 'translation' } },
         ...(grip ? [{ sampler: 2, target: { node: nodeOf(BONES, 0, 'rightIndexProximal'), path: 'rotation' } }] : []),
+        ...(face ? [{ sampler: 3, target: { node: happy, path: 'translation' } }, { sampler: 0, target: { node: eyes, path: 'rotation' } }] : []),
       ],
     }],
     extensionsUsed: ['VRMC_vrm_animation'],
     extensions: { VRMC_vrm_animation: { specVersion: '1.0',
-      humanoid: { humanBones: Object.fromEntries(BONES.map(([bone], index) => [bone, { node: index }])) } } },
+      humanoid: { humanBones: Object.fromEntries(BONES.map(([bone], index) => [bone, { node: index }])) },
+      ...(face && { expressions: { preset: { happy: { node: happy } } }, lookAt: { node: eyes, offsetFromHeadBone: [0, 0.08, 0.06] } }) } },
   });
 }

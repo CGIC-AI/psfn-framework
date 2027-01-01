@@ -11,6 +11,8 @@ export interface LimbPlan {
   readonly bend: Vector3;
   /** How far it turns away from that middle, in radians. */
   readonly cone: number;
+  /** How far its upper part turns around itself, seen from how it lies with the elbow or knee along `bend`, in radians. */
+  readonly twist: number;
   /** How far the hinge in the middle closes, in radians. */
   readonly hinge: number;
 }
@@ -68,6 +70,15 @@ export class Limb {
   easy(motion: number): number { return Math.max(this.length * SOFT, motion); }
   close(motion: number): number { return Math.min(this.shortest, motion); }
 
+  /** How far its end stays from a goal when it hangs on something that is turned like `now`: too far away, too close, or where it cannot point. */
+  off(now: Quaternion, root: Vector3, goal: Vector3, motion: number): number {
+    const far = along.copy(goal).sub(root).length();
+    const reach = far - clamp(far, this.close(motion), this.easy(motion));
+    if (far < this.length * EDGE) return Math.abs(reach);
+    const beyond = this.plan.aim.angleTo(along.applyQuaternion(inverse.copy(now).invert())) - this.plan.cone;
+    return Math.hypot(reach, beyond > 0 ? 2 * far * Math.sin(beyond / 2) : 0);
+  }
+
   solve({ was, now, motion: [from, middle, end], root, goal, weight }: LimbTask, dt: number): void {
     const { plan, length } = this;
     const held = along.copy(end).sub(from).length();
@@ -94,7 +105,10 @@ export class Limb {
     // The further the limb is from where the motion has it, the less the habit of the motion counts.
     const moved = aimNow.angleTo(aimNew);
     const unsure = 1 - smoothstep(2 * off / (length * TELLS) - 1);
-    const habit = stray * (1 - unsure * weight * smoothstep(moved / 0.5)) * (1 - 0.7 * smoothstep(moved / 1.6));
+    const led = weight * smoothstep(moved / 0.5);
+    // A motion may turn it further; the more she is led away from that motion, the less of that is left.
+    const most = Math.max(plan.twist, Math.abs(stray) * (1 - led));
+    const habit = clamp(stray * (1 - unsure * led) * (1 - 0.7 * smoothstep(moved / 1.6)), -most, most);
     const turn = Math.atan2(Math.sin(habit - this.strayed), Math.cos(habit - this.strayed));
     this.strayed = this.begun ? this.strayed + clamp(turn, -fastest, fastest) : habit;
     this.begun = true;

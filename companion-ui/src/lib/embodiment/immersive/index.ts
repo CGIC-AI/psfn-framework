@@ -3,8 +3,10 @@ import type { ImmersiveHost } from './host.js';
 import { Visit, type Comfort, type Offer } from './visit.js';
 import { Seat } from './viewpoint.js';
 
+export { HeadsetPace } from '../headset-pace.js';
 export { createGrabbing } from './grabbing.js';
-export type { Grabbing, ImmersiveHost } from './host.js';
+export { createArranging, createCarrying } from './things.js';
+export type { Grabbing, ImmersiveHost, RoomThings } from './host.js';
 
 export interface ImmersiveOptions {
   /** What stands at the top of the panel. */
@@ -34,6 +36,7 @@ export function createImmersive(host: ImmersiveHost, { title = 'Room', comfort =
   /** From the press until the headset is free again. `active` is only the time in which the person is in the room. */
   let busy = false;
   let active = false;
+  let away = false;
   /** Somebody left before the headset had answered. */
   let abandoned = false;
   let session: XRSession | null = null;
@@ -42,10 +45,11 @@ export function createImmersive(host: ImmersiveHost, { title = 'Room', comfort =
   let over: Promise<void> = Promise.resolve();
   let disposed = false;
 
-  function report(now: boolean): void {
-    if (now === active) return;
+  function report(now: boolean, covered = false): void {
+    if (now === active && covered === away) return;
     active = now;
-    for (const listener of listeners) listener();
+    away = covered;
+    for (const listener of [...listeners]) listener();
   }
 
   /** Resolves when the headset is free again. Rejects when it does not let go. */
@@ -69,6 +73,8 @@ export function createImmersive(host: ImmersiveHost, { title = 'Room', comfort =
     let broken: { readonly error: unknown } | null = null;
     xr.enabled = true;
     xr.setReferenceSpaceType(floor ? 'local-floor' : 'local');
+    const { scale, foveation } = host.detail();
+    xr.setFramebufferScaleFactor(scale);
     host.presenting(true);
     const binding = xr.setSession(mine);
     const restored = new Promise<void>((resolve) => {
@@ -80,6 +86,8 @@ export function createImmersive(host: ImmersiveHost, { title = 'Room', comfort =
         // Without this three.js goes on with an empty loop of its own.
         renderer.setAnimationLoop(null);
         xr.enabled = false;
+        // Somebody else may open a session next, such as the camera view.
+        xr.setFramebufferScaleFactor(1);
         host.presenting(false);
         resolve();
       }, { once: true });
@@ -95,7 +103,8 @@ export function createImmersive(host: ImmersiveHost, { title = 'Room', comfort =
     });
     await binding;
     if (ended || abandoned) throw new Error(CUT_SHORT);
-    const now = visit = new Visit(host, mine, { title, comfort, seat: floor ? null : seat, offer: () => offer, leave: () => { leave().catch(complain); } });
+    xr.setFoveation(foveation);
+    const now = visit = new Visit(host, mine, { title, comfort, seat: floor ? null : seat, offer: () => offer, leave: () => { leave().catch(complain); }, covered: (on) => { if (active) report(true, on); } });
     xr.setAnimationLoop((time, frame) => {
       if (broken || visit !== now || mine.visibilityState === 'hidden') return;
       try { now.draw(time, frame); } catch (error) {
@@ -109,6 +118,7 @@ export function createImmersive(host: ImmersiveHost, { title = 'Room', comfort =
   return {
     supported: async () => (await navigator.xr?.isSessionSupported('immersive-vr').catch(() => false)) ?? false,
     get active() { return active; },
+    get away() { return away; },
     async enter() {
       const refusal = disposed ? CUT_SHORT : busy ? 'The headset is already being used for this room.' : host.refusal();
       if (refusal !== null) throw new Error(refusal);
@@ -136,7 +146,7 @@ export function createImmersive(host: ImmersiveHost, { title = 'Room', comfort =
         busy = false;
         throw error instanceof Error && [CUT_SHORT, late].includes(error.message) ? error : new Error(UNBOUND, { cause: error });
       }
-      report(true);
+      report(true, session?.visibilityState !== 'visible');
     },
     exit() { abandoned = true; return leave(); },
     recenter() { visit?.recenter(); },

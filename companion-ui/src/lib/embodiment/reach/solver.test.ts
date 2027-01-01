@@ -100,6 +100,24 @@ describe('Solver', () => {
     expect(off('rightHand')).toBeGreaterThan(0.3);
   });
 
+  it('keeps a pinned hand in its place while the other one is torn around far out of reach', () => {
+    const { skeleton, motion } = figure();
+    const was = new Stance(skeleton).read(motion);
+    const [left, right] = [was.places[skeleton.index.leftHand]!.clone(), was.places[skeleton.index.rightHand]!.clone()];
+    const feet = Object.fromEntries(FEET.map(foot => [foot, goal(was.places[skeleton.index[foot]]!.clone(), { pin: true, turn: was.turns[skeleton.index[foot]]!.clone() })]));
+    const solver = new Solver(skeleton);
+    const into = empty(skeleton);
+    let sum = 0;
+    const steps = 600;
+    for (let step = 0; step < steps; step += 1) {
+      const way = step / 60 * 2;
+      const pull = right.clone().add(new Vector3(Math.sin(way * 1.3) * 1.5, 0.3 + Math.sin(way * 0.9) * 0.8, 0.4 + Math.cos(way) * 1.1));
+      solver.solve(motion, { ...feet, leftHand: goal(left, { pin: true }), rightHand: goal(pull) }, { hips: was.turns[0]!, weight: 1 }, STEP, into);
+      sum += new Stance(skeleton).read(into).places[skeleton.index.leftHand]!.distanceTo(left);
+    }
+    expect(sum / steps).toBeLessThan(0.006);
+  });
+
   it('bends knees and elbows only the way they go', () => {
     const made = figure();
     for (const moves of [{ hips: [0, -.35, 0] }, { rightHand: [0, .1, .4] }, { leftFoot: [0, .4, .3] }, { leftFoot: [.3, .3, 0] }] as const) {
@@ -136,6 +154,42 @@ describe('Solver', () => {
       // Hips, back and collarbones share a bend that one of them could not do alone.
       for (const [name, most] of [['spine', 0.5], ['chest', 0.5], ['upperChest', 0.5], ['neck', 0.6], ['leftShoulder', 0.55], ['rightShoulder', 0.55], ['leftFoot', 1.1], ['rightFoot', 1.1]] as const) {
         expect(into.turns[index[name]]!.angleTo(motion.turns[index[name]]!), `${name} ${String(one)}`).toBeLessThan(most);
+      }
+    }
+  });
+
+  it('turns no upper arm and no thigh around itself further than it goes, however the motion has it', () => {
+    /** How far elbow or knee is turned around the limb, seen from how it hangs in front of her without a twist. */
+    const twist = (now: Stance, index: Skeleton['index'], side: 'left' | 'right', part: 'Arm' | 'Leg'): number => {
+      const way = side === 'left' ? 1 : -1;
+      const aim = (part === 'Arm' ? new Vector3(0.35 * way, -0.3, 0.9) : new Vector3(0.08 * way, -0.87, 0.48)).normalize();
+      const bend = part === 'Arm' ? new Vector3(0.3 * way, -1, 0) : new Vector3(0.1 * way, 0.48, 0.87);
+      const root = now.turns[index[part === 'Arm' ? 'upperChest' : 'hips']]!.clone().invert();
+      const rod = (to: JointName): Vector3 => now.places[index[to]]!.clone().sub(now.places[index[`${side}Upper${part}`]]!).applyQuaternion(root);
+      const along = rod(part === 'Arm' ? `${side}Hand` : `${side}Foot`).normalize();
+      const plain = bend.addScaledVector(aim, -bend.dot(aim)).applyQuaternion(new Quaternion().setFromUnitVectors(aim, along));
+      const middle = rod(`${side}Lower${part}`).projectOnPlane(along);
+      return plain.angleTo(middle);
+    };
+    for (const [part, end, most, turn, moves] of [
+      ['Arm', 'Hand', 1.5, 2.6, [[0.1, 0.4, 0.35], [-0.2, 0.9, 0.1], [0.05, 0.25, 0.15], [-0.1, 0.2, 0.2], [0, 0.3, -0.1]]],
+      ['Leg', 'Foot', 0.75, 1.5, [[0, 0.35, 0.35], [-0.15, 0.4, 0.2], [0.05, 0.3, 0.3]]],
+    ] as const) for (const side of ['left', 'right'] as const) for (const way of [1, -1]) {
+      const made = figure();
+      const { skeleton, motion } = made;
+      // Elbow or knee bent by a right angle, and the whole limb wrung around its upper half.
+      motion.turns[skeleton.index[`${side}Lower${part}`]]!.setFromAxisAngle(part === 'Arm' ? new Vector3(0, side === 'left' ? -1 : 1, 0) : new Vector3(1, 0, 0), 1.2);
+      const rod = part === 'Arm' ? new Vector3(1, 0, 0) : new Vector3(0, 1, 0);
+      motion.turns[skeleton.index[`${side}Upper${part}`]]!.multiply(new Quaternion().setFromAxisAngle(rod, turn * way));
+      const was = new Stance(skeleton).read(motion);
+      const at = was.places[skeleton.index[`${side}${end}`]]!;
+      if (way === 1) expect(twist(was, skeleton.index, side, part), `${side}${part}`).toBeGreaterThan(most);
+      for (const move of moves) {
+        const solver = new Solver(skeleton);
+        const into = empty(skeleton);
+        const aside = new Vector3(move[0] * (side === 'left' ? -1 : 1), move[1], move[2]);
+        for (let step = 0; step < 60; step += 1) solver.solve(motion, { [`${side}${end}`]: goal(at.clone().add(aside)) }, null, STEP, into);
+        expect(twist(solver.stance, skeleton.index, side, part), `${side}${part} ${String(move)}`).toBeLessThanOrEqual(most + 0.01);
       }
     }
   });

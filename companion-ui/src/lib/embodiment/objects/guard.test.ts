@@ -8,9 +8,12 @@ import { STUDIO } from '../world/studio.js';
 import { SAMPLE, Workshop, type ReadSample } from './figure-fixture.js';
 
 const read: ReadSample = name => readFileSync(resolve(import.meta.dirname, SAMPLE, name));
+const RATES = [30, 60, 72, 90, 144] as const;
 const DESK = STUDIO.objects.find(({ id }) => id === 'desk')!;
 /** The middle of her forearm and of her hand stay at least this far from furniture: most of their own thickness. */
 const CLEAR = { arm: 0.028, hand: 0.012 } as const;
+/** So much closer an arm gets that forces move, in metres. It never goes through. */
+const PRESSED = 0.01;
 
 /** How far a line from one point to another is from a box that is not turned; less than nothing inside. */
 function apart({ size, world }: SceneObject, from: Vector3, to: Vector3): number {
@@ -25,7 +28,7 @@ function apart({ size, world }: SceneObject, from: Vector3, to: Vector3): number
 
 describe.each(['left', 'right'] as const)('the %s arm at furniture', (side) => {
   const out = side === 'left' ? -1 : 1;
-  const open = async (desk: SceneObject, yields: boolean) => {
+  const open = async (desk: SceneObject, yields: boolean, rate = 60) => {
     const scene: Scene = { ...STUDIO, objects: [desk] };
     const shop = await Workshop.open(read, { scene });
     shop.objects.yields(side, yields);
@@ -33,19 +36,26 @@ describe.each(['left', 'right'] as const)('the %s arm at furniture', (side) => {
     const lead = (x: number, y: number, z: number, seconds = 1): number => {
       const goal = new Vector3(x, y, z * out);
       shop.companion.posing!.reach(`${side}Hand`, goal, { owner: PERSON });
-      shop.run(seconds, () => {
+      const clear = (less = 0): void => {
         const [elbow, wrist, tip] = [shop.bone(`${side}LowerArm`), shop.bone(`${side}Hand`), shop.bone(`${side}MiddleDistal`)];
-        if (!shop.objects.poses.has('desk')) return;
-        expect(apart(desk, elbow, wrist)).toBeGreaterThan(CLEAR.arm);
-        expect(apart(desk, wrist, tip)).toBeGreaterThan(CLEAR.hand);
-      });
+        if (!shop.objects.room.poses.has('desk')) return;
+        expect(apart(desk, elbow, wrist)).toBeGreaterThan(CLEAR.arm - less);
+        expect(apart(desk, wrist, tip)).toBeGreaterThan(CLEAR.hand - less);
+      };
+      // Each of her own steps, also those that no picture shows. An arm that forces press against the edge is closer for a moment.
+      shop.companion.stepped = () => { clear(yields ? PRESSED : 0); };
+      for (let picture = 0; picture < Math.round(seconds * rate); picture += 1) {
+        // One of them comes a quarter of a second late.
+        shop.picture(picture === 5 && rate !== 60 ? 0.25 : 1 / rate, () => { clear(yields ? PRESSED : rate === 60 ? 0 : 0.004); });
+      }
+      shop.companion.stepped = null;
       return shop.bone(`${side}Hand`).distanceTo(goal);
     };
     return { shop, lead };
   };
 
-  it.each([['the pose', false], ['forces', true]])('never goes into the desk, slides along it and comes back, led by %s', async (_, yields) => {
-    const { shop, lead } = await open(DESK, yields);
+  it.each([...RATES.map(rate => ['the pose', false, rate] as const), ...RATES.map(rate => ['forces', true, rate] as const)])('never goes into the desk, slides along it and comes back, led by %s (%s) at %i Hz', async (_, yields, rate) => {
+    const { shop, lead } = await open(DESK, yields, rate);
     const { objects } = shop;
     lead(1.5, 0.95, 0.15);
     // Into the top, then along under it: the hand lies on the desk and goes along with what leads it.

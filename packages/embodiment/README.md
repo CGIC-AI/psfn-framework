@@ -262,6 +262,28 @@ by themselves, can be taken to another one as a single file, and open without a 
 It is not part of the npm package. `npm run app:build` writes it to `app/dist`, as plain files for any server with
 `https:`.
 
+## What comes with it, and what you bring
+
+Two kinds of files never mix:
+
+- **The curated sample.** Every model, motion, picture and sound that comes with the package, the app or the demo was made for
+  this project or may be passed on without conditions beyond its license. [`assets.json`](assets.json) lists each one with who made it, where it
+  comes from, its license, its allowed uses, whether it may be passed on, and its SHA-256. A test builds the app and the package
+  and fails when anything in them is not on that list.
+- **What a person brings.** A figure, a garment or a motion that somebody opens stays in that browser. It is never added to the
+  package, sent anywhere or put on the list, and only the person can know whether it may be shared. An exported
+  world leaves out every file of which nobody has said that it may be passed on.
+
+To add a file to the sample, write its entry in `assets.json` by hand, with a grant that is true, and then run
+`npm run ledger -- --write`. Files that are not listed are named and refused.
+
+### Before you export a figure from Blender
+
+`blender --background figure.blend --python tools/blender-check.py` looks for what goes wrong most often: rotation or scale that
+was not applied, points on no bone or on more than four, a figure that looks the wrong way or has lowered arms, soles off the
+ground, missing metadata, more than 35,000 triangles and pictures above 2048 points. `npm run lint:avatar -- --phone <folder>`
+checks the same on the exported package. The script for Blender has not been run in Blender yet.
+
 ## Demo and checks
 
 | In this folder | |
@@ -272,7 +294,10 @@ It is not part of the npm package. `npm run app:build` writes it to `app/dist`, 
 | `npm run demo` | The [demo page](demo), on `http://127.0.0.1:18441` |
 | `npm run verify` | Packs the package, installs it in an empty folder, and looks at the figure on three pages: built by Vite, without a build, and from Vite's development server. Needs the Chromium of Playwright |
 | `npm run sample` | Makes the [sample figure](sample) and its motions again. `npm run test:sample` checks them |
-| `npm run lint:avatar -- <folder>` | Checks an avatar package as the engine does when it opens one |
+| `npm run lint:avatar -- <folder>` | Checks an avatar package as the engine does when it opens one, and says how many triangles each outfit has. With `--phone` it also refuses what is too much for a phone |
+| `npm run contracts:check` | Holds the [schemas of saved files and messages](contracts) against what the engine reads. `npm run contracts:types` writes the types anew after a schema has changed. Needs Python 3 |
+| `npm run ledger` | Compares `assets.json` with every file that goes out to others |
+| `npm run start-picture` | Takes the picture on the first page of the app anew. Needs a browser with a graphics card |
 | `npm run fit -- <folder>` | Puts the sample clothes on in every pose and shape, looks for skin that comes through, and leaves the pictures in the folder |
 | `npm test` | The tests of the sample, the tools and the example controller |
 

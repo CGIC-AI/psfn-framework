@@ -17,7 +17,8 @@ export async function startDevServer(frontEnd: 'companion-ui' | 'admin-ui' = 'co
   const vite = await createServer({
     root,
     logLevel: 'error',
-    server: { middlewareMode: true, hmr: { server: listener }, fs: { allow: [repository] } },
+    // A page stays as it was opened, also while somebody works on the sources.
+    server: { middlewareMode: true, watch: null, hmr: { server: listener }, fs: { allow: [repository] } },
   });
   listener.on('request', vite.middlewares);
   await new Promise<void>(listening => listener.listen(0, '127.0.0.1', listening));

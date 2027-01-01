@@ -1,8 +1,8 @@
-import { Quaternion, Vector3, type Object3D } from 'three';
+import { Matrix4, Quaternion, Vector3, type Object3D } from 'three';
 import type { VRM, VRMHumanBoneName } from '@pixiv/three-vrm';
-import { smoothstep } from '../ease.js';
+import { clamp, smoothstep } from '../ease.js';
 import type { Figure } from '../framing.js';
-import { JOINTS, skeletonOf, Stance, type JointName, type Skeleton, type Turns } from './skeleton.js';
+import { isSameRig, JOINTS, rigOf, skeletonOf, Stance, type JointName, type Skeleton, type Turns } from './skeleton.js';
 import { POSE_SCHEMA, POSED, parsePose, type SavedPin, type SavedPose } from './saved-pose.js';
 import { EFFECTORS, type Effector } from './effectors.js';
 import { Soles } from './soles.js';
@@ -21,6 +21,8 @@ const PALM = 0.03;
 const MISFIT = 0.05;
 /** A place that somebody names in numbers is taken only when she gets this close to it: the same share, and in radians. */
 const EXACT = { place: 0.02, turn: 0.1 } as const;
+/** The sides of a bone may differ by this share. */
+const EVEN = 0.01;
 const FEET = ['leftFoot', 'rightFoot'] as const;
 
 export interface ReachOptions {
@@ -30,6 +32,10 @@ export interface ReachOptions {
   readonly rotation?: readonly [x: number, y: number, z: number, w: number];
   /** How much of the way from her motion to the target she goes, 0 to 1. */
   readonly weight?: number;
+  /** The same for `rotation`, as a share of that. */
+  readonly turnWeight?: number;
+  /** She lets go by herself after so many seconds. Every call counts anew. */
+  readonly seconds?: number;
 }
 
 /** What a pin keeps its place in: the room, or her, so that it goes along when she moves as a whole. */
@@ -50,6 +56,8 @@ export interface Held {
   readonly frame: PinFrame | null;
   /** How far the part is from where it shall be, in metres. */
   readonly missing: number;
+  /** Where it got instead, in the room, turned as in `ReachOptions`. */
+  readonly actual: Transform;
 }
 
 /** A part of her as an editor shows it. Places and turns are meant in the room, and turns as in `ReachOptions`. */
@@ -61,16 +69,20 @@ export interface PartOfHer {
   readonly missing: number;
 }
 
+/** What a saved pose is to her: made for a figure like her, one that she can hold as well, or none that she takes, and why. */
+export type PoseFit = { readonly fit: 'same' | 'fits' } | { readonly fit: 'refused'; readonly reason: 'broken' | 'outOfReach' };
+
 /** The person watching comes before every program. */
 export const PERSON = 'person';
 /** What leads a hand that carries something. It lets go only when it has put the thing down. */
 export const CARRYING = 'objects';
 const PROGRAM = 'program';
 
-interface Goal extends Target {
+interface Goal {
   readonly place: Vector3;
   turn: Quaternion | null;
   weight: number;
+  turnWeight: number;
   pin: boolean;
   owner: string | null;
   /** Where it was asked to be, and how fast it is on its way there. */
@@ -81,6 +93,8 @@ interface Goal extends Target {
   fixed: Fixed | null;
   /** Where it was pinned before somebody took it. */
   kept: { readonly wanted: Vector3; readonly turn: Quaternion | null; readonly fixed: Fixed | null } | null;
+  /** Seconds until whoever leads it lets go by itself; null for never. */
+  left: number | null;
   /** Seconds since everybody let go of it; null while it is held. */
   released: number | null;
   /** How far her limbs leave it from there, in metres. */
@@ -136,11 +150,12 @@ export class Posing {
   private readonly height: number;
   private readonly ground: number;
 
-  /** Null for a figure that lacks a limb. It has to be at rest. */
+  /** Null for a figure that lacks a limb, or whose bones are mirrored or stretched, since no turn of a bone means the same there. It has to be at rest. */
   static of(vrm: VRM, figure: Figure): Posing | null {
     const places: Partial<Record<JointName, Vector3>> = {};
     for (const name of JOINTS) {
       const bone = vrm.humanoid.getNormalizedBoneNode(name);
+      if (bone && !isEven(vrm.humanoid.getRawBoneNode(name)!)) return null;
       if (bone) places[name] = placeIn(bone, vrm.humanoid.normalizedHumanBonesRoot);
     }
     const skeleton = skeletonOf(vrm.meta.metaVersion === '0' ? -1 : 1, places);
@@ -178,7 +193,12 @@ export class Posing {
       .map(([effector, { owner, pin, wanted, fixed }]) => {
         // Measured on her own bones, where her body may have kept a hand out of itself.
         const now = this.skin.getRawBoneNode(effector)!.getWorldPosition(new Vector3());
-        return { effector, owner, pinned: pin, frame: pin ? fixed ? 'world' : 'root' : null, missing: now.distanceTo(this.root.localToWorld(wanted.clone())) };
+        const turn = this.nodes[this.solver.jointOf(effector)]!.getWorldQuaternion(new Quaternion());
+        if (this.skeleton.front < 0) turn.multiply(HALF_TURN);
+        return {
+          effector, owner, pinned: pin, frame: pin ? fixed ? 'world' : 'root' : null,
+          missing: now.distanceTo(this.root.localToWorld(wanted.clone())), actual: { p: now.toArray(), q: turn.toArray() },
+        };
       });
   }
 
@@ -199,23 +219,27 @@ export class Posing {
     }));
   }
 
-  /** `target` is a place in the room. Null lets go. False when somebody else holds that part. */
-  reach(effector: Effector, target: Vector3 | null, { owner = PROGRAM, rotation, weight = 1 }: ReachOptions = {}): boolean {
+  /**
+   * `target` is a place in the room. Null lets go, and a part that was pinned before goes back to its pin. False when
+   * somebody else holds that part, and for a program also when it is pinned.
+   */
+  reach(effector: Effector, target: Vector3 | null, { owner = PROGRAM, rotation, weight = 1, turnWeight = 1, seconds }: ReachOptions = {}): boolean {
     const goal = this.goals.get(effector);
-    if (goal?.owner && goal.owner !== owner && owner !== PERSON) return false;
+    if (goal && goal.owner !== owner && owner !== PERSON && (goal.owner !== null || goal.pin)) return false;
     if (!target) {
       if (goal?.owner !== owner) return false;
-      // Only the person moves a pin. A program borrows the part.
-      if (owner === PERSON) this.letGo(effector, goal); else this.takeBack(effector, owner);
+      if (owner === PERSON && !goal.kept) this.letGo(effector, goal); else this.takeBack(effector, owner);
       return true;
     }
-    const values = [target.x, target.y, target.z, weight, ...(rotation ?? [])];
+    const values = [target.x, target.y, target.z, weight, turnWeight, seconds ?? 0, ...(rotation ?? [])];
     if (!values.every(Number.isFinite) || (rotation && Math.hypot(...rotation) < 1e-3)) return false;
     const taken = this.take(effector);
     this.made = null;
     if (taken.pin && taken.owner === null) taken.kept = { wanted: taken.wanted.clone(), turn: taken.turn?.clone() ?? null, fixed: taken.fixed };
     taken.owner = owner;
-    taken.strength = Math.min(1, Math.max(0, weight));
+    taken.strength = clamp(weight, 0, 1);
+    taken.turnWeight = clamp(turnWeight, 0, 1);
+    taken.left = seconds ?? null;
     taken.wanted.copy(this.root.worldToLocal(target.clone()));
     taken.wanted.y = Math.max(taken.wanted.y, this.lowest(effector));
     if (rotation) taken.turn = this.inHer(spin.fromArray(rotation));
@@ -245,7 +269,7 @@ export class Posing {
       const joint = this.solver.jointOf(effector);
       const known = pinned.pin;
       pinned.pin = true;
-      pinned.strength = 1;
+      pinned.strength = pinned.turnWeight = 1;
       if (pinned.owner === null && !known) { pinned.place.copy(places[joint]!); pinned.wanted.copy(pinned.place); pinned.speed.set(0, 0, 0); }
       if (turned ?? isFoot(effector)) pinned.turn ??= turns[joint]!.clone();
       else if (turned === false) pinned.turn = null;
@@ -255,7 +279,7 @@ export class Posing {
       this.settle();
     } else if (goal?.pin) {
       goal.pin = false;
-      goal.fixed = null;
+      goal.fixed = goal.kept = null;
       if (goal.owner === null) this.letGo(effector, goal); else if (isFoot(effector)) goal.turn = null;
     }
   }
@@ -274,6 +298,13 @@ export class Posing {
     }
     this.settle();
     if (this.stands?.released != null) this.stands = null;
+  }
+
+  /** Lets go of everything at once: nobody leads her, nothing is pinned, and no pose is left over. */
+  reset(): void {
+    this.restore();
+    this.goals.clear();
+    this.score = this.made = this.hold = this.stands = null;
   }
 
   /** Her pose without her breath and her gaze, which come back by themselves, and with everything that is held where it is going. */
@@ -297,7 +328,7 @@ export class Posing {
       way.y -= this.ground;
       return [{ effector, at: at(way), ...(turn && { turn: ahead(turn, front) }) }];
     });
-    return { schema: POSE_SCHEMA, height, hips: at(way.copy(shape.hips).sub(this.rest)), bones, pins };
+    return { schema: POSE_SCHEMA, height, rig: rigOf(this.skeleton, height), hips: at(way.copy(shape.hips).sub(this.rest)), bones, pins };
   }
 
   /** What her body comes to rest in when nobody moves anything any more. It does not breathe, or an arm would keep its answer to this very breath. */
@@ -310,8 +341,8 @@ export class Posing {
     const standing = stands?.released === null ? stands : null;
     for (const { foot, target } of standing?.feet ?? []) targets[foot] = target;
     for (const [effector, goal] of this.goals) {
-      const { turn, strength, pin, released } = goal;
-      if (released === null) targets[effector] = { place: goal[where], turn, weight: strength, pin };
+      const { turn, strength, turnWeight, released } = goal;
+      if (released === null) targets[effector] = { place: goal[where], turn, weight: strength, turnWeight, pin: holds(goal) };
     }
     Object.assign(targets, more);
     if (Object.keys(targets).length > 0) new Solver(skeleton).solve(into, targets, standing, 1, into);
@@ -365,7 +396,7 @@ export class Posing {
       const goal = this.take(effector);
       if (goal.owner !== null) continue;
       goal.pin = true;
-      goal.strength = 1;
+      goal.strength = goal.turnWeight = 1;
       goal.turn = turn;
       goal.place.copy(goal.wanted.copy(where));
       goal.speed.set(0, 0, 0);
@@ -405,13 +436,21 @@ export class Posing {
       const goal = this.take(effector);
       if (goal.owner !== null) continue;
       goal.pin = true;
-      goal.strength = 1;
+      goal.strength = goal.turnWeight = 1;
       goal.turn = turn;
       goal.wanted.copy(where);
       goal.fixed = world ? this.fix(goal) : null;
     }
     this.hold = { from, to, seconds, time: 0 };
     this.made = null;
+  }
+
+  /** What `assume` would say to this pose, where she is now, and why. */
+  fit(value: unknown): PoseFit {
+    const saved = parsePose(value);
+    if (!saved) return { fit: 'refused', reason: 'broken' };
+    if (!this.fits(this.sized(saved))) return { fit: 'refused', reason: 'outOfReach' };
+    return { fit: saved.rig !== undefined && isSameRig(saved.rig, rigOf(this.skeleton, this.height)) ? 'same' : 'fits' };
   }
 
   /** A saved pose at her own size; null when it is broken or does not fit her. */
@@ -511,13 +550,17 @@ export class Posing {
   private targets(): Targets {
     const targets: Partial<Record<Effector, Target>> = {};
     for (const { foot, target } of this.stands?.feet ?? []) targets[foot] = target;
-    for (const [effector, goal] of this.goals) targets[effector] = goal;
+    for (const [effector, goal] of this.goals) {
+      const { place, turn, weight, turnWeight } = goal;
+      targets[effector] = { place, turn, weight, turnWeight, pin: holds(goal) };
+    }
     return targets;
   }
 
   /** Time for everything that is on its way. */
   private advance(dt: number): void {
-    for (const goal of this.goals.values()) {
+    for (const [effector, goal] of this.goals) {
+      if (goal.left !== null && goal.owner !== null && (goal.left -= dt) <= 0) this.takeBack(effector, goal.owner);
       const { place, wanted, speed, fixed } = goal;
       // She may have been put somewhere else since.
       if (fixed && goal.owner === null) {
@@ -546,7 +589,7 @@ export class Posing {
     if (known && known.released === null) return known;
     const { places } = this.now();
     const place = places[this.solver.jointOf(effector)]!.clone();
-    const goal: Goal = { place, turn: null, weight: 1, pin: false, owner: null, wanted: place.clone(), speed: new Vector3(), strength: 1, fixed: null, kept: null, released: null, missing: 0 };
+    const goal: Goal = { place, turn: null, weight: 1, turnWeight: 1, pin: false, owner: null, wanted: place.clone(), speed: new Vector3(), strength: 1, fixed: null, kept: null, left: null, released: null, missing: 0 };
     this.goals.set(effector, goal);
     return goal;
   }
@@ -560,8 +603,8 @@ export class Posing {
       goal.place.copy(places[joint]!);
       goal.wanted.copy(goal.place);
       goal.speed.set(0, 0, 0);
-      goal.strength = 1;
-      goal.kept = null;
+      goal.strength = goal.turnWeight = 1;
+      goal.kept = goal.left = null;
       if (isFoot(effector)) goal.turn ??= turns[joint]!.clone();
       if (goal.fixed) goal.fixed = this.fix(goal);
     } else goal.released ??= 0;
@@ -638,6 +681,8 @@ export class Posing {
 
 /** A copy of a pose for the joints that a solver knows. */
 const turnsOf = ({ hips, turns }: Shape, { joints }: Skeleton): Turns => ({ hips: hips.clone(), turns: joints.map(({ name }) => turns.get(name)!.clone()) });
+/** Whoever leads a pinned part only pulls at it, maybe to where she cannot go. Its pin holds her again when they let go. */
+const holds = ({ pin, owner }: Goal): boolean => pin && owner === null;
 const isFoot = (effector: Effector): boolean => effector === 'leftFoot' || effector === 'rightFoot';
 const isFinger = (name: VRMHumanBoneName): boolean => /Thumb|Index|Middle|Ring|Little/u.test(name);
 const fading = (released: number | null): number => (released === null ? 1 : 1 - smoothstep(released / RELEASE));
@@ -645,6 +690,17 @@ const fading = (released: number | null): number => (released === null ? 1 : 1 -
 /** Half a turn around y leads from a figure that looks along -z to one that looks along +z, and back. */
 const ahead = ({ x, y, z, w }: Quaternion, front: 1 | -1): readonly [number, number, number, number] => [x * front, y, z * front, w];
 const own = ([x, y, z, w]: readonly [number, number, number, number], front: 1 | -1): Quaternion => new Quaternion(x * front, y, z * front, w);
+
+const [sheer, ...sides] = [new Matrix4(), new Vector3(), new Vector3(), new Vector3()];
+/** Neither mirrored nor longer in one direction than in another, as others see it. Exporters round a little. */
+function isEven(bone: Object3D): boolean {
+  bone.updateWorldMatrix(true, false);
+  sheer.copy(bone.matrixWorld).extractBasis(sides[0]!, sides[1]!, sides[2]!);
+  const [x, y, z] = sides.map(side => side.length()) as [number, number, number];
+  const longest = Math.max(x, y, z);
+  const slanted = Math.max(...[[0, 1], [1, 2], [2, 0]].map(([one, other]) => Math.abs(sides[one!]!.dot(sides[other!]!)))) / longest ** 2;
+  return sheer.determinant() > 0 && Math.min(x, y, z) > longest * (1 - EVEN) && slanted < EVEN;
+}
 
 /** Where a resting bone is below its root. */
 function placeIn(bone: Object3D, root: Object3D): Vector3 {

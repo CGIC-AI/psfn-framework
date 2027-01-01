@@ -23,6 +23,8 @@ export interface SavedPose {
   readonly schema: typeof POSE_SCHEMA;
   /** How high her hips are at rest, in metres. */
   readonly height: number;
+  /** For what kind of figure it was made. It may fit others as well; a file from before this was written does not say. */
+  readonly rig?: string;
   /** How far the hips are from where they rest, in metres. */
   readonly hips: Three;
   /** How each bone is turned from its rest, as unit quaternions. Bones that are missing rest. */
@@ -47,12 +49,15 @@ const EXACT = 1e-12;
 const HEIGHT = [0.01, 100] as const;
 /** Nobody is posed further away than this from where she stands, in heights of her hips. */
 const FAR = 10;
+/** As `rigOf` writes it. */
+const RIG = /^[A-Za-z+]{1,300}(?:\/\d{1,4}){1,16}$/u;
 /** As large as a room may be, in metres. */
 const ROOM = 50;
 
 function numbers(value: unknown, count: number): number[] | null {
   return Array.isArray(value) && value.length === count && value.every(one => typeof one === 'number' && Number.isFinite(one)) ? value as number[] : null;
 }
+const only = (value: Readonly<Record<string, unknown>>, ...known: string[]): boolean => Object.keys(value).every(key => known.includes(key));
 function place(value: unknown, far: number): Three | null {
   const three = numbers(value, 3);
   return three && Math.hypot(...three) <= far ? [three[0]!, three[1]!, three[2]!] : null;
@@ -68,8 +73,9 @@ function turn(value: unknown): Four | null {
 export function parsePose(value: unknown): SavedPose | null {
   const file = asObject(value);
   const bones = asObject(file?.bones);
-  if (!file || file.schema !== POSE_SCHEMA || !bones || !Array.isArray(file.pins)) return null;
-  const { height } = file;
+  if (!file || file.schema !== POSE_SCHEMA || !bones || !Array.isArray(file.pins) || !only(file, 'schema', 'height', 'rig', 'hips', 'bones', 'pins')) return null;
+  const { height, rig } = file;
+  if (rig !== undefined && (typeof rig !== 'string' || !RIG.test(rig))) return null;
   if (typeof height !== 'number' || !(height >= HEIGHT[0] && height <= HEIGHT[1])) return null;
   const hips = place(file.hips, FAR * height);
   if (!hips) return null;
@@ -87,10 +93,10 @@ export function parsePose(value: unknown): SavedPose | null {
     const frame = pin?.frame;
     const at = place(pin?.at, frame === 'world' ? ROOM : FAR * height);
     const four = pin?.turn === undefined ? undefined : turn(pin.turn);
-    if (!effector || !at || four === null || (frame !== undefined && frame !== 'world') || pins.some(one => one.effector === effector)) return null;
+    if (!pin || !only(pin, 'effector', 'at', 'turn', 'frame') || !effector || !at || four === null || (frame !== undefined && frame !== 'world') || pins.some(one => one.effector === effector)) return null;
     pins.push({ effector, at, ...(four && { turn: four }), ...(frame && { frame }) });
   }
-  return { schema: POSE_SCHEMA, height, hips, bones: turns, pins };
+  return { schema: POSE_SCHEMA, height, ...(rig !== undefined && { rig }), hips, bones: turns, pins };
 }
 
 /** The pose of somebody at `to` whose pins in the room are to her what those of this pose are to somebody at `from`. */

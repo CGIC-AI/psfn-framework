@@ -2,7 +2,7 @@ import { Sprite, Vector3, WebGLRenderer, type Object3D } from 'three';
 import { createStudioWall } from '../../src/lib/embodiment/backdrop.js';
 import { Companion } from '../../src/lib/embodiment/companion.js';
 import type { SpatialControl } from '../../src/lib/embodiment/editing/types.js';
-import { createGrabbing, createImmersive, type Grabbing } from '../../src/lib/embodiment/immersive/index.js';
+import { createCarrying, createGrabbing, createImmersive, type Grabbing } from '../../src/lib/embodiment/immersive/index.js';
 import { FakeHeadset } from '../../src/lib/embodiment/immersive/headset-fixture.js';
 import { layOut, WIDE } from '../../src/lib/embodiment/immersive/panel-layout.js';
 import { loadModel } from '../../src/lib/embodiment/load-model.js';
@@ -89,6 +89,7 @@ async function open() {
   const touches: string[] = [];
   const real = createGrabbing({ posing, handle: effector => companion.handle(effector), size: companion.size });
   const grabbing: Grabbing = { ...real, letGo(effector, meant) { ends.push(`${effector} ${meant ? 'meant' : 'lost'}`); real.letGo(effector, meant); } };
+  const things = createCarrying(() => room, () => companion.objects);
   const immersive = createImmersive({
     renderer, scene: studio.scene,
     refusal: () => null,
@@ -107,6 +108,9 @@ async function open() {
       begin(region, event) { touches.push(`${event.type} ${region}`); return true; },
       feel(ray) { companion.feel(ray); },
     },
+    things: () => things,
+    detail: () => ({ scale: 1, foveation: 0.5 }),
+    paced: () => 0.5,
     pause: () => undefined,
     presenting(on) {
       presenting = on;
@@ -143,12 +147,17 @@ async function open() {
     setPanel(controls: readonly SpatialControl[], caption: string) { offered = controls; immersive.setPanel({ controls, caption }); },
     /** Lets the right hand point at a button of the panel, or at its title. */
     pointAt(id: string) {
-      const always = ['@recenter', '@pause', '@exit', ...(posed ? ['@cancel'] : [])].map(one => ({ id: one, label: '', press: () => undefined }));
+      const always = ['@recenter', '@pause', '@exit', '@cancel', '@nearer', '@further', ...(posed ? ['@pin'] : [])].map(one => ({ id: one, label: '', press: () => undefined }));
       const { title, buttons, high } = layOut(offered, always);
       const { x, y, wide, high: tall } = id === 'title' ? title : buttons.find(({ control }) => control.id === id)!.box;
       const sheet = rig().children.find(({ type }) => type === 'Group')!.children[0]!;
       headset.hands.right.pointAt(rig().worldToLocal(sheet.localToWorld(new Vector3((x + wide / 2) / WIDE - 0.5, 0.5 - (y + tall / 2) / high, 0))));
     },
+    /** Where the person was put in the room, with the numbers of a matrix. */
+    ground: () => rig().matrixWorld.toArray(),
+    /** Where the cup is, and how the newest pin holds her. */
+    cup: () => room.place('cup')!.p,
+    pins: () => posing.held.filter(({ pinned }) => pinned).map(({ effector }) => effector),
     panel: () => rig().children.find(({ type }) => type === 'Group')!.position.toArray(),
     /** Where the headset is told that a place of the room is. */
     local: (place: Vector3) => rig().worldToLocal(place.clone()),

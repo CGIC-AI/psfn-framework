@@ -101,7 +101,7 @@ function begin(stage: EmbodimentStage): void {
     for (const [word, made] of asks) made.hidden = !choices.includes(word);
   };
   const soft = find<HTMLInputElement>('#soft');
-  soft.addEventListener('change', () => { stage.setYielding(soft.checked); });
+  soft.addEventListener('change', () => { stage.setYielding(soft.checked); soft.checked = stage.yielding; });
 
   /** Her ready-made looks. */
   const dress = (): void => {

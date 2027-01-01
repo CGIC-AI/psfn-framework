@@ -5,9 +5,9 @@ import type { Destination, Doing, Performer } from './performer.js';
 
 export type Progress = 'waiting' | 'running' | 'succeeded' | FailureReason;
 
-/** One action under way. `advance` is called once a step, the first time in the step that starts it. */
+/** One action under way. `advance` is called once a step, the first time in the step that starts it, with the ticks that have passed. */
 export interface Run {
-  advance: () => Progress;
+  advance: (passed: number) => Progress;
   stop: () => void;
 }
 
@@ -20,8 +20,8 @@ const ON_TARGET = 0.02;
 function held(ticks: number, there: () => boolean, stop: () => void): Run {
   let since = -1;
   return {
-    advance() {
-      since = there() ? since + 1 : -1;
+    advance(passed) {
+      since = there() ? since + passed : -1;
       return since >= ticks ? 'succeeded' : 'running';
     },
     stop,
@@ -50,9 +50,9 @@ export function begin(command: Command, body: Performer): Run {
       let seen: Doing = true;
       const hold = held(SETTLE + ticksFor(command.durationMs), () => seen === true, () => { body.look(null); });
       return {
-        advance() {
+        advance(passed) {
           seen = body.seeing();
-          return typeof seen === 'string' ? seen : hold.advance();
+          return typeof seen === 'string' ? seen : hold.advance(passed);
         },
         stop: hold.stop,
       };
@@ -80,9 +80,9 @@ export function begin(command: Command, body: Performer): Run {
       let gap: ReturnType<Performer['gap']> = Infinity;
       const hold = held(ticksFor(command.durationMs), () => typeof gap === 'number' && gap <= ON_TARGET, () => { body.reach(hand, null); });
       return {
-        advance() {
+        advance(passed) {
           gap = body.gap(hand);
-          return typeof gap === 'number' ? hold.advance() : gap;
+          return typeof gap === 'number' ? hold.advance(passed) : gap;
         },
         stop: hold.stop,
       };

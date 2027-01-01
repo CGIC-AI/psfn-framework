@@ -1,5 +1,5 @@
 import { LocalController, StageActions } from '../../src/lib/embodiment/actions/index.js';
-import { firstSnapshot, livedIn, resume, stateOf, type World } from '../../src/lib/embodiment/documents/index.js';
+import { firstSnapshot, idling, livedIn, resume, stateOf, type World } from '../../src/lib/embodiment/documents/index.js';
 import { createEmbodimentStage, type StageOptions } from '../../src/lib/embodiment/index.js';
 import { motionsOf, openAvatar } from '../../src/lib/embodiment/sidecars/index.js';
 import { WorldStore, type Assets } from '../../src/lib/embodiment/storage/index.js';
@@ -49,7 +49,7 @@ const fixture = {
       canvas, stage, actions, session, results, said, known: opened.state,
       local: new LocalController(actions.scheduler, (line) => { said.push(line); }),
       async save() {
-        world = livedIn(world, stage.snapshot()!);
+        world = idling(livedIn(world, stage.snapshot()!), stage.idle, Date.now() + 3_600_000);
         return writer.save(world, assets);
       },
       async close() {

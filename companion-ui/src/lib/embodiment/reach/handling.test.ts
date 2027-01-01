@@ -85,7 +85,7 @@ describe('Handling', () => {
     expect(handling.handles.group.visible).toBe(false);
   });
 
-  it.each(['Escape', 'pointercancel'])('gives a pinned hand back to its pin on %s', (way) => {
+  it.each(['pointerup', 'Escape', 'pointercancel', 'lostpointercapture', 'blur'])('gives a pinned hand back to its pin on %s', (way) => {
     posing.pin('leftHand', true);
     run(0.1);
     const pinned = posing.place('leftHand');
@@ -94,7 +94,7 @@ describe('Handling', () => {
     send('pointermove', [x + 20, y - 150]);
     run(0.4);
     expect(posing.place('leftHand').distanceTo(pinned)).toBeGreaterThan(0.1);
-    if (way === 'Escape') press('Escape'); else send('pointercancel', [x, y]);
+    if (way === 'Escape') press('Escape'); else if (way === 'blur') window.dispatchEvent(new Event('blur')); else send(way, [x + 20, y - 150]);
     run(0.6);
     expect(handling.holding).toBe(false);
     expect(posing.place('leftHand').distanceTo(pinned)).toBeLessThan(0.005);

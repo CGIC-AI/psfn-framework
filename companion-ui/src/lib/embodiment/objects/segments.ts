@@ -19,6 +19,10 @@ interface SegmentPlan {
   readonly mass: number;
   readonly region: BodyRegion;
 }
+/** What is flat: half of a hand from the wrist to the fingertips, through the palm, and across it, and half of a foot across, up, and along it, in metres. */
+const HAND = [0.075, 0.013, 0.036] as const;
+const FOOT = [0.038, 0.03, 0.1] as const;
+
 type Limb = 'UpperArm' | 'LowerArm' | 'Hand' | 'UpperLeg' | 'LowerLeg' | 'Foot';
 export type SegmentName = 'hips' | 'chest' | 'head' | `${Side}${Limb}`;
 const limbs = (side: Side): readonly (readonly [SegmentName, SegmentPlan])[] => [
@@ -27,7 +31,7 @@ const limbs = (side: Side): readonly (readonly [SegmentName, SegmentPlan])[] => 
   [`${side}Hand`, { from: [`${side}Hand`], to: [side === 'left' ? 0.15 : -0.15, 0, 0], radius: 0.034, mass: 0.4, region: 'hand' }],
   [`${side}UpperLeg`, { from: [`${side}UpperLeg`], to: [`${side}LowerLeg`], radius: 0.07, mass: 6.5, region: 'body' }],
   [`${side}LowerLeg`, { from: [`${side}LowerLeg`], to: [`${side}Foot`], radius: 0.05, mass: 2.6, region: 'body' }],
-  [`${side}Foot`, { from: [`${side}Foot`], to: [0, -0.04, 0.12], radius: 0.035, mass: 0.8, region: 'foot' }],
+  [`${side}Foot`, { from: [`${side}Foot`], to: [0, -0.09, 0.11], radius: FOOT[1], mass: 0.8, region: 'foot' }],
 ];
 const PLANS = new Map<SegmentName, SegmentPlan>([
   ['hips', { from: ['hips'], to: ['spine'], radius: 0.11, mass: 8, region: 'body' }],
@@ -35,8 +39,6 @@ const PLANS = new Map<SegmentName, SegmentPlan>([
   ['head', { from: ['head'], to: [0, 0.12, 0.01], radius: 0.085, mass: 4.5, region: 'head' }],
   ...limbs('left'), ...limbs('right'),
 ]);
-/** Half of a hand from the wrist to the fingertips, through the palm, and across it, in metres. */
-const HAND = [0.075, 0.013, 0.036] as const;
 
 /** A part of her in the world of Rapier. Its body sits at its joint and is turned like its bone. */
 export interface Segment {
@@ -83,7 +85,8 @@ export class Segments {
     const { ColliderDesc: Desc } = this.room.rapier;
     const { size } = this.figure;
     const middle = rod.clone().multiplyScalar(0.5);
-    const shape = name.endsWith('Hand') ? Desc.cuboid(...HAND.map(half => half * size) as [number, number, number])
+    const flat = name.endsWith('Hand') ? HAND : name.endsWith('Foot') ? FOOT : null;
+    const shape = flat ? Desc.cuboid(...flat.map(half => half * size) as [number, number, number])
       : Desc.capsule(rod.length() / 2, PLANS.get(name)!.radius * size).setRotation(new Quaternion().setFromUnitVectors(UP, rod.clone().normalize()));
     return shape.setTranslation(middle.x, middle.y, middle.z);
   }

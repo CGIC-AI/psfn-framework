@@ -6,6 +6,7 @@ import {
   CLIP_SCHEMA, firstSnapshot, sampleClip, stateOf, STUDIO, type Assets, type Clip, type RoomEdit, type Scene, type Transform, type World,
 } from '@cgic/psfn-embodiment/worlds';
 import { createProject, type OpenProject } from '../open-project.js';
+import { looksOf } from './kept-looks.js';
 
 /** For tests: a stage without a picture that keeps the promises of `editing/types.ts`, and a world to edit on it. */
 
@@ -258,6 +259,7 @@ export function fakeApp(change: (world: World) => World = world => world) {
       room.scene = to.scene;
       pose.take(to.snapshot.pose === undefined ? null : to.poses.get(to.snapshot.pose)!);
       wardrobe.outfit = { garments: to.snapshot.garments, shape: to.snapshot.shape };
+      wardrobe.tune(looksOf(to).springs);
     },
   });
   const standing = { x: 0, z: 0, yaw: 0 };

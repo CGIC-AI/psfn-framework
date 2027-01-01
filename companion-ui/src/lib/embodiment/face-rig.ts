@@ -43,6 +43,17 @@ export function parseLidPlan(extras: unknown): LidPlan {
   return plan?.schema === 'psfn.face/1' ? { closed: within(plan.closed, 1, 2), sink: within(plan.sink, 0, 0.01) } : { closed: 1, sink: 0 };
 }
 
+/** What a package says about the face, where the usual names do not do it. */
+export interface FacePlan {
+  /** The expression that shows a feeling. */
+  readonly aliases: Readonly<Record<string, string>>;
+  /** For each vowel that the model has no shape for: shares of other expressions. */
+  readonly vowels: Readonly<Record<string, Readonly<Record<string, number>>>>;
+  /** How much of a feeling stays on the lips while she speaks, 0 to 1. At 0 she smiles with cheeks and eyes alone. */
+  readonly lipsWhileTalking: number;
+}
+const USUAL: FacePlan = { aliases: {}, vowels: {}, lipsWhileTalking: 0.6 };
+
 interface SinkingEye { readonly bone: Object3D; readonly rest: Vector3; readonly back: Vector3 }
 
 /**
@@ -59,10 +70,18 @@ export class FaceRig {
   private readonly blinks: readonly string[];
 
   private readonly eyes: readonly SinkingEye[];
+  /** What stands in for a vowel, and how much of it. */
+  private readonly substitutes: readonly (readonly [vowel: typeof VISEMES[number], name: string, share: number])[];
 
   /** She has to stand at rest. */
-  constructor(private readonly vrm: VRM, { closed, sink }: LidPlan = parseLidPlan(null)) {
+  constructor(private readonly vrm: VRM, { closed, sink }: LidPlan = parseLidPlan(null), private readonly plan: FacePlan = USUAL) {
     const manager = vrm.expressionManager;
+    this.substitutes = VISEMES.filter(name => !manager?.getExpression(name)?.binds.length)
+      .flatMap(name => Object.entries(plan.vowels[name] ?? {}).map(([other, share]) => [name, other, share] as const));
+    for (const [, name] of this.substitutes) {
+      const face = manager?.getExpression(name);
+      if (face) face.overrideMouth = face.overrideBlink = 'none';
+    }
     this.blinks = manager?.getExpression('blink') ? ['blink'] : ['blinkLeft', 'blinkRight'];
     for (const name of closed > 1 ? this.blinks : []) {
       const blink = manager?.getExpression(name);
@@ -105,14 +124,18 @@ export class FaceRig {
       if (feature) feature.weight += weight * share;
     }
     // A smile stays a hint of a smile between two words instead of snapping back.
-    const room = 1 - 0.4 * mouth.talking - 0.45 * mouth.open;
+    const room = Math.max(0, 1 - (1 - this.plan.lipsWhileTalking) * mouth.talking - 0.45 * mouth.open);
+    const spoken = new Map<string, number>();
+    for (const [vowel, name, share] of this.substitutes) spoken.set(name, (spoken.get(name) ?? 0) + mouth.shape[vowel] * share);
     let closed = 0;
     for (const { face, lips, closes, weight } of this.features.values()) {
-      face.weight = Math.min(1, weight);
-      lips.weight = face.weight * room;
+      const own = spoken.get(face.expressionName) ?? 0;
+      face.weight = Math.min(1, weight + own);
+      lips.weight = Math.min(1, Math.min(1, weight) * room + own);
       closed += face.weight * closes;
     }
-    for (const name of VISEMES) manager.setValue(name, mouth.shape[name]);
+    for (const [name, weight] of spoken) if (!this.features.has(name)) manager.setValue(name, weight);
+    for (const name of VISEMES) manager.setValue(name, mouth.shape[name] + (spoken.get(name) ?? 0));
     for (const name of this.blinks) manager.setValue(name, lids * (1 - Math.min(1, closed)));
     const under = smoothstep((Math.max(lids, closed) - 0.55) / 0.35);
     for (const { bone, rest, back } of this.eyes) bone.position.copy(rest).addScaledVector(back, under);
@@ -120,8 +143,11 @@ export class FaceRig {
 
   /** The expression that shows a feeling on this model, and how strongly. */
   private nameOf(mood: EmbodimentExpression): readonly [string, number] | null {
-    if (PRESETS[mood] === null) return null;
-    return this.vrm.expressionManager?.getExpression(mood) ? [mood, 1] : PRESETS[mood];
+    const usual = PRESETS[mood];
+    if (usual === null) return null;
+    const alias = this.plan.aliases[mood];
+    if (alias !== undefined) return alias === usual[0] ? usual : [alias, 1];
+    return this.vrm.expressionManager?.getExpression(mood) ? [mood, 1] : usual;
   }
 
   private binds(expression: VRMExpression | null | undefined): VRMExpressionMorphTargetBind[] {

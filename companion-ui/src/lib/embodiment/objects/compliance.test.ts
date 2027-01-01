@@ -108,6 +108,25 @@ describe.each(SIDES)('the %s arm moved by forces', (side) => {
   });
 });
 
+it.each([30, 60, 72, 90, 144])('goes back to the pose when the simulation is lost at %i pictures a second, also after one that came late', async (rate) => {
+  const shop = await Workshop.open(read);
+  const { objects, companion } = shop;
+  const goal = new Vector3(1.3, 1.1, 0.25);
+  objects.yields('right', true);
+  companion.posing!.reach('rightHand', goal, { owner: PERSON });
+  const bones = ['rightUpperArm', 'rightLowerArm', 'rightHand'] as const;
+  const expectSound = (): void => { for (const bone of bones) expect(shop.bone(bone).toArray().every(Number.isFinite), bone).toBe(true); };
+  companion.stepped = expectSound;
+  const pictures = (count: number): void => { for (let at = 0; at < count; at += 1) shop.picture(1 / rate, expectSound); };
+  pictures(rate * 1.5);
+  shop.picture(0.25, expectSound);
+  const hand = [...objects.room.world.bodies.getAll()].filter(body => body.isDynamic() && (body.collider(0).collisionGroups() >>> 16) === KIND.right).at(-1)!;
+  for (let picture = 0; picture < rate && objects.yielding('right'); picture += 1) { hand.setTranslation({ x: NaN, y: 0, z: 0 }, true); pictures(1); }
+  expect([objects.yielding('right'), objects.failure('right')]).toEqual([false, 'notFinite']);
+  pictures(rate * 1.5);
+  expect(shop.bone('rightHand').distanceTo(goal)).toBeLessThan(0.003);
+});
+
 it('tells how a hand of the person touches her, front and back apart', async () => {
   const shop = await Workshop.open(read);
   const { objects } = shop;
@@ -130,6 +149,19 @@ it('tells how a hand of the person touches her, front and back apart', async () 
   expect(begun('arm')).toBeGreaterThan(begun('back'));
   expect(told.filter(({ phase }) => phase === 'begin')).toHaveLength(told.length / 2);
   expect(told.every(event => event.source === 'userRight' && (event.phase === 'end' || (event.intensity > 0 && event.intensity <= 1)))).toBe(true);
+});
+
+it('feels her foot as far as its flat sole goes, also beside its middle', async () => {
+  const shop = await Workshop.open(read);
+  const ankle = shop.bone('leftFoot');
+  const touched = (ahead: number, aside: number): boolean => {
+    // She looks along x, so her left is at -z.
+    shop.objects.operate([{ source: 'userRight', place: new Vector3(ankle.x + ahead, 0.03, ankle.z - aside), radius: 0.01 }]);
+    shop.run(0.05);
+    return shop.objects.touches.some(({ region }) => region === 'foot');
+  };
+  for (const aside of [-0.03, 0.03]) for (const ahead of [-0.03, 0.05, 0.14]) expect(touched(ahead, aside), `${ahead} ${aside}`).toBe(true);
+  for (const [ahead, aside] of [[0.3, 0], [-0.15, 0], [0.05, 0.1]] as const) expect(touched(ahead, aside), `${ahead} ${aside}`).toBe(false);
 });
 
 it('gives the same pose again for the same steps', async () => {

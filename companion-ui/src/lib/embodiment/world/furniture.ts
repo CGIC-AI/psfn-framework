@@ -22,11 +22,11 @@ function dice(seed: number): () => number {
   return () => (state = state * 48271 % 2147483647) / 2147483647;
 }
 
-/** A picture drawn here. Where nothing can be drawn it stays white. */
+/** A picture drawn here. Where nothing can be drawn it stays white, and without a page there is none. */
 function drawn(size: number, draw: (context: CanvasRenderingContext2D, random: () => number) => void): CanvasTexture {
-  const canvas = document.createElement('canvas');
-  canvas.width = canvas.height = size;
-  const context = canvas.getContext('2d');
+  const canvas = globalThis.document?.createElement('canvas');
+  if (canvas) canvas.width = canvas.height = size;
+  const context = canvas?.getContext('2d');
   if (context) draw(context, dice(size + 7));
   const texture = new CanvasTexture(canvas);
   texture.colorSpace = SRGBColorSpace;

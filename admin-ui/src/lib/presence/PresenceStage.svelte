@@ -32,7 +32,7 @@
     turn: TurnState;
     movements: PresenceView['movements'];
     picks: PresenceView['picks'];
-    voice: AnalyserNode | null;
+    voice: AnalyserNode | (() => number) | null;
     /** Told whenever she comes into sight or leaves it. */
     onShown: (shown: boolean) => void;
     /** Told how she is shown here, whenever that changes. */

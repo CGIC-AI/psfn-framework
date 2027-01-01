@@ -48,6 +48,16 @@ export function snapped({ object, anchor }: Target, { p: [x, y, z], q }: Transfo
   return { p: [inside(x, width, reach[0]), grounded ? reach[1] : y, inside(z, depth, reach[2])], q };
 }
 
+/**
+ * The same for what a hand in the room itself holds, which changes place, height and turn at once. It stays as upright as
+ * it was. What has weight finds its own ground, so only furniture is kept on the floor.
+ */
+export function snappedInHand(target: Target, from: Transform, { p, q }: Transform, { step, angle, floor }: Snap, size: Scene['size']): Transform {
+  const keeps = { step, angle, floor: floor && (target.anchor !== null || target.object.mass === 0) };
+  const faced = snapped(target, turned({ p, q: from.q }, headingOf(q) - headingOf(from.q)), 'turn', keeps, size);
+  return snapped(target, snapped(target, faced, 'height', keeps, size), 'floor', keeps, size);
+}
+
 /** The anchor as its object sees it, from where it is in the room. */
 export const localTo = (object: Transform, world: Transform): Transform => {
   const { p, q } = within(inverse(object), world);

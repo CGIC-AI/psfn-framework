@@ -117,12 +117,14 @@ class FakeSession extends Listened {
 /** What a session draws on: a picture of its own with both eyes side by side, as in a real headset, and not the canvas. */
 class FakeLayer {
   readonly framebuffer: WebGLFramebuffer;
-  readonly framebufferWidth = PICTURE.wide * 2;
-  readonly framebufferHeight = PICTURE.high;
+  readonly framebufferWidth: number;
+  readonly framebufferHeight: number;
   readonly ignoreDepthValues = true;
-  readonly fixedFoveation = 0;
+  fixedFoveation = 0;
 
-  constructor(_session: XRSession, private readonly gl: WebGL2RenderingContext) {
+  constructor(_session: XRSession, private readonly gl: WebGL2RenderingContext, { framebufferScaleFactor = 1 }: XRWebGLLayerInit = {}) {
+    this.framebufferWidth = Math.round(PICTURE.wide * 2 * framebufferScaleFactor);
+    this.framebufferHeight = Math.round(PICTURE.high * framebufferScaleFactor);
     const before = gl.getParameter(gl.FRAMEBUFFER_BINDING) as WebGLFramebuffer | null;
     this.framebuffer = gl.createFramebuffer();
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.framebuffer);
@@ -137,7 +139,8 @@ class FakeLayer {
   }
 
   getViewport({ eye }: XRView): { x: number; y: number; width: number; height: number } {
-    return { x: eye === 'right' ? PICTURE.wide : 0, y: 0, width: PICTURE.wide, height: PICTURE.high };
+    const width = this.framebufferWidth / 2;
+    return { x: eye === 'right' ? width : 0, y: 0, width, height: this.framebufferHeight };
   }
 
   /** What both eyes saw last, as rows from the bottom up. */

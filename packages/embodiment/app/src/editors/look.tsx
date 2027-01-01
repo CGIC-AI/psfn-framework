@@ -2,10 +2,11 @@ import { useMemo, useState } from 'react';
 import {
   STAGE_BACKDROPS, STAGE_LIGHTS, STAGE_LOOKS, type Outfit, type QualityChoice, type SpringTuning, type StageBackdrop, type Wardrobe,
 } from '@cgic/psfn-embodiment';
+import { withLooks, type WorldLooks } from '@cgic/psfn-embodiment/worlds';
 import { useEngine } from '../context.js';
 import { said, title } from '../words.js';
 import { chainsOf } from './chains.js';
-import { readLooks, writeLooks, type KeptLooks } from './kept-looks.js';
+import { canKeep, looksOf } from './kept-looks.js';
 import { idOf } from './names.js';
 import { Choice, FileButton, NameForm, PickList, Problem, Question, RangeField } from './parts.js';
 import type { EditorProps } from './props.js';
@@ -16,7 +17,7 @@ const NOTHING = '';
 const QUALITIES = ['auto', 'light', 'high', 'ultra'] as const satisfies readonly QualityChoice[];
 const QUALITY: Readonly<Record<QualityChoice, string>> = { auto: 'As the device can', light: 'Light', high: 'High', ultra: 'Highest' };
 const percent = (share: number): string => `${Math.round(share * 100)} %`;
-const KEEPS_NOTHING = 'This browser keeps nothing for this page, so this will be gone when you leave it.';
+const TOO_MANY = 'There are as many saved looks as a world can have. Remove one first.';
 
 export function LookPanel(props: EditorProps) {
   const { stage } = props;
@@ -46,23 +47,25 @@ export function LookPanel(props: EditorProps) {
 
 function Clothes({ project, wardrobe, onProblem }: EditorProps & { readonly wardrobe: Wardrobe; readonly onProblem: (why: string | null) => void }) {
   const world = useWorld(project);
-  const { rigId } = world.avatar;
   const chains = useMemo(() => chainsOf(world, project.assets), [world.avatar, project]);
-  const [kept, setKept] = useState<KeptLooks>(() => readLooks(rigId));
-  const [springs, setSprings] = useState(() => wardrobe.saved().springs);
+  const kept = looksOf(world);
+  const { springs } = kept;
   const [listed, setListed] = useState<string | null>(null);
   const [replacing, setReplacing] = useState<string | null>(null);
   /** What she is changing into. Null when she is done, or when it did not work. */
   const [wanted, setWanted] = useState<Outfit | null>(null);
   const { garments, shape } = wanted ?? world.snapshot;
 
-  const change = async (label: string, next: Outfit, go: () => Promise<void>): Promise<void> => {
+  const change = async (label: string, next: Outfit, go: () => Promise<void>, looks?: WorldLooks): Promise<void> => {
     onProblem(null);
     setWanted(next);
     try {
       await go();
       const { garments: worn, shape: built } = wardrobe.outfit;
-      project.commit(label, one => ({ ...one, snapshot: { ...one.snapshot, garments: worn, shape: built } }));
+      project.commit(label, (one) => {
+        const dressed = { ...one, snapshot: { ...one.snapshot, garments: worn, shape: built } };
+        return looks ? withLooks(dressed, looks) : dressed;
+      });
     } catch (error) {
       onProblem(`${said(error)} She keeps what she has on.`);
     } finally {
@@ -70,16 +73,17 @@ function Clothes({ project, wardrobe, onProblem }: EditorProps & { readonly ward
       setWanted(now => (now === next ? null : now));
     }
   };
-  const store = (next: KeptLooks): void => {
-    setKept(next);
-    onProblem(writeLooks(rigId, next) ? null : KEEPS_NOTHING);
+  const store = (label: string, next: WorldLooks): boolean => {
+    const fits = canKeep(world, next);
+    onProblem(fits ? null : TOO_MANY);
+    if (fits) project.commit(label, one => withLooks(one, next));
+    return fits;
   };
-  const tune = (next: Readonly<Record<string, SpringTuning>>): void => {
+  const tune = (label: string, next: Readonly<Record<string, SpringTuning>>): void => {
     try { wardrobe.tune(next); } catch (error) { onProblem(said(error)); return; }
-    setSprings(next);
-    store({ ...kept, springs: next });
+    store(label, { ...kept, springs: next });
   };
-  const save = (id: string): void => { store({ ...kept, looks: { ...kept.looks, [id]: wardrobe.saved() } }); setListed(id); };
+  const save = (id: string): void => { if (store(`Save ${title(id).toLowerCase()}`, { ...kept, looks: { ...kept.looks, [id]: wardrobe.saved() } })) setListed(id); };
   const slide = (id: string, to: number): void => {
     const next = { ...Object.fromEntries(Object.entries(shape).filter(([one]) => one !== id)), ...(to !== 0 && { [id]: to }) };
     void change(`Change ${title(id).toLowerCase()}`, { garments, shape: next }, () => wardrobe.wear({ shape: next }));
@@ -130,21 +134,17 @@ function Clothes({ project, wardrobe, onProblem }: EditorProps & { readonly ward
         }}
       />
       {replacing !== null && <Question yes="Replace it" onNo={() => { setReplacing(null); }} onYes={() => { setReplacing(null); save(replacing); }}>There is a look called {title(replacing)} already.</Question>}
-      <PickList label="Saved looks" items={Object.keys(kept.looks).map(id => ({ id }))} selected={listed} empty="Your saved looks will be here. They stay on this device." onSelect={setListed} />
+      <PickList label="Saved looks" items={Object.keys(kept.looks).map(id => ({ id }))} selected={listed} empty="Your saved looks will be here. They belong to this world." onSelect={setListed} />
       {listed !== null && kept.looks[listed] && (
         <div className="editor-row" role="group" aria-label={title(listed)}>
           <button
             type="button" className="editor-main"
             onClick={() => {
               const look = kept.looks[listed]!;
-              void change(`Wear ${title(listed).toLowerCase()}`, { garments: look.garments, shape: look.shape }, async () => {
-                await wardrobe.assume(look);
-                setSprings(look.springs);
-                store({ ...kept, springs: look.springs });
-              });
+              void change(`Wear ${title(listed).toLowerCase()}`, { garments: look.garments, shape: look.shape }, () => wardrobe.assume(look), { ...kept, springs: look.springs });
             }}
           >Wear it</button>
-          <button type="button" onClick={() => { const { [listed]: _gone, ...looks } = kept.looks; store({ ...kept, looks }); setListed(null); }}>Remove</button>
+          <button type="button" onClick={() => { const { [listed]: _gone, ...looks } = kept.looks; store(`Remove ${title(listed).toLowerCase()}`, { ...kept, looks }); setListed(null); }}>Remove</button>
         </div>
       )}
       {chains.length > 0 && <h3>How things swing</h3>}
@@ -154,10 +154,10 @@ function Clothes({ project, wardrobe, onProblem }: EditorProps & { readonly ward
           {(['stiffness', 'drag', 'gravity'] as const).map(key => (
             <RangeField
               key={key} label={title(key)} value={springs[id]?.[key] ?? 1} min={bounds[key].min} max={bounds[key].max} say={factor => `× ${factor.toFixed(2)}`}
-              onCommit={(factor) => { tune({ ...springs, [id]: { ...springs[id], [key]: factor } }); }}
+              onCommit={(factor) => { tune(`Change how ${title(id).toLowerCase()} swings`, { ...springs, [id]: { ...springs[id], [key]: factor } }); }}
             />
           ))}
-          <div className="editor-row"><button type="button" disabled={!springs[id]} onClick={() => { const { [id]: _gone, ...others } = springs; tune(others); }}>Reset {title(id).toLowerCase()}</button></div>
+          <div className="editor-row"><button type="button" disabled={!springs[id]} onClick={() => { const { [id]: _gone, ...others } = springs; tune(`Reset ${title(id).toLowerCase()}`, others); }}>Reset {title(id).toLowerCase()}</button></div>
         </div>
       ))}
     </>

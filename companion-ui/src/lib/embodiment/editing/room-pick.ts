@@ -6,7 +6,7 @@ import type { SceneObject, Transform } from '../world/scene.js';
 export const HIT = 22;
 
 /** Something that can be picked, and where it is. */
-interface Solid { readonly object: SceneObject; readonly at: Transform }
+export interface Solid { readonly object: SceneObject; readonly at: Transform }
 interface Aim {
   readonly ray: Ray;
   /** How many metres a CSS pixel is at this place. */
@@ -16,7 +16,7 @@ interface Aim {
 }
 
 /** How far a ray goes until it meets a solid shape that is `more` thicker on every side; null when it misses or begins inside. */
-function meets({ object: { shape, size: [x, y, z] }, at: { p, q } }: Solid, ray: Ray, least = 0): number | null {
+export function meets({ object: { shape, size: [x, y, z] }, at: { p, q } }: Solid, ray: Ray, least = 0): number | null {
   const back = new Matrix4().compose(new Vector3(...p), new Quaternion(...q), new Vector3(1, 1, 1)).invert();
   const { origin, direction } = new Ray().copy(ray).applyMatrix4(back);
   const half = new Vector3(Math.max(x / 2, least), Math.max(y / 2, least), Math.max(z / 2, least));

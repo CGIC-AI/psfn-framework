@@ -1,5 +1,5 @@
 import type { StageMotion } from '../companion.js';
-import { ENDINGS } from '../documents/read.js';
+import { ENDINGS, readJson } from '../documents/read.js';
 import { MAX_MODEL_BYTES } from '../model-file.js';
 import { checkModel } from '../storage/model-limits.js';
 import { SIDECARS, VOWELS, type ClipEntry, type GarmentEntry, type SidecarRole, type Sidecars } from './formats.js';
@@ -73,7 +73,8 @@ export async function openAvatar(open: (path: string) => Promise<ArrayBuffer>, s
 
 function parse(data: ArrayBuffer, at: string): unknown {
   if (data.byteLength > MOST_TEXT) wrong(at, 'is too large');
-  try { return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(data)); } catch { return wrong(at, 'is not valid JSON'); }
+  const value = readJson(data);
+  return value === undefined ? wrong(at, 'is not valid JSON, or says something twice') : value;
 }
 
 /** Every name in a sidecar has to mean something in the model or in another sidecar. */
@@ -95,6 +96,12 @@ function check(manifest: AvatarPackageManifest, names: ModelNames, sidecars: Par
   if (expressions) {
     need('expressions', names.expressions, 'expression', [...Object.values(expressions.aliases), ...Object.values(expressions.vowels).flatMap(mix => Object.keys(mix))]);
   }
+  for (const name of Object.values(expressions?.aliases ?? {})) if (/^(?:blink|look)/u.test(name) || VOWELS.some(vowel => vowel === name)) wrong(inside('expressions'), `"${name}" shows no feeling`);
+  for (const mix of Object.values(expressions?.vowels ?? {})) for (const name of Object.keys(mix)) if (/^(?:blink|look)/u.test(name)) wrong(inside('expressions'), `"${name}" is no shape for a mouth`);
+  const places = [...body?.attachments ?? [], ...senses?.anchors ?? []].map(one => one.id);
+  const twice = places.find((name, at) => places.indexOf(name) !== at);
+  if (twice !== undefined) wrong(inside('senses'), `"${twice}" is the name of two places on her`);
+  if (senses?.anchors.some(({ sense, bone }) => sense === 'sight' && bone !== 'head')) wrong(inside('senses'), 'she sees from somewhere else than her head');
   const clips = new Set(animations?.clips.map(({ id: clip }) => clip));
   for (const { path: name } of animations?.clips ?? []) file(name, inside('animations'));
   need('behavior', clips, 'clip', Object.keys(behavior?.idle ?? {}));
@@ -155,11 +162,11 @@ export const motionsOf = ({ sidecars, file }: AvatarPackage): readonly StageMoti
   (sidecars.animations?.clips ?? []).map(({ path: name, mask: _mask, root: _root, ...motion }: ClipEntry) => ({ ...motion, data: file(name) }));
 
 /** What a figure has to do without, for whoever wonders why. All of it is allowed. */
-export function missingIn({ bones, expressions, springs }: ModelNames): readonly string[] {
+export function missingIn({ bones, expressions, springs }: ModelNames, { expressions: said }: Partial<Sidecars> = {}): readonly string[] {
   const without = (known: ReadonlySet<string>, wanted: readonly string[]): boolean => !wanted.some(name => known.has(name));
   return [
     ...(without(bones, ['leftEye', 'rightEye']) ? ['eye bones: she turns only her head to look at somebody'] : []),
-    ...(without(expressions, VOWELS) ? ['mouth shapes: her lips stay closed while she speaks'] : []),
+    ...(without(expressions, VOWELS) && Object.keys(said?.vowels ?? {}).length === 0 ? ['mouth shapes: her lips stay closed while she speaks'] : []),
     ...(without(expressions, ['blink', 'blinkLeft', 'blinkRight']) ? ['a blink'] : []),
     ...(without(bones, ['leftIndexProximal', 'rightIndexProximal']) ? ['finger bones: her hands keep their shape'] : []),
     ...(springs.size === 0 ? ['springs: nothing about her swings'] : []),

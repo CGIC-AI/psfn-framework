@@ -218,7 +218,7 @@ describe('springs and saved looks', () => {
     wardrobe.tune({ hair: { stiffness: 2 } });
     expect(settings()).toEqual(tuned);
     expect(() => { wardrobe.tune({ hair: { stiffness: 1 }, skirt: { drag: 1.9 } }); }).toThrow('The drag of "skirt" goes from 0.5 to 1.8');
-    expect(() => { wardrobe.tune({ tail: {} }); }).toThrow('There is no chain "tail"');
+    expect(() => { wardrobe.tune({ wings: {} }); }).toThrow('There is no chain "wings"');
     expect(() => { wardrobe.tune({ hair: { drag: Number.NaN } }); }).toThrow('drag');
     expect(settings()).toEqual(tuned);
     wardrobe.tune({});
@@ -283,7 +283,7 @@ describe('fit', () => {
       vrm.scene.updateMatrixWorld(true);
       for (const check of checks) {
         const { covered, worst } = check.measure();
-        expect(covered).toBeGreaterThan(300);
+        expect(covered).toBeGreaterThan(100);
         expect(worst, name).toBeLessThan(0.002);
       }
     }

@@ -8,6 +8,9 @@ export type ToWorker =
 
 interface Step {
   readonly kind: 'step';
+  /** Both come back with the answer: whether she has been put somewhere else since, and which question this was. */
+  readonly generation: number;
+  readonly tick: number;
   readonly dt: number;
   readonly settle: boolean;
   /** Small steps a second. */
@@ -42,11 +45,11 @@ async function answer(message: ToWorker): Promise<void> {
   }
   if (!solver) throw new Error('The physics was asked to move before it was built.');
   const start = performance.now();
-  const { bones, capsules, results, dt, settle, rate, touch } = message;
+  const { generation, tick, bones, capsules, results, dt, settle, rate, touch } = message;
   solver.rate = rate;
   const moved = solver.step(bones, capsules, dt, settle, touch);
   results.forEach(({ positions, normals }, part) => { solver?.read(part, positions, normals); });
-  scope.postMessage({ kind: 'stepped', moved, milliseconds: performance.now() - start, bones, capsules, results },
+  scope.postMessage({ kind: 'stepped', generation, tick, moved, milliseconds: performance.now() - start, bones, capsules, results },
     [bones.buffer, capsules.buffer, ...results.flatMap(({ positions, normals }) => [positions.buffer, normals.buffer])]);
 }
 

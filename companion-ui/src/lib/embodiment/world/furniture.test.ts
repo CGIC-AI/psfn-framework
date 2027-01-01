@@ -1,13 +1,11 @@
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+// @vitest-environment node
+import { expect, it, vi } from 'vitest';
 import { Box3, BoxGeometry, Mesh, MeshStandardMaterial, Texture, Vector3, type Object3D } from 'three';
 import { changeScene, type RoomEdit } from '../documents/room-edits.js';
 import { RoomView } from './furniture.js';
 import { Room } from './room.js';
 import type { Scene, SceneObject } from './scene.js';
 import { STUDIO } from './studio.js';
-
-beforeEach(() => { vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null); });
-afterEach(() => { vi.restoreAllMocks(); });
 
 const object = (id: string, { world, ...more }: Omit<SceneObject, 'id' | 'mass' | 'anchors'>): SceneObject => ({ id, world, mass: 0, anchors: [], ...more });
 /** The group of an object: the one that stands in its place and is no shade on the floor. */

@@ -43,6 +43,27 @@ export function skeletonOf(front: 1 | -1, places: Readonly<Partial<Record<JointN
   return { front, joints, index: Object.fromEntries(JOINTS.map(name => [name, present.indexOf(name)])) as Record<JointName, number> };
 }
 
+/** Parts that make one figure hold a pose differently than another, each from a joint to one below it. */
+const MEASURED: readonly (readonly [JointName, JointName])[] = [
+  ['hips', 'head'], ['leftUpperArm', 'rightUpperArm'], ['leftUpperArm', 'leftLowerArm'], ['leftLowerArm', 'leftHand'],
+  ['leftUpperLeg', 'rightUpperLeg'], ['leftUpperLeg', 'leftLowerLeg'], ['leftLowerLeg', 'leftFoot'],
+];
+
+/**
+ * A short text that says for what kind of figure something was made: which joints she lacks, and how long her parts are, in
+ * hundredths of `height`. Her size and where she looks at rest do not matter.
+ */
+export function rigOf({ joints, index }: Skeleton, height: number): string {
+  const rest = joints.reduce<Vector3[]>((places, { parent, offset }) => [...places, parent < 0 ? offset : offset.clone().add(places[parent]!)], []);
+  const long = MEASURED.map(([from, to]) => Math.round(rest[index[from]]!.distanceTo(rest[index[to]]!) / height * 100));
+  return [JOINTS.filter(name => index[name] < 0).join('+') || 'all', ...long].join('/');
+}
+/** Whether two of those texts mean the same kind of figure. Rounding may have pushed a length one further. */
+export function isSameRig(one: string, other: string): boolean {
+  const [[lacks, ...long], [without, ...lengths]] = [one.split('/'), other.split('/')];
+  return lacks === without && long.length === lengths.length && long.every((length, at) => Math.abs(Number(length) - Number(lengths[at])) <= 1);
+}
+
 /** How each joint is turned against the one it hangs on, and where the hips are. */
 export interface Turns { readonly hips: Vector3; readonly turns: readonly Quaternion[] }
 

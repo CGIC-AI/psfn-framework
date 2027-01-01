@@ -62,7 +62,7 @@ export function ImportWorld() {
 export function Arrived({ arrival, change }: { readonly arrival: Arrival; readonly change: (next: Arrival | null) => void }) {
   const engine = useEngine();
   const [wrong, setWrong] = useState<string | null>(null);
-  const { id, missing, world: { avatar, scene, poses, clips } } = arrival;
+  const { id, missing, world: { avatar, scene, poses, clips, snapshot } } = arrival;
   const supply = async (files: readonly File[]): Promise<void> => {
     setWrong(null);
     try {
@@ -74,7 +74,7 @@ export function Arrived({ arrival, change }: { readonly arrival: Arrival; readon
   const count = (number: number, one: string, many: string): string => `${number} ${number === 1 ? one : many}`;
   return (
     <section className="arrival" aria-label="What is in this world">
-      <h2>{worldTitle(id)}</h2>
+      <h2>{worldTitle(id, snapshot.name)}</h2>
       <dl>
         <dt>Figure</dt><dd>{title(avatar.id)}</dd>
         <dt>Licence</dt><dd>{avatar.license}</dd>

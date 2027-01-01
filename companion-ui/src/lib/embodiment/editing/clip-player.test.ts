@@ -105,7 +105,7 @@ describe('ClipPlayer', () => {
       scene.run(1, rate, () => { at[scene.player.state!.tick] = turns(scene.vrm); });
       expect(scene.player.state, `${rate}`).toMatchObject({ playing: true });
       expect(Math.abs(scene.player.state!.tick - 60)).toBeLessThanOrEqual(1);
-      expect(scene.companion.steps - steps).toBe(scene.player.state!.tick + 1);
+      expect(scene.companion.steps - steps).toBe(scene.player.state!.tick);
       if (seen.length === 0) seen.push(...at);
       else at.forEach((turned, tick) => { if (seen[tick]) expect(widest(turned, seen[tick]), `${rate} at ${tick}`).toBeLessThan(1e-4); });
     }

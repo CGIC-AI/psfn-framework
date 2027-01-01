@@ -134,11 +134,13 @@ it('can take a thing that was not in the room when she came in', async () => {
   shop.run(3);
   expect(companion.things!.holds('left')).toBe('mug');
   expect(room.place('mug')!.p[1]).toBeGreaterThan(0.88);
-  // Something new comes, and her hand begins anew with it. What she held comes to rest and does not float.
-  edit(shop, { kind: 'add', object: cup });
-  shop.run(3);
-  expect(companion.things!.holds('left')).toBeNull();
-  expect(companion.things!.room.rests(companion.things!.room.props.get('mug')!)).toBe(true);
+  // Something new comes, and she keeps what she holds.
+  const held = room.place('mug')!.p;
+  edit(shop, { kind: 'add', object: { ...cup, world: { p: [1.7, 0.81, -0.4], q: [0, 0, 0, 1] } } });
+  shop.run(1, () => { expect(Math.hypot(...room.place('mug')!.p.map((one, axis) => one - held[axis]!))).toBeLessThan(0.02); });
+  expect(companion.things!.holds('left')).toBe('mug');
+  // The new thing is there for her other hand.
+  expect(companion.things!.pickUp('right', 'cupGrip')).not.toBe('missingTarget');
 });
 
 it('gives way to a finger on her arm only when it shall', async () => {
@@ -243,4 +245,56 @@ it('opens the things of a room for the last who asked, and frees what came too l
   expect(freed).toHaveBeenCalledOnce();
   expect(companion.objects).toBeNull();
   vi.restoreAllMocks();
+});
+
+it('lets the person carry a thing in their own hand: other things stop it, and it stands or falls where they let go', async () => {
+  const shop = await Workshop.open(read);
+  const live = shop.companion.objects!;
+  const { objects, room } = shop;
+  const Q = [0, 0, 0, 1] as const;
+  /** The hand goes there within half a second and then waits. */
+  const lead = (x: number, y: number, z: number): void => {
+    const from = placeOf(shop);
+    for (let step = 1; step <= 60; step += 1) {
+      const p = from.clone().lerp(new Vector3(x, y, z), Math.min(1, step / 30)).toArray();
+      expect(live.lead('cup', { p, q: Q })).toBe(true);
+      shop.run(1 / 60);
+    }
+  };
+  expect(live.take('desk')).toBeNull();
+  // Out of her own hand as well.
+  objects.pickUp('left', 'cupGrip');
+  shop.run(3);
+  expect(objects.holds('left')).toBe('cup');
+  expect(live.take('cup')).not.toBeNull();
+  expect(objects.holds('left')).toBeNull();
+  lead(1.7, 1.2, 0.4);
+  expect(placeOf(shop).distanceTo(new Vector3(1.7, 1.2, 0.4))).toBeLessThan(0.005);
+  expect(objects.pickUp('left', 'cupGrip')).toBe('busy');
+  // The desk is in the way.
+  lead(1.7, 0.5, 0.4);
+  expect(placeOf(shop).y).toBeGreaterThan(0.8);
+  live.leave('cup', true);
+  shop.run(2);
+  expect(placeOf(shop).y).toBeCloseTo(0.81, 2);
+  expect(live.rest('cup')).toBe(room.place('cup'));
+  // On the floor it may stand as well, which is lower than where it was.
+  live.take('cup');
+  lead(0.9, 1.1, 0.9);
+  lead(0.9, 0.08, 0.9);
+  live.leave('cup', true);
+  shop.run(3);
+  expect(placeOf(shop).distanceTo(new Vector3(0.9, 0.05, 0.9))).toBeLessThan(0.02);
+  // A hand that is lost has moved nothing.
+  live.take('cup');
+  lead(0.5, 1, 1.5);
+  live.leave('cup', false);
+  shop.run(0.5);
+  expect(placeOf(shop).distanceTo(new Vector3(0.9, 0.05, 0.9))).toBeLessThan(0.02);
+  // Somebody else who moves it takes it out of that hand.
+  live.take('cup');
+  lead(0.5, 1, 1.5);
+  room.move('cup', CUP);
+  shop.run(0.1);
+  expect(live.lead('cup', { p: [0, 1, 0], q: Q })).toBe(false);
 });

@@ -3,7 +3,7 @@ import type { RoomEdit } from '../documents/room-edits.js';
 import { within } from '../world/place.js';
 import type { Room } from '../world/room.js';
 import type { Scene, Transform } from '../world/scene.js';
-import { findTarget, keyWay, localTo, RoomDrag, snapped, turned, type Grip, type Snap, type Target } from './room-drag.js';
+import { findTarget, keyWay, localTo, RoomDrag, snapped, snappedInHand, turned, type Grip, type Snap, type Target } from './room-drag.js';
 import type { Point, RoomEditingHost, RoomSubject } from './room-host.js';
 import { pixelAt, RoomMarks } from './room-marks.js';
 import { pickSolid } from './room-pick.js';
@@ -24,7 +24,7 @@ interface Moving {
   readonly target: Target;
   readonly from: Transform;
   now: Transform;
-  /** Null for the keys. */
+  /** Null for the keys, and for a hand in the room. */
   readonly finger: { readonly pointer: number; readonly down: Point; readonly drag: RoomDrag; strayed: boolean } | null;
 }
 
@@ -36,6 +36,12 @@ export interface RoomEditor extends RoomEditing {
   readonly holding: boolean;
   /** A finger goes down. True when it belongs to the room and must neither touch her nor turn the view. */
   touch: (event: PointerEvent) => boolean;
+  /** A hand in the room itself takes an object, one at a time. Gives back where it is, or null when nobody can take it. */
+  take: (id: string) => Transform | null;
+  /** Where that hand wants it. False when it does not hold it any more. */
+  carry: (id: string, to: Transform) => boolean;
+  /** `meant`: one finished edit. Otherwise it goes back to where it was. */
+  letGo: (id: string, meant: boolean) => void;
   /** Puts the marks where everything is, before a picture is drawn. */
   draw: () => void;
   dispose: () => void;
@@ -108,13 +114,37 @@ class Editor implements RoomEditor {
     await this.shows.show(subject, scene, mine ? { id: landed.target.id, world: landed.at } : null);
   };
 
-  readonly cancel = (): void => { if (this.moving) { this.letGo(); this.goBack(); } };
+  readonly cancel = (): void => { if (this.moving) { this.release(); this.goBack(); } };
 
   readonly onEdit = (listener: (edit: RoomEdit) => Scene | null): Unsubscribe => subscribe(this.edits, listener);
   readonly onChange = (listener: () => void): Unsubscribe => subscribe(this.changes, listener);
 
+  readonly take = (id: string): Transform | null => {
+    const subject = this.on && !this.moving ? this.host.subject() : null;
+    const target = subject && findTarget(subject.room.scene, id);
+    if (!target) return null;
+    if (id !== this.chosen) { this.chosen = id; this.tell(); }
+    const from = this.placeOf(subject, target);
+    this.moving = { target, from, now: from, finger: null };
+    this.host.holding(true);
+    return from;
+  };
+
+  readonly carry = (id: string, to: Transform): boolean => {
+    const { moving } = this;
+    const subject = this.host.subject();
+    if (!subject || moving?.target.id !== id) return false;
+    this.put(subject, moving, snappedInHand(moving.target, moving.from, to, this.snap, subject.room.scene.size));
+    return true;
+  };
+
+  readonly letGo = (id: string, meant: boolean): void => {
+    if (this.moving?.target.id !== id) return;
+    if (meant) this.finish(); else this.cancel();
+  };
+
   readonly touch = (event: PointerEvent): boolean => {
-    const subject = this.on ? this.host.subject() : null;
+    const subject = this.on && !this.host.around?.() ? this.host.subject() : null;
     if (!subject || event.button !== 0) return false;
     // A second finger waits until the first one is done.
     if (this.moving?.finger) return true;
@@ -171,9 +201,9 @@ class Editor implements RoomEditor {
     for (const type of ['pointercancel', 'lostpointercapture'] as const) {
       window.addEventListener(type, (event) => { if (this.moving?.finger?.pointer === event.pointerId) this.cancel(); }, { signal });
     }
-    window.addEventListener('blur', () => { this.cancel(); }, { signal });
+    window.addEventListener('blur', () => { if (!this.host.around?.()) this.cancel(); }, { signal });
     window.addEventListener('keydown', (event) => { this.key(event); }, { signal, capture: true });
-    canvas.addEventListener('blur', () => { if (!this.moving?.finger) this.finish(); }, { signal });
+    canvas.addEventListener('blur', () => { if (!this.moving?.finger && !this.host.around?.()) this.finish(); }, { signal });
   }
 
   private tell(): void {
@@ -220,7 +250,11 @@ class Editor implements RoomEditor {
   private lead(moving: Moving, to: Transform, grip: Grip): void {
     const subject = this.host.subject();
     if (!subject) return;
-    moving.now = snapped(moving.target, to, grip, this.snap, subject.room.scene.size);
+    this.put(subject, moving, snapped(moving.target, to, grip, this.snap, subject.room.scene.size));
+  }
+
+  private put(subject: RoomSubject, moving: Moving, at: Transform): void {
+    moving.now = at;
     if (!moving.target.anchor) subject.view.lead(moving.target.id, moving.now);
     this.host.changed();
   }
@@ -248,7 +282,7 @@ class Editor implements RoomEditor {
       kind: 'anchors', id: object.id,
       anchors: object.anchors.map(one => (one.id === id ? { ...one, local: localTo(subject.view.place(object.id)!, now) } : one)),
     } : { kind: 'move', id, world: now };
-    this.letGo();
+    this.release();
     // A page may show the room before it answers.
     const asked = this.landed = { scene: null, target, at: now };
     let scene: Scene | null = null;
@@ -257,7 +291,7 @@ class Editor implements RoomEditor {
   }
 
   /** Nothing is held any more. */
-  private letGo(): void {
+  private release(): void {
     clearTimeout(this.rest);
     this.moving = null;
     this.host.holding(false);
@@ -271,7 +305,7 @@ class Editor implements RoomEditor {
   }
 
   private key(event: KeyboardEvent): void {
-    const subject = this.host.subject();
+    const subject = this.host.around?.() ? null : this.host.subject();
     if (!subject || event.ctrlKey || event.metaKey || event.altKey) return;
     const onStage = event.target === this.host.canvas;
     if (!onStage && (!this.holding || isText(event.target))) return;

@@ -1,4 +1,4 @@
-import type { SpatialControl } from '../editing/types.js';
+import type { SpatialControl, SpatialRail } from '../editing/types.js';
 
 /** How many points of the panel's picture one metre has, and how wide the panel is. */
 export const DENSITY = 1800;
@@ -15,7 +15,15 @@ const LINE = TEXT * 1.25;
 const ROWS = 6;
 
 export interface Box { readonly x: number; readonly y: number; readonly wide: number; readonly high: number }
-export interface Button { readonly control: SpatialControl; readonly box: Box }
+/** What can stand on the panel. */
+export type PanelItem = SpatialControl | SpatialRail;
+export interface Button { readonly control: PanelItem; readonly box: Box }
+/** Free room at both ends of a rail, where its knob still has to fit. */
+export const RAIL_END = 40;
+
+export const isRail = (item: PanelItem): item is SpatialRail => 'slide' in item;
+/** How far along its rail a point of the panel is, 0 to 1. */
+export const along = ({ x, wide }: Box, at: number): number => Math.min(1, Math.max(0, (at - x - RAIL_END) / (wide - 2 * RAIL_END)));
 export interface Layout {
   readonly high: number;
   /** By which the panel is moved. */
@@ -25,11 +33,11 @@ export interface Layout {
   readonly caption: Box;
 }
 
-/** Title, what the page offers, what is always there, and at the bottom the caption. In points of the picture, from the upper left corner. */
-export function layOut(offered: readonly SpatialControl[], always: readonly SpatialControl[]): Layout {
+/** Title, what the page offers with its rails below, one in a row, what is always there, and at the bottom the caption. In points of the picture, from the upper left corner. */
+export function layOut(offered: readonly PanelItem[], always: readonly SpatialControl[]): Layout {
   const across = WIDE - 2 * EDGE;
   let y = EDGE + TITLE + GAP;
-  const grid = (controls: readonly SpatialControl[], columns: number): Button[] => {
+  const grid = (controls: readonly PanelItem[], columns: number): Button[] => {
     const wide = (across - GAP * (columns - 1)) / columns;
     const buttons = controls.map((control, at): Button => ({
       control, box: { x: EDGE + at % columns * (wide + GAP), y: y + Math.floor(at / columns) * (BUTTON + GAP), wide, high: BUTTON },
@@ -37,7 +45,9 @@ export function layOut(offered: readonly SpatialControl[], always: readonly Spat
     y += Math.ceil(controls.length / columns) * (BUTTON + GAP);
     return buttons;
   };
-  const buttons = [...grid(offered, offered.length > ROWS * 2 ? 3 : 2), ...grid(always, 3)];
+  const rails = offered.filter(isRail);
+  const rest = offered.filter(item => !isRail(item));
+  const buttons = [...grid(rest, rest.length > ROWS * 2 ? 3 : 2), ...grid(rails, 1), ...grid(always, 3)];
   const caption = { x: EDGE, y, wide: across, high: LINE * CAPTION_LINES };
   return { high: y + caption.high + EDGE, title: { x: EDGE, y: EDGE, wide: across, high: TITLE }, buttons, caption };
 }

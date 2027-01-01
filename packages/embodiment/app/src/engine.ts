@@ -1,15 +1,17 @@
 import { createEmbodimentStage, type EmbodimentStage, type RoomReport, type StageAbilities } from '@cgic/psfn-embodiment';
 import { LocalController, StageActions, type ControllerLink, type Shortcut } from '@cgic/psfn-embodiment/actions';
-import { resume, WorldStore, type Arrival, type Assets, type Opened, type SavedWorld, type World } from '@cgic/psfn-embodiment/worlds';
+import { called, idling, resume, WorldStore, type Arrival, type Assets, type Opened, type SavedWorld, type World } from '@cgic/psfn-embodiment/worlds';
 import { nameFrom, type Candidate } from './candidate.js';
-import { readLooks } from './editors/kept-looks.js';
+import { looksOf } from './editors/kept-looks.js';
 import { takeSaved } from './editors/pose-steps.js';
+import { warningOf } from './editors/room-steps.js';
 import { lacks } from './figure.js';
 import { listenIn } from './listen-in.js';
 import { OneAtATime, unlessAborted } from './one-at-a-time.js';
 import { createProject, type Keeper, type OpenProject } from './open-project.js';
 import type { Mode } from './project.js';
 import { readSample } from './sample.js';
+import { GREETING, readSampleLine } from './sample-line.js';
 import { readSettings, writeSettings, type Settings } from './settings.js';
 import { showChange, showWorld } from './show-world.js';
 import { NO_ADDRESS, NOT_SAVED, outcome, said, title } from './words.js';
@@ -34,8 +36,11 @@ type Shown = Pick<OpenProject, 'world' | 'assets'>;
 /** How often the page looks at how she is, in milliseconds. */
 const LOOK_MS = 250;
 const MOST_OUTCOMES = 2;
+/** So long after a save she still goes on with the idle motion that she was in, in milliseconds. */
+const IDLE_MS = 3_600_000;
 /** The person has decided to stay with what is open. */
 class Stays extends Error {}
+const NO_NAME = 'This cannot be a name. It has 1 to 64 letters, digits or signs.';
 const INTERRUPTED = 'The graphics card has taken the picture away. It should be back in a moment.';
 /** So much of the picture the buttons on it cover, in CSS pixels. */
 const TOOLBAR = 76;
@@ -48,9 +53,9 @@ const ROOM_AROUND = 0.2;
  * place she is.
  */
 export class Engine {
-  readonly canvas = document.createElement('canvas');
-  readonly stage: EmbodimentStage | null = null;
-  readonly actions: StageActions | null = null;
+  canvas!: HTMLCanvasElement;
+  stage: EmbodimentStage | null = null;
+  actions: StageActions | null = null;
   settings: Settings = readSettings();
   /** Why there is no picture. */
   noPicture: string | null = null;
@@ -74,7 +79,12 @@ export class Engine {
   muted = true;
   link: ControllerLink['phase'] = 'off';
   lastError: string | null = null;
-  private readonly local: LocalController | null = null;
+  /** Why the stage has given up. Only `restart` brings a picture back then. */
+  broken: string | null = null;
+  /** What the engine works with is drawn as well, such as the solid shapes of things. */
+  drawing = false;
+  private local: LocalController | null = null;
+  private resizing: ResizeObserver | null = null;
   private readonly listeners = new Set<() => void>();
   private version = 0;
   private readonly turns = new OneAtATime();
@@ -85,13 +95,21 @@ export class Engine {
   private readonly approved: string[] = [...this.settings.approved];
 
   constructor() {
-    this.canvas.tabIndex = 0;
-    this.canvas.setAttribute('role', 'img');
-    this.canvas.setAttribute('aria-label', 'The figure in her room. Arrow keys turn the view, plus and minus zoom.');
+    this.start();
+    setInterval(() => { this.look(); }, LOOK_MS);
+    void this.begin();
+  }
+
+  /** Makes the stage, on a canvas of its own: one that has lost the graphics card for good never draws again. */
+  private start(): void {
+    const canvas = this.canvas = document.createElement('canvas');
+    canvas.tabIndex = 0;
+    canvas.setAttribute('role', 'img');
+    canvas.setAttribute('aria-label', 'The figure in her room. Arrow keys turn the view, plus and minus zoom.');
     try {
-      const stage = this.stage = createEmbodimentStage(this.canvas, {
+      const stage = this.stage = createEmbodimentStage(canvas, {
         quality: this.settings.quality,
-        onFailed: (error) => { this.fail(error); },
+        onFailed: (error) => { console.error(error); this.lastError = nameOf(error); this.broken = said(error); this.say(null); },
         onInterrupted: (gone) => { if (gone) this.say(INTERRUPTED); else if (this.notice?.text === INTERRUPTED) this.say(null); },
         onRoomReport: (report) => { this.hearOfRoom(report); },
       });
@@ -103,14 +121,31 @@ export class Engine {
       this.local = new LocalController(listenIn(actions.scheduler, (result, command) => {
         // What did not work the controller itself says.
         if (result.status !== 'rejected' && result.status !== 'failed') this.hear(outcome(result, command));
-      }), (line) => { this.hear(line); });
-      new ResizeObserver(() => { this.applyView(); }).observe(this.canvas);
-      setInterval(() => { this.look(); }, LOOK_MS);
+      }), (line) => { this.hear(line); }, GREETING, undefined, () => actions.speech);
+      this.resizing?.disconnect();
+      this.resizing = new ResizeObserver(() => { this.applyView(); });
+      this.resizing.observe(canvas);
     } catch (error) {
       this.noPicture = said(error);
       this.lastError = nameOf(error);
     }
-    void this.begin();
+  }
+  /** A new stage in the place of one that has given up, with whom it has shown. */
+  restart(): Promise<void> {
+    return this.during('Starting the picture again', async () => {
+      if (!this.broken) return;
+      const { actions, stage, stopped } = this;
+      this.onStage = null;
+      actions?.dispose();
+      stage?.dispose();
+      Object.assign(this, { broken: null, drawing: false, paused: false, muted: true, caption: null, stage: null, actions: null, local: null });
+      this.start();
+      // The card may still be away. Then the same can be tried once more.
+      if (!this.stage) { this.broken = this.noPicture; this.noPicture = null; return; }
+      if (stopped) this.setStopped(true);
+      this.applyView();
+      this.actions?.edit(this.panel !== 'interact' && this.panel !== 'look', { keeps: this.panel === 'room' });
+    });
   }
 
   readonly subscribe = (listener: () => void): (() => void) => {
@@ -164,8 +199,21 @@ export class Engine {
   setPaused(on: boolean): void { this.stage?.setPaused(on); this.paused = on; this.tell(); }
   async setMuted(on: boolean): Promise<void> {
     try { if (on) this.actions?.mute(); else await this.actions?.unmute(); } catch (error) { this.fail(error, 'This browser plays no sound here.'); }
+    if (!on) {
+      // Without its sound she greets in writing.
+      try { GREETING.spoken = await readSampleLine(); } catch (error) { console.error('The spoken line could not be read.', error); }
+    }
     this.muted = !this.actions?.speech;
     this.tell();
+  }
+  /** Out of a place from which she finds no way. */
+  async setFree(): Promise<void> {
+    try { this.hear(await this.stage?.setFree() ? 'She stands where she can go on.' : 'There is no free place for her in this room.'); } catch (error) { this.fail(error); }
+  }
+  async setDrawing(on: boolean): Promise<void> {
+    this.drawing = on;
+    this.tell();
+    try { await this.stage?.debug(on); } catch (error) { this.drawing = false; this.fail(error); }
   }
   choose(panel: Panel): void {
     // Edits count from where she is now.
@@ -173,7 +221,7 @@ export class Engine {
     this.panel = panel;
     this.notice = null;
     this.applyView();
-    this.actions?.edit(panel !== 'interact' && panel !== 'look');
+    this.actions?.edit(panel !== 'interact' && panel !== 'look', { keeps: panel === 'room' });
     this.tell();
   }
 
@@ -308,23 +356,20 @@ export class Engine {
         : `The world is in your downloads. ${missing.length} of its files are only named in it, because nobody has said that they may be passed on.`) + late);
     });
   }
-  /** A name cannot be changed, so the world gets a new one and the old one goes. */
   rename(id: string, wanted: string): Promise<void> {
     return this.during('Renaming', async () => {
-      const near = nameFrom(wanted);
-      if (near === id) return;
-      if (this.project?.id === id) {
-        await this.project.saveNow();
-        if (this.project.status !== 'saved') throw new Error(NOT_SAVED[this.project.failure ?? 'failed']);
-        await this.replaceKeeper(near);
-      } else {
-        const found = await this.store!.load(id);
-        if (found.state !== 'ready') throw new Error('Only a world that can be read can get a new name.');
-        const result = await this.store!.fork(found.saved.world, found.saved.assets, near);
-        if (!result.ok) throw new Error(NOT_SAVED[result.reason]);
+      const name = wanted.trim();
+      const { project } = this;
+      if (project?.id === id) {
+        if (!called(project.world, name)) throw new Error(NO_NAME);
+        project.commit('Rename the world', world => called(world, name)!);
+        await project.saveNow();
+        if (project.status !== 'saved') throw new Error(NOT_SAVED[project.failure ?? 'failed']);
+        return;
       }
-      await this.store!.remove(id);
-      this.change({ last: this.project?.id ?? this.settings.last });
+      const result = await this.store!.rename(id, name);
+      if (!result.ok) throw new Error(result.reason === 'invalid' ? NO_NAME : result.reason === 'missing' ? 'Only a world that can be read can get a new name.' : NOT_SAVED[result.reason]);
+      await this.findResumable();
     });
   }
   async remove(id: string): Promise<void> {
@@ -380,6 +425,8 @@ export class Engine {
       await showWorld(stage, who.world, () => now().assets, () => now().world.files, signal);
       this.tune(who.world);
       this.onStage = who;
+      const warning = warningOf(who.world.scene);
+      if (warning) this.say(warning);
     } finally { this.actions!.scheduler.letGo(); }
   }
   /** Sees to it that the stage shows whom the page is about, whatever was tried. */
@@ -416,9 +463,9 @@ export class Engine {
     } finally { end(); this.leaving = null; this.tell(); }
   }
 
-  /** How her hair and clothes swing belongs to this device and not to the world. */
-  private tune({ avatar }: World): void {
-    try { this.stage?.wardrobe?.tune(readLooks(avatar.rigId).springs); } catch (error) { this.fail(error, 'What you have set for her hair and clothes does not fit her any more.'); }
+  /** How her hair and clothes swing. */
+  private tune(world: World): void {
+    try { this.stage?.wardrobe?.tune(looksOf(world).springs); } catch (error) { this.fail(error, 'What you have set for her hair and clothes does not fit her any more.'); }
   }
 
   /** Somebody new, who is on the stage already, gets a world of her own, which is saved at once. */
@@ -446,7 +493,10 @@ export class Engine {
     } catch (error) { await keeper.release(); throw error; }
     if (before && before.id !== saved.id) await before.close();
     this.preview = null;
-    await this.use(world, saved.assets, keeper, expired || saved.migrated, true);
+    // What she does by herself is noted again with the next save, and an old note is no reason for one.
+    const { activity, ...rest } = snapshot;
+    const own = activity?.of ? { ...world, snapshot: rest } : world;
+    await this.use(own, saved.assets, keeper, saved.migrated || (expired && !saved.world.snapshot.activity!.of), true);
     if (clockWrong) this.say('The clock of this device is not where it was when this world was saved.');
   }
 
@@ -458,6 +508,7 @@ export class Engine {
       // While a motion is played she is nowhere that anybody would want to come back to.
       live: () => (this.panel === 'motion' || !this.isShown(project) ? null : this.stage!.snapshot()),
       show: (from, to) => { if (this.stage) showChange(this.stage, from, to).catch((error: unknown) => { this.fail(error); }); },
+      noting: now => this.withIdle(project, now),
       onSaved: () => { void this.askToKeep(); },
     }, fresh);
     project.subscribe(() => { this.tell(); });
@@ -475,12 +526,10 @@ export class Engine {
     return this.edits !== null && shown !== undefined && (shown === scene || JSON.stringify(shown) === JSON.stringify(scene));
   }
 
-  private async replaceKeeper(near: string): Promise<void> {
-    const { world, assets } = this.project!;
-    const shown = this.edits !== null;
-    const keeper = await this.saveAs(world, assets, near);
-    await this.project!.close();
-    await this.use(world, assets, keeper, false, shown);
+  /** What she does by herself. A motion of the world that somebody has noted there stays. */
+  private withIdle(project: OpenProject, now: World): World {
+    if (!this.stage || !this.isShown(project) || (now.snapshot.activity && !now.snapshot.activity.of)) return now;
+    return idling(now, this.stage.idle, Date.now() + IDLE_MS);
   }
   private async saveAs(world: World, assets: Assets, near: string): Promise<Keeper> {
     const result = await this.store!.fork(world, assets, near);

@@ -240,8 +240,8 @@ async function hashedFiles({ directory }: BuiltFixture): Promise<string[]> {
 const sourcesOf = async ({ directory }: BuiltFixture, path: string): Promise<string[]> =>
   (JSON.parse(await readFile(resolve(directory, `${path}.map`), 'utf8')) as { sources: string[] }).sources;
 
-/** The stage has editors and a room for headsets, and no page of this app opens them. */
-const isOnlyForEditors = (sources: readonly string[]): boolean => sources.some((source) => /\/embodiment\/(?:editing|immersive)\//u.test(source));
+/** The stage has editors, a debug view, a room for headsets and a wardrobe, and no page of this app opens them. */
+const isOnlyForEditors = (sources: readonly string[]): boolean => sources.some((source) => /\/embodiment\/(?:debug|editing|immersive|wardrobe)\//u.test(source));
 
 async function installNavigationRecorder(
   page: import('@playwright/test').Page,
@@ -554,6 +554,10 @@ test('what makes things solid is fetched with the first room that needs it, and 
     const shell = [...(await read('sw.js')).matchAll(/"\/companion-ui\/(assets\/[^"]+)"/gu)].map(([, path]) => path!);
     const named = await Promise.all(shell.filter((path) => path.endsWith('.js')).map((path) => sourcesOf(fixture, path)));
     expect(named.flat().some((source) => source.endsWith('/embodiment/stage.ts'))).toBe(true);
+    // What simulates cloth is there once, in the script of its worker.
+    expect(named.filter((sources) => sources.some((source) => source.endsWith('/physics/solver.ts')))).toEqual([
+      expect.arrayContaining([expect.stringMatching(/\/physics\/worker\.ts$/u)]),
+    ]);
     expect(named.filter(isOnlyForEditors)).toEqual([]);
     const sizes = await Promise.all(shell.map(async (path) => gzipSync(await readFile(resolve(fixture.directory, path))).length));
     expect(sizes.reduce((sum, size) => sum + size, 0)).toBeLessThan(530_000);

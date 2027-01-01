@@ -4,7 +4,7 @@ import { addKey, copyKey, dropKey, moveKey, removeClip, renameClip, setLength, s
 import { fakeWorld } from './fake-stage.js';
 import { freeId, idOf } from './names.js';
 import { holdPose, isUnsaved, removePose, renamePose, savePose, takeSaved } from './pose-steps.js';
-import { NEW_THINGS, newThing, settled, sizeRoom, whyNot, withAnchor } from './room-steps.js';
+import { NEW_THINGS, newThing, settled, sizeRoom, warningOf, whyNot, withAnchor } from './room-steps.js';
 
 const { world } = fakeWorld();
 const pose = world.poses.get('arm-up')!;
@@ -116,6 +116,15 @@ it('gives a seat its approach, and keeps the one that is there', () => {
   expect(withAnchor(world.scene, desk, 'seat').map(({ kind }) => kind)).toEqual(['approach', 'surface', 'seat']);
   const cup = world.scene.objects.find(({ id }) => id === 'cup')!;
   expect(withAnchor(world.scene, cup, 'seat').map(({ kind }) => kind)).toEqual(['grip', 'seat', 'approach']);
+});
+
+it('says of a room that is opened when she cannot begin where it says', () => {
+  const { world: { scene } } = fakeWorld();
+  expect(warningOf(scene)).toBeNull();
+  const first = scene.objects[0]!;
+  const { p: [x, , z], q } = scene.spawn;
+  const onHer = { ...scene, objects: [...scene.objects, { ...first, id: 'crate', size: [0.5, 1, 0.5] as const, world: { p: [x, 0.5, z] as const, q }, anchors: [] }] };
+  expect(warningOf(onHer)).toMatch(/\w+ .+\.$/u);
 });
 
 it('refuses a room that is too small for what is in it, or for her', () => {

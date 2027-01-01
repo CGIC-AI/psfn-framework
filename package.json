@@ -10,7 +10,7 @@
     "build": "npm run verify:companion-id-types && NODE_OPTIONS=--max-old-space-size=8192 tsup",
     "build:runtime": "npm run verify:companion-id-types && PSFN_RUNTIME_BUILD=1 tsup",
     "build:embodiment-package": "npm --prefix packages/embodiment run build",
-    "verify:embodiment-package": "npm --prefix packages/embodiment run test:sample && npm --prefix packages/embodiment run verify",
+    "verify:embodiment-package": "npm --prefix packages/embodiment run contracts:check && npm --prefix packages/embodiment run test:sample && npm --prefix packages/embodiment run verify",
     "build:core-package": "tsx scripts/build-core-package.ts",
     "gateway": "tsx src/app/gateway/entry.ts",
     "gateway:start": "node dist/gateway-main.js",

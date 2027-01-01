@@ -14,6 +14,8 @@ const FINGERS = [
 const TIP = 0.85;
 /** From the wrist to the knuckles of a hand without fingers, in metres for a figure of common size. */
 const PALM = 0.085;
+/** A hand holds something this far from its shoulder at most, as a share of the arm. Less than she bends or stretches for. */
+const EASY = 0.87;
 const HALF_TURN = new Quaternion(0, 1, 0, 0);
 
 /** A bone of her own skeleton, and how it is turned at rest against one that is not turned. */
@@ -31,6 +33,9 @@ export class FigureBody implements ObjectBody {
   /** Where her wrists shall be in the room; null for a hand that nothing leads here. */
   readonly goals: Record<Side, Vector3 | null> = { left: null, right: null };
 
+  /** From her hips to her shoulders at rest, as the space she stands in sees it, and how long her arms are. */
+  private readonly arms: Readonly<Record<Side, { readonly shoulder: Vector3; readonly length: number }>>;
+
   constructor(private readonly vrm: VRM, private readonly posing: Posing, readonly size: number) {
     // Models of VRM 0 look along -z.
     const back = vrm.meta.metaVersion === '0';
@@ -42,6 +47,13 @@ export class FigureBody implements ObjectBody {
       if (back) unturned.multiply(HALF_TURN);
       this.bones.set(name, { node, rest: unturned.invert().multiply(node.getWorldQuaternion(new Quaternion())) });
     }
+    const at = (name: VRMHumanBoneName): Vector3 => vrm.humanoid.getNormalizedBoneNode(name)?.getWorldPosition(new Vector3()) ?? new Vector3();
+    const turned = vrm.humanoid.normalizedHumanBonesRoot.getWorldQuaternion(new Quaternion()).invert();
+    const arm = (side: Side): { shoulder: Vector3; length: number } => {
+      const [shoulder, elbow, wrist] = [at(`${side}UpperArm`), at(`${side}LowerArm`), at(`${side}Hand`)];
+      return { shoulder: shoulder.clone().sub(at('hips')).applyQuaternion(turned), length: shoulder.distanceTo(elbow) + elbow.distanceTo(wrist) };
+    };
+    this.arms = { left: arm('left'), right: arm('right') };
     const measure = (side: Side): HandMeasure => {
       const fingers = this.fingerNames[side].map((names): FingerMeasure => {
         const [root, ...bones] = names.map((name) => {
@@ -74,9 +86,25 @@ export class FigureBody implements ObjectBody {
     if (bone) this.point(bone, turn);
   }
 
+  free(side: Side): boolean { return this.posing.held.every(({ effector, owner, pinned }) => effector !== `${side}Hand` || (owner === OWNER && !pinned)); }
+
+  ease(side: Side, place: Readonly<Vector3>): Vector3 {
+    const { humanoid } = this.vrm;
+    const { shoulder, length } = this.arms[side];
+    const hips = humanoid.getNormalizedBoneNode('hips')!.getWorldPosition(new Vector3());
+    const from = shoulder.clone().applyQuaternion(humanoid.normalizedHumanBonesRoot.getWorldQuaternion(spare)).add(hips);
+    return place.clone().sub(from).clampLength(0, length * EASY).add(from);
+  }
+
   lead(side: Side, goal: Pose | null): boolean {
     const { posing, led } = this;
     const hand = `${side}Hand` as const;
+    // Whoever pins a hand that is led here wants it to stay where it is.
+    if (goal && posing.pinned(hand)) {
+      posing.reach(hand, null, { owner: OWNER });
+      this.goals[side] = null;
+      return led[side] = false;
+    }
     const mine = led[side] && posing.held.some(({ effector, owner }) => effector === hand && owner === OWNER);
     this.goals[side] = null;
     if (!goal) {

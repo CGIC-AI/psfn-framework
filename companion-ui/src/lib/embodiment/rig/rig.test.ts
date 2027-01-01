@@ -116,6 +116,16 @@ describe('a human skeleton without a description', () => {
     expect(scene.children).toEqual(before);
   });
 
+  it('is not led when it is mirrored or stretched, and stays a model to look at', () => {
+    for (const scale of [[-1, 1, 1], [1, 1.3, 1]] as const) {
+      const { scene, bones } = sceneOf(rowsOf(STYLES.Mixamo!));
+      bones.get('Armature')!.scale.fromArray(scale);
+      const before = [...scene.children];
+      expect(humanFrom(scene)).toBeNull();
+      expect(scene.children).toEqual(before);
+    }
+  });
+
   it.each([['metres', 1], ['centimetres', 100]])('stands up in %s with its arms held out, facing the viewer', (_, size) => {
     const { scene, bones } = sceneOf(rowsOf(STYLES.Blender!, .8), size);
     // It looked away.

@@ -196,7 +196,6 @@ export interface SavedLook extends Outfit {
 }
 export interface SpringTuning { readonly stiffness?: number | undefined; readonly drag?: number | undefined; readonly gravity?: number | undefined }
 const factor = within(0.25, 4);
-export const readLook: Read<SavedLook> = closed<SavedLook>({
-  schema: exactly('psfn.look/1'), rigId: id, ...outfit,
-  springs: named(id, closed<SpringTuning>({ stiffness: factor, drag: factor, gravity: factor }, ['stiffness', 'drag', 'gravity'])),
-});
+/** How each chain of hers swings, by its name. */
+export const readSprings: Read<SavedLook['springs']> = named(id, closed<SpringTuning>({ stiffness: factor, drag: factor, gravity: factor }, ['stiffness', 'drag', 'gravity']));
+export const readLook: Read<SavedLook> = closed<SavedLook>({ schema: exactly('psfn.look/1'), rigId: id, ...outfit, springs: readSprings });

@@ -1,6 +1,6 @@
 import {
   advertise, advertiseAnchors, CLAIMS, claimsOf, deadlineOf, isTargetThere, parseCommand, refusalOf,
-  type Abilities, type ActionResult, type Anchor, type CancelReason, type Claim, type Command, type RefusalReason,
+  type Abilities, type ActionName, type ActionResult, type Anchor, type CancelReason, type Claim, type Command, type RefusalReason,
 } from './catalog.js';
 import type { HeldObjects, Performer, Posture } from './performer.js';
 import { begin, type Progress, type Run } from './run.js';
@@ -40,6 +40,9 @@ export interface ActionSession {
   close: () => void;
 }
 
+/** How often an action has run out of time so far: `waiting` when it had not even begun, such as a line whose sound never came. */
+export interface Timeouts { readonly action: ActionName; readonly phase: 'waiting' | 'running'; readonly count: number }
+
 interface Job {
   readonly command: Command;
   readonly claims: readonly Claim[];
@@ -63,14 +66,21 @@ export class ActionScheduler {
   private editing = false;
   private stepping = false;
   private readonly jobs = new Set<Job>();
-  /** What the person has taken into their own hands. */
+  /** What the person has taken into their own hands, or pinned. */
   private readonly grabbed = new Set<Claim>();
+  private late: readonly Timeouts[] = [];
   private outbox: { readonly tell: Job['tell']; readonly result: ActionResult }[] = [];
 
   /** `report` hears of errors inside the body and the listeners. None of them keeps a command from ending. */
   constructor(private readonly body: Performer, private readonly report: (error: unknown) => void = (error) => { console.error('An action met an error.', error); }) {}
 
   get abilities(): Abilities { return advertise(this.body.abilities); }
+
+  /** What ran out of time, for whoever looks for the reason. No text and no id is kept. */
+  get timeouts(): readonly Timeouts[] { return this.late; }
+
+  /** What the person holds or has pinned. No command gets it. */
+  get kept(): readonly Claim[] { return [...this.grabbed]; }
 
   /** `outside` is a controller that is not part of the page. It has to wait while the person edits. */
   connect(tell: (result: ActionResult) => void, { outside = false }: { readonly outside?: boolean } = {}): ActionSession {
@@ -150,14 +160,17 @@ export class ActionScheduler {
 
   private cancelAll(): void { for (const job of this.jobs) this.cancel(job, 'localStop'); }
 
-  /** One sixtieth of a second. */
-  step(): void {
+  /**
+   * One sixtieth of a second. More `ticks` at once are for time that nobody was there for: everything is asked once, holds and
+   * deadlines count all of it, and each command still has its one end.
+   */
+  step(ticks = 1): void {
     if (this.stepping) throw new Error('A step cannot begin inside another one.');
     this.stepping = true;
-    this.tick += 1;
+    this.tick += ticks;
     try {
       // Only what was there at the start: the body may call back while it is asked.
-      if (this.jobs.size > 0) for (const job of [...this.jobs]) if (this.jobs.has(job)) this.advance(job);
+      if (this.jobs.size > 0) for (const job of [...this.jobs]) if (this.jobs.has(job)) this.advance(job, ticks);
       if (this.outbox.length > 0) this.deliver();
     } finally { this.stepping = false; }
   }
@@ -198,8 +211,8 @@ export class ActionScheduler {
     this.post(from.tell, { id: command.id, tick: this.tick, status: 'accepted' });
   }
 
-  private advance(job: Job): void {
-    const progress = this.attempt(() => this.progress(job)) ?? 'unsupported';
+  private advance(job: Job, ticks: number): void {
+    const progress = this.attempt(() => this.progress(job, ticks)) ?? 'unsupported';
     // The body may have stopped everything in answer to being asked.
     if (!this.jobs.has(job)) return;
     const { id } = job.command;
@@ -209,10 +222,18 @@ export class ActionScheduler {
     }
     if (progress === 'succeeded') this.end(job, { id, tick: this.tick, status: 'succeeded' });
     else if (progress !== 'running' && progress !== 'waiting') this.end(job, { id, tick: this.tick, status: 'failed', reason: progress });
-    else if (this.tick >= job.expires) this.end(job, { id, tick: this.tick, status: 'failed', reason: 'timeout' });
+    else if (this.tick >= job.expires) {
+      this.record(job.command.action, job.announced ? 'running' : 'waiting');
+      this.end(job, { id, tick: this.tick, status: 'failed', reason: 'timeout' });
+    }
   }
 
-  private progress(job: Job): Progress {
+  private record(action: ActionName, phase: Timeouts['phase']): void {
+    const known = this.late.find(one => one.action === action && one.phase === phase);
+    this.late = [...this.late.filter(one => one !== known), { action, phase, count: (known?.count ?? 0) + 1 }];
+  }
+
+  private progress(job: Job, ticks: number): Progress {
     if (!job.run) {
       // Either may have changed since the command was accepted.
       if (!isTargetThere(job.command, advertiseAnchors(this.body.anchors))) return 'missingTarget';
@@ -221,7 +242,7 @@ export class ActionScheduler {
       if (!this.jobs.has(job)) { run.stop(); return 'waiting'; }
       job.run = run;
     }
-    return job.run.advance();
+    return job.run.advance(ticks);
   }
 
   private cancel(job: Job, reason: CancelReason): void {

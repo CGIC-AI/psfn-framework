@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
-import { loadModel } from './load-model.js';
-import { humanoidModel, modelBuffer, triangleModel } from './model-fixture.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { createVRMAnimationClip, VRMAnimationLoaderPlugin, type VRMAnimation } from '@pixiv/three-vrm-animation';
+import { loadModel, loadMotion } from './load-model.js';
+import { companionModel, humanoidModel, motionFile, modelBuffer, triangleModel } from './model-fixture.js';
 import { disposeScenes } from './resources.js';
 
 function localFile(data: ArrayBuffer): File {
@@ -40,5 +42,18 @@ describe('Pixiv local model loader', () => {
     const request = loadModel(localFile(triangleModel()), controller.signal);
     controller.abort();
     await expect(request).rejects.toMatchObject({ name: 'AbortError' });
+  });
+
+  it('takes only the body from a motion that also moves the face and the eyes', async () => {
+    const { signal } = new AbortController();
+    const { vrm } = await loadModel(companionModel(), signal);
+    const tracks = (names: readonly { readonly name: string }[]): string[] => names.map(({ name }) => name).sort();
+    const loader = new GLTFLoader().register(parser => new VRMAnimationLoaderPlugin(parser));
+    const [whole] = (await loader.parseAsync(motionFile({ face: true }), '')).userData.vrmAnimations as VRMAnimation[];
+    const body = tracks((await loadMotion(motionFile(), vrm!, signal)).tracks);
+    // The file itself does have them: whoever takes all of it gets a smile and a look too.
+    expect(createVRMAnimationClip(whole!, vrm!).tracks).toHaveLength(body.length + 2);
+    expect(tracks((await loadMotion(motionFile({ face: true }), vrm!, signal)).tracks)).toEqual(body);
+    expect(body.every(name => /^Normalized_/u.test(name))).toBe(true);
   });
 });

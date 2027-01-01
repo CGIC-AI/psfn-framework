@@ -43,5 +43,10 @@ export function createGrabbing({ posing, handle }: Poseable, { taken, edited }: 
       moved = null;
       stays?.(last);
     },
+    pin(effector, on) {
+      posing.pin(effector, on);
+      // With a hand still on her it is one edit with what that hand does.
+      if (held.size === 0) edited?.()?.(effector); else if (edited?.()) moved ??= effector;
+    },
   };
 }

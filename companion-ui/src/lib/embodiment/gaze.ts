@@ -19,6 +19,10 @@ const HABITS: Readonly<Record<TurnState, { contact: readonly [number, number]; g
   thinking: { contact: [0.5, 1.2], glance: [1.4, 3], where: [{ yaw: 17, pitch: -12 }, { yaw: -18, pitch: -10 }, { yaw: 13, pitch: 9 }] },
   talking: { contact: [3, 7], glance: [0.5, 1.1], where: [{ yaw: 13, pitch: 5 }, { yaw: -14, pitch: 3 }, { yaw: 9, pitch: -8 }] },
 };
+/** Seconds of contact for each second of looking elsewhere while nothing happens. */
+const USUAL = (3 + 8) / (0.8 + 2.2);
+/** Nobody stares, and nobody never looks. */
+const MOST_CONTACT = 2;
 const ASKED: Readonly<Record<Exclude<EmbodimentGaze, 'partner' | 'wander'>, readonly Look[]>> = {
   away: [{ yaw: 30, pitch: 5 }, { yaw: -30, pitch: 4 }],
   down: [{ yaw: 4, pitch: 26 }, { yaw: -4, pitch: 26 }],
@@ -27,6 +31,8 @@ const ASKED: Readonly<Record<Exclude<EmbodimentGaze, 'partner' | 'wander'>, read
 
 /** Decides where the eyes rest from moment to moment and how the head follows them. */
 export class Gaze {
+  /** How many times longer she keeps eye contact, and how many times shorter she looks elsewhere. */
+  private readonly contact: number;
   /** Turn of the eyes in their sockets. */
   readonly eyes: Look = { yaw: 0, pitch: 0 };
   /** Turn added to the head on top of its motion. */
@@ -38,7 +44,10 @@ export class Gaze {
   private flickerLeft = 0;
   private asked: string = '';
 
-  constructor(private readonly random: () => number = Math.random) {}
+  /** `share` of the time that her eyes rest on the person while nothing happens. Without it she has the habit of everybody. */
+  constructor(private readonly random: () => number = Math.random, share?: number) {
+    this.contact = share === undefined ? 1 : clamp(Math.sqrt(share / (1 - share) / USUAL), 1 / MOST_CONTACT, MOST_CONTACT);
+  }
 
   /**
    * `partner` is the direction from her head, as her motion holds it, to the person watching.
@@ -92,7 +101,7 @@ export class Gaze {
     // A thinker looks away first; everyone else starts with their eyes on the partner.
     this.elsewhere = fresh ? state === 'thinking' : !this.elsewhere;
     this.offset = this.elsewhere ? this.pick(habit.where) : { yaw: 0, pitch: 0 };
-    this.left = this.between(...(this.elsewhere ? habit.glance : habit.contact));
+    this.left = this.elsewhere ? this.between(...habit.glance) / this.contact : this.between(...habit.contact) * this.contact;
   }
 
   private pick(looks: readonly Look[]): Look {

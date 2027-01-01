@@ -5,6 +5,7 @@ import { Journey } from './journey.js';
 import { Floor, gapTo, obstacleOf, obstaclesIn, type Spot } from './navigate.js';
 import { headingOf, turnTo, type Standing } from './place.js';
 import type { Room, RoomAnchor } from './room.js';
+import type { Transform } from './scene.js';
 
 /** What she needs to know about her own legs. Metres. */
 export interface Build {
@@ -73,7 +74,7 @@ const SHIFTED = 0.01;
 type Phase = 'still' | 'walk' | 'back' | 'lower' | 'seated' | 'rise' | 'forward';
 interface Seat { readonly id: string; readonly object: string; readonly at: Standing; readonly height: number; readonly feet: Standing; readonly front: Standing }
 
-const standingAt = ({ world: { p, q } }: RoomAnchor): Standing => ({ x: p[0], z: p[2], yaw: headingOf(q) });
+const standingAt = ({ p, q }: Transform): Standing => ({ x: p[0], z: p[2], yaw: headingOf(q) });
 const spot = ({ x, z }: Standing): Spot => [x, z];
 
 /**
@@ -100,14 +101,15 @@ export class Travel {
   private held = true;
   private replanned = false;
   private seen = 0;
+  /** What `stuck` has found out, for this state of the room and this place. */
+  private known = { revision: -1, x: 0, z: 0, stuck: false };
 
   /**
    * She begins where `start` says, or else where the room lets somebody in, or by sitting down on that seat if it is one
    * for her. Were she on it at once, her skirt would hang as if she stood, and then be caught between her and the seat.
    */
   constructor(private readonly room: Room, private readonly build: Build, start: Standing | null, seat: string | null = null) {
-    const { p: [x, , z], q } = room.scene.spawn;
-    this.here = start ?? { x, z, yaw: headingOf(q) };
+    this.here = start ?? this.freeNear(standingAt(room.scene.spawn));
     const anchor = seat === null ? null : room.anchor(seat);
     const place = anchor?.kind === 'seat' ? this.measure(anchor) : null;
     if (place && typeof place !== 'string') {
@@ -120,6 +122,31 @@ export class Travel {
     }
     this.journey = new Journey(this.here, [spot(this.here)], this.here.yaw);
   }
+
+  /** This place, or the closest one where nothing stands. */
+  private freeNear(place: Standing): Standing {
+    const { floor } = this;
+    const [x, z] = floor.clear(spot(place)) ? spot(place) : floor.nearest(spot(place)) ?? spot(place);
+    return { ...place, x, z };
+  }
+
+  private get floor(): Floor {
+    const { room, build: { radius, height } } = this;
+    return new Floor(room.scene.size, obstaclesIn(room, height), radius);
+  }
+
+  /**
+   * She is on her feet, something stands where she has to be, and no way leads out of there. No order comes to anything until
+   * that is moved, or until somebody puts her `aside`.
+   */
+  get stuck(): boolean {
+    if (this.phase !== 'still') return false;
+    const { room: { revision }, here: { x, z }, known } = this;
+    if (known.revision !== revision || known.x !== x || known.z !== z) this.known = { revision, x, z, stuck: !this.floor.escapes([x, z]) };
+    return this.known.stuck;
+  }
+  /** The closest place where she has room, for somebody who puts her there. */
+  get aside(): Standing { return this.freeNear(this.here); }
 
   get at(): Standing { return this.here; }
   get going(): Going { return this.outcome; }
@@ -183,7 +210,7 @@ export class Travel {
     const anchor = this.room.anchor(order.target);
     if (anchor?.kind !== order.to) { fail('missingTarget'); return; }
     if (this.phase === 'seated') { if (order.to !== 'seat' || this.seat?.id !== order.target) fail('blocked'); return; }
-    let goal = standingAt(anchor);
+    let goal = standingAt(anchor.world);
     if (order.to === 'seat') {
       const seat = this.measure(anchor);
       if (typeof seat === 'string') { fail(seat); return; }
@@ -262,7 +289,7 @@ export class Travel {
   private again(): void {
     const { order } = this;
     const anchor = order && order.to !== 'standing' ? this.room.anchor(order.target) : null;
-    const goal = this.seat ? { ...this.seat.front, yaw: this.seat.at.yaw } : anchor && standingAt(anchor);
+    const goal = this.seat ? { ...this.seat.front, yaw: this.seat.at.yaw } : anchor && standingAt(anchor.world);
     if (!this.replanned && goal && this.walk(goal)) this.replanned = true; else this.giveUp();
   }
 
@@ -280,7 +307,7 @@ export class Travel {
     const { room, build: { stance, ankle, above, under, thigh, shin, size, height } } = this;
     const front = room.anchors.find(({ object, kind }) => object === anchor.object && kind === 'approach');
     if (!front) return 'missingTarget';
-    const at = standingAt(anchor);
+    const at = standingAt(anchor.world);
     const top = anchor.world.p[1];
     const joint = top + under;
     const knee = ankle + shin;
@@ -294,7 +321,7 @@ export class Travel {
     if (Math.hypot(far, joint - ankle) > (thigh + shin) * STRAIGHT || joint < ankle + shin * 0.5) return 'unreachable';
     const heels = (stance.left.z + stance.right.z) / 2;
     const [x, z] = ahead(far - heels);
-    return { id: anchor.id, object: anchor.object, at, height: joint + above, feet: { x, z, yaw: at.yaw }, front: standingAt(front) };
+    return { id: anchor.id, object: anchor.object, at, height: joint + above, feet: { x, z, yaw: at.yaw }, front: standingAt(front.world) };
   }
 
   /** The seat has been moved away under her. */

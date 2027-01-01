@@ -13,6 +13,8 @@ export interface ProjectPorts {
   readonly copy: (world: World, assets: Assets, near: string) => Promise<Keeper>;
   /** How she is right now, or null while that says nothing about this world. */
   readonly live: () => StageState | null;
+  /** Adds what she does by herself to what is about to be saved. It changes all the time, and is no reason to save. */
+  readonly noting?: (world: World) => World;
   /** Shows on the stage what `undo` and `redo` have changed. */
   readonly show: (before: World, after: World) => void;
   readonly onSaved?: () => void;
@@ -35,6 +37,7 @@ interface Step { readonly label: string; readonly before: World; readonly after:
 
 /** Opens a world for editing. `fresh`: it has never been saved. */
 export function createProject(world: World, assets: Assets, ports: ProjectPorts, fresh = false): OpenProject {
+  const { noting = same => same } = ports;
   let now = world;
   let files = assets;
   let { keeper } = ports;
@@ -56,7 +59,7 @@ export function createProject(world: World, assets: Assets, ports: ProjectPorts,
   };
   const save = async (): Promise<boolean> => {
     settle();
-    const result = await keeper.save(now, files);
+    const result = await keeper.save(noting(now), files);
     failure = result.ok ? null : result.reason;
     // Trying again would never help: another tab has the world now.
     if (!keeper.canWrite) autosave.close();
@@ -116,7 +119,7 @@ export function createProject(world: World, assets: Assets, ports: ProjectPorts,
     },
     async fork(): Promise<WorldEntry> {
       settle();
-      const next = await ports.copy(now, files, keeper.id);
+      const next = await ports.copy(noting(now), files, keeper.id);
       unwatch();
       autosave.close();
       await keeper.release();

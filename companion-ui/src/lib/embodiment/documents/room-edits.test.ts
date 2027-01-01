@@ -4,7 +4,7 @@ import { parseScene, type SceneObject } from '../world/scene.js';
 import { STUDIO } from '../world/studio.js';
 import { sampleWorld } from './fixture.js';
 import { History } from './history.js';
-import { changeScene, editRoom, roomProblems, type RoomEdit } from './room-edits.js';
+import { changeScene, editRoom, roomProblems, startProblems, type RoomEdit } from './room-edits.js';
 import { brokenReferences } from './world.js';
 
 const world = sampleWorld({ bytes: 10, sha256: 'a'.repeat(64) });
@@ -45,6 +45,14 @@ it.each<[string, RoomEdit]>([
   ['a seat without a way to it', { kind: 'anchors', id: 'desk', anchors: [{ id: 'top', kind: 'seat', local: { p: [0, 0.4, 0], q: [0, 0, 0, 1] } }] }],
 ])('refuses %s', (_, edit) => { expect(editRoom(standing, edit)).toEqual({ ok: false, reason: 'invalid' }); });
 
+it('gives a thing a name that a person can read, and takes it away again, while its id stays', () => {
+  const named = changeScene(STUDIO, { kind: 'name', id: 'cup', name: 'Blaue Tasse' })!;
+  expect(parseScene(named)).toEqual(named);
+  expect(find(named, 'cup')).toEqual({ ...find(STUDIO, 'cup'), name: 'Blaue Tasse' });
+  expect(changeScene(named, { kind: 'name', id: 'cup', name: '' })).toEqual(STUDIO);
+  expect(editRoom(standing, { kind: 'name', id: 'cup', name: 'two\nlines' })).toEqual({ ok: false, reason: 'invalid' });
+});
+
 it('refuses a place that cannot be', () => {
   const stool = (x: number, y: number, z: number) => editRoom(standing, { kind: 'add', object: { ...STOOL, world: { p: [x, y, z], q: [0, 0, 0, 1] } } });
   expect(roomProblems(STUDIO)).toEqual([]);
@@ -57,6 +65,26 @@ it('refuses a place that cannot be', () => {
   // A room that came with a fault can still be edited, and mended.
   const blocked = { ...standing, scene: changeScene(STUDIO, { kind: 'add', object: { ...STOOL, world: { p: [0, 0.25, -1], q: [0, 0, 0, 1] } } })! };
   expect(editRoom(blocked, { kind: 'weigh', id: 'cup', mass: 1 }).ok).toBe(true);
+});
+
+it('refuses an edit that leaves her no way to a place, and allows it again with a gap', () => {
+  // From wall to wall in front of the bench, with and without a door.
+  const wall = (width: number, x: number): RoomEdit => ({ kind: 'add', object: { id: 'wall', shape: 'box', size: [width, 2, 0.1], world: { p: [x, 1, -0.5], q: [0, 0, 0, 1] }, mass: 0, anchors: [] } });
+  expect(editRoom(standing, wall(6, 0))).toEqual({ ok: false, reason: 'noPlace', problems: [{ id: 'benchFront', reason: 'noWay' }] });
+  expect(editRoom(standing, wall(5.4, 0.3)).ok).toBe(true);
+  // A wall that came with the room is not the fault of the next edit.
+  const walled = { ...standing, scene: changeScene(STUDIO, wall(6, 0))! };
+  expect(editRoom(walled, { kind: 'weigh', id: 'cup', mass: 1 }).ok).toBe(true);
+});
+
+it('says of a room that comes from elsewhere what is in her way and what will fall', () => {
+  expect(startProblems(STUDIO)).toEqual([]);
+  const onSpawn = changeScene(STUDIO, { kind: 'add', object: { ...STOOL, world: { p: [0.1, 0.25, 0], q: [0, 0, 0, 1] } } })!;
+  expect(startProblems(onSpawn)).toEqual([{ id: 'spawn', reason: 'noRoomToStand' }]);
+  const floating = changeScene(STUDIO, { kind: 'move', id: 'cup', world: { p: [1.54, 1.2, 0.12], q: [0, 0, 0, 1] } })!;
+  expect(startProblems(floating)).toEqual([{ id: 'cup', reason: 'noSupport' }]);
+  expect(startProblems(changeScene(STUDIO, { kind: 'move', id: 'cup', world: { p: [2.2, 0.81, 0], q: [0, 0, 0, 1] } })!)).toEqual([{ id: 'cup', reason: 'noSupport' }]);
+  expect(startProblems(changeScene(STUDIO, { kind: 'move', id: 'cup', world: { p: [-1, 0.05, 0], q: [0, 0, 0, 1] } })!)).toEqual([]);
 });
 
 it('never takes away the seat she sits on', () => {

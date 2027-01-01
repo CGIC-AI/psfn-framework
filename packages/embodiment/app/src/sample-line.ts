@@ -1,24 +1,33 @@
-import type { Cue, StageActions } from '@cgic/psfn-embodiment/actions';
-import line from '../../peer/line.json';
-import sound from '../../peer/line.wav?url';
+import { readSpokenLine, type Greeting, type SpokenLine, type StageActions } from '@cgic/psfn-embodiment/actions';
+import line from '../../peer/line.spoken.json';
+import sound from '../../peer/line.spoken.wav?url';
 
-const HEADER = 44;
+/** How she says hello. Its sound is added once sound is on, because nobody else needs it. */
+export const GREETING: { -readonly [Key in keyof Greeting]: Greeting[Key] } = { gesture: 'wave', expression: 'joy', line: line.text };
 
-/** Lets her say the line that comes with the package, with the mouth that belongs to it. Resolves when it is over. */
+let spoken: Promise<SpokenLine> | undefined;
+/** The line that comes with the package, with the mouth that belongs to it. */
+export function readSampleLine(): Promise<SpokenLine> {
+  spoken ??= fetch(sound).then(async (response) => {
+    if (!response.ok) throw new Error('The spoken line could not be read.');
+    return readSpokenLine(line, await response.arrayBuffer());
+  }).catch((error: unknown) => { spoken = undefined; throw error; });
+  return spoken;
+}
+
+/** Lets her say that line and nothing else. Resolves when it is over. */
 export async function speakSampleLine(actions: StageActions, tell: (line: string) => void): Promise<void> {
-  const response = await fetch(sound);
-  if (!response.ok) throw new Error('The spoken line could not be read.');
-  const samples = new Int16Array(await response.arrayBuffer(), HEADER, line.samples);
+  const recorded = await readSampleLine();
   await new Promise<void>((resolve) => {
     actions.connect(({ status }) => {
       if (status === 'accepted' || status === 'running') {
         // She waits for the sound from her next step on.
-        const begin = (): void => { if (!actions.speech?.play(line.text, { samples, cues: line.cues as Cue[] }) && status === 'accepted') requestAnimationFrame(begin); };
+        const begin = (): void => { if (!actions.speech?.play(recorded.text, recorded) && status === 'accepted') requestAnimationFrame(begin); };
         if (status === 'accepted') begin();
         return;
       }
       tell(status === 'succeeded' ? 'She has said hello.' : 'The line broke off.');
       resolve();
-    }).submit({ id: 'line', action: 'say', text: line.text, mode: 'sound' });
+    }).submit({ id: 'line', action: 'say', text: recorded.text, mode: 'sound' });
   });
 }

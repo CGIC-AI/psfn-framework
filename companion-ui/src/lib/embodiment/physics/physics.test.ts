@@ -40,11 +40,11 @@ class Beside implements Engine {
       this.answer({ kind: 'built', parts: solver.parts, points: solver.points });
       return;
     }
-    const { dt, settle, rate, touch, kind: _, ...arrays } = message;
+    const { dt, settle, rate, touch, generation, tick, kind: _, ...arrays } = message;
     this.solver!.rate = rate;
     const moved = this.solver!.step(arrays.bones, arrays.capsules, dt, settle, touch);
     arrays.results.forEach(({ positions, normals }, part) => { this.solver!.read(part, positions, normals); });
-    this.answer({ kind: 'stepped', moved, milliseconds: this.milliseconds, ...arrays });
+    this.answer({ kind: 'stepped', generation, tick, moved, milliseconds: this.milliseconds, ...arrays });
   }
   terminate(): void { this.ended = true; }
   private answer(data: FromWorker): void { this.onmessage?.({ data } as MessageEvent<FromWorker>); }
@@ -169,6 +169,116 @@ describe('Physics', () => {
     expect(complaint).toHaveBeenCalledOnce();
     physics.advance(STEP, false);
     expect(engine.asked).toHaveLength(0);
+  });
+
+  const steps = (engine: Beside) => engine.asked.flatMap(message => (message.kind === 'step' ? [message] : []));
+
+  it('asks anew when an answer does not come, and drops it when it comes after all', async () => {
+    const { physics, engine, skirt, rest } = await start();
+    for (const _ of [1, 2, 3]) { physics.advance(STEP, false); await engine.deliver(); }
+    for (let count = 0; count < 20; count += 1) physics.advance(STEP, false);
+    expect(steps(engine)).toHaveLength(1);
+    for (let count = 0; count < 20; count += 1) physics.advance(STEP, false);
+    const [late, newer] = steps(engine);
+    expect(newer!.tick).toBeGreaterThan(late!.tick);
+    expect(newer!.bones).not.toBe(late!.bones);
+    const before = copy(skirt);
+    expect(farthest(before, rest)).toBeGreaterThan(0.01);
+    await engine.deliver();
+    expect(farthest(copy(skirt), before)).toBe(0);
+    // It is not taken for the answer that is still awaited, either.
+    physics.advance(STEP, false);
+    expect(steps(engine)).toEqual([newer]);
+    await engine.deliver();
+    expect(farthest(copy(skirt), before)).toBeGreaterThan(0);
+    physics.advance(STEP, false);
+    expect(steps(engine)).toHaveLength(1);
+  });
+
+  it('gives her springs back when the solver falls silent, but not because of a single answer that is missing', async () => {
+    const complaint = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const { physics, engine, skirt, rest } = await start();
+    physics.advance(STEP, false);
+    await engine.deliver();
+    const silent = (seconds: number): void => { for (let time = 0; time < seconds; time += STEP) physics.advance(STEP, false); };
+    for (let round = 0; round < 6; round += 1) {
+      silent(1);
+      while (engine.asked.length > 0) await engine.deliver();
+    }
+    expect(engine.ended).toBe(false);
+    silent(3);
+    expect(engine.ended).toBe(true);
+    expect(farthest(copy(skirt), rest)).toBe(0);
+    expect(physics.busy).toBe(false);
+    expect(complaint).toHaveBeenCalledOnce();
+  });
+
+  it('waits longer for the first folds, and does not count the time in which nothing was drawn', async () => {
+    const { physics, engine } = await start();
+    for (let time = 0; time < 4; time += STEP) physics.advance(STEP, false);
+    expect(steps(engine)).toHaveLength(1);
+    await engine.deliver();
+    physics.advance(STEP, false);
+    for (let count = 0; count < 5; count += 1) physics.advance(60, false);
+    expect(steps(engine)).toHaveLength(1);
+    expect(engine.ended).toBe(false);
+  });
+
+  it('does not wear what was computed before she was put somewhere else', async () => {
+    const { physics, engine, skirt, rest } = await start();
+    physics.advance(STEP, false);
+    await engine.deliver();
+    physics.advance(STEP, false);
+    // As when she is put down in another place: still for a moment, and on at once.
+    physics.advance(0, true);
+    physics.advance(STEP, false);
+    await engine.deliver();
+    expect(farthest(copy(skirt), rest)).toBe(0);
+    physics.advance(STEP, false);
+    expect(steps(engine)).toMatchObject([{ settle: true }]);
+    await engine.deliver();
+    expect(farthest(copy(skirt), rest)).toBeGreaterThan(0.01);
+  });
+
+  it.each([[60, 2], [30, 2], [25, 1], [15, 1]])('spares time at %i pictures a second by asking for one of %i, and nobody sees it change', async (rate, span) => {
+    const { physics, engine, skirt, vrm } = await start();
+    const hips = vrm.humanoid.getRawBoneNode('hips')!;
+    const asked: { dt: number; frame: number }[] = [];
+    let frame = 0;
+    let drawn = copy(skirt);
+    const swing = async (count: number): Promise<number[]> => {
+      const moves: number[] = [];
+      for (const end = frame + count; frame < end; frame += 1) {
+        hips.position.x = 0.1 * Math.sin(frame * 6 / rate);
+        vrm.scene.updateMatrixWorld(true);
+        physics.advance(1 / rate, false);
+        // What is drawn now, before the next answer comes.
+        const before = drawn;
+        drawn = copy(skirt);
+        moves.push(farthest(drawn, before));
+        asked.push(...steps(engine).map(({ dt }) => ({ dt, frame })));
+        await engine.deliver();
+      }
+      return moves;
+    };
+    await swing(63);
+    const usual = Math.max(...await swing(126));
+    physics.spare = true;
+    const from = frame;
+    const down = await swing(126);
+    physics.spare = false;
+    const until = frame;
+    const back = await swing(126);
+    const sparing = asked.filter(step => step.frame > from && step.frame < until);
+    expect(sparing).toHaveLength(span === 2 ? 62 : 125);
+    for (const { dt } of sparing) expect(dt).toBeCloseTo(span / rate);
+    expect(asked.filter(step => step.frame > until + 1)).toHaveLength(124);
+    // Cloth never waits for a picture and then jumps.
+    expect(usual).toBeGreaterThan(0.002);
+    for (const moves of [down, back]) {
+      expect(Math.min(...moves)).toBeGreaterThan(0.0005);
+      expect(Math.max(...moves)).toBeLessThan(usual * 1.5);
+    }
   });
 
   it('ends a solver that cannot be built', async () => {

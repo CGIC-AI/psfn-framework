@@ -1,11 +1,17 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Mesh, Quaternion, Ray, Vector3 } from 'three';
 import type { VRM, VRMHumanBoneName, VRMSpringBoneJoint } from '@pixiv/three-vrm';
 import type { EmbodimentActionPayload } from './protocol.js';
+import { seeded } from './chance.js';
 import { Companion, measure } from './companion.js';
 import { loadModel } from './load-model.js';
+import { SAMPLE, Workshop } from './objects/figure-fixture.js';
 import { touchReaction } from '../touch-reactions.js';
 import { companionModel, humanoidModel, motionFile, triangleModel } from './model-fixture.js';
+import { Lap, Legs, Room, Travel } from './world/index.js';
+import { STUDIO } from './world/studio.js';
 
 const signal = new AbortController().signal;
 const STEP = 1 / 60;
@@ -25,6 +31,8 @@ const place = (vrm: VRM, bone: VRMHumanBoneName): Vector3 => vrm.humanoid.getRaw
 /** Where a bone faces in the world. */
 const facing = (vrm: VRM, bone: VRMHumanBoneName): Vector3 =>
   new Vector3(0, 0, 1).applyQuaternion(vrm.humanoid.getRawBoneNode(bone)!.getWorldQuaternion(new Quaternion()));
+/** Files do not always have turns of length one, and then the angle between two equal ones is not zero. */
+const apart = (one: Quaternion, other: Quaternion): number => Math.max(...one.toArray().map((value, at) => Math.abs(value - other.toArray()[at]!)));
 const action = (fields: Partial<EmbodimentActionPayload>): EmbodimentActionPayload => ({
   id: 'a', provenance: 'chosen', expression: 'neutral', intensity: 1, holdMs: 1000, timestamp: '2026-01-01T00:00:00.000Z', ...fields,
 });
@@ -239,13 +247,13 @@ describe('Companion', () => {
         shown.push(place(vrm, 'leftHand').y);
       }
       const end: Quaternion[] = [];
-      vrm.scene.traverse((object) => { if ('isBone' in object) end.push(object.quaternion.clone()); });
+      vrm.scene.traverse((object) => { end.push(object.quaternion.clone()); });
       return { shown, end };
     };
     const usual = await live([60, 60, 60]);
     for (const rates of [[30, 30, 30], [72, 72, 72], [90, 90, 90], [144, 144, 144], [60, 144, 30]]) {
       const { shown, end } = await live(rates);
-      end.forEach((turn, at) => { expect(turn.angleTo(usual.end[at]!), `bone ${at} at ${rates}`).toBeLessThan(1e-4); });
+      end.forEach((turn, at) => { expect(apart(turn, usual.end[at]!), `part ${at} at ${rates}`).toBeLessThan(1e-4); });
       if (rates[0] !== 144) continue;
       // Between two steps no picture shows the same as the one before it, and none jumps.
       const moves = shown.slice(20, 80).map((height, at) => Math.abs(height - shown[19 + at]!));
@@ -253,6 +261,157 @@ describe('Companion', () => {
       expect(Math.min(...moves)).toBeGreaterThan(0);
       expect(Math.max(...moves)).toBeLessThan(most * 0.6);
     }
+  });
+
+  it.each([30, 60, 72, 90, 144])('takes 600 steps in ten seconds at %i Hz, also while she keeps still', async (rate) => {
+    for (const still of [false, true]) {
+      const { companion } = await open();
+      for (let frame = 0; frame < rate * 10; frame += 1) companion.advance(1 / rate, WATCHING, still);
+      expect([companion.steps, companion.dropped], `still ${still}`).toEqual([600, 0]);
+    }
+  });
+
+  it('leaves out and counts what a picture comes too late for, and loses neither the rest nor the time', async () => {
+    const { companion } = await open();
+    await companion.learn([{ id: 'wave', kind: 'gesture', gesture: 'wave', loop: false, data: motionFile({ seconds: 1, lift: 1.4 }) }], signal);
+    companion.advance(STEP, WATCHING, false);
+    companion.act(action({ gesture: 'wave' }));
+    // 15 steps and a half.
+    companion.advance(15.5 * STEP, WATCHING, false);
+    expect([companion.steps, companion.dropped]).toEqual([7, 9]);
+    companion.advance(0.5 * STEP, WATCHING, false);
+    expect([companion.steps, companion.dropped]).toEqual([8, 9]);
+    expect(companion.gesture).toBe('playing');
+    // Longer than all of it lasts.
+    companion.advance(3600, WATCHING, false);
+    expect(companion.steps).toBe(14);
+    expect(companion.dropped).toBeGreaterThan(215_000);
+    // She only has to come back from it.
+    run(companion, 2);
+    expect(companion.gesture).toBe('over');
+  });
+
+  it('comes back from an hour that nobody drew with one step at most, and without what was asked for before', async () => {
+    const { companion } = await open();
+    await companion.learn([{ id: 'wave', kind: 'gesture', gesture: 'wave', loop: false, data: motionFile({ seconds: 2, lift: 1.4 }) }], signal);
+    companion.act(action({ gesture: 'wave' }));
+    run(companion, 0.5);
+    const { steps } = companion;
+    pause(3600);
+    companion.advance(0, WATCHING, false);
+    expect(companion.steps - steps).toBeLessThanOrEqual(1);
+    expect(companion.gesture).toBe('over');
+  });
+
+  it('lets things fall as fast on every screen for somebody who wants no motion', async () => {
+    const falls: number[] = [];
+    for (const rate of [30, 60, 144]) {
+      const shop = await Workshop.open(name => readFileSync(resolve(import.meta.dirname, 'objects', SAMPLE, name)));
+      shop.objects.pickUp('left', 'cupGrip');
+      shop.run(3);
+      const height = (): number => shop.objects.poses.get('cup')!.place.y;
+      const from = height();
+      shop.objects.drop('left');
+      let time = 0;
+      for (; time < 2 && from - height() < 0.05; time += 1 / rate) shop.companion.advance(1 / rate, WATCHING, true);
+      falls.push(time);
+    }
+    const [slow, usual, fast] = falls;
+    expect(usual).toBeGreaterThan(0.05);
+    expect(Math.abs(fast! - usual!)).toBeLessThan(0.02);
+    expect(Math.abs(slow! - usual!)).toBeLessThan(0.04);
+  });
+
+  it('begins the same life again from the same seed, and another one from another', async () => {
+    const live = async (seed: number): Promise<(() => Quaternion[])> => {
+      const model = await loadModel(companionModel(), signal);
+      let random = seeded(seed);
+      const companion = await Companion.from(model, model.vrm!, { random: () => random() });
+      await companion.learn([{ id: 'wave', kind: 'gesture', gesture: 'wave', loop: false, data: motionFile({ seconds: 1, lift: 1.4 }) }], signal);
+      let lived = false;
+      return () => {
+        if (lived) { random = seeded(seed); companion.reset(); }
+        lived = true;
+        companion.act(action({ gesture: 'wave', expression: 'joy', holdMs: 3000 }));
+        // It ends in the middle of things.
+        run(companion, 5);
+        companion.posing?.pin('leftHand', true);
+        companion.poses.choose('cheer');
+        const turns: Quaternion[] = [];
+        model.vrm!.scene.traverse((object) => { turns.push(object.quaternion.clone()); });
+        expect(companion.steps).toBe(300);
+        run(companion, 0.5);
+        return turns;
+      };
+    };
+    const [one, other] = [await live(5), await live(6)];
+    const first = one();
+    const farthest = (turns: readonly Quaternion[]): number => Math.max(...turns.map((turn, at) => apart(turn, first[at]!)));
+    expect(farthest(one())).toBeLessThan(1e-6);
+    expect(farthest(one())).toBeLessThan(1e-6);
+    expect(farthest((await live(5))())).toBeLessThan(1e-6);
+    expect(farthest(other())).toBeGreaterThan(1e-3);
+  });
+
+  it('fits a motion to her once and never reads its file again, however often she makes it', async () => {
+    const { vrm, companion } = await open();
+    const data = motionFile({ seconds: 1, lift: 1.4 });
+    await companion.learn([{ id: 'wave', kind: 'gesture', gesture: 'wave', loop: false, data }], signal);
+    new Uint8Array(data).fill(0);
+    const heights = ['first', 'second'].map((id) => {
+      companion.act(action({ id, gesture: 'wave' }));
+      run(companion, 0.5);
+      const height = place(vrm, 'rightHand').y;
+      run(companion, 3);
+      return height - place(vrm, 'rightHand').y;
+    });
+    expect(Math.min(...heights)).toBeGreaterThan(0.2);
+  });
+
+  it('keeps pinned feet where they are in the pictures between two steps, however fast her hips are led', async () => {
+    const { vrm, companion } = await open(humanoidModel('1'));
+    run(companion, 0.5);
+    const feet = ['leftFoot', 'rightFoot'] as const;
+    for (const foot of feet) companion.posing!.pin(foot, true);
+    const at = (): Vector3[] => { vrm.scene.updateMatrixWorld(); return feet.map(foot => place(vrm, foot)); };
+    const planted = at();
+    const hips = place(vrm, 'hips');
+    const off = (): number => Math.max(...at().map((foot, side) => foot.distanceTo(planted[side]!)));
+    let [inSteps, inPictures, moved] = [0, 0, 0];
+    companion.stepped = () => { inSteps = Math.max(inSteps, off()); };
+    for (let frame = 0; frame < 144 * 2; frame += 1) {
+      const turn = frame / 144 * Math.PI * 2;
+      companion.reach('hips', hips.clone().add(new Vector3(Math.sin(turn) * 0.12, -0.12 + Math.cos(turn) * 0.08, 0)), { owner: 'person' });
+      companion.advance(1 / 144, WATCHING, false);
+      inPictures = Math.max(inPictures, off());
+      moved = Math.max(moved, place(vrm, 'hips').distanceTo(hips));
+    }
+    expect(moved).toBeGreaterThan(0.1);
+    expect(inSteps).toBeLessThan(0.01);
+    expect(inPictures - inSteps).toBeLessThan(0.001);
+  });
+
+  it('keeps a led hand on its mark and both feet on theirs in every single step, also in those of a picture that took 250 ms', async () => {
+    const { vrm, companion } = await open(humanoidModel('1'));
+    run(companion, 0.5);
+    const at = (bone: VRMHumanBoneName): Vector3 => { vrm.scene.updateMatrixWorld(); return place(vrm, bone); };
+    const feet = (['leftFoot', 'rightFoot'] as const).map(foot => [foot, at(foot)] as const);
+    const target = new Vector3(-0.35, 1.35, 0.4);
+    companion.reach('rightHand', target, { owner: 'program' });
+    let steps = 0;
+    let arrived = false;
+    companion.stepped = () => {
+      steps += 1;
+      for (const [foot, planted] of feet) expect(at(foot).distanceTo(planted)).toBeLessThan(0.01);
+      if (arrived) expect(at('rightHand').distanceTo(target)).toBeLessThan(0.02);
+    };
+    run(companion, 0.5);
+    arrived = true;
+    companion.advance(0.25, WATCHING, false);
+    expect(steps).toBe(36);
+    expect(companion.dropped).toBe(9);
+    run(companion, 0.3);
+    expect(steps).toBe(54);
   });
 
   it('lets two runs of the same gesture blend into each other', async () => {
@@ -304,6 +463,26 @@ describe('Companion', () => {
     expect(joints().some(joint => joint.colliderGroups.includes(shoulder))).toBe(false);
     run(companion, 0.5);
     expect(joints().every(joint => joint.colliderGroups.includes(shoulder))).toBe(true);
+  });
+
+  it.each([true, false])('puts her somewhere else without her tail swinging there from the old place: %s', async (forgets) => {
+    const { vrm, companion } = await open();
+    const room = { room: new Room(STUDIO), Lap, Legs, Travel };
+    const hips = vrm.humanoid.getRawBoneNode('hips')!;
+    const tail = (): Vector3 => hips.worldToLocal(vrm.scene.getObjectByName('tail-tip')!.getWorldPosition(new Vector3()));
+    expect(companion.enter(room, { x: 0, z: -0.9, yaw: 0 })).toBe(true);
+    run(companion, 2);
+    const before = tail();
+    if (!forgets) vi.spyOn(vrm.springBoneManager!, 'reset').mockImplementation(() => undefined);
+    companion.enter(room, { x: 1, z: 0.6, yaw: 2 });
+    let most = 0;
+    for (let count = 0; count < 30; count += 1) {
+      companion.advance(STEP, WATCHING, false);
+      most = Math.max(most, tail().distanceTo(before));
+    }
+    expect(hips.getWorldPosition(new Vector3()).x).toBeGreaterThan(0.8);
+    if (forgets) expect(most).toBeLessThan(0.05);
+    else expect(most).toBeGreaterThan(0.2);
   });
 
   it.each([['a page in the background', 0], ['a machine that draws one picture a second', 1]])('lets go on time on %s', async (_, frame) => {

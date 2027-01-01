@@ -4,6 +4,7 @@
  */
 export * from '../../../companion-ui/src/lib/embodiment/index.js';
 export { STAGE_SHOTS } from '../../../companion-ui/src/lib/embodiment/framing.js';
+export { measureStage } from '../../../companion-ui/src/lib/embodiment/measuring.js';
 export type { HifiFeatures } from '../../../companion-ui/src/lib/embodiment/hifi.js';
 export { EMBODIMENT_EXPRESSIONS, EMBODIMENT_GESTURES } from '../../../companion-ui/src/lib/embodiment/protocol.js';
 export type {

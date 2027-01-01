@@ -57,6 +57,8 @@ export class Body {
   /** A VRM 0 model looks down its negative z axis, which flips every turn except the one around y. */
   private readonly front: 1 | -1;
   private readonly eyesInHead: Vector3;
+  /** Where she looks from, seen from her head bone, if not from between her eye bones. */
+  private readonly sight: Vector3;
   private readonly halfEyeGap: number;
   private readonly headRadius: number;
   /** The same skeleton once more, unseen, to try a motion on. */
@@ -64,7 +66,7 @@ export class Body {
   /** What touches the ground when she stands, as points below the bones of her double. */
   private readonly soles: readonly { readonly bone: Object3D; readonly point: Vector3 }[];
 
-  constructor(private readonly vrm: VRM, private readonly figure: Figure) {
+  constructor(private readonly vrm: VRM, private readonly figure: Figure, sight: Vector3 | null = null) {
     this.mixer = new AnimationMixer(vrm.scene);
     this.front = vrm.meta.metaVersion === '0' ? -1 : 1;
     for (const name of TURNED) {
@@ -73,6 +75,7 @@ export class Body {
     }
     const [left, right] = (['leftEye', 'rightEye'] as const).map(name => this.turned.get(name)?.bone.position);
     this.eyesInHead = left && right ? left.clone().add(right).multiplyScalar(0.5) : new Vector3(0, 0.07, 0.07 * this.front);
+    this.sight = sight ? new Vector3(sight.x * this.front, sight.y, sight.z * this.front) : this.eyesInHead;
     this.halfEyeGap = left && right ? left.distanceTo(right) / 2 : 0;
     // As large as the volume that feels a touch, which follows the figure too.
     this.headRadius = HEAD_RADIUS * (figure.eyes - figure.hips) / 0.56;
@@ -146,7 +149,7 @@ export class Body {
   lookTo(point: Vector3): Look {
     const head = this.turned.get('head')?.bone;
     if (!head) return { yaw: 0, pitch: 0 };
-    const local = head.worldToLocal(point.clone()).sub(this.eyesInHead);
+    const local = head.worldToLocal(point.clone()).sub(this.sight);
     const ahead = local.z * this.front;
     return {
       yaw: MathUtils.radToDeg(Math.atan2(local.x * this.front, ahead)),

@@ -1,6 +1,9 @@
+import { AnimationAction, AnimationMixer, Skeleton } from 'three';
 import { LocalController, StageActions } from '../../src/lib/embodiment/actions/index.js';
 import { createEmbodimentStage, type EmbodimentStage, type StageOptions } from '../../src/lib/embodiment/index.js';
+import { measureStage } from '../../src/lib/embodiment/measuring.js';
 import { companionModel, motionFile } from '../../src/lib/embodiment/model-fixture.js';
+import { STUDIO } from '../../src/lib/embodiment/world/studio.js';
 import { TouchGestures } from '../../src/lib/touch-gestures.js';
 import type { TouchInteractionInput } from '../../src/lib/touch-interactions.js';
 import { touchReaction } from '../../src/lib/touch-reactions.js';
@@ -32,12 +35,39 @@ for (const name of ['drawArrays', 'drawElements']) {
   };
 }
 
+/** How often the page asked for a picture, and was given one. */
+const frames = { asked: 0, served: 0 };
+const ask = window.requestAnimationFrame.bind(window);
+window.requestAnimationFrame = (task) => {
+  frames.asked += 1;
+  return ask((now) => { frames.served += 1; task(now); });
+};
+
+/** What a line sounds like: half a second of a low tone, with an open mouth. */
+const TONE = { samples: Int16Array.from({ length: 12_000 }, (_, at) => 9000 * Math.sin(at / 20)), cues: [{ at: 0, vowel: 'aa', weight: 0.8 }] } as const;
+
 const graphics = (canvas: HTMLCanvasElement): WebGL2RenderingContext => canvas.getContext('webgl2')!;
 
 const fixture = {
   companionModel,
   motionFile,
+  /** Chance with which her head makes no small movements of its own. */
+  quiet: () => 0.99,
   draws: () => draws,
+  frames: () => ({ ...frames }),
+  measureStage,
+  room: STUDIO,
+  /** Of these a browser can count what is still alive. */
+  kinds: { AnimationAction, AnimationMixer, Skeleton, Worker, ImageBitmap, AudioBufferSourceNode },
+  /** Lets her say something aloud; resolves with how it ended. */
+  speak: (actions: StageActions, text = 'Hello there'): Promise<string> => new Promise((resolve) => {
+    actions.connect((result) => {
+      if (result.status === 'running') return;
+      if (result.status !== 'accepted') { resolve('reason' in result ? `${result.status} ${result.reason}` : result.status); return; }
+      const begin = (): void => { if (!actions.speech?.play(text, TONE)) requestAnimationFrame(begin); };
+      begin();
+    }).submit({ id: 'aloud', action: 'say', text, mode: 'sound' });
+  }),
   held: () => Object.fromEntries([...held].map(([kind, things]) => [kind, things.size])),
   open(options?: StageOptions): { canvas: HTMLCanvasElement; stage: EmbodimentStage } {
     const canvas = document.createElement('canvas');
@@ -45,14 +75,14 @@ const fixture = {
     return { canvas, stage: createEmbodimentStage(canvas, options) };
   },
   /** A stage whose companion can be touched as in the app, and what came of it so far. */
-  openToTouch() {
+  openToTouch(options: StageOptions = {}) {
     const answers: string[] = [];
     const sent: TouchInteractionInput[] = [];
     const gestures = new TouchGestures({
       answer(touch) { if (opened.stage.react(touchReaction(touch))) answers.push(touch.kind); },
       send(interaction) { sent.push(interaction); },
     });
-    const opened = fixture.open({ onTouch: (region, down) => gestures.begin(region, down) });
+    const opened = fixture.open({ ...options, onTouch: (region, down) => gestures.begin(region, down) });
     return { ...opened, answers, sent };
   },
   /** Somebody who asks her for things, and what came of it. `captions` are the lines that were shown. */
@@ -70,12 +100,15 @@ const fixture = {
    * spot on the floor before her, and the colour in the upper left corner.
    */
   async look(canvas: HTMLCanvasElement): Promise<{ purple: number; across: number; hand: number; shade: number; corner: number[] }> {
-    // Asked for after the stage did, so this runs right after its drawing, before the picture is gone.
-    await new Promise(requestAnimationFrame);
     const gl = graphics(canvas);
     const { drawingBufferWidth: width, drawingBufferHeight: height } = gl;
     const pixels = new Uint8Array(width * height * 4);
-    gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+    // The stage leaves out a picture now and then to keep its pace, and nothing can be read then.
+    for (let time = 0; time < 30 && pixels.every(part => part === 0); time += 1) {
+      // Asked for after the stage did, so this runs right after its drawing, before the picture is gone.
+      await new Promise(requestAnimationFrame);
+      gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+    }
     let purple = 0;
     let shade = 255;
     const upper: number[] = [];

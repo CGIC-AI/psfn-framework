@@ -1,6 +1,8 @@
 import { VIEWER } from '../actions/catalog.js';
 import { parseScene, type Place, type Scene, type SceneAnchor, type SceneObject, type Transform } from '../world/scene.js';
+import { Floor, obstaclesIn } from '../world/navigate.js';
 import { rotate, within } from '../world/place.js';
+import { Room as LivingRoom } from '../world/room.js';
 import type { Reference, World } from './world.js';
 
 export type RoomEdit =
@@ -10,6 +12,8 @@ export type RoomEdit =
   | { readonly kind: 'resize'; readonly id: string; readonly size: Place }
   | { readonly kind: 'weigh'; readonly id: string; readonly mass: number }
   | { readonly kind: 'anchors'; readonly id: string; readonly anchors: readonly SceneAnchor[] }
+  /** An empty name takes it away again. */
+  | { readonly kind: 'name'; readonly id: string; readonly name: string }
   | { readonly kind: 'remove'; readonly id: string };
 
 /** Where she needs room to stand, in metres around the point and above the floor. */
@@ -18,9 +22,15 @@ const BODY = { radius: 0.2, height: 1.9 } as const;
 const SLACK = 0.01;
 
 /** What is wrong with a place although the file is in order. `id` is the object, the anchor or `spawn`. */
-export interface RoomProblem { readonly id: string; readonly reason: 'outside' | 'belowFloor' | 'noRoomToStand' }
+export interface RoomProblem {
+  readonly id: string;
+  readonly reason: 'outside' | 'belowFloor' | 'noRoomToStand' | 'noWay'
+    /** Only a room that somebody opens has this. In one that is open, what has nothing below it falls. */
+    | 'noSupport';
+}
 
-export function roomProblems({ size: [width, depth], spawn, objects }: Scene): readonly RoomProblem[] {
+export function roomProblems(scene: Scene): readonly RoomProblem[] {
+  const { size: [width, depth], spawn, objects } = scene;
   const problems: RoomProblem[] = [];
   const inside = ([x, , z]: Place, slack: number): boolean => Math.abs(x) <= width / 2 + slack && Math.abs(z) <= depth / 2 + slack;
   for (const object of objects) {
@@ -35,7 +45,32 @@ export function roomProblems({ size: [width, depth], spawn, objects }: Scene): r
     if (!inside(at, 0)) problems.push({ id, reason: 'outside' });
     else if (objects.some(object => covers(object, at))) problems.push({ id, reason: 'noRoomToStand' });
   }
+  if (problems.some(({ id }) => id === 'spawn')) return problems;
+  // As she walks herself, from where she starts.
+  const floor = new Floor(scene.size, obstaclesIn(new LivingRoom(scene), BODY.height), BODY.radius);
+  for (const { id, at: [x, , z] } of standing) {
+    if (!problems.some(one => one.id === id) && !floor.path([spawn.p[0], spawn.p[2]], [x, z])) problems.push({ id, reason: 'noWay' });
+  }
   return problems;
+}
+
+/** What somebody should know about a room before she comes into it: all of `roomProblems`, and what hangs in the air. */
+export function startProblems(scene: Scene): readonly RoomProblem[] {
+  const falls = scene.objects.filter(object => object.mass > 0 && !stands(object, scene.objects));
+  return [...roomProblems(scene), ...falls.map(({ id }) => ({ id, reason: 'noSupport' as const }))];
+}
+
+/** Whether the floor or something else is right below the middle of an object. */
+function stands(object: SceneObject, others: readonly SceneObject[]): boolean {
+  const { p: [x, y, z], q } = object.world;
+  const half = object.size.map(extent => extent / 2) as [number, number, number];
+  const bottom = y - half.reduce((sum, extent, axis) => sum + Math.abs(rotate(q, axis === 0 ? [1, 0, 0] : axis === 1 ? [0, 1, 0] : [0, 0, 1])[1]) * extent, 0);
+  return bottom <= SLACK || others.some(other => other !== object && holds(other, [x, bottom - SLACK, z]));
+}
+function holds({ world: { p, q }, size, shape }: SceneObject, [x, y, z]: Place): boolean {
+  const local = rotate([-q[0], -q[1], -q[2], q[3]], [x - p[0], y - p[1], z - p[2]]);
+  const within = ([0, 1, 2] as const).every(axis => Math.abs(local[axis]) <= size[axis] / 2);
+  return within && (shape === 'box' || Math.hypot(local[0], local[2]) <= size[0] / 2);
 }
 
 /** Whether she would stand inside this object. She is taken for a column of points. */
@@ -63,6 +98,10 @@ function changed(object: SceneObject, edit: Exclude<RoomEdit, { kind: 'add' | 'r
     case 'move': return { ...object, world: edit.world };
     case 'weigh': return { ...object, mass: edit.mass };
     case 'anchors': return { ...object, anchors: edit.anchors };
+    case 'name': {
+      const { name: _name, ...nameless } = object;
+      return edit.name === '' ? nameless : { ...nameless, name: edit.name };
+    }
     case 'resize': {
       const { size } = edit;
       const anchors = object.anchors.map(({ local: { p, q }, ...anchor }) => (

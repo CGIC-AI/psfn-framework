@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { Quaternion, Vector3 } from 'three';
-import type { VRM } from '@pixiv/three-vrm';
+import { Bone, Quaternion, Vector3 } from 'three';
+import { VRMSpringBoneCollider, VRMSpringBoneColliderShapeSphere, VRMSpringBoneJoint, type VRM } from '@pixiv/three-vrm';
 import type { EmbodimentExpression } from './protocol.js';
 import { Accessories, type AccessoryWish } from './accessories.js';
 import { loadModel, type LoadedModel } from './load-model.js';
@@ -56,6 +56,44 @@ describe('Accessories', () => {
     vrm!.humanoid.getNormalizedBoneNode('hips')!.position.x += 0.3;
     step(vrm!, accessories, { joy: 1 }, 1 / 60);
     expect(place(vrm!, 'tail-tip').sub(place(vrm!, 'tail')).distanceTo(settled)).toBeGreaterThan(0.02);
+  });
+
+  it.each([true, false])('keeps the tips of ears and tail out of head and hips however she is shaken: %s', async (solid) => {
+    const { gltf, vrm } = await load(companionModel());
+    const springs = vrm!.springBoneManager!;
+    const ear = vrm!.scene.getObjectByName('ear')!;
+    const tip = Object.assign(new Bone(), { name: 'ear-tip' });
+    tip.position.set(0, 0.1, 0);
+    ear.add(tip);
+    springs.addJoint(new VRMSpringBoneJoint(ear, tip, { stiffness: 0.5, dragForce: 0.2 }));
+    const balls = [['head', new Vector3(0, 0.1, 0), 0.07], ['hips', new Vector3(0, -0.38, 0), 0.08]] as const;
+    const ball = ([bone, offset, radius]: typeof balls[number]): VRMSpringBoneCollider => {
+      const collider = new VRMSpringBoneCollider(new VRMSpringBoneColliderShapeSphere({ offset, radius }));
+      vrm!.humanoid.getRawBoneNode(bone)!.add(collider);
+      return collider;
+    };
+    const group = { colliders: balls.map(ball) };
+    if (solid) for (const joint of springs.joints) joint.colliderGroups = [group];
+    // The joints are made anew here, and have to keep what they bump into.
+    const accessories = await Accessories.read(gltf, vrm!);
+    const [head, hips] = (['head', 'hips'] as const).map(bone => vrm!.humanoid.getNormalizedBoneNode(bone)!) as [Bone, Bone];
+    const home = hips.position.clone();
+    const gaps = { head: Infinity, hips: Infinity };
+    for (let count = 0; count < 600; count += 1) {
+      const swing = Math.sin(count / 60 * Math.PI * 3);
+      hips.position.copy(home).add(new Vector3(0.1 * Math.sin(count / 7), 0, 0.15 * swing));
+      head.rotation.set(0.3 * swing, 0, 0.7 * Math.sin(count / 60 * Math.PI * 4));
+      step(vrm!, accessories, {}, 1 / 60);
+      balls.forEach(([bone, offset, radius]) => {
+        const middle = vrm!.humanoid.getRawBoneNode(bone)!.localToWorld(offset.clone());
+        gaps[bone] = Math.min(gaps[bone], place(vrm!, bone === 'head' ? 'ear-tip' : 'tail-tip').distanceTo(middle) - radius);
+      });
+    }
+    for (const gap of Object.values(gaps)) {
+      // A spring is pushed out once in each step and keeps its length, so a hard shake leaves a little.
+      if (solid) expect(gap).toBeGreaterThan(-0.012);
+      else expect(gap).toBeLessThan(-0.05);
+    }
   });
 
   it('lets the tail sway and an ear twitch while nothing else happens', async () => {

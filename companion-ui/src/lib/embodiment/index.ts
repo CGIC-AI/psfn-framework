@@ -9,11 +9,14 @@ export type { StageInsets, StageShot } from './framing.js';
 export { AvatarSource, showAvatar } from './avatar-source.js';
 export type { AvatarManifest, OpenAvatarFile } from './avatar-source.js';
 export { AvatarModelError } from './model-file.js';
-export type { MouthShape, SpeechSource } from './mouth.js';
-export type { DeviceClass, QualityChoice } from './quality.js';
-export type { Held, PinFrame, PinOptions, ReachOptions } from './reach/posing.js';
 export type {
-  ClipPlayer, Editing, Immersive, PartState, PoseEditing, RoomEditing, SpatialControl, Tool, Unsubscribe,
+  LevelChange, MeasureOptions, PartOwner, PictureMeasure, StageInsides, StageMeasures, StageMeasuring, StageStats, StageWatcher,
+} from './measures.js';
+export type { MouthShape, SpeechSource } from './mouth.js';
+export type { DeviceClass, Profile, QualityChoice } from './quality.js';
+export type { Held, PinFrame, PinOptions, PoseFit, ReachOptions } from './reach/posing.js';
+export type {
+  ClipPlayer, Editing, Immersive, PartState, PoseEditing, RoomEditing, SpatialControl, SpatialRail, Tool, Unsubscribe,
 } from './editing/types.js';
 export type { RoomReport } from './editing/room.js';
 export type { OneArmGestures } from './one-arm.js';

@@ -91,17 +91,31 @@ export interface SpatialControl {
   readonly disabled?: boolean;
   readonly press: () => void;
 }
+/** A rail of that panel, along which a ray draws a knob, such as the time of a motion. */
+export interface SpatialRail {
+  readonly id: string;
+  readonly label: string;
+  readonly disabled?: boolean;
+  /** Where the knob is, 0 to 1. */
+  readonly at: number;
+  readonly slide: (to: number) => void;
+}
 
 /** A room around the person, with tracked controllers. */
 export interface Immersive {
   /** Whether this browser offers it right now. */
   supported: () => Promise<boolean>;
   readonly active: boolean;
+  /**
+   * They are inside, but the room is not before them: a menu of the headset lies over it, or they took the headset off.
+   * She rests meanwhile and whatever was held is given back. A page saves what it has when this begins.
+   */
+  readonly away: boolean;
   /** Called from a press of a button. Rejects with a reason in words, and then nothing has changed. */
   enter: () => Promise<void>;
   exit: () => Promise<void>;
   recenter: () => void;
-  setPanel: (panel: { readonly controls: readonly SpatialControl[]; readonly caption: string }) => void;
+  setPanel: (panel: { readonly controls: readonly (SpatialControl | SpatialRail)[]; readonly caption: string }) => void;
   onChange: (listener: () => void) => Unsubscribe;
 }
 

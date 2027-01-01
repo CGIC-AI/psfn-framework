@@ -1,13 +1,20 @@
 // @vitest-environment node
 import { readFileSync } from 'node:fs';
 import { expect, it } from 'vitest';
+import { ControllerBridge } from '../actions/bridge.js';
+import { FakePerformer } from '../actions/performer-fixture.js';
+import { ActionScheduler } from '../actions/scheduler.js';
 import { parseAvatar } from '../documents/avatar.js';
 import { sampleWorld } from '../documents/fixture.js';
+import { livedIn, stateOf } from '../documents/lived.js';
+import { called, looksIn, withLooks } from '../documents/looks.js';
+import { WORLD_LIMITS } from '../documents/transfer.js';
 import { readJson, writeJson } from '../documents/read.js';
 import type { World } from '../documents/world.js';
 import { companionModel, modelBuffer } from '../model-fixture.js';
 import { checkFile, readArchive, writeArchive } from './archive.js';
 import { digestOf } from './bytes.js';
+import FIRST from './first-world.json' with { type: 'json' };
 import { checkModel, sizeOfPicture } from './model-limits.js';
 import { freeName, pack, parseRevision, REVISION_SCHEMA, sweepable, type Revision } from './revision.js';
 import { ArchiveError, writeZip, ZipReader, type ArchiveReason } from './zip.js';
@@ -65,6 +72,80 @@ it('takes a whole world there and back', async () => {
   const text = new TextDecoder('latin1').decode(await archive.arrayBuffer());
   for (const word of ['mayShare', 'savedAt', 'parent']) expect(text).not.toContain(word);
   expect(await reasonOf(await tampered(() => undefined))).toBe('taken');
+});
+
+it('opens an archive of the first version, with everything in it', async () => {
+  const { revision, documents } = FIRST;
+  const texts = new Map(Object.entries(documents).map(([digest, text]) => [digest, new TextEncoder().encode(text)]));
+  const { archive } = await writeArchive(parseRevision(revision)!, async digest => texts.get(digest)!);
+  const back = await readArchive(archive);
+  expect(back.world).toEqual({ ...WORLD, files: [{ ...revision.files[0], mayShare: false }], avatar: { ...WORLD.avatar, files: [{ path: 'figure.vrm', sha256: revision.files[0]!.sha256 }] } });
+  // What came in the old form is handed on as it was.
+  for (const [digest, bytes] of back.documents) expect(new TextDecoder().decode(bytes)).toBe(documents[digest as keyof typeof documents]);
+});
+
+it('takes her looks, her springs and every name to another device', async () => {
+  const look = { schema: 'psfn.look/1', rigId: 'sampleRig', garments: ['jacket'], shape: { sleeves: 1 }, springs: { hair: { stiffness: 2 } } } as const;
+  const mine: World = {
+    ...called(withLooks(WORLD, { looks: { winter: look }, springs: { hair: { drag: 1.5 } } }), 'Our flat')!,
+    scene: { ...WORLD.scene, objects: WORLD.scene.objects.map(one => (one.id === 'cup' ? { ...one, name: 'Best cup' } : one)) },
+  };
+  const { world } = await readArchive((await write(await saved(mine))).archive);
+  expect(world.snapshot.name).toBe('Our flat');
+  expect(looksIn(world)).toEqual({ looks: { winter: look }, springs: { hair: { drag: 1.5 } } });
+  expect(world.scene.objects.find(({ id }) => id === 'cup')?.name).toBe('Best cup');
+});
+
+it('has room for 512 entries, 256 MiB packed and 512 MiB unpacked, and not for more', async () => {
+  const MiB = 1024 * 1024;
+  expect(WORLD_LIMITS).toEqual({ entries: 512, packed: 256 * MiB, unpacked: 512 * MiB, file: 128 * MiB, document: 2 * MiB });
+  const many = (count: number): Promise<Blob> => writeZip(Array.from({ length: count }, (_, at) => ({ name: `blobs/${at}`, bytes: new Uint8Array(100) })));
+  expect([await reasonOf(await many(513)), await reasonOf(await many(512))]).toEqual(['tooLarge', 'invalid']);
+  // Nobody has to unpack it: the archive itself says how much will come.
+  const claiming = async (sizes: readonly number[]): Promise<Blob> => {
+    const bytes = new Uint8Array(await (await many(sizes.length)).arrayBuffer());
+    const view = new DataView(bytes.buffer);
+    let entry = 0;
+    for (let at = 0; at < bytes.length - 4; at += 1) if (view.getUint32(at, true) === 0x02014b50) { view.setUint32(at + 24, sizes[entry]!, true); entry += 1; }
+    return new Blob([bytes]);
+  };
+  expect(await reasonOf(await claiming(Array(4).fill(128 * MiB) as number[]))).not.toBe('tooLarge');
+  expect(await reasonOf(await claiming([...Array(4).fill(128 * MiB) as number[], 1]))).toBe('tooLarge');
+  expect(await reasonOf(await claiming([128 * MiB + 1]))).toBe('tooLarge');
+  // So much need not be there for it: the size is looked at first.
+  const sized = (size: number): Blob => Object.defineProperties(new Blob(), { size: { value: size }, slice: { value: (from: number, to: number) => new Blob([new Uint8Array(to - from)]) } });
+  expect([await reasonOf(sized(256 * MiB + 1)), await reasonOf(sized(256 * MiB))]).toEqual(['tooLarge', 'damaged']);
+});
+
+it('lets nothing of a conversation into an archive', async () => {
+  const PRIVATE = { token: 'token-7f31c2', line: 'Spoken words nobody else may read', input: 'Typed words nobody else may read', pcm: btoa(''.repeat(240)) };
+  const body = new FakePerformer();
+  const scheduler = new ActionScheduler(body);
+  const sent: string[] = [];
+  let hear: (data: unknown) => void = () => undefined;
+  let heard = 0;
+  const pieces: unknown[] = [];
+  const bridge = new ControllerBridge(scheduler, {
+    send: (text) => { sent.push(text); }, onMessage: (listener) => { hear = listener; }, onClose: () => undefined, close: () => undefined,
+  }, { token: PRIVATE.token, now: () => 0, allows: { commands: true, text: true, contact: true }, speech: () => ({ receive: (chunk) => { pieces.push(chunk.pcm); return true; } }) });
+  const session = (JSON.parse(sent[0]!) as Loose).session as string;
+  const say = (kind: string, body: object): void => { hear(JSON.stringify({ v: 1, session, seq: heard += 1, kind, body })); };
+  say('welcome', {});
+  say('command', { id: 'line', action: 'say', text: PRIVATE.line, mode: 'sound' });
+  say('audio', { id: 'line', offset: 0, pcm: PRIVATE.pcm, final: false, cues: [] });
+  expect(bridge.tell(PRIVATE.input)).toBe(true);
+  scheduler.step();
+  // All of it was there.
+  expect([sent.join(), pieces, [...body.going.values()]]).toEqual([expect.stringContaining(PRIVATE.input), [PRIVATE.pcm], [PRIVATE.line]]);
+
+  const { archive } = await write(await saved(livedIn(WORLD, stateOf(WORLD))));
+  const zip = await ZipReader.open(archive, WORLD_LIMITS);
+  const all = (await Promise.all(zip.names.map(async name => new TextDecoder('latin1').decode(await zip.read(name))))).join();
+  for (const secret of [...Object.values(PRIVATE), session]) expect(all).not.toContain(secret);
+  // Whoever puts it into the state of a world by mistake can save nothing at all.
+  for (const more of [{ transcript: [PRIVATE.line] }, { token: PRIVATE.token }, { audio: PRIVATE.pcm }]) {
+    expect(await pack({ ...WORLD, snapshot: { ...WORLD.snapshot, ...more } })).toMatchObject({ ok: false });
+  }
 });
 
 it('takes the whole package of the sample figure along, with its clothes, motions and sidecars', async () => {

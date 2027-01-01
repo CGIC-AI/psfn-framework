@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { firstSnapshot, STUDIO, type SaveResult, type World } from '@cgic/psfn-embodiment/worlds';
+import { firstSnapshot, idling, STUDIO, type SaveResult, type World } from '@cgic/psfn-embodiment/worlds';
 import type { StageState } from '@cgic/psfn-embodiment';
 import { createProject, type Keeper, type ProjectPorts } from './open-project.js';
 
@@ -64,6 +64,18 @@ it('saves where she came to rest, and nothing while she stays there', async () =
   expect(project.status).toBe('dirty');
   await vi.advanceTimersByTimeAsync(2100);
   expect(keeper.saved.map(({ snapshot }) => snapshot.root.p)).toEqual([[1, 0, 1]]);
+});
+
+it('notes what she does by herself in each save, and never saves because of it', async () => {
+  let clip = 'sway';
+  const { project, keeper } = begin(undefined, { noting: world => idling(world, clip, 9e12) });
+  project.commit('Jacket', wear('jacket'));
+  await vi.advanceTimersByTimeAsync(2100);
+  clip = 'lean';
+  project.settle();
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(keeper.saved.map(({ snapshot }) => snapshot.activity)).toEqual([{ clip: 'sway', until: 9e12, of: 'avatar' }]);
+  expect(project.world.snapshot.activity).toBeUndefined();
 });
 
 it('takes back an edit and leaves her where she has walked since', () => {

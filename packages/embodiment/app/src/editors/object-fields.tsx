@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import type { AnchorKind, RoomEdit, Scene, SceneAnchor, SceneObject, Transform } from '@cgic/psfn-embodiment/worlds';
 import { title } from '../words.js';
-import { NumberField, PickList, PlaceFields, TurnFields } from './parts.js';
+import { NameForm, NumberField, PickList, PlaceFields, TurnFields } from './parts.js';
 import { anchorsWrong, withAnchor } from './room-steps.js';
 import { turnedPlace } from './turns.js';
 
@@ -23,7 +23,9 @@ interface ObjectFieldsProps {
 
 /** Everything about one thing in numbers, with its anchors. */
 export function ObjectFields({ scene, object, selected, onSelect, onEdit, onProblem }: ObjectFieldsProps) {
-  const { id, shape, size, world, mass, anchors, asset } = object;
+  const { id, name = title(id), shape, size, world, mass, anchors, asset } = object;
+  /** In the middle of a sentence. */
+  const called = object.name ?? title(id).toLowerCase();
   const [kind, setKind] = useState<AnchorKind>('surface');
   const anchor = anchors.find(one => one.id === selected);
   const move = (next: Transform): void => { onEdit({ kind: 'move', id, world: next }); };
@@ -35,8 +37,9 @@ export function ObjectFields({ scene, object, selected, onSelect, onEdit, onProb
   /** How far its lowest corner is below its middle. */
   const below = [[1, 0, 0], [0, 1, 0], [0, 0, 1]].reduce((sum, way, axis) => sum + Math.abs(turnedPlace(world.q, way as unknown as Transform['p'])[1]) * size[axis]! / 2, 0);
   return (
-    <div className="editor-box" role="group" aria-label={title(id)}>
-      <h4>{title(id)}</h4>
+    <div className="editor-box" role="group" aria-label={name}>
+      <h4>{name}</h4>
+      <NameForm key={name} label="What you call it" first={name} submit="Rename" onName={(next) => { onEdit({ kind: 'name', id, name: next }); }} />
       {asset && <p className="editor-hint">Drawn from {asset}. Its size here is what she bumps into.</p>}
       <fieldset className="editor-three">
         <legend>Size</legend>
@@ -61,13 +64,13 @@ export function ObjectFields({ scene, object, selected, onSelect, onEdit, onProb
       <p className="editor-hint">With 0 kg it is fixed. She can carry light things that have a grip.</p>
       <div className="editor-row">
         <button type="button" onClick={() => { move({ p: [world.p[0], below, world.p[2]], q: world.q }); }}>Put it on the floor</button>
-        <button type="button" onClick={() => { onEdit({ kind: 'remove', id }); }}>Remove {title(id).toLowerCase()}</button>
+        <button type="button" onClick={() => { onEdit({ kind: 'remove', id }); }}>Remove {called}</button>
       </div>
       <h4>Anchors</h4>
       <PickList label="Anchors" selected={selected} empty="None yet. Anchors tell her what she can do here." items={anchors.map(one => ({ id: one.id, note: title(one.kind) }))} onSelect={onSelect} />
       {anchor && (
         <div role="group" aria-label={title(anchor.id)}>
-          <p className="editor-hint">{PURPOSE[anchor.kind]} Counted from the middle of {title(id).toLowerCase()}.</p>
+          <p className="editor-hint">{PURPOSE[anchor.kind]} Counted from the middle of {called}.</p>
           <PlaceFields value={anchor.local.p} onCommit={(p) => { fix({ p, q: anchor.local.q }); }} />
           <TurnFields value={anchor.local.q} onCommit={(q) => { fix({ p: anchor.local.p, q }); }} />
           <div className="editor-row"><button type="button" onClick={() => { fasten(anchors.filter(one => one !== anchor)); }}>Remove {title(anchor.id).toLowerCase()}</button></div>

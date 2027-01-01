@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { expect, describe, it } from 'vitest';
 import { advertise, LIMITS, type ActionResult, type Command } from './catalog.js';
 import { FakePerformer } from './performer-fixture.js';
@@ -62,6 +63,16 @@ describe('the action scheduler', () => {
     expect(endOf('reach')).toBe(11 + 30);
   });
 
+  it('leaves the shortest caption for 1.2 s and the longest for 12 s', () => {
+    const { ask, step, endOf } = open();
+    ask('short', { ...LINE, text: '\u{1F408}' });
+    step(100);
+    ask('long', { ...LINE, text: '\u{1F408}'.repeat(1000) });
+    step(800);
+    expect(endOf('short')).toBe(1 + 1.2 * 60);
+    expect(endOf('long')).toBe(101 + 12 * 60);
+  });
+
   it('begins a hold anew when the hand drifts off', () => {
     const { body, ask, step, endOf } = open();
     ask('reach', REACH);
@@ -74,7 +85,7 @@ describe('the action scheduler', () => {
   });
 
   it('gives up at the deadline, and at once when the body knows that it cannot be', () => {
-    const { body, ask, step, story, endOf } = open();
+    const { body, scheduler, ask, step, story, endOf } = open();
     body.distance = Number.NaN;
     ask('far', REACH); ask('endless', { ...WAVE, hand: 'left' }); ask('silent', SPEECH);
     step(65 * 60 - 1);
@@ -84,6 +95,9 @@ describe('the action scheduler', () => {
     expect(story('silent')).toEqual(['accepted']);
     step();
     expect(story('silent')).toEqual(['accepted', 'failed timeout']);
+    expect(scheduler.timeouts).toEqual([
+      { action: 'reach', phase: 'running', count: 1 }, { action: 'gesture', phase: 'running', count: 1 }, { action: 'say', phase: 'waiting', count: 1 },
+    ]);
     body.distance = 'unreachable';
     ask('never', REACH);
     step();

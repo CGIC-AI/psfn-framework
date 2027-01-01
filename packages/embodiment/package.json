@@ -13,6 +13,7 @@
   },
   "files": [
     "dist",
+    "assets.json",
     "sample/README.md",
     "sample/avatar.json",
     "sample/manifest.json",
@@ -49,8 +50,13 @@
     "demo:build": "node build.mjs && node ../../companion-ui/node_modules/vite/bin/vite.js build --config demo/vite.config.ts",
     "sample": "node sample/make-figure.mjs",
     "lint:avatar": "node tools/lint-avatar.mjs",
+    "ledger": "node tools/ledger.mjs",
+    "start-picture": "node tools/start-picture.mjs",
     "fit": "node tools/fit-matrix.mjs",
-    "test": "node --test sample/make-figure.test.mjs tools/lint-avatar.test.mjs peer/peer.test.mjs",
+    "experiment": "node experiments/run.mjs",
+    "contracts:check": "node contracts/check.mjs",
+    "contracts:types": "node contracts/generate.mjs",
+    "test": "node --test sample/make-figure.test.mjs tools/lint-avatar.test.mjs tools/ledger.test.mjs peer/peer.test.mjs experiments/experiments.test.mjs",
     "test:sample": "node --test sample/make-figure.test.mjs",
     "verify": "node verify.mjs"
   },

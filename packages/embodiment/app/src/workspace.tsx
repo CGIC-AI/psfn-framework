@@ -14,6 +14,7 @@ const PANELS: readonly (readonly [Panel & IconName, string])[] = [['interact', '
 export function Workspace({ onMore, children }: { readonly onMore: (section: Section) => void; readonly children?: ReactNode }) {
   const engine = useEngine();
   const { project, panel, caption, settings: { captions }, canvas, noPicture } = engine;
+  const called = project && worldTitle(project.id, project.world.snapshot.name);
   const [open, setOpen] = useState(true);
   const place = useRef<HTMLDivElement>(null);
   // The canvas outlives the page parts around it, so that her picture is never made anew.
@@ -22,8 +23,8 @@ export function Workspace({ onMore, children }: { readonly onMore: (section: Sec
   return (
     <div className="workspace" data-open={shown ? '' : undefined}>
       <header className="bar">
-        <button type="button" className="world" onClick={() => { onMore('worlds'); }} aria-label={project ? `Worlds. ${worldTitle(project.id)} is open` : 'Worlds'}>
-          <strong>{project && !children ? worldTitle(project.id) : 'Preview'}</strong><Icon name="down" />
+        <button type="button" className="world" onClick={() => { onMore('worlds'); }} aria-label={called ? `Worlds. ${called} is open` : 'Worlds'}>
+          <strong>{called && !children ? called : 'Preview'}</strong><Icon name="down" />
         </button>
         {project && !children && (
           <>

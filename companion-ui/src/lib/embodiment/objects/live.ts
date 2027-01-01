@@ -1,5 +1,4 @@
 import { Quaternion, Vector3, type Ray } from 'three';
-import { SIDES } from '../hands.js';
 import type { Room } from '../world/room.js';
 import type { Scene, Transform } from '../world/scene.js';
 import type { ObjectBody } from './body.js';
@@ -20,19 +19,16 @@ export class LiveObjects {
   /** How far away the finger met her. */
   private far: number | null = null;
 
-  /** Her hands among the things. Others when the room got something new, so nobody may keep them. */
-  hands: RoomObjects;
   private scene: Scene;
 
-  private constructor(private readonly room: Room, hands: RoomObjects, private readonly body: ObjectBody) {
-    this.hands = hands;
+  private constructor(private readonly room: Room, /** Her hands among the things. */ readonly hands: RoomObjects) {
     this.scene = room.scene;
     this.heed();
   }
 
   static async open(room: Room, body: ObjectBody): Promise<LiveObjects> {
     const objects = room.objects.map(object => ({ ...object, world: room.place(object.id)! }));
-    return new LiveObjects(room, await RoomObjects.open({ ...room.scene, objects }, body), body);
+    return new LiveObjects(room, await RoomObjects.open({ ...room.scene, objects }, body));
   }
 
   /** Call it before `step`: a finger that goes on along this ray pushes her where it met her. */
@@ -65,6 +61,21 @@ export class LiveObjects {
     // Somebody may have moved it since her last step.
     return prop && now === this.known.get(id) && !this.hands.room.rests(prop) ? transformOf(prop.home) : now;
   }
+
+  /** Whether the person can take it in their hand. */
+  takes(id: string): boolean { return this.hands.room.props.has(id); }
+  /** The person takes a thing, also out of her hand. Gives back where it is, or null for what never moves. */
+  take(id: string): Transform | null {
+    const prop = this.hands.room.props.get(id);
+    if (!prop) return null;
+    if (prop.owner) this.hands.drop(prop.owner);
+    const place = transformOf(prop.pose);
+    return this.hands.room.lead(id, place) ? place : null;
+  }
+  /** Where the hand of the person wants it. False once it is gone, or somebody else has moved it. */
+  lead(id: string, to: Transform): boolean { const { room } = this.hands; return Boolean(room.props.get(id)?.led) && room.lead(id, to); }
+  /** As `ObjectRoom.leave`. */
+  leave(id: string, meant: boolean): void { this.hands.room.leave(id, meant); }
 
   /** What is in a hand or falls is back where it last stood. */
   dispose(): void {
@@ -104,16 +115,7 @@ export class LiveObjects {
       if (owner) this.hands.drop(owner);
       moved.add(id);
     }
-    const fresh = changed.some(({ id }) => !solid.poses.has(id));
-    if (fresh) {
-      // Her hands know the things of the room since they came into it, so they come in anew. What they hold falls.
-      const soft = SIDES.map(side => this.hands.yielding(side));
-      for (const side of SIDES) this.hands.drop(side);
-      solid.clear();
-      solid.change(scene, id => room.place(id)!);
-      this.hands = new RoomObjects(solid, this.body);
-      SIDES.forEach((side, at) => { this.hands.yields(side, soft[at]!); });
-    } else solid.change(scene, id => room.place(id)!);
+    this.hands.change(scene, id => room.place(id)!);
     for (const id of gone) known.delete(id);
   }
 }

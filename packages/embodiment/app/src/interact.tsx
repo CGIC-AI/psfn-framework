@@ -33,6 +33,7 @@ export function Interact() {
         <div className="chips">
           {shortcuts.filter(one => one !== 'Stop' && one !== 'Resume').map(one => <button key={one} type="button" disabled={stopped} onClick={() => { engine.enter(one); }}>{one}</button>)}
         </div>
+        {stage?.stuck && <p className="soft">She finds no way out of where she stands. <button type="button" disabled={stopped} onClick={() => { void engine.setFree(); }}>Set her free</button></p>}
         <form className="say" onSubmit={(event) => { event.preventDefault(); if (words.trim()) engine.enter(words); setWords(''); }}>
           <label className="hidden" htmlFor="words">The exact words</label>
           <input id="words" value={words} maxLength={1000} autoComplete="off" placeholder={link === 'ready' ? 'Words, or a message to the controller' : 'In words, such as “sit”'} onChange={({ target }) => { setWords(target.value); }} />
@@ -57,7 +58,7 @@ export function Interact() {
         <h3>Voice and touch</h3>
         <div className="chips"><button type="button" disabled={muted || stopped || speaking} onClick={() => { void speak(); }}>Say hello aloud</button></div>
         {muted && <p className="soft">Sound is off until you turn it on with the button on the stage.</p>}
-        <label className="check"><input type="checkbox" checked={yielding} onChange={({ target }) => { stage?.setYielding(target.checked); setYielding(target.checked); }} /><span>Her arms give way when they are pushed</span></label>
+        <label className="check"><input type="checkbox" disabled={stage?.stats?.profile === 'low'} checked={yielding} onChange={({ target }) => { stage?.setYielding(target.checked); setYielding(stage?.yielding ?? false); }} /><span>Her arms give way when they are pushed{stage?.stats?.profile === 'low' && ' (not in the light quality)'}</span></label>
       </div>
       <Connection />
     </section>

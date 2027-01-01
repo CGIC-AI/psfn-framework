@@ -27,6 +27,10 @@ export interface ObjectBody {
   turn: (joint: JointName, turn: Quaternion) => void;
   /** Leads a wrist, or lets go of it for null. False when it is somebody else's, or was taken away since the last call. */
   lead: (side: Side, goal: Pose | null) => boolean;
+  /** Whether nobody else has this hand, nor has pinned it. */
+  free: (side: Side) => boolean;
+  /** The place nearest to this one where this wrist is while she stands straight and holds something. */
+  ease: (side: Side, place: Readonly<Vector3>) => Vector3;
   /** Turns the joints of all fingers for this step, in the order of `hands`, by so much of the way from her own motion. */
   fingers: (side: Side, turns: readonly Quaternion[], weight: number) => void;
 }

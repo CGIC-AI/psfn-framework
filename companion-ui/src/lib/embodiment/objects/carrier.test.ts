@@ -25,7 +25,8 @@ function expectStanding({ objects }: Workshop, place: Vector3, within: number): 
   expect(UP.clone().applyQuaternion(prop.pose.turn).angleTo(UP)).toBeLessThan(0.05);
   expect(new Vector3().copy(prop.body.linvel() as Vector3).length()).toBeLessThan(0.05);
   expect([prop.owner, prop.tie, objects.room.rests(prop)]).toEqual([null, null, true]);
-  expect(prop.collider.collisionGroups() & (KIND.left | KIND.right)).toBe(KIND.left | KIND.right);
+  // A hand that rests close by feels it again only once it has gone.
+  if (!prop.spares) expect(prop.collider.collisionGroups() & (KIND.left | KIND.right)).toBe(KIND.left | KIND.right);
 }
 
 describe.each(SIDES)('the %s hand', (side) => {
@@ -68,12 +69,13 @@ describe.each(SIDES)('the %s hand', (side) => {
     const { objects } = shop;
     const ends = new Set<string>();
     for (let at = 3; at < 130; at += 14) {
-      const from = objects.poses.get('cup')!.place.clone();
+      let from = objects.poses.get('cup')!.place.clone();
       expect(objects.pickUp(side, 'cupGrip')).toBeNull();
       shop.run(at / 60);
       objects.interrupt(side);
       shop.run(3);
-      if (objects.holds(side)) { ends.add('held'); objects.drop(side); shop.run(3); } else { ends.add('back'); expect(objects.state(side)).toBe('interrupted'); }
+      // What she lets go of stands right below.
+      if (objects.holds(side)) { ends.add('held'); from = objects.poses.get('cup')!.place.clone().setY(START.y); objects.drop(side); shop.run(3); } else { ends.add('back'); expect(objects.state(side)).toBe('interrupted'); }
       expectStanding(shop, from, 0.03);
     }
     expect([...ends].sort()).toEqual(['back', 'held']);
@@ -106,6 +108,84 @@ describe.each(SIDES)('the %s hand', (side) => {
     expect(objects.pickUp(other, 'cupGrip')).toBe('busy');
     expect([objects.holds(side), objects.holds(other)]).toEqual(['cup', null]);
     expect(objects.place(other, 'deskPad')).toBe('busy');
+  });
+
+  it.each([0.8, 0.9])('picks it up and puts it down with arms of %f of their length', async (arms) => {
+    const shop = await Workshop.open(read, { arms });
+    const { objects } = shop;
+    expect(objects.pickUp(side, 'cupGrip')).toBeNull();
+    shop.run(3);
+    expect([objects.state(side), objects.holds(side)]).toEqual(['succeeded', 'cup']);
+    expect(objects.place(side, 'deskPad')).toBeNull();
+    shop.run(3.5);
+    expect([objects.state(side), objects.holds(side)]).toEqual(['succeeded', null]);
+    expectStanding(shop, new Vector3(1.54, 0.81, -0.12), 0.015);
+  });
+
+  it('bends over the desk for the cup, and stands straight again with it in her hand', async () => {
+    const shop = await Workshop.open(read);
+    const { objects } = shop;
+    const lean = (): number => shop.bone('head').sub(shop.bone('hips')).angleTo(UP) * 180 / Math.PI;
+    const before = lean();
+    let most = 0;
+    objects.pickUp(side, 'cupGrip');
+    shop.run(1.5, () => { most = Math.max(most, lean()); });
+    expect(most).toBeGreaterThan(before + 12);
+    let last = objects.poses.get('cup')!.place.clone();
+    shop.run(1.5, () => {
+      const now = objects.poses.get('cup')!.place;
+      expect(now.distanceTo(last)).toBeLessThan(0.02);
+      last = now.clone();
+    });
+    expect(objects.holds(side)).toBe('cup');
+    expect(lean()).toBeLessThan(before + 3);
+    // In front of her and clear of the desk, not in her belly.
+    expect(last.y).toBeGreaterThan(START.y + 0.08);
+    expect(last.x - shop.bone('hips').x).toBeGreaterThan(0.2);
+  });
+
+  it('leaves a pinned hand alone, and a cup in a hand that is pinned stays there', async () => {
+    const shop = await Workshop.open(read);
+    const { objects, companion } = shop;
+    const posing = companion.posing!;
+    posing.pin(`${side}Hand`, true);
+    const pinned = shop.bone(`${side}Hand`);
+    expect(objects.pickUp(side, 'cupGrip')).toBe('busy');
+    shop.run(1);
+    expect(shop.bone(`${side}Hand`).distanceTo(pinned)).toBeLessThan(0.01);
+    expectStanding(shop, START, 0.002);
+    posing.pin(`${side}Hand`, false);
+    expect(objects.pickUp(side, 'cupGrip')).toBeNull();
+    shop.run(3);
+
+    posing.pin(`${side}Hand`, true);
+    const held = objects.poses.get('cup')!.place.clone();
+    shop.run(1);
+    expect(objects.place(side, 'deskPad')).toBe('busy');
+    expect(objects.holds(side)).toBe('cup');
+    expect(objects.poses.get('cup')!.place.distanceTo(held)).toBeLessThan(0.02);
+    posing.pin(`${side}Hand`, false);
+    shop.run(0.5);
+    expect(objects.place(side, 'deskPad')).toBeNull();
+    shop.run(3);
+    expect(objects.state(side)).toBe('succeeded');
+    // A pin that comes while she is on her way has the last word.
+    expect(objects.pickUp(side, 'cupGrip')).toBeNull();
+    shop.run(0.4);
+    posing.pin(`${side}Hand`, true);
+    shop.run(1);
+    expect([objects.state(side), objects.holds(side)]).toEqual(['interrupted', null]);
+    expect(posing.held).toMatchObject([{ owner: null, pinned: true }]);
+  });
+
+  it('feels what it takes no more, and its arm does not either, but the rest of her still does', async () => {
+    const shop = await Workshop.open(read);
+    const { objects, objects: { room } } = shop;
+    objects.pickUp(side, 'cupGrip');
+    shop.run(2);
+    const prop = room.props.get('cup')!;
+    const meets = (kind: keyof typeof KIND): boolean => (prop.collider.collisionGroups() & KIND[kind]) !== 0;
+    expect([meets(side), meets(other), meets('body'), meets('fixed'), meets('proxy')]).toEqual([false, true, true, true, false]);
   });
 
   it('does not reach it with short arms and leaves it alone', async () => {

@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from 'vitest';
 import { Floor, gapTo, obstaclesIn, type Spot } from './navigate.js';
 import { headingOf } from './place.js';
@@ -60,6 +61,22 @@ describe('Floor', () => {
     expect(floorOf(roomOf(table)).path(from, to)).toEqual(way);
     // Something in a far corner has no say in it.
     expect(floorOf(roomOf(box('far', [2.8, 2.8], [0.1, 0.1]), table)).path(from, to)).toEqual(way);
+  });
+
+  it('keeps exactly the room she is given at every corner it goes around, and takes the same one of two equal ways', () => {
+    const table = box('table', [0, 0], [2, 1]);
+    const obstacle = obstaclesIn(roomOf(table), 1.6)[0]!;
+    for (const [radius, spare] of [[0.2, 0.03], [0.275, 0.03]] as const) {
+      const way = floorOf(roomOf(table), radius + spare).path([-2, 0], [2, 0])!;
+      const gaps = way.slice(1).map((spot, at) => gapTo(obstacle, way[at]!, spot));
+      expect(Math.min(...gaps)).toBeGreaterThanOrEqual(radius + spare);
+      // No further out than the width of a cell.
+      expect(Math.min(...gaps)).toBeLessThan(radius + spare + 0.1);
+      // Above and below the table are equally long; the cell with the smaller number decides.
+      const corners = way.slice(1, -1).map(([, z]) => Math.sign(z));
+      expect(new Set(corners)).toEqual(new Set([-1]));
+      expect(floorOf(roomOf(table), radius + spare).path([-2, 0], [2, 0])).toEqual(way);
+    }
   });
 
   it('never squeezes between two things that touch at a corner, and finds no way out of a closed room', () => {

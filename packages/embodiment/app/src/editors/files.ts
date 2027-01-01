@@ -21,7 +21,7 @@ export async function readJson(file: File): Promise<unknown> {
 /** The name in front of all endings: `wave.pose.json` is `wave`. */
 export const stemOf = (file: File): string => file.name.split('.')[0]!;
 
-const FORMATS: Readonly<Record<string, string>> = { 'psfn.pose/1': 'a pose', 'psfn.clip/1': 'a motion', 'psfn.scene/1': 'a room', 'psfn.look/1': 'a look' };
+const FORMATS: Readonly<Record<string, string>> = { 'psfn.pose/1': 'a pose', 'psfn.clip/1': 'a motion', 'psfn.scene/1': 'a room', 'psfn.scene/2': 'a room', 'psfn.look/1': 'a look' };
 /** Why a file that no reader took is not what was wanted. */
 export function wrongFile(value: unknown, schema: string): string {
   const given = typeof value === 'object' && value !== null && 'schema' in value ? value.schema : undefined;

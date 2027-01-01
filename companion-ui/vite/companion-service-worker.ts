@@ -44,8 +44,8 @@ export function companionServiceWorker(): Plugin {
       const assets = Object.entries(bundle)
         // Pictures and shapes of a room, and physics, are fetched when somebody first sees them; the browser keeps them itself.
         .filter(([fileName]) => fileName.startsWith('assets/') && !/^assets\/rapier-|\.(?:map|glb|webp|wasm)$/u.test(fileName))
-        // The stage can also be edited and stepped into, which no page of this app asks it for.
-        .filter(([, file]) => !(file.type === 'chunk' && /\/embodiment\/(?:editing|immersive)\//u.test(file.facadeModuleId ?? '')))
+        // The stage can also be edited, looked into, stepped into and given a package with clothes, which no page of this app asks it for.
+        .filter(([, file]) => !(file.type === 'chunk' && file.moduleIds.some(id => /\/embodiment\/(?:debug|editing|immersive|wardrobe)\//u.test(id))))
         .map(([fileName]) => fileName)
         .sort();
       const appShell = JSON.stringify(await Promise.all([...STATIC_APP_SHELL, ...assets].map(async (path) => [

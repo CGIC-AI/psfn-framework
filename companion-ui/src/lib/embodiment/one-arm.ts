@@ -103,6 +103,13 @@ export class OneArm implements OneArmGestures {
   /** Ends everything at once, for somebody who keeps still. */
   rest(): void { for (const side of SIDES) { this.drop(side); this.runs[side] = []; } }
 
+  /** As if no arm had made one yet. */
+  reset(): void {
+    this.rest();
+    this.turns = 0;
+    for (const side of SIDES) this.ended[side] = 'none';
+  }
+
   /** Time passes without a picture. */
   skip(seconds: number): void { for (const side of SIDES) this.pass(side, seconds); }
 

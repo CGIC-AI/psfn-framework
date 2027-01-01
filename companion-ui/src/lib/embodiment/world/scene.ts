@@ -20,6 +20,8 @@ export interface SceneAnchor { readonly id: string; readonly kind: AnchorKind; r
 const SHAPES = ['box', 'cylinder'] as const;
 export interface SceneObject {
   readonly id: string;
+  /** What the person calls it. Everything else goes by the id, which stays. */
+  readonly name?: string;
   readonly shape: typeof SHAPES[number];
   /** Full extents. */
   readonly size: Place;
@@ -32,7 +34,8 @@ export interface SceneObject {
   readonly anchors: readonly SceneAnchor[];
 }
 
-export const SCENE_SCHEMA = 'psfn.scene/1';
+/** In version 1 things had no names. `documents/versions.ts` reads those too. */
+export const SCENE_SCHEMA = 'psfn.scene/2';
 export interface Scene {
   readonly schema: typeof SCENE_SCHEMA;
   readonly id: string;
@@ -47,12 +50,16 @@ export const SCENE_LIMITS = { objects: 128, anchors: 127, extent: 50, mass: 1000
 /** The person watching; no object or anchor may take this name. */
 const RESERVED = 'viewer';
 const ID = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/u;
+const NAME = /^[^\p{Cc} ](?:[^\p{Cc}]{0,62}[^\p{Cc} ])?$/u;
 const ASSET = /^(?!.*(?:^|\/)\.{1,2}(?:\/|$))[A-Za-z0-9][A-Za-z0-9._/-]{0,199}\.glb$/u;
 const UNIT = 1e-4;
 /** Closer than this it is as good as a number can be. Dividing once more would only change the last digit, every time it is read. */
 const EXACT = 1e-12;
 
 export const isId = (value: unknown): value is string => typeof value === 'string' && ID.test(value) && value !== RESERVED;
+
+/** What a person may call something: up to 64 characters of any script, without a space at either end. */
+export const isName = (value: unknown): value is string => typeof value === 'string' && NAME.test(value);
 
 function numbers(value: unknown, count: number, most: number): number[] | null {
   return Array.isArray(value) && value.length === count && value.every(one => typeof one === 'number' && Math.abs(one) <= most) ? value as number[] : null;
@@ -85,16 +92,16 @@ export function parseScene(value: unknown): Scene | null {
   let anchored = 0;
   const objects: SceneObject[] = [];
   for (const given of file.objects as unknown[]) {
-    const object = only(given, ['id', 'shape', 'size', 'world', 'mass', 'anchors'], ['asset']);
+    const object = only(given, ['id', 'shape', 'size', 'world', 'mass', 'anchors'], ['asset', 'name']);
     const extents = numbers(object?.size, 3, SCENE_LIMITS.extent);
     const world = parseTransform(object?.world);
     const shape = SHAPES.find(one => one === object?.shape);
     if (!object || !fresh(object.id) || !extents || !extents.every(one => one >= 0.005) || !world || !shape) return null;
     if (shape === 'cylinder' && Math.abs(extents[0]! - extents[2]!) > 1e-6) return null;
-    const { mass, asset } = object;
+    const { mass, asset, name } = object;
     if (typeof mass !== 'number' || !(mass >= 0 && mass <= SCENE_LIMITS.mass)) return null;
     if (asset !== undefined && !(typeof asset === 'string' && ASSET.test(asset))) return null;
-    if (!Array.isArray(object.anchors)) return null;
+    if (!Array.isArray(object.anchors) || (name !== undefined && !isName(name))) return null;
     const anchors: SceneAnchor[] = [];
     for (const one of object.anchors as unknown[]) {
       const anchor = only(one, ['id', 'kind', 'local']);
@@ -106,7 +113,7 @@ export function parseScene(value: unknown): Scene | null {
     const count = (kind: AnchorKind): number => anchors.filter(anchor => anchor.kind === kind).length;
     // A seat needs exactly one way to it.
     if (count('seat') > 1 || (count('seat') === 1 && count('approach') !== 1)) return null;
-    objects.push({ id: object.id, shape, size: [extents[0]!, extents[1]!, extents[2]!], world, mass, ...(asset !== undefined && { asset }), anchors });
+    objects.push({ id: object.id, ...(name !== undefined && { name: name as string }), shape, size: [extents[0]!, extents[1]!, extents[2]!], world, mass, ...(asset !== undefined && { asset }), anchors });
   }
   return { schema: SCENE_SCHEMA, id: file.id, size: [size[0]!, size[1]!], spawn, objects };
 }

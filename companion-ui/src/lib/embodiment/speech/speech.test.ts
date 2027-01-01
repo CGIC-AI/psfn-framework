@@ -1,6 +1,10 @@
+// @vitest-environment node
+import { readFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { CueTrack, type Cue } from '../actions/cues.js';
 import type { SpeechChunk } from '../actions/messages.js';
+import { readSpokenLine } from './line.js';
 import { SPEECH, StreamedSpeech } from './speech.js';
 import type { SoundTimeline } from './timeline.js';
 
@@ -207,6 +211,7 @@ describe('streamed speech', () => {
     expect(at(0.25)).toBeLessThan(0.6);
     expect(at(0.31)).toBe(0);
     expect(cues.spoken).toBe(false);
+    expect(speech.lips).toBe('loudness');
   });
 
   it('plays a line that the page has itself, whole, and only if it is the one she is about to say', () => {
@@ -217,7 +222,46 @@ describe('streamed speech', () => {
     expect(speech.play('A line.', recording)).toBe(false);
     expect(tracks[0]!.pieces).toMatchObject([{ length: 72_000 }]);
     expect(cues.spoken).toBe(true);
+    expect(speech.lips).toBe('cues');
+    expect(speech.queued).toBeGreaterThanOrEqual(3);
     expect(pass(1)).toMatchObject({ phase: 'playing' });
+    expect(speech.queued).toBeGreaterThan(1.9);
+    expect(speech.queued).toBeLessThan(2.3);
     expect(pass(2.2)).toEqual({ phase: 'ended' });
+    expect(speech.queued).toBe(0);
+    speech.start('A line.', new CueTrack());
+    // Nobody knows yet whether cues will come with the sound.
+    expect(speech.lips).toBeNull();
+    speech.stop();
+    expect(speech.lips).toBeNull();
+  });
+});
+
+describe('a recorded line', () => {
+  const PEER = resolve(import.meta.dirname, '../../../../../packages/embodiment/peer');
+  const fileOf = (name: string): ArrayBuffer => new Uint8Array(readFileSync(join(PEER, name))).buffer;
+  const about = (name: string): Record<string, unknown> => JSON.parse(readFileSync(join(PEER, name), 'utf8')) as Record<string, unknown>;
+
+  it.each(['line', 'line.spoken'])('is read from the files of the package: %s', (name) => {
+    const { text, samples, cues } = readSpokenLine(about(`${name}.json`), fileOf(`${name}.wav`));
+    expect(text).toMatch(/^Hello/u);
+    expect(samples).toHaveLength(about(`${name}.json`).samples as number);
+    expect(samples.reduce((most, value) => Math.max(most, Math.abs(value)), 0)).toBeGreaterThan(5000);
+    const { speech, cues: track } = device();
+    speech.start(text, track);
+    expect(speech.play(text, { samples, cues })).toBe(true);
+    expect(speech.lips).toBe('cues');
+  });
+
+  it('is refused with the reason when description and sound do not go together', () => {
+    const sound = fileOf('line.wav');
+    const good = about('line.json');
+    const stereo = fileOf('line.wav');
+    new DataView(stereo).setUint16(22, 2, true);
+    for (const [description, file, why] of [
+      [[], sound, 'no object'], [{ ...good, text: ' ' }, sound, 'no text'], [{ ...good, samples: 5 }, sound, 'not the one'], [{ ...good, rate: 48_000 }, sound, 'not the one'],
+      [{ ...good, cues: [{ at: 1, vowel: 'aa' }] }, sound, 'no moments'], [{ ...good, cues: [cue(9), cue(3)] }, sound, 'not in order'], [{ ...good, cues: [cue(1e6)] }, sound, 'after its end'],
+      [good, stereo, 'one track'], [good, sound.slice(0, 1000), 'ends before'], [good, new ArrayBuffer(3), 'no WAV'],
+    ] as const) expect(() => readSpokenLine(description, file), why).toThrow(why);
   });
 });

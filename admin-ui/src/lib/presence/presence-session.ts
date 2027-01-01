@@ -46,7 +46,7 @@ export interface PresenceView {
   readonly microphone: 'off' | 'asking' | 'on' | 'unavailable';
   /** Whether she is read aloud here. `unavailable`: she has no voice on this gateway, or this browser cannot play it. */
   readonly speech: 'off' | 'asking' | 'on' | 'unavailable';
-  readonly voice: AnalyserNode | null;
+  readonly voice: AnalyserNode | (() => number) | null;
   readonly canStop: boolean;
   /** Something the person has to know or do. */
   readonly notice: string | null;

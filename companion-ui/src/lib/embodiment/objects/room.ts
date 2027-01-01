@@ -38,6 +38,10 @@ const SLIPS = 0.03;
 const APART = 0.08;
 /** Two things closer than this count as touching, in metres. */
 const TOUCHING = 0.004;
+/** How well things stand on each other. */
+const GRIPS = 0.7;
+/** How fast a thing follows the hand of the person, and how fast it still is when they let go of it, in metres and radians per second. */
+const PERSON = { follow: 6, turn: 20, leave: 3 } as const;
 
 /** Something in the room that can be moved. It belongs to one hand at a time. */
 export interface Prop {
@@ -56,10 +60,17 @@ export interface Prop {
   /** Steps for which it has been at rest, and steps since it was let go; null when it was not, or has come to rest since. */
   calm: number;
   loose: number | null;
+  /** Where the person wants it while it is in their hand. */
+  led: Pose | null;
+  /** The person was the last to let go of it, so it may stay lower than it stood. */
+  given: boolean;
 }
 
 /** Where a shape is inside of something, as the room sees it. */
 export interface Hit { /** Less than nothing, in metres. */ readonly distance: number; /** Away from what was met. */ readonly normal: Vector3; readonly point: Vector3 }
+
+/** One look along a way: how far a part of her got there, and away from what it met, if it met something. */
+export interface Sweep { readonly from: Vector3; readonly to: Vector3; readonly normal: Vector3 | null }
 
 /** The objects of a scene as Rapier sees them: what stands still, what can be moved, and who holds it. */
 export class ObjectRoom {
@@ -68,6 +79,8 @@ export class ObjectRoom {
   readonly poses = new Map<string, Pose>();
   /** What never moves, by the id of its object. */
   private readonly fixed = new Map<string, Collider>();
+  /** What her arms have looked for since somebody emptied this; null while nobody wants to see it. */
+  sweeps: Sweep[] | null = null;
   private readonly ground: RigidBody;
   private readonly floor: Collider;
 
@@ -88,7 +101,7 @@ export class ObjectRoom {
   private build(object: SceneObject, pose: Pose): void {
     const { world, rapier: { RigidBodyDesc, ColliderDesc } } = this;
     this.poses.set(object.id, pose);
-    const desc = new ColliderDesc(this.shapeOf(object)).setFriction(0.7);
+    const desc = new ColliderDesc(this.shapeOf(object)).setFriction(GRIPS);
     const { x, y, z } = pose.place;
     if (object.mass === 0) {
       desc.setTranslation(x, y, z).setRotation(pose.turn).setCollisionGroups(groups('fixed'));
@@ -97,7 +110,7 @@ export class ObjectRoom {
     }
     const body = world.createRigidBody(RigidBodyDesc.dynamic().setTranslation(x, y, z).setRotation(pose.turn).setCcdEnabled(true));
     const collider = world.createCollider(desc.setMass(object.mass).setCollisionGroups(groups('prop')), body);
-    this.props.set(object.id, { object, body, collider, pose, home: copyPose(pose, newPose()), owner: null, spares: null, tie: null, calm: 0, loose: null });
+    this.props.set(object.id, { object, body, collider, pose, home: copyPose(pose, newPose()), owner: null, spares: null, tie: null, calm: 0, loose: null, led: null, given: false });
   }
 
   /** Rapier is large, so it is loaded only for a room that has use for it. */
@@ -122,6 +135,7 @@ export class ObjectRoom {
     const prop = this.props.get(id);
     if (prop) {
       if (prop.tie) this.release(prop);
+      if (prop.led) this.unhand(prop);
       prop.loose = null;
       copyPose(pose, prop.home);
       still(prop.body, pose);
@@ -160,7 +174,7 @@ export class ObjectRoom {
   settle(moved: ReadonlySet<string>): void {
     for (const prop of this.props.values()) {
       const { object, body, pose, home } = prop;
-      if (prop.owner !== null) continue;
+      if (prop.owner !== null || prop.led) continue;
       const own = moved.has(object.id);
       const others = this.current.objects.filter(({ id, mass }) => id !== object.id && (own || moved.has(id))
         && (mass === 0 || mass > object.mass || (mass === object.mass && own)));
@@ -182,19 +196,6 @@ export class ObjectRoom {
     return this.shapeOf(one, TOUCHING).intersectsShape(place, turn, this.shapeOf(other), at.place, at.turn);
   }
 
-  /** Takes everybody out who is no thing of this room. */
-  clear(): void {
-    const own = new Set([this.ground.handle, ...[...this.props.values()].map(({ body }) => body.handle)]);
-    for (const prop of this.props.values()) {
-      if (prop.tie) this.release(prop);
-      prop.owner = prop.spares = null;
-      prop.collider.setCollisionGroups(groups('prop'));
-    }
-    const others: RigidBody[] = [];
-    this.world.forEachRigidBody((body) => { if (!own.has(body.handle)) others.push(body); });
-    for (const body of others) this.world.removeRigidBody(body);
-  }
-
   /** How far away a ray meets her, in metres; null beside her. */
   meets({ origin, direction }: Ray): number | null {
     return this.world.castRay(new this.rapier.Ray(origin, direction), FAR, true, undefined, asks(KIND.left | KIND.right | KIND.body))?.timeOfImpact ?? null;
@@ -210,7 +211,7 @@ export class ObjectRoom {
     this.poses.delete(id);
   }
 
-  /** Lets a hand near something without pushing it. */
+  /** Lets a hand near something without pushing it, and its arm with it: that lies close by, and would sweep the thing away as it goes home. */
   own(prop: Prop, side: Side, hand: Collider): void {
     prop.owner = side;
     prop.spares = hand;
@@ -240,7 +241,57 @@ export class ObjectRoom {
     prop.loose = 0;
   }
 
+  /**
+   * The person has it in their hand and wants it there. It follows as a body does, so that whatever is in the way stops
+   * it. False for what never moves and while she has it in hers.
+   */
+  lead(id: string, to: Transform): boolean {
+    const prop = this.props.get(id);
+    if (!prop || prop.owner !== null) return false;
+    if (!prop.led) {
+      prop.body.setGravityScale(0, true);
+      // A hand that presses a cup onto the desk still moves it along there.
+      prop.collider.setFriction(0);
+      prop.collider.setFrictionCombineRule(this.rapier.CoefficientCombineRule.Min);
+    }
+    prop.led = newPose(to);
+    prop.loose = null;
+    prop.calm = 0;
+    return true;
+  }
+
+  /** The person lets go of it. `meant`: it goes on with the swing of their hand and falls. Otherwise it is back where it last stood. */
+  leave(id: string, meant: boolean): void {
+    const prop = this.props.get(id);
+    if (!prop?.led) return;
+    this.unhand(prop);
+    if (!meant) this.goHome(prop);
+    if (meant || prop.pose.place.distanceTo(prop.home.place) > TOUCHING) { prop.loose = 0; prop.given = true; }
+  }
+
+  private unhand(prop: Prop): void {
+    const { body, collider } = prop;
+    prop.led = null;
+    collider.setFriction(GRIPS);
+    collider.setFrictionCombineRule(this.rapier.CoefficientCombineRule.Average);
+    body.setGravityScale(1, true);
+    body.setLinvel(new Vector3().copy(body.linvel() as Vector3).clampLength(0, PERSON.leave), true);
+    // A body that was held still is asleep, and weight alone does not wake it.
+    body.wakeUp();
+  }
+
+  /** Sends what the person holds to where they want it with the next step. */
+  private pull({ body, pose, led }: Prop): void {
+    if (!led) return;
+    body.setLinvel(led.place.clone().sub(pose.place).divideScalar(STEP).clampLength(0, PERSON.follow), true);
+    const way = led.turn.clone().multiply(back.copy(pose.turn).invert());
+    if (way.w < 0) way.set(-way.x, -way.y, -way.z, -way.w);
+    const angle = 2 * Math.acos(Math.min(1, way.w));
+    body.setAngvel(new Vector3(way.x, way.y, way.z).normalize().multiplyScalar(Math.min(PERSON.turn, angle / STEP)), true);
+  }
+
   step(): void {
+    for (const prop of this.props.values()) this.pull(prop);
     this.world.step();
     for (const prop of this.props.values()) this.follow(prop);
   }
@@ -254,6 +305,7 @@ export class ObjectRoom {
     }
     if (!sane(pose)) {
       if (tie) this.release(prop);
+      if (prop.led) this.unhand(prop);
       prop.loose = null;
       copyPose(home, pose);
       this.mend([[body, home]]);
@@ -264,18 +316,20 @@ export class ObjectRoom {
       if (compose(poseOf(tie.hand, here), tie.held, wanted).place.distanceTo(pose.place) > SLIPS) this.release(prop);
       return;
     }
+    if (prop.led) return;
     const { x, y, z } = body.linvel();
     prop.calm = Math.hypot(x, y, z) < CALM.speed && this.supported(prop) ? prop.calm + 1 : 0;
     const upright = upOf(home, up).applyQuaternion(pose.turn).angleTo(UP) < FALLEN.tilt;
     const calm = prop.calm >= CALM.steps;
     if (calm && (prop.loose === null || upright)) {
       prop.loose = null;
+      prop.given = false;
       copyPose(pose, home);
       return;
     }
     if (prop.loose !== null) prop.loose += 1;
     // One that lies on its side counts as fallen, but only once it lies.
-    const fell = prop.loose !== null && (prop.loose > PATIENCE || calm || pose.place.y < home.place.y - FALLEN.drop);
+    const fell = prop.loose !== null && (prop.loose > PATIENCE || calm || (!prop.given && pose.place.y < home.place.y - FALLEN.drop));
     if (fell || pose.place.y < -FLOOR) this.goHome(prop);
   }
 
@@ -283,6 +337,7 @@ export class ObjectRoom {
   private goHome(prop: Prop): void {
     if (prop.tie) this.release(prop);
     prop.loose = null;
+    prop.given = false;
     if (!this.free(prop, prop.home)) return;
     copyPose(prop.home, prop.pose);
     still(prop.body, prop.home);
@@ -296,7 +351,7 @@ export class ObjectRoom {
   }
 
   /** At rest and nobody's, so that a hand may take it. */
-  rests({ owner, loose }: Prop): boolean { return owner === null && loose === null; }
+  rests({ owner, loose, led }: Prop): boolean { return owner === null && loose === null && led === null; }
 
   /** Whether something carries it from below. */
   supported({ object, collider, pose }: Prop): boolean {
@@ -327,6 +382,7 @@ export class ObjectRoom {
   /** How far a shape gets along a way before it touches what never moves: 1 for all of it. Stops `gap` metres short. */
   sweep(shape: Shape, { place, turn }: Pose, way: Vector3, gap: number): { readonly share: number; readonly normal: Vector3 } | null {
     const hit = this.world.castShape(place, turn, way, shape, gap, 1, false, undefined, asks(KIND.fixed));
+    this.sweeps?.push({ from: place.clone(), to: place.clone().addScaledVector(way, hit?.time_of_impact ?? 1), normal: hit && new Vector3().copy(hit.normal1 as Vector3) });
     return hit && { share: hit.time_of_impact, normal: new Vector3().copy(hit.normal1 as Vector3) };
   }
 

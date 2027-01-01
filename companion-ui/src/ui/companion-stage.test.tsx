@@ -13,17 +13,17 @@ vi.mock('../lib/embodiment/avatar-source.js', async original => ({ ...await orig
 const show = vi.mocked(showAvatar);
 
 const stageHandle = () => ({
-  stats: null, deviceClass: 'phone' as const, load: vi.fn(async () => undefined), addMotions: vi.fn(async () => undefined),
+  stats: null, watch: vi.fn(), beat: { join: vi.fn(() => () => undefined) }, seed: 1, reset: vi.fn(async () => undefined), deviceClass: 'phone' as const, load: vi.fn(async () => undefined), addMotions: vi.fn(async () => undefined),
   setTurn: vi.fn(), act: vi.fn(() => true), react: vi.fn(() => true), setSpeech: vi.fn(), setShot: vi.fn(),
   toggleLiveRoom: vi.fn(), closeLiveRoom: vi.fn(), centerLiveRoom: vi.fn(), toggleRoomTracking: vi.fn(), turnInRoom: vi.fn(),
   resetView: vi.fn(), togglePassthrough: vi.fn(), prepareQuickLook: vi.fn(),
   setBackdrop: vi.fn(async () => undefined), setLight: vi.fn(), setLook: vi.fn(),
   setPaused: vi.fn(), setStill: vi.fn(), dispose: vi.fn(),
   editing: vi.fn(async () => { throw new Error('No editors here.'); }), immersive: vi.fn(async () => { throw new Error('No headset here.'); }),
-  setPosing: vi.fn(), reach: vi.fn(() => true), pin: vi.fn(() => true), held: [], pose: vi.fn(() => null), takePose: vi.fn(() => true),
+  setPosing: vi.fn(), reach: vi.fn(() => true), pin: vi.fn(() => true), held: [], pose: vi.fn(() => null), takePose: vi.fn(() => true), poseFit: vi.fn(() => null), debug: vi.fn(async () => undefined), stuck: false, setFree: vi.fn(async () => true),
   abilities: null, arms: null, gesture: 'none', steps: 0, dropGesture: vi.fn(), setMouth: vi.fn(),
   setScene: vi.fn(async () => undefined), room: null, go: vi.fn(() => false), going: 'none', halt: vi.fn(), posture: 'standing', seat: null, standing: null,
-  look: vi.fn(), sees: true, objects: null, setYielding: vi.fn(), yielding: false, touches: [], wardrobe: null, snapshot: vi.fn(() => null), restore: vi.fn(async () => undefined),
+  look: vi.fn(), sees: true, objects: null, setYielding: vi.fn(), yielding: false, touches: [], wardrobe: null, places: null, idle: null, snapshot: vi.fn(() => null), restore: vi.fn(async () => undefined),
 }) satisfies EmbodimentStage;
 /** The stage that the component builds next, and what it tells the component. */
 function nextStage(stage = stageHandle()) {

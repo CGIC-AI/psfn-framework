@@ -123,7 +123,7 @@ function settle(folder) {
   const [{ filename, files }] = JSON.parse(run(HERE, 'npm', 'pack', '--json', '--pack-destination', folder));
   const packed = files.map(({ path }) => path);
   claim(['LICENSE', 'README.md', 'package.json', entries['.'].import.slice(2), entries['.'].types.slice(2), ...['./actions', './worlds'].flatMap(entry => [entries[entry].import.slice(2), entries[entry].types.slice(2)])].every(path => packed.includes(path)), 'the tarball has scripts, types, licence and README');
-  claim(packed.every(path => /^dist\/|^sample\/(?:README\.md|(?:manifest|avatar)\.json|[^/]+\.vrm|motions\/[^/]+\.vrma|garments\/[^/]+\.glb|sidecars\/[^/]+\.json)$|^(?:LICENSE|README\.md|package\.json)$/u.test(path)), 'the tarball has nothing else');
+  claim(packed.every(path => /^dist\/|^sample\/(?:README\.md|(?:manifest|avatar)\.json|[^/]+\.vrm|motions\/[^/]+\.vrma|garments\/[^/]+\.glb|sidecars\/[^/]+\.json)$|^(?:LICENSE|README\.md|package\.json|assets\.json)$/u.test(path)), 'the tarball has nothing else');
   const sample = JSON.parse(readFileSync(join(HERE, 'sample/manifest.json'), 'utf8'));
   const samples = ['manifest.json', sample.model, ...sample.motions.map(({ file }) => file)];
   claim(samples.every(path => packed.includes(`sample/${path}`)), 'the tarball has the sample figure and its motions');

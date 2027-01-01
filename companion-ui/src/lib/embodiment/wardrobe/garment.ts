@@ -79,7 +79,7 @@ function hang(mesh: SkinnedMesh, vrm: VRM, name: string): void {
 }
 
 /** Opens a GLB from which nothing can reach the network. `loadModel` is not for clothes: it would look for a person in them. */
-async function parse(data: ArrayBuffer): Promise<Group> {
+export async function parse(data: ArrayBuffer): Promise<Group> {
   inspectModel(data);
   const blobs = new Set<string>();
   const manager = new LoadingManager();

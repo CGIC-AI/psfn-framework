@@ -25,7 +25,7 @@ uniform int tries;
 /** How much of the lamp reaches this place. \`facing\` is its normal as the lamp sees it. */
 float softShadow( sampler2D depths, highp sampler2DShadow shadows, vec4 place, vec3 facing, float width, float strength, float pierced ) {
   vec3 at = place.xyz / place.w;
-  if ( strength <= 0.0 || at.z >= 1.0 || any( lessThan( at.xy, vec2( 0.0 ) ) ) || any( greaterThan( at.xy, vec2( 1.0 ) ) ) ) return 1.0;
+  if ( strength <= 0.0 || ! inPicture( at ) ) return 1.0;
   // The surface goes on beside this place: without its slope, every wide shadow would fall on its own ground.
   vec2 slope = clamp( facing.xy / max( facing.z, 0.15 ), - 4.0, 4.0 );
   float steep = length( slope );
@@ -70,6 +70,8 @@ function shadowMap(size: number): WebGLRenderTarget {
   const depthTexture = new DepthTexture(size, size, UnsignedIntType);
   depthTexture.compareFunction = LessEqualCompare;
   depthTexture.minFilter = depthTexture.magFilter = LinearFilter;
+  // Nobody may ever draw into it, as for a rim without a shadow. It still has to be there, or the card draws nothing at all.
+  depthTexture.needsUpdate = true;
   return new WebGLRenderTarget(size, size, { minFilter: NearestFilter, magFilter: NearestFilter, depthTexture });
 }
 
@@ -144,17 +146,24 @@ float groundShadow() {
       strongest.castShadow = true;
       this.rim = strongest;
     }
-    this.rim.shadow.intensity = this.detail > 0 ? rimShare(left.intensity, right.intensity) : 0;
-    this.rim.shadow.autoUpdate = this.rim.shadow.intensity > 0;
+    this.weigh();
     lampAxes(this.key.position, this.shared.keyAxes.value);
     lampAxes(this.rim.position, this.shared.rimAxes.value);
     this.shared.lampWidth.value.set(0.1 - 0.045 * painted, 0.08 - 0.03 * painted);
+  }
+
+  /** The rim only throws a shadow where it is clearly the stronger one, and on a card that can afford it. */
+  private weigh(): void {
+    const { rim: { shadow }, rims: [left, right], detail } = this;
+    shadow.intensity = detail > 0 ? rimShare(left!.intensity, right!.intensity) : 0;
+    shadow.autoUpdate = shadow.intensity > 0;
   }
 
   /** The maps are as large as the governor says; the picture of the rim needs no more than half of it. */
   resize(size: number, detail: number): void {
     const { shared } = this;
     this.detail = detail;
+    this.weigh();
     shared.seeks.value = [8, 12, 16][detail]!;
     shared.tries.value = [8, 14, 24][detail]!;
     const adjust = (lamp: DirectionalLight, wanted: number, texture: IUniform<DepthTexture | null>): void => {

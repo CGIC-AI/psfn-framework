@@ -31,7 +31,7 @@ interface Body {
   /** Share of a lamp that stays in a shadow, in the natural and in the painted look. It keeps a face open under its hair. */
   readonly kept: readonly [natural: number, painted: number];
 }
-const SOLID: Body = { pierced: 0, airy: 0, kept: [0, 0] };
+const SOLID: Body = { pierced: 0, airy: 0, kept: [0, 0.18] };
 const BODIES: Readonly<Record<string, Body>> = {
   skin: { pierced: 0, airy: 0.1, kept: [0.14, 0.45] },
   eye: { pierced: 0, airy: 0.3, kept: [0.3, 0.5] },
@@ -44,7 +44,9 @@ const HAND_MADE = 0.36;
 /** What the small test room of three.js adds on top of the light from above and below, as mean radiance. */
 const TEST_ROOM = 0.05;
 /** Creases swallow part of the light around her; the whole picture shall not become darker by that. */
-const LOST = 1.45;
+const LOST = 1.3;
+/** A room shines mostly from one side and softer shadows cover more of her than the old ones. This makes up for both. */
+const OPEN = 1.5;
 const FADE_SECONDS = 0.5;
 
 /** Everything the `ultra` quality draws differently. Loaded only when somebody asks for it. */
@@ -103,7 +105,7 @@ export class Hifi {
     const { room, eye } = this;
     if (!room) return;
     const brightness = ([red, green, blue]: readonly [number, number, number]): number => 0.2126 * red + 0.7152 * green + 0.0722 * blue;
-    const level = ((brightness(rig.above) + brightness(rig.below)) / 2 / Math.PI + TEST_ROOM) * (1 - HAND_MADE) * (this.occlusion ? LOST : 1);
+    const level = ((brightness(rig.above) + brightness(rig.below)) / 2 / Math.PI + TEST_ROOM) * (1 - HAND_MADE) * (this.occlusion ? LOST : 1) * OPEN;
     // A room has a floor to stand on, and a picture is at least a picture of a place. The bare wall is neither.
     if (!behind.ground || behind.solid) {
       room.look({ eye, level, show: (view) => {
@@ -156,6 +158,7 @@ export class Hifi {
       const shade = (depths: string, place: string): string => (softShadows
         ? `lampSeen = ${seen('UNROLLED_LOOP_INDEX', depths, place, 'directionalLightShadow.shadowIntensity', 'inverseTransformDirection( broadNormal, viewMatrix )', real(pierced))};`
         : LAMP_SHADOW.replace('directLight.color *=', 'lampSeen ='));
+      // How deep a place lies is known only from a shadow map that was made for it, by SoftShadows.
       // A lamp without a shadow is a wide soft panel, so a crease takes some of it too.
       const wide = occlusion ? `
 		#if ! defined( USE_SHADOWMAP ) || UNROLLED_LOOP_INDEX >= NUM_DIR_LIGHT_SHADOWS
@@ -165,7 +168,7 @@ export class Hifi {
 		lampColor = directLight.color; lampSeen = 1.0; lampDeep = - 1.0;${wide}`), LAMP_SHADOW, `
 		if ( receiveShadow ) {
 			${shade('directionalShadowMap[ i ]', 'vDirectionalShadowCoord[ i ]')}
-			${scattering ? 'lampDeep = directionalLightShadow.shadowIntensity < 0.01 ? - 1.0 : depthInside( directionalShadowMap[ i ], vDirectionalShadowCoord[ i ] );' : ''}
+			${scattering && softShadows ? 'lampDeep = directionalLightShadow.shadowIntensity < 0.01 ? - 1.0 : depthInside( directionalShadowMap[ i ], vDirectionalShadowCoord[ i ] );' : ''}
 		}
 		lampSeen = quiet( lampSeen );
 		lampSeen = mix( lampSeen, 1.0, mix( ${real(kept[0])}, ${real(kept[1])}, painted ) );

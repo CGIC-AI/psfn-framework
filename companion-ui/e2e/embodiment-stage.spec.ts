@@ -248,6 +248,68 @@ test('leaves nothing behind when models change and when the stage closes', async
   expect(complaints.filter(text => !text.includes('Context Lost'))).toEqual([]);
 });
 
+test('draws her in the ultra quality whatever she is made of, and keeps nothing and loses nothing', async ({ page }) => {
+  test.setTimeout(180_000);
+  const complaints = await open(page);
+  const found = await page.evaluate(async () => {
+    const { fixture } = window;
+    const wait = (ms: number) => new Promise(resolve => { setTimeout(resolve, ms); });
+    const roles = ['skin', 'hair', 'fur', 'cloth', 'metal', 'eye', 'teeth'];
+    /** The colour in the middle of her for every kind of surface. */
+    const colours = async (quality: 'high' | 'ultra') => {
+      const { canvas, stage } = fixture.open({ quality });
+      stage.setShot('full');
+      const copy = document.createElement('canvas');
+      copy.width = copy.height = 1;
+      const page = copy.getContext('2d', { willReadFrequently: true })!;
+      const seen: number[][] = [];
+      for (const role of roles) {
+        await stage.load({ data: fixture.companionModel(), materialRoles: { Cloth: role } });
+        await wait(200);
+        await new Promise(resolve => { requestAnimationFrame(resolve); });
+        page.drawImage(canvas, -(canvas.width >> 1), -(canvas.height >> 1));
+        seen.push([...page.getImageData(0, 0, 1, 1).data].slice(0, 3));
+      }
+      return { canvas, stage, seen };
+    };
+    const plain = await colours('high');
+    plain.stage.dispose();
+    const { canvas, stage, seen } = await colours('ultra');
+    stage.setLook('natural');
+    // A software renderer is slow: until the room has been looked at and its light has faded in.
+    const change = async (role: string) => {
+      await stage.load({ data: fixture.companionModel(), materialRoles: { Cloth: role } });
+      for (const backdrop of ['apartment', 'studio'] as const) { await stage.setBackdrop(backdrop); await wait(2500); }
+    };
+    await change('skin');
+    await change('skin');
+    const early = fixture.held();
+    await change('skin');
+    await change('skin');
+    const late = fixture.held();
+    const before = await fixture.look(canvas);
+    const loss = fixture.graphics(canvas).getExtension('WEBGL_lose_context')!;
+    loss.loseContext();
+    await wait(300);
+    loss.restoreContext();
+    await wait(3000);
+    const after = await fixture.look(canvas);
+    stage.dispose();
+    return { roles, plain: plain.seen, seen, early, late, before, after };
+  });
+  // Another light on the same surface: close to what the plain quality shows, never black or burnt out.
+  for (const [index, role] of found.roles.entries()) {
+    for (const [channel, value] of found.seen[index]!.entries()) expect(Math.abs(value - found.plain[index]![channel]!), `${role} ${found.seen[index]} ${found.plain[index]}`).toBeLessThan(45);
+  }
+  expect(found.before.purple).toBeGreaterThan(0.015);
+  // The governor may leave out a part on a slow machine, which only ever frees something.
+  for (const [kind, count] of Object.entries(found.late)) expect(count, kind).toBeLessThanOrEqual(found.early[kind]!);
+  expect(found.after.purple).toBeGreaterThan(found.before.purple * 0.9);
+  // After a lost context three.js also lets go of objects of the old one; every quality says so, and it costs nothing.
+  const expected = ['Context Lost', 'CONTEXT_LOST', 'does not belong to this context'];
+  expect(complaints.filter(text => !expected.some(one => text.includes(one)))).toEqual([]);
+});
+
 test('comes back after the graphics card dropped the picture', async ({ page }) => {
   await open(page);
   const found = await page.evaluate(async () => {

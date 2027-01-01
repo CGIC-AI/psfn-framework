@@ -9,7 +9,19 @@ export interface MeshShape {
   /** How much of each vertex belongs to soft parts of her body, from 0 to 1. */
   readonly soft: Float32Array<ArrayBuffer>;
   readonly cloth: ClothShape | null;
+  readonly drape: DrapeShape | null;
 }
+
+/** What makes a mesh hair: it swings on bones of its own and slides off her. */
+export interface DrapeShape {
+  /** How much each vertex gives way to her body; 0 at the roots. */
+  readonly free: Float32Array<ArrayBuffer>;
+  readonly index: Uint32Array<ArrayBuffer>;
+  readonly settings: DrapeSettings;
+}
+
+/** Mesh data without what makes it special. */
+export type PlainShape = Omit<MeshShape, 'cloth' | 'drape'>;
 
 /** What makes a mesh a loose garment. */
 export interface ClothShape {
@@ -23,9 +35,11 @@ export interface ClothShape {
   readonly settings: ClothSettings;
 }
 
-/** Both in the order in which the solver reads them. */
+/** All in the order in which the solver reads them. */
 const CLOTH = ['reach', 'stretch', 'fold', 'damping', 'drag', 'friction', 'thickness', 'stitch', 'gravity'] as const;
 const TISSUE = ['cell', 'reach', 'pace', 'fade', 'stretch'] as const;
+const DRAPE = ['gap', 'layer'] as const;
+export type DrapeSettings = Readonly<Record<typeof DRAPE[number], number>>;
 export type ClothSettings = Readonly<Record<typeof CLOTH[number], number>>;
 export type TissueSettings = Readonly<Record<typeof TISSUE[number], number>>;
 
@@ -36,8 +50,13 @@ export interface FigureShape {
   /** Metres a second. */
   readonly breeze: readonly [number, number, number];
   readonly tissue: TissueSettings | null;
+  /** Spots all over the outside of her, skin or clothes. Hair slides off it and a hand rests on it. */
+  readonly surface: PlainShape | null;
   readonly meshes: readonly MeshShape[];
 }
+
+/** The ray through a finger that is on her: a place and a direction. */
+export type Touch = readonly [x: number, y: number, z: number, toX: number, toY: number, toZ: number];
 
 /** Vertices that change, by their number in the mesh. A garment over soft tissue has two such parts. */
 export interface PartView {
@@ -55,6 +74,9 @@ interface Exports {
   scene_breeze(scene: number, x: number, y: number, z: number): void;
   scene_reset(scene: number): void;
   tissue_add(scene: number, settings: number, mesh: number, soft: number): void;
+  surface_add(scene: number, mesh: number, soft: number): void;
+  drape_add(scene: number, settings: number, mesh: number, free: number, corners: number, index: number): number;
+  scene_touch(scene: number, on: number, ...ray: Touch): void;
   cloth_add(scene: number, settings: number, mesh: number, outs: number, loose: number, sink: number, soft: number, corners: number, index: number): number;
   flesh_add(scene: number, mesh: number, soft: number, cloth: number): number;
   scene_points(scene: number): number;
@@ -84,8 +106,9 @@ export class Solver {
     this.scene = wasm.scene_new(figure.bones, figure.capsules.length / 8, RATE);
     this.write(wasm.scene_capsules(this.scene), figure.capsules);
     wasm.scene_breeze(this.scene, ...figure.breeze);
-    const { meshes, tissue } = figure;
+    const { meshes, tissue, surface } = figure;
     if (tissue) this.lend((put) => { wasm.tissue_add(this.scene, put(Float32Array.from(TISSUE, name => tissue[name])), ...given(joined(meshes), put)); });
+    if (surface) this.lend((put) => { wasm.surface_add(this.scene, ...given(surface, put)); });
     this.parts = meshes.flatMap((mesh, index) => this.add(mesh, index));
     this.points = wasm.scene_points(this.scene);
   }
@@ -117,7 +140,14 @@ export class Solver {
   private add(mesh: MeshShape, number: number): PartView[] {
     const { wasm, scene } = this;
     const parts: number[] = [];
-    const { cloth } = mesh;
+    const { cloth, drape } = mesh;
+    if (drape) {
+      if (drape.free.length !== mesh.soft.length) throw new Error(UNFIT);
+      const id = this.lend(put => wasm.drape_add(scene, put(Float32Array.from(DRAPE, name => drape.settings[name])), given(mesh, put)[0], put(drape.free),
+        drape.index.length, put(drape.index)));
+      if (id >>> 0 === REFUSED) throw new Error(ASTRAY);
+      parts.push(id);
+    }
     if (cloth) {
       const vertices = mesh.soft.length;
       if (cloth.outs.length !== vertices * 3 || cloth.loose.length !== vertices || cloth.sink.length !== vertices) throw new Error(UNFIT);
@@ -126,10 +156,10 @@ export class Solver {
         return wasm.cloth_add(scene, put(Float32Array.from(CLOTH, name => cloth.settings[name])), shape, put(cloth.outs), put(cloth.loose), put(cloth.sink), soft,
           cloth.index.length, put(cloth.index));
       });
-      if (id >>> 0 === REFUSED) throw new Error('A garment points at vertices it does not have.');
+      if (id >>> 0 === REFUSED) throw new Error(ASTRAY);
       parts.push(id);
     }
-    if (this.figure.tissue && mesh.soft.some(share => share > 0)) parts.push(this.lend(put => wasm.flesh_add(scene, ...given(mesh, put), parts[0] ?? REFUSED)));
+    if (this.figure.tissue && !drape && mesh.soft.some(share => share > 0)) parts.push(this.lend(put => wasm.flesh_add(scene, ...given(mesh, put), parts[0] ?? REFUSED)));
     return parts.map(part => ({ mesh: number, vertices: new Uint32Array(wasm.memory.buffer, wasm.part_vertices(scene, part), wasm.part_size(scene, part)).slice() }));
   }
 
@@ -137,11 +167,12 @@ export class Solver {
    * Moves everything on by `dt` seconds and returns how far the liveliest point went over the body, in metres.
    * `settle` first lets everything come to rest in this pose.
    */
-  step(bones: Float32Array, capsules: Float32Array, dt: number, settle = false): number {
+  step(bones: Float32Array, capsules: Float32Array, dt: number, settle = false, touch: Touch | null = null): number {
     const { wasm, scene, figure } = this;
     if (bones.length !== figure.bones * 16 || capsules.length !== figure.capsules.length) throw new Error('This pose belongs to another figure.');
     this.write(wasm.scene_bones(scene), bones);
     this.write(wasm.scene_capsules(scene), capsules);
+    wasm.scene_touch(scene, touch ? 1 : 0, ...touch ?? [0, 0, 0, 0, 0, 0]);
     if (!settle) return wasm.step(scene, dt);
     wasm.scene_reset(scene);
     let moved = 0;
@@ -157,18 +188,18 @@ export class Solver {
   }
 }
 
+const ASTRAY = 'A mesh points at vertices it does not have.';
 const UNFIT = 'The parts of a mesh do not fit together.';
-type Plain = Omit<MeshShape, 'cloth'>;
 
 /** Where the solver finds a mesh, and how soft it is. */
-function given({ positions, normals, bones, shares, soft }: Plain, put: Put): [mesh: number, soft: number] {
+function given({ positions, normals, bones, shares, soft }: PlainShape, put: Put): [mesh: number, soft: number] {
   const vertices = soft.length;
   if (positions.length !== vertices * 3 || normals.length !== vertices * 3 || bones.length !== vertices * 4 || shares.length !== vertices * 4) throw new Error(UNFIT);
   return [put(Uint32Array.of(vertices, put(positions), put(normals), put(bones), put(shares))), put(soft)];
 }
 
 /** Soft tissue is one piece, whatever it is drawn with. */
-function joined(meshes: readonly MeshShape[]): Plain {
+function joined(meshes: readonly MeshShape[]): PlainShape {
   const soft = meshes.filter(mesh => mesh.soft.some(share => share > 0));
   const floats = (name: 'positions' | 'normals' | 'shares' | 'soft'): Float32Array<ArrayBuffer> => {
     const all = new Float32Array(soft.reduce((sum, mesh) => sum + mesh[name].length, 0));

@@ -1,4 +1,4 @@
-import { Solver, type FigureShape, type PartView } from './solver.js';
+import { Solver, type FigureShape, type PartView, type Touch } from './solver.js';
 
 /** Works beside the page, so that even heavy cloth never holds up a picture. */
 
@@ -10,6 +10,7 @@ interface Step {
   readonly kind: 'step';
   readonly dt: number;
   readonly settle: boolean;
+  readonly touch: Touch | null;
   readonly bones: Float32Array<ArrayBuffer>;
   readonly capsules: Float32Array<ArrayBuffer>;
   /** Two arrays for each part, which go back and forth instead of being made anew. */
@@ -20,7 +21,7 @@ export interface Result { readonly positions: Float32Array<ArrayBuffer>; readonl
 
 export type FromWorker =
   | { readonly kind: 'built'; readonly parts: readonly PartView[]; readonly points: number }
-  | (Omit<Step, 'kind' | 'dt' | 'settle'> & { readonly kind: 'stepped'; readonly moved: number; readonly milliseconds: number })
+  | (Omit<Step, 'kind' | 'dt' | 'settle' | 'touch'> & { readonly kind: 'stepped'; readonly moved: number; readonly milliseconds: number })
   | { readonly kind: 'failed'; readonly reason: string };
 
 const scope = self as unknown as {
@@ -39,8 +40,8 @@ async function answer(message: ToWorker): Promise<void> {
   }
   if (!solver) throw new Error('The physics was asked to move before it was built.');
   const start = performance.now();
-  const { bones, capsules, results, dt, settle } = message;
-  const moved = solver.step(bones, capsules, dt, settle);
+  const { bones, capsules, results, dt, settle, touch } = message;
+  const moved = solver.step(bones, capsules, dt, settle, touch);
   results.forEach(({ positions, normals }, part) => { solver?.read(part, positions, normals); });
   scope.postMessage({ kind: 'stepped', moved, milliseconds: performance.now() - start, bones, capsules, results },
     [bones.buffer, capsules.buffer, ...results.flatMap(({ positions, normals }) => [positions.buffer, normals.buffer])]);

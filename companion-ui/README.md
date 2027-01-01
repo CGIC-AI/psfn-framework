@@ -343,14 +343,17 @@ A model describes its own physics in the glTF extras; without them nothing is si
   "schema": "psfn.physics/1",
   "breeze": [0.25, 0, 0.35],
   "garments": [{ "material": "Skirt", "loose": [{ "bone": "hips", "from": 0, "to": 0.14 }], "settings": { "reach": 0.25 } }],
+  "hair": [{ "material": "Hair", "free": [{ "bone": "head", "from": 0.02, "to": 0.09 }] }],
   "tissue": { "nodes": [41, 42], "settings": { "reach": 0.014 } },
   "springs": [41, 42, 57]
 } }
 ```
 
 Cloth gets loose between `from` and `to`, in metres below a humanoid bone (or along
-`along`). `tissue` lists nodes whose skin is soft, with all that is worn over it. `springs`
-are nodes whose spring bones the simulation replaces. `plan.ts` holds every setting.
+`along`). `hair` keeps its own
+spring bones, but slides off skin and clothes instead of sinking in. `tissue` lists nodes whose skin is soft, with all that is worn over it. `springs`
+are nodes whose spring bones the simulation replaces. A hand on her (`companion.hand`)
+presses soft tissue, cloth and hair. `plan.ts` holds every setting.
 
 `AVATAR_FOLDER=<folder with manifest.json> npm run lab` opens the stage with every choice
 in the address, on port 18431. `lab/add-physics.mjs` writes plans into copies of models,

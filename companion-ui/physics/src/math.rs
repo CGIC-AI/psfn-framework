@@ -16,6 +16,10 @@ pub fn mul(a: V, b: V) -> V { f32x4_mul(a, b) }
 #[inline(always)]
 pub fn scale(a: V, s: f32) -> V { f32x4_mul(a, f32x4_splat(s)) }
 #[inline(always)]
+pub fn smaller(a: V, b: V) -> V { f32x4_pmin(a, b) }
+#[inline(always)]
+pub fn larger(a: V, b: V) -> V { f32x4_pmax(a, b) }
+#[inline(always)]
 pub fn mix(a: V, b: V, t: f32) -> V { add(a, scale(sub(b, a), t)) }
 #[inline(always)]
 pub fn x(a: V) -> f32 { f32x4_extract_lane::<0>(a) }

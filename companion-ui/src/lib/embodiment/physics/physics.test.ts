@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { Bone, BufferAttribute, CylinderGeometry, MeshBasicMaterial, SkinnedMesh, Vector3, type BufferGeometry } from 'three';
+import { Bone, BufferAttribute, CylinderGeometry, MeshBasicMaterial, Ray, SkinnedMesh, Vector3, type BufferGeometry } from 'three';
 import type { VRM } from '@pixiv/three-vrm';
 import { loadModel, type LoadedModel } from '../load-model.js';
 import { companionModel } from '../model-fixture.js';
@@ -39,8 +39,8 @@ class Beside implements Engine {
       this.answer({ kind: 'built', parts: solver.parts, points: solver.points });
       return;
     }
-    const { dt, settle, kind: _, ...arrays } = message;
-    const moved = this.solver!.step(arrays.bones, arrays.capsules, dt, settle);
+    const { dt, settle, touch, kind: _, ...arrays } = message;
+    const moved = this.solver!.step(arrays.bones, arrays.capsules, dt, settle, touch);
     arrays.results.forEach(({ positions, normals }, part) => { this.solver!.read(part, positions, normals); });
     this.answer({ kind: 'stepped', moved, milliseconds: 1, ...arrays });
   }
@@ -171,6 +171,15 @@ describe('Physics', () => {
     expect(farthest(copy(skin), rest)).toBeGreaterThan(0.005);
   });
 
+  it('hands the finger on her to the solver, and nothing while there is none', async () => {
+    const { physics, engine } = await start();
+    physics.advance(STEP, false, new Ray(new Vector3(0, 1, 2), new Vector3(0, 0, -1)));
+    expect(engine.asked[0]).toMatchObject({ touch: [0, 1, 2, 0, 0, -1] });
+    await engine.deliver();
+    physics.advance(STEP, false);
+    expect(engine.asked[0]).toMatchObject({ touch: null });
+  });
+
   it('leaves a figure alone whose file says nothing', async () => {
     const { model, vrm } = await dressed({});
     expect(await Physics.from(model.gltf, vrm, ROLES, () => new Beside())).toBeNull();
@@ -181,9 +190,10 @@ describe('parsePhysicsPlan', () => {
   it('keeps what it understands and drops the rest', () => {
     const plan = parsePhysicsPlan({ psfnPhysics: {
       ...PLAN, springs: [3, 'x', 1.5], limbs: { hips: 0.01, chest: 'wide' }, breeze: [1, 2],
-      garments: [...PLAN.garments, { material: 'Nothing loose' }, 7], tissue: { nodes: [4], full: 0, settings: { cell: 0, reach: -1 } },
+      garments: [...PLAN.garments, { material: 'Nothing loose' }, 7], hair: [{ material: 'Hair', free: [{ bone: 'head', from: 0, to: 0.1 }], settings: { gap: 0.03 } }, { material: 'Bald' }], tissue: { nodes: [4], full: 0, settings: { cell: 0, reach: -1 } },
     } })!;
     expect(plan).toMatchObject({ springs: [3], limbs: { hips: 0.01 }, breeze: [0, 0, 0], tissue: { nodes: [4], full: 0.05, settings: { cell: 0.01, reach: 0 } } });
+    expect(plan.hair).toEqual([expect.objectContaining({ material: 'Hair', thick: 0.015, settings: { gap: 0.03, layer: expect.closeTo(0.035, 5) as number } })]);
     expect(plan.garments.map(({ material }) => material)).toEqual(['Skirt']);
     expect(plan.garments[0]!.settings).toMatchObject({ reach: 0.3, gravity: 9.81 });
   });

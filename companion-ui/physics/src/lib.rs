@@ -4,18 +4,22 @@
 //! Nothing here allocates after the figure is built, except short lists of contacts.
 mod capsules;
 mod cloth;
+mod drape;
 mod flesh;
 mod links;
 mod math;
 mod mesh;
 mod skin;
+mod surface;
 mod tissue;
 
 use capsules::Capsule;
 use cloth::Cloth;
+use drape::{Drape, Hand};
 use flesh::Flesh;
 use math::*;
 use skin::Skin;
+use surface::Surface;
 use tissue::Tissue;
 
 pub struct World {
@@ -37,9 +41,20 @@ impl World {
 }
 
 /// Everything of which the page draws something, in the order in which it was added.
-enum Part { Cloth(Cloth), Flesh(Flesh) }
+enum Part { Cloth(Cloth), Flesh(Flesh), Drape(Drape) }
 
-pub struct Scene { world: World, tissue: Option<Tissue>, parts: Vec<Part>, bones_in: Vec<f32>, capsules_in: Vec<f32>, rate: f32, started: bool }
+/// The ray under a finger, and the hand it holds there. It comes and goes softly.
+struct Touch { ray: Option<(V, V)>, hand: Hand }
+/// A palm as a ball, how deep it is pushed in, and how fast it follows and comes, in seconds.
+const BALL: f32 = 0.045;
+const PUSHED: f32 = 0.02;
+const FOLLOWS: f32 = 0.05;
+const COMES: f32 = 0.12;
+/// Where a hand waits that touches nobody.
+const AWAY: Capsule = Capsule { a: FAR, b: FAR };
+const FAR: V = core::arch::wasm32::f32x4(0.0, -99.0, 0.0, 0.01);
+
+pub struct Scene { world: World, tissue: Option<Tissue>, surface: Option<Surface>, touch: Touch, parts: Vec<Part>, bones_in: Vec<f32>, capsules_in: Vec<f32>, rate: f32, started: bool }
 
 #[no_mangle]
 pub extern "C" fn take(bytes: usize) -> *mut u8 {
@@ -62,11 +77,11 @@ pub extern "C" fn scene_new(bones: usize, capsules: usize, rate: f32) -> *mut Sc
     Box::into_raw(Box::new(Scene {
         world: World {
             bones: vec![Frame::zero(); bones],
-            capsules: vec![Capsule { a: all(0.0), b: all(0.0) }; capsules],
-            capsules_before: vec![Capsule { a: all(0.0), b: all(0.0) }; capsules],
+            capsules: vec![AWAY; capsules + 1],
+            capsules_before: vec![AWAY; capsules + 1],
             breeze: all(0.0), time: 0.0,
         },
-        tissue: None, parts: Vec::new(), bones_in: vec![0.0; bones * 16], capsules_in: vec![0.0; capsules * 8], rate, started: false,
+        tissue: None, surface: None, touch: Touch { ray: None, hand: Hand { at: all(0.0), way: all(0.0), there: 0.0 } }, parts: Vec::new(), bones_in: vec![0.0; bones * 16], capsules_in: vec![0.0; capsules * 8], rate, started: false,
     }))
 }
 
@@ -81,8 +96,35 @@ pub extern "C" fn scene_capsules(scene: &mut Scene) -> *mut f32 { scene.capsules
 #[no_mangle]
 pub extern "C" fn scene_breeze(scene: &mut Scene, x: f32, y: f32, z: f32) { scene.world.breeze = v(x, y, z, 0.0); }
 
-fn rods(numbers: &[f32]) -> Vec<Capsule> {
-    numbers.chunks_exact(8).map(|c| Capsule { a: v(c[0], c[1], c[2], c[3]), b: v(c[4], c[5], c[6], c[7]) }).collect()
+/// Her limbs, and the hand as the last of them.
+fn rods(numbers: &[f32], hand: Capsule) -> Vec<Capsule> {
+    numbers.chunks_exact(8).map(|c| Capsule { a: v(c[0], c[1], c[2], c[3]), b: v(c[4], c[5], c[6], c[7]) }).chain([hand]).collect()
+}
+
+/// The ray through a finger on the picture, or none (`on` is 0) when nobody touches her.
+#[no_mangle]
+pub extern "C" fn scene_touch(scene: &mut Scene, on: u32, x: f32, y: f32, z: f32, to_x: f32, to_y: f32, to_z: f32) {
+    scene.touch.ray = (on != 0).then(|| (v(x, y, z, 0.0), unit(v(to_x, to_y, to_z, 0.0))));
+}
+
+impl Touch {
+    /// Finds the hand's place on what was drawn last. Returns it as one more limb.
+    fn advance(&mut self, surface: Option<&Surface>, parts: &[Part], dt: f32) -> Capsule {
+        let met = self.ray.and_then(|(from, way)| {
+            let hair = parts.iter().filter_map(|part| match part { Part::Drape(drape) => drape.meets(from, way), _ => None });
+            surface.and_then(|surface| surface.meets(from, way)).into_iter().chain(hair).reduce(f32::min).map(|far| (add(from, scale(way, far)), way))
+        });
+        let goal = if let Some((at, way)) = met {
+            let share = if self.hand.there < 0.01 { 1.0 } else { 1.0 - (-dt / FOLLOWS).exp() };
+            self.hand.at = mix(self.hand.at, at, share);
+            self.hand.way = unit(mix(self.hand.way, way, share));
+            1.0
+        } else { 0.0 };
+        self.hand.there += (goal - self.hand.there) * (1.0 - (-dt / COMES).exp());
+        if self.hand.there < 0.01 { return AWAY; }
+        let centre = sub(self.hand.at, scale(self.hand.way, BALL - PUSHED * self.hand.there));
+        Capsule { a: with_w(centre, BALL), b: with_w(centre, BALL) }
+    }
 }
 
 /// The vertices of one mesh as the page hands them over.
@@ -117,7 +159,7 @@ impl Mesh {
 #[no_mangle]
 pub unsafe extern "C" fn tissue_add(scene: &mut Scene, settings: &tissue::Settings, mesh: &Mesh, soft: *const f32) {
     let Read { points, skins, .. } = mesh.read(scene.world.bones.len());
-    scene.tissue = Some(Tissue::new(*settings, &points, &skins, core::slice::from_raw_parts(soft, mesh.count), &rods(&scene.capsules_in)));
+    scene.tissue = Some(Tissue::new(*settings, &points, &skins, core::slice::from_raw_parts(soft, mesh.count), &rods(&scene.capsules_in, AWAY)));
 }
 
 /// Adds a loose garment; returns its number, or the largest number there is when the index leads nowhere.
@@ -134,7 +176,7 @@ pub unsafe extern "C" fn cloth_add(
     if index.iter().any(|&corner| corner as usize >= mesh.count) { return u32::MAX; }
     let numbers = |from: *const f32| core::slice::from_raw_parts(from, mesh.count);
     let cloth = Cloth::new(
-        *settings, &points, &normals, &three(outs, mesh.count), &skins, numbers(loose), numbers(sink), index, &rods(&scene.capsules_in),
+        *settings, &points, &normals, &three(outs, mesh.count), &skins, numbers(loose), numbers(sink), index, &rods(&scene.capsules_in, AWAY),
         scene.tissue.as_ref().map(|tissue| (tissue, numbers(soft))),
     );
     scene.parts.push(Part::Cloth(cloth));
@@ -155,6 +197,29 @@ pub unsafe extern "C" fn flesh_add(scene: &mut Scene, mesh: &Mesh, soft: *const 
     scene.parts.len() as u32 - 1
 }
 
+/// Tells the outside of her figure by spots all over it. Comes after the tissue.
+///
+/// # Safety
+/// As `tissue_add`.
+#[no_mangle]
+pub unsafe extern "C" fn surface_add(scene: &mut Scene, mesh: &Mesh, soft: *const f32) {
+    let Read { points, normals, skins } = mesh.read(scene.world.bones.len());
+    scene.surface = Some(Surface::new(&points, &normals, &skins, core::slice::from_raw_parts(soft, mesh.count), scene.tissue.as_ref()));
+}
+
+/// Adds hair that swings on its own bones and shall not sink into her.
+///
+/// # Safety
+/// As `tissue_add`; `free` leads to a number for each vertex, `index` to `corners` indices.
+#[no_mangle]
+pub unsafe extern "C" fn drape_add(scene: &mut Scene, settings: &drape::Settings, mesh: &Mesh, free: *const f32, corners: usize, index: *const u32) -> u32 {
+    let index = core::slice::from_raw_parts(index, corners);
+    if index.iter().any(|&corner| corner as usize >= mesh.count) { return u32::MAX; }
+    let Read { points, normals, skins } = mesh.read(scene.world.bones.len());
+    scene.parts.push(Part::Drape(Drape::new(*settings, &points, &normals, &skins, core::slice::from_raw_parts(free, mesh.count), index)));
+    scene.parts.len() as u32 - 1
+}
+
 /// Drawn vertices of a part that change, and the lists that go with them.
 #[no_mangle]
 pub extern "C" fn part_size(scene: &Scene, part: usize) -> usize { lists(&scene.parts[part]).0.len() }
@@ -169,6 +234,7 @@ fn lists(part: &Part) -> (&[u32], &[f32], &[f32]) {
     match part {
         Part::Cloth(cloth) => (&cloth.vertices, &cloth.positions, &cloth.normals),
         Part::Flesh(flesh) => (&flesh.vertices, &flesh.positions, &flesh.normals),
+        Part::Drape(drape) => (&drape.vertices, &drape.positions, &drape.normals),
     }
 }
 
@@ -176,7 +242,7 @@ fn lists(part: &Part) -> (&[u32], &[f32], &[f32]) {
 #[no_mangle]
 pub extern "C" fn scene_points(scene: &Scene) -> usize {
     scene.tissue.as_ref().map_or(0, Tissue::points)
-        + scene.parts.iter().map(|part| match part { Part::Cloth(cloth) => cloth.points(), Part::Flesh(_) => 0 }).sum::<usize>()
+        + scene.parts.iter().map(|part| match part { Part::Cloth(cloth) => cloth.points(), Part::Drape(drape) => drape.points(), Part::Flesh(_) => 0 }).sum::<usize>()
 }
 
 /// Puts everything back to where the bones hold it, at the next step.
@@ -184,24 +250,32 @@ pub extern "C" fn scene_points(scene: &Scene) -> usize {
 pub extern "C" fn scene_reset(scene: &mut Scene) {
     scene.started = false;
     if let Some(tissue) = &mut scene.tissue { tissue.reset(); }
-    for part in &mut scene.parts { if let Part::Cloth(cloth) = part { cloth.reset(); } }
+    for part in &mut scene.parts {
+        match part { Part::Cloth(cloth) => cloth.reset(), Part::Drape(drape) => drape.reset(), Part::Flesh(_) => {} }
+    }
 }
 
 /// Returns how far the point that moved most over the body went, in metres.
 #[no_mangle]
 pub extern "C" fn step(scene: &mut Scene, dt: f32) -> f32 {
-    let Scene { world, tissue, parts, bones_in, capsules_in, rate, started } = scene;
+    let Scene { world, tissue, surface, touch, parts, bones_in, capsules_in, rate, started } = scene;
     for (bone, m) in world.bones.iter_mut().zip(bones_in.chunks_exact(16)) {
         *bone = Frame { x: v(m[0], m[1], m[2], 0.0), y: v(m[4], m[5], m[6], 0.0), z: v(m[8], m[9], m[10], 0.0), at: v(m[12], m[13], m[14], 0.0) };
     }
     core::mem::swap(&mut world.capsules, &mut world.capsules_before);
-    world.capsules = rods(capsules_in);
-    if !*started { world.capsules_before.clone_from(&world.capsules); *started = true; }
     let dt = dt.clamp(0.0, 1.0 / 15.0);
+    let before = touch.hand.there >= 0.01;
+    world.capsules = rods(capsules_in, touch.advance(surface.as_ref(), parts, dt));
+    if !*started { world.capsules_before.clone_from(&world.capsules); *started = true; }
+    // A hand that has just come did not fly in from afar, and one that leaves does not sweep through her.
+    if !before || touch.hand.there < 0.01 { *world.capsules_before.last_mut().unwrap() = *world.capsules.last().unwrap(); }
+    let hand = (touch.hand.there >= 0.01).then_some(touch.hand);
     world.time = (world.time + dt) % 1000.0;
     let substeps = ((dt * *rate).round() as u32).clamp(1, 16);
     if let Some(tissue) = tissue { tissue.step(world, dt, substeps); }
+    if let Some(surface) = surface { surface.update(world, tissue.as_ref()); }
     parts.iter_mut().map(|part| match part {
+        Part::Drape(drape) => drape.step(world, surface.as_ref(), hand),
         Part::Cloth(cloth) => cloth.step(world, tissue.as_ref(), dt, substeps),
         Part::Flesh(flesh) => tissue.as_ref().map_or(0.0, |tissue| flesh.show(world, tissue)),
     }).fold(0.0, f32::max)

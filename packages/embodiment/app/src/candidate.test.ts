@@ -22,9 +22,9 @@ it('makes names that a document accepts', () => {
 });
 
 it('reads who made a model and whether it may be passed on', () => {
-  const meta = { name: 'Ada', authors: ['One', 'Two'], licenseUrl: 'https://example.org/licence', allowRedistribution: true };
+  const meta = { name: 'Juno', authors: ['One', 'Two'], licenseUrl: 'https://example.org/licence', allowRedistribution: true };
   expect(readNotes(glb({ extensions: { VRMC_vrm: { meta } } }))).toMatchObject({
-    title: 'Ada', license: 'https://example.org/licence', mayShare: true, lines: ['Made by One, Two.', 'Licence: https://example.org/licence', 'Its author allows to pass it on.'],
+    title: 'Juno', license: 'https://example.org/licence', mayShare: true, lines: ['Made by One, Two.', 'Licence: https://example.org/licence', 'Its author allows to pass it on.'],
   });
   expect(readNotes(glb({ extensions: { VRM: { meta: { title: 'Old', licenseName: 'CC0' } } } }))).toMatchObject({ title: 'Old', license: 'CC0', mayShare: false });
   expect(readNotes(new ArrayBuffer(3))).toMatchObject({ title: null, mayShare: false });

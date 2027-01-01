@@ -10,7 +10,7 @@ afterEach(cleanup);
 function begin(progress: Progress | null) {
   const accept = vi.fn(async () => undefined);
   const takeBack = vi.fn(async () => undefined);
-  const preview = { candidate: { title: 'Ada', notes: [], ...fakeWorld() }, lacks: [], abilities: null };
+  const preview = { candidate: { title: 'Juno', notes: [], ...fakeWorld() }, lacks: [], abilities: null };
   const engine = { preview, progress, accept, takeBack, subscribe: () => () => undefined, getVersion: () => 0 } as unknown as Engine;
   render(<EngineContext value={engine}><PreviewPanel /></EngineContext>);
   for (const name of ['Keep her', 'Take back']) fireEvent.click(screen.getByRole('button', { name }));

@@ -1,4 +1,4 @@
-import { Solver, type ClothView, type FigureShape } from './solver.js';
+import { Solver, type FigureShape, type PartView } from './solver.js';
 
 /** Works beside the page, so that even heavy cloth never holds up a picture. */
 
@@ -12,14 +12,14 @@ interface Step {
   readonly settle: boolean;
   readonly bones: Float32Array<ArrayBuffer>;
   readonly capsules: Float32Array<ArrayBuffer>;
-  /** Two arrays for each garment, which go back and forth instead of being made anew. */
+  /** Two arrays for each part, which go back and forth instead of being made anew. */
   readonly results: readonly Result[];
 }
 
 export interface Result { readonly positions: Float32Array<ArrayBuffer>; readonly normals: Float32Array<ArrayBuffer> }
 
 export type FromWorker =
-  | { readonly kind: 'built'; readonly cloths: readonly ClothView[] }
+  | { readonly kind: 'built'; readonly parts: readonly PartView[]; readonly points: number }
   | (Omit<Step, 'kind' | 'dt' | 'settle'> & { readonly kind: 'stepped'; readonly moved: number; readonly milliseconds: number })
   | { readonly kind: 'failed'; readonly reason: string };
 
@@ -34,14 +34,14 @@ async function answer(message: ToWorker): Promise<void> {
     const response = await fetch(message.module);
     if (!response.ok) throw new Error('The physics module could not be fetched.');
     solver = await Solver.start(await response.arrayBuffer(), message.figure);
-    scope.postMessage({ kind: 'built', cloths: solver.cloths });
+    scope.postMessage({ kind: 'built', parts: solver.parts, points: solver.points });
     return;
   }
   if (!solver) throw new Error('The physics was asked to move before it was built.');
   const start = performance.now();
   const { bones, capsules, results, dt, settle } = message;
   const moved = solver.step(bones, capsules, dt, settle);
-  results.forEach(({ positions, normals }, cloth) => { solver?.read(cloth, positions, normals); });
+  results.forEach(({ positions, normals }, part) => { solver?.read(part, positions, normals); });
   scope.postMessage({ kind: 'stepped', moved, milliseconds: performance.now() - start, bones, capsules, results },
     [bones.buffer, capsules.buffer, ...results.flatMap(({ positions, normals }) => [positions.buffer, normals.buffer])]);
 }

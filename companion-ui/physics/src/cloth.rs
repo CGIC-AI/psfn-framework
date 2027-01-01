@@ -4,6 +4,8 @@ use crate::links::{Link, Links};
 use crate::math::*;
 use crate::mesh;
 use crate::skin::Skin;
+use crate::flesh::write;
+use crate::tissue::{Inside, Tissue};
 use crate::World;
 
 /// As they arrive from the page, in this order.
@@ -39,7 +41,11 @@ pub struct Cloth {
     loose: Vec<f32>,
     /// How deep below the place its bones give it a point may sink before it meets skin.
     sink: Vec<f32>,
+    /// Soft tissue this cloth is worn over, and its cell for each point.
+    under: Vec<Option<Inside>>,
     frames: Vec<Frame>,
+    /// Where the bones alone would put each point; `goal` adds what lies soft below it.
+    held: Vec<V>,
     from: Vec<V>,
     goal: Vec<V>,
     normal: Vec<V>,
@@ -67,7 +73,7 @@ pub struct Cloth {
 }
 
 impl Cloth {
-    pub fn new(set: Settings, vertices: &[V], normals: &[V], outs: &[V], skins: &[Skin], loose: &[f32], sink: &[f32], index: &[u32], resting: &[Capsule]) -> Cloth {
+    pub fn new(set: Settings, vertices: &[V], normals: &[V], outs: &[V], skins: &[Skin], loose: &[f32], sink: &[f32], index: &[u32], resting: &[Capsule], tissue: Option<(&Tissue, &[f32])>) -> Cloth {
         let (all_of, first) = mesh::weld(vertices);
         let all_loose: Vec<f32> = first.iter().map(|&vertex| loose[vertex as usize]).collect();
         // Only triangles with a loose corner matter; their other corners hold them.
@@ -116,6 +122,11 @@ impl Cloth {
             skin: kept.iter().map(|&vertex| skins[vertex as usize]).collect(),
             rest_normal: outs,
             drawn_normal: drawn.iter().map(|&vertex| normals[vertex as usize]).collect(),
+            under: match tissue {
+                Some((tissue, soft)) => kept.iter().map(|&vertex| tissue.inside(vertices[vertex as usize], soft[vertex as usize])).collect(),
+                None => vec![None; count],
+            },
+            held: rest.clone(),
             frames: vec![Frame::zero(); count],
             from: rest.clone(), goal: rest.clone(), normal: vec![all(0.0); count],
             speed: vec![all(0.0); count],
@@ -132,13 +143,17 @@ impl Cloth {
     pub fn reset(&mut self) { self.fresh = true; }
 
     /// Moves the cloth on by `dt` and returns how far, in metres, the point that moved most over the body went.
-    pub fn step(&mut self, world: &World, dt: f32, substeps: u32) -> f32 {
+    pub fn step(&mut self, world: &World, tissue: Option<&Tissue>, dt: f32, substeps: u32) -> f32 {
         core::mem::swap(&mut self.from, &mut self.goal);
         let mut furthest = 0.0f32;
         for point in 0..self.goal.len() {
             let frame = self.skin[point].frame(&world.bones);
             self.frames[point] = frame;
-            self.goal[point] = frame.place(self.rest[point]);
+            self.held[point] = frame.place(self.rest[point]);
+            self.goal[point] = match (tissue, &self.under[point]) {
+                (Some(tissue), Some(inside)) => add(self.held[point], tissue.carried(inside)),
+                _ => self.held[point],
+            };
             self.normal[point] = unit(frame.turn(self.rest_normal[point]));
             furthest = furthest.max(length(sub(self.goal[point], self.from[point])));
         }
@@ -151,6 +166,9 @@ impl Cloth {
             }
         }
         if dt > 0.0 { self.simulate(world, dt, substeps); }
+        for point in 0..self.goal.len() {
+            if w(self.pos[point]) == 0.0 { self.pos[point] = with_w(self.goal[point], 0.0); }
+        }
         self.show()
     }
 
@@ -242,10 +260,9 @@ impl Cloth {
     /// picture, so that what sits tight never lags behind, also when this result arrives one picture late.
     fn show(&mut self) -> f32 {
         let mut most = 0.0f32;
-        for &point in &self.free {
-            let point = point as usize;
+        for point in 0..self.rest.len() {
             let frame = &self.frames[point];
-            let moved = frame.back(sub(self.pos[point], self.goal[point]));
+            let moved = frame.back(sub(self.pos[point], self.held[point]));
             let place = add(self.rest[point], moved);
             most = most.max(length(sub(place, self.shown[point])));
             self.shown[point] = place;
@@ -257,13 +274,8 @@ impl Cloth {
             // The card will carry the normal along with the bones, so it gets one that arrives where it belongs.
             let frame = &self.frames[point];
             let normal = frame.back(swing(self.flat[point], self.turned[point], unit(frame.turn(self.drawn_normal[at]))));
-            let place = self.shown[point];
-            self.positions[at * 3] = x(place);
-            self.positions[at * 3 + 1] = y(place);
-            self.positions[at * 3 + 2] = z(place);
-            self.normals[at * 3] = x(normal);
-            self.normals[at * 3 + 1] = y(normal);
-            self.normals[at * 3 + 2] = z(normal);
+            write(&mut self.positions, at, self.shown[point]);
+            write(&mut self.normals, at, normal);
         }
         most
     }

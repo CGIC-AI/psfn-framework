@@ -1,6 +1,6 @@
 // node lab/add-physics.mjs <avatar folder> <plans.json> <new folder>
 // Copies an avatar folder and writes a physics plan into the glTF extras of its models. Plans are listed by model id;
-// springs may be given by the name of their node.
+// springs and soft nodes may be given by the name of their node.
 import { createHash } from 'node:crypto';
 import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -22,7 +22,8 @@ for (const model of manifest.models) {
       if (node < 0) throw new Error(`${model.id} has no node ${name}.`);
       return node;
     };
-    document.extras = { ...document.extras, psfnPhysics: { schema: 'psfn.physics/1', ...plan, springs: (plan.springs ?? []).map(nodeOf) } };
+    const tissue = plan.tissue && { ...plan.tissue, nodes: plan.tissue.nodes.map(nodeOf) };
+    document.extras = { ...document.extras, psfnPhysics: { schema: 'psfn.physics/1', ...plan, tissue, springs: (plan.springs ?? []).map(nodeOf) } };
   }
   const text = Buffer.from(JSON.stringify(document));
   const chunk = Buffer.alloc(Math.ceil(text.length / 4) * 4, 32);

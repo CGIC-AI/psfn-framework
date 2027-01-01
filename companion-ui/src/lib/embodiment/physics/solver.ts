@@ -1,13 +1,20 @@
 /** The physics module as the page sees it: plain arrays in, changed vertices out. Runs in a worker and in tests alike. */
 
-/** One garment as the solver builds it. Everything is in the resting pose, in the space the bones start from. */
-export interface ClothShape {
+/** One mesh as the solver reads it. Everything is in the resting pose, in the space the bones start from. */
+export interface MeshShape {
   readonly positions: Float32Array<ArrayBuffer>;
   readonly normals: Float32Array<ArrayBuffer>;
-  /** Away from her body, also on the inner side of a lining. */
-  readonly outs: Float32Array<ArrayBuffer>;
   readonly bones: Uint16Array<ArrayBuffer>;
   readonly shares: Float32Array<ArrayBuffer>;
+  /** How much of each vertex belongs to soft parts of her body, from 0 to 1. */
+  readonly soft: Float32Array<ArrayBuffer>;
+  readonly cloth: ClothShape | null;
+}
+
+/** What makes a mesh a loose garment. */
+export interface ClothShape {
+  /** Away from her body, also on the inner side of a lining. */
+  readonly outs: Float32Array<ArrayBuffer>;
   /** 0 holds a vertex to its bones, 1 lets it go as far as `reach`. */
   readonly loose: Float32Array<ArrayBuffer>;
   /** Metres a vertex may sink below the place its bones give it before it meets skin. */
@@ -16,9 +23,11 @@ export interface ClothShape {
   readonly settings: ClothSettings;
 }
 
-/** In the order in which the solver reads them. */
-const SETTINGS = ['reach', 'stretch', 'fold', 'damping', 'drag', 'friction', 'thickness', 'stitch', 'gravity'] as const;
-export type ClothSettings = Readonly<Record<typeof SETTINGS[number], number>>;
+/** Both in the order in which the solver reads them. */
+const CLOTH = ['reach', 'stretch', 'fold', 'damping', 'drag', 'friction', 'thickness', 'stitch', 'gravity'] as const;
+const TISSUE = ['cell', 'reach', 'pace', 'fade', 'stretch'] as const;
+export type ClothSettings = Readonly<Record<typeof CLOTH[number], number>>;
+export type TissueSettings = Readonly<Record<typeof TISSUE[number], number>>;
 
 export interface FigureShape {
   readonly bones: number;
@@ -26,12 +35,13 @@ export interface FigureShape {
   readonly capsules: Float32Array<ArrayBuffer>;
   /** Metres a second. */
   readonly breeze: readonly [number, number, number];
-  readonly cloths: readonly ClothShape[];
+  readonly tissue: TissueSettings | null;
+  readonly meshes: readonly MeshShape[];
 }
 
-/** The vertices of one garment that change, by their number in the mesh. */
-export interface ClothView {
-  readonly points: number;
+/** Vertices that change, by their number in the mesh. A garment over soft tissue has two such parts. */
+export interface PartView {
+  readonly mesh: number;
   readonly vertices: Uint32Array;
 }
 
@@ -44,13 +54,14 @@ interface Exports {
   scene_capsules(scene: number): number;
   scene_breeze(scene: number, x: number, y: number, z: number): void;
   scene_reset(scene: number): void;
-  cloth_add(scene: number, settings: number, vertices: number, points: number, normals: number, outs: number, bones: number, shares: number,
-    loose: number, sink: number, corners: number, index: number): number;
-  cloth_size(scene: number, cloth: number): number;
-  cloth_points(scene: number, cloth: number): number;
-  cloth_vertices(scene: number, cloth: number): number;
-  cloth_positions(scene: number, cloth: number): number;
-  cloth_normals(scene: number, cloth: number): number;
+  tissue_add(scene: number, settings: number, mesh: number, soft: number): void;
+  cloth_add(scene: number, settings: number, mesh: number, outs: number, loose: number, sink: number, soft: number, corners: number, index: number): number;
+  flesh_add(scene: number, mesh: number, soft: number, cloth: number): number;
+  scene_points(scene: number): number;
+  part_size(scene: number, part: number): number;
+  part_vertices(scene: number, part: number): number;
+  part_positions(scene: number, part: number): number;
+  part_normals(scene: number, part: number): number;
   step(scene: number, dt: number): number;
 }
 
@@ -60,15 +71,23 @@ const RATE = 240;
 const SETTLE = { steps: 75, dt: 1 / 60 } as const;
 const REFUSED = 0xffff_ffff;
 
+type Numbers = Float32Array | Uint16Array | Uint32Array;
+type Put = (values: Numbers) => number;
+
 export class Solver {
-  readonly cloths: readonly ClothView[];
+  readonly parts: readonly PartView[];
+  /** How many points are simulated in all. */
+  readonly points: number;
   private readonly scene: number;
 
   private constructor(private readonly wasm: Exports, private readonly figure: FigureShape) {
     this.scene = wasm.scene_new(figure.bones, figure.capsules.length / 8, RATE);
     this.write(wasm.scene_capsules(this.scene), figure.capsules);
     wasm.scene_breeze(this.scene, ...figure.breeze);
-    this.cloths = figure.cloths.map(cloth => this.add(cloth));
+    const { meshes, tissue } = figure;
+    if (tissue) this.lend((put) => { wasm.tissue_add(this.scene, put(Float32Array.from(TISSUE, name => tissue[name])), ...given(joined(meshes), put)); });
+    this.parts = meshes.flatMap((mesh, index) => this.add(mesh, index));
+    this.points = wasm.scene_points(this.scene);
   }
 
   static async start(module: BufferSource, figure: FigureShape): Promise<Solver> {
@@ -81,24 +100,37 @@ export class Solver {
     new Float32Array(this.wasm.memory.buffer, pointer, values.length).set(values);
   }
 
-  private add(cloth: ClothShape): ClothView {
-    const { wasm, scene } = this;
-    const vertices = cloth.loose.length;
-    if (cloth.positions.length !== vertices * 3 || cloth.normals.length !== vertices * 3 || cloth.sink.length !== vertices || cloth.outs.length !== vertices * 3
-      || cloth.bones.length !== vertices * 4 || cloth.shares.length !== vertices * 4) throw new Error('The parts of a garment do not fit together.');
-    const given: [pointer: number, bytes: number][] = [];
-    const put = (values: Float32Array | Uint16Array | Uint32Array): number => {
+  /** Lays values where the solver can read them for as long as `use` runs. */
+  private lend<Value>(use: (put: Put) => Value): Value {
+    const { wasm } = this;
+    const taken: [pointer: number, bytes: number][] = [];
+    const value = use((values) => {
       const pointer = wasm.take(values.byteLength);
-      given.push([pointer, values.byteLength]);
+      taken.push([pointer, values.byteLength]);
       new Uint8Array(wasm.memory.buffer).set(new Uint8Array(values.buffer, values.byteOffset, values.byteLength), pointer);
       return pointer;
-    };
-    const id = wasm.cloth_add(scene, put(Float32Array.from(SETTINGS, name => cloth.settings[name])), vertices, put(cloth.positions), put(cloth.normals), put(cloth.outs),
-      put(cloth.bones), put(cloth.shares), put(cloth.loose), put(cloth.sink), cloth.index.length, put(cloth.index));
-    for (const [pointer, bytes] of given) wasm.give(pointer, bytes);
-    if (id >>> 0 === REFUSED) throw new Error('A garment points at vertices it does not have.');
-    const size = wasm.cloth_size(scene, id);
-    return { points: wasm.cloth_points(scene, id), vertices: new Uint32Array(wasm.memory.buffer, wasm.cloth_vertices(scene, id), size).slice() };
+    });
+    for (const [pointer, bytes] of taken) wasm.give(pointer, bytes);
+    return value;
+  }
+
+  private add(mesh: MeshShape, number: number): PartView[] {
+    const { wasm, scene } = this;
+    const parts: number[] = [];
+    const { cloth } = mesh;
+    if (cloth) {
+      const vertices = mesh.soft.length;
+      if (cloth.outs.length !== vertices * 3 || cloth.loose.length !== vertices || cloth.sink.length !== vertices) throw new Error(UNFIT);
+      const id = this.lend((put) => {
+        const [shape, soft] = given(mesh, put);
+        return wasm.cloth_add(scene, put(Float32Array.from(CLOTH, name => cloth.settings[name])), shape, put(cloth.outs), put(cloth.loose), put(cloth.sink), soft,
+          cloth.index.length, put(cloth.index));
+      });
+      if (id >>> 0 === REFUSED) throw new Error('A garment points at vertices it does not have.');
+      parts.push(id);
+    }
+    if (this.figure.tissue && mesh.soft.some(share => share > 0)) parts.push(this.lend(put => wasm.flesh_add(scene, ...given(mesh, put), parts[0] ?? REFUSED)));
+    return parts.map(part => ({ mesh: number, vertices: new Uint32Array(wasm.memory.buffer, wasm.part_vertices(scene, part), wasm.part_size(scene, part)).slice() }));
   }
 
   /**
@@ -117,10 +149,33 @@ export class Solver {
     return moved;
   }
 
-  /** Copies places and normals of one garment, in the resting pose, in the order of its `vertices`. */
-  read(cloth: number, positions: Float32Array, normals: Float32Array): void {
+  /** Copies places and normals of one part, in the resting pose, in the order of its `vertices`. */
+  read(part: number, positions: Float32Array, normals: Float32Array): void {
     const { wasm, scene } = this;
-    positions.set(new Float32Array(wasm.memory.buffer, wasm.cloth_positions(scene, cloth), positions.length));
-    normals.set(new Float32Array(wasm.memory.buffer, wasm.cloth_normals(scene, cloth), normals.length));
+    positions.set(new Float32Array(wasm.memory.buffer, wasm.part_positions(scene, part), positions.length));
+    normals.set(new Float32Array(wasm.memory.buffer, wasm.part_normals(scene, part), normals.length));
   }
+}
+
+const UNFIT = 'The parts of a mesh do not fit together.';
+type Plain = Omit<MeshShape, 'cloth'>;
+
+/** Where the solver finds a mesh, and how soft it is. */
+function given({ positions, normals, bones, shares, soft }: Plain, put: Put): [mesh: number, soft: number] {
+  const vertices = soft.length;
+  if (positions.length !== vertices * 3 || normals.length !== vertices * 3 || bones.length !== vertices * 4 || shares.length !== vertices * 4) throw new Error(UNFIT);
+  return [put(Uint32Array.of(vertices, put(positions), put(normals), put(bones), put(shares))), put(soft)];
+}
+
+/** Soft tissue is one piece, whatever it is drawn with. */
+function joined(meshes: readonly MeshShape[]): Plain {
+  const soft = meshes.filter(mesh => mesh.soft.some(share => share > 0));
+  const floats = (name: 'positions' | 'normals' | 'shares' | 'soft'): Float32Array<ArrayBuffer> => {
+    const all = new Float32Array(soft.reduce((sum, mesh) => sum + mesh[name].length, 0));
+    soft.reduce((at, mesh) => { all.set(mesh[name], at); return at + mesh[name].length; }, 0);
+    return all;
+  };
+  const bones = new Uint16Array(soft.reduce((sum, mesh) => sum + mesh.bones.length, 0));
+  soft.reduce((at, mesh) => { bones.set(mesh.bones, at); return at + mesh.bones.length; }, 0);
+  return { positions: floats('positions'), normals: floats('normals'), shares: floats('shares'), soft: floats('soft'), bones };
 }

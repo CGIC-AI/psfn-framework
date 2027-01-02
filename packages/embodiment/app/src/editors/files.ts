@@ -1,12 +1,8 @@
+import { saveFile } from '../host.js';
+
 /** Offers something for saving as a JSON file. */
 export function saveJson(name: string, value: unknown): void {
-  const address = URL.createObjectURL(new Blob([`${JSON.stringify(value, null, 2)}\n`], { type: 'application/json' }));
-  const link = document.createElement('a');
-  link.href = address;
-  link.download = name;
-  link.click();
-  // The browser has to have read it before.
-  setTimeout(() => { URL.revokeObjectURL(address); }, 10_000);
+  saveFile(name, new Blob([`${JSON.stringify(value, null, 2)}\n`], { type: 'application/json' }));
 }
 
 const LARGEST = 2 * 1024 * 1024;

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { CLIP_SCHEMA, LONGEST_CLIP, parseClip, type Clip } from '@cgic/psfn-embodiment/worlds';
 import { said, title } from '../words.js';
 import {
-  addClip, addKey, changeKey, copyKey, dropKey, freeClip, moveKey, putClip, removeClip, renameClip, SECOND, secondsOf, setLength, strangeTo, withoutFocus,
+  addClip, addKey, changeKey, copyKey, dropKey, freeClip, moveKey, openWith, putClip, removeClip, renameClip, SECOND, secondsOf, setLength, strangeTo, withoutFocus,
   type Changed,
 } from './clip-steps.js';
 import { readJson, saveJson, stemOf, wrongFile } from './files.js';
@@ -14,10 +14,10 @@ import type { EditorProps } from './props.js';
 import { Timeline } from './timeline.js';
 import { useEditing, useHeard, useWorld } from './use.js';
 
-const CANNOT = 'She cannot show this motion right now: she cannot be posed, or one of its poses does not fit her.';
+const CANNOT = 'This motion cannot be shown right now: the figure cannot be posed, or one of the poses does not fit it.';
 
 export function MotionPanel({ project, stage, stopped = false }: EditorProps) {
-  const { clips, poses, scene } = useWorld(project);
+  const { clips, poses, scene, snapshot } = useWorld(project);
   const { editing, failed } = useEditing(stage);
   const player = editing?.clips;
   useHeard(player?.onChange);
@@ -52,6 +52,7 @@ export function MotionPanel({ project, stage, stopped = false }: EditorProps) {
   if (failed) return <section className="editor" aria-label="Motion"><Problem>{failed}</Problem></section>;
   if (!player) return <section className="editor" aria-label="Motion"><p className="editor-hint">Loading …</p></section>;
 
+  const calm = snapshot.posture === 'standing' && snapshot.pose === undefined;
   const saved = [...poses.keys()].filter(id => !isUnsaved(id));
   const choose = (id: string): void => { rest(); setChosen(id); setSelected(0); setStart(0); setProblem(null); };
   const seek = (tick: number): boolean => {
@@ -99,7 +100,7 @@ export function MotionPanel({ project, stage, stopped = false }: EditorProps) {
       if (strange.poses.length > 0) throw new Error(`${stemOf(file)} needs poses that this world does not have: ${strange.poses.map(title).join(', ')}. Import them first.`);
       setProblem(null);
       if (strange.focus.length === 0) take(read);
-      else setAsking({ text: `In this motion she looks at ${strange.focus.map(title).join(', ')}, which this room does not have. She can look where she likes instead.`, go: () => { take(withoutFocus(read, strange.focus)); } });
+      else setAsking({ text: `This motion looks at ${strange.focus.map(title).join(', ')}, which this room does not have. The eyes can go where they like instead.`, go: () => { take(withoutFocus(read, strange.focus)); } });
     } catch (error) { setProblem(said(error)); }
   };
   const play = (): void => {
@@ -131,6 +132,11 @@ export function MotionPanel({ project, stage, stopped = false }: EditorProps) {
             >Add key at {secondsOf(mark)}</button>
             <NumberField label="Length" unit="s" value={clip.duration / SECOND} step={0.5} max={LONGEST_CLIP / SECOND} onCommit={(seconds) => { edit('Change the length', setLength(clip, seconds)); }} />
           </div>
+          <Switch
+            label="Play it when this world is opened again" on={snapshot.activity?.clip === clip.id && !snapshot.activity.of} disabled={!calm && snapshot.activity?.clip !== clip.id}
+            onChange={(on) => { project.commit(on ? `Open with ${title(clip.id)}` : 'Open without a motion', world => openWith(world, on ? clip.id : null, Date.now())); }}
+          />
+          <p className="editor-hint">{calm ? 'For one day, until you ask for something else.' : 'This needs a figure that stands and follows its own movements.'}</p>
           <KeyFields
             key={`${clip.id} ${index}`} name={`Key ${index + 1}`} first={index === 0} at={clip.keys[index]!} scene={scene}
             poses={saved.includes(clip.keys[index]!.pose) ? saved : [clip.keys[index]!.pose, ...saved]}

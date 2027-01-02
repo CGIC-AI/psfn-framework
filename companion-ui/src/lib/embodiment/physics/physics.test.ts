@@ -40,9 +40,9 @@ class Beside implements Engine {
       this.answer({ kind: 'built', parts: solver.parts, points: solver.points });
       return;
     }
-    const { dt, settle, rate, touch, generation, tick, kind: _, ...arrays } = message;
+    const { dt, settle, rate, touch, seat, generation, tick, kind: _, ...arrays } = message;
     this.solver!.rate = rate;
-    const moved = this.solver!.step(arrays.bones, arrays.capsules, dt, settle, touch);
+    const moved = this.solver!.step(arrays.bones, arrays.capsules, dt, settle, touch, seat);
     arrays.results.forEach(({ positions, normals }, part) => { this.solver!.read(part, positions, normals); });
     this.answer({ kind: 'stepped', generation, tick, moved, milliseconds: this.milliseconds, ...arrays });
   }
@@ -99,19 +99,16 @@ describe('Physics', () => {
     expect([...now.slice(0, 24 * 3)]).toEqual([...rest.slice(0, 24 * 3)]);
   });
 
-  it('follows the bones of a skirt as far as they are laid over her lap', async () => {
-    const { physics, engine, skirt, rest } = await start({ ...PLAN, springs: [901] });
-    const far: number[] = [];
-    for (const laid of [0, 0.5, 1, 0]) {
-      physics.laid = laid;
-      physics.advance(STEP, false);
-      await engine.deliver();
-      far.push(farthest(copy(skirt), rest));
-    }
-    expect(far[0]).toBeGreaterThan(0.01);
-    expect(far[1]! / far[0]!).toBeCloseTo(0.5, 1);
-    expect(far[2]).toBeLessThan(1e-6);
-    expect(far[3]).toBeGreaterThan(0.01);
+  it('lets a skirt lie on what she sits on', async () => {
+    const lowest = async (springs: readonly number[]): Promise<number> => {
+      const { physics, engine, skirt } = await start({ ...PLAN, springs });
+      // Its rim would hang at 0.7 metres.
+      physics.seat = [0, 0.4, 0, 0, 0, 0, 1, 1, 0.4, 1, 1];
+      for (let step = 0; step < 90; step += 1) { physics.advance(STEP, false); await engine.deliver(); }
+      const now = copy(skirt);
+      return Math.min(...now.filter((_, at) => at % 3 === 1));
+    };
+    expect(await lowest([901])).toBeGreaterThan(0.8);
   });
 
   it('leaves what a hand carries to the hand', async () => {

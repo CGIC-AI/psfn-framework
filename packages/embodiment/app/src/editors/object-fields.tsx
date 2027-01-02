@@ -7,8 +7,8 @@ import { turnedPlace } from './turns.js';
 
 const KINDS = ['approach', 'seat', 'surface', 'grip', 'focus'] as const satisfies readonly AnchorKind[];
 const PURPOSE: Readonly<Record<AnchorKind, string>> = {
-  approach: 'She stands here to use it, and looks along z.', seat: 'She sits here, and looks along z.', surface: 'Something can be put down here.',
-  grip: 'A hand takes it here.', focus: 'She can look at this.',
+  approach: 'The figure stands here to use it, and looks along z.', seat: 'The figure sits here, and looks along z.', surface: 'Something can be put down here.',
+  grip: 'A hand takes it here.', focus: 'The eyes can be on this.',
 };
 const SIDES = ['Width x', 'Height y', 'Depth z'] as const;
 
@@ -40,7 +40,7 @@ export function ObjectFields({ scene, object, selected, onSelect, onEdit, onProb
     <div className="editor-box" role="group" aria-label={name}>
       <h4>{name}</h4>
       <NameForm key={name} label="What you call it" first={name} submit="Rename" onName={(next) => { onEdit({ kind: 'name', id, name: next }); }} />
-      {asset && <p className="editor-hint">Drawn from {asset}. Its size here is what she bumps into.</p>}
+      {asset && <p className="editor-hint">Drawn from {asset}. Its size here is what the figure bumps into.</p>}
       <fieldset className="editor-three">
         <legend>Size</legend>
         {shape === 'cylinder' ? (
@@ -61,13 +61,13 @@ export function ObjectFields({ scene, object, selected, onSelect, onEdit, onProb
         <legend>Weight</legend>
         <NumberField label="Mass" unit="kg" value={mass} step={0.1} min={0} max={1000} onCommit={(next) => { onEdit({ kind: 'weigh', id, mass: next }); }} />
       </fieldset>
-      <p className="editor-hint">With 0 kg it is fixed. She can carry light things that have a grip.</p>
+      <p className="editor-hint">With 0 kg it is fixed. Light things that have a grip can be carried.</p>
       <div className="editor-row">
         <button type="button" onClick={() => { move({ p: [world.p[0], below, world.p[2]], q: world.q }); }}>Put it on the floor</button>
         <button type="button" onClick={() => { onEdit({ kind: 'remove', id }); }}>Remove {called}</button>
       </div>
       <h4>Anchors</h4>
-      <PickList label="Anchors" selected={selected} empty="None yet. Anchors tell her what she can do here." items={anchors.map(one => ({ id: one.id, note: title(one.kind) }))} onSelect={onSelect} />
+      <PickList label="Anchors" selected={selected} empty="None yet. Anchors say what can be done here." items={anchors.map(one => ({ id: one.id, note: title(one.kind) }))} onSelect={onSelect} />
       {anchor && (
         <div role="group" aria-label={title(anchor.id)}>
           <p className="editor-hint">{PURPOSE[anchor.kind]} Counted from the middle of {called}.</p>

@@ -9,7 +9,7 @@ import { Carrier, type CarryRefusal, type CarryState } from './carrier.js';
 import { armLinks, Chain, type ChainFailure } from './chain.js';
 import { ArmGuard, newArm, type ArmPose } from './guard.js';
 import { copyPose, newPose, relative, type Pose } from './pose.js';
-import { groups, ObjectRoom, poseOf, STEP, type Sweep } from './room.js';
+import { groups, ObjectRoom, poseOf, STEP, still, type Sweep } from './room.js';
 import { Segments, type Segment } from './segments.js';
 
 export type { ObjectBody } from './body.js';
@@ -70,6 +70,8 @@ export class RoomObjects {
   private readonly before = new Map<string, Pose>();
   private readonly shown = new Map<string, Pose>();
   private readonly operators = new Map<string, OperatorProxy>();
+  /** No step was taken yet, so her parts are where she was measured and not where she is. */
+  private fresh = true;
   /** What the hands of the person touched in the last step. Two parts of one region are in there twice. */
   touches: readonly Overlap[] = [];
 
@@ -180,16 +182,24 @@ export class RoomObjects {
     if (room.sweeps) room.sweeps.length = 0;
     for (const [id, pose] of room.poses) copyPose(pose, this.before.get(id)!);
     segments.read();
+    if (this.fresh) segments.settle();
     for (const side of SIDES) {
       const arm = this.arms[side];
-      const { guard, parts, pose, chain } = arm;
+      const { guard, parts, pose, chain, late } = arm;
       const seen = armOf(pose);
       parts.forEach(({ wanted }, at) => { copyPose(wanted, seen[at]!); });
       arm.changed = guard.constrain(pose, STEP);
       parts.forEach(({ wanted }, at) => { copyPose(seen[at]!, wanted); });
+      if (this.fresh && chain.active) {
+        chain.stop();
+        parts.forEach(({ body: moved, wanted }) => { still(moved, wanted); });
+        chain.start();
+        late.begin(pose);
+      }
       if (chain.active) chain.aim();
       this.weigh(side);
     }
+    this.fresh = false;
     segments.lead();
     room.step();
     for (const side of SIDES) {

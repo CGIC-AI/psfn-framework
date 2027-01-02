@@ -101,7 +101,7 @@ export class LocalController {
       if (status === 'accepted' || status === 'running') return;
       if (this.after === after) this.after = null;
       if (status === 'succeeded') after.task?.();
-      else if (after.task && status === 'cancelled') this.tell('She did not get up, so the cup stays where it is.');
+      else if (after.task && status === 'cancelled') this.tell('Getting up did not work, so the cup stays where it is.');
     });
   }
 
@@ -109,7 +109,7 @@ export class LocalController {
   private pickUp(): void {
     const { posture, held } = this.scene;
     const { from, grip } = this.errand;
-    if (held.left ?? held.right) { this.tell('She has something in her hand already.'); return; }
+    if (held.left ?? held.right) { this.tell('One hand holds something already.'); return; }
     if (this.after) { this.after.task = () => { this.pickUp(); }; return; }
     const { pickUp } = this.scheduler.abilities;
     this.inOrder([
@@ -122,7 +122,7 @@ export class LocalController {
   private setDown(): void {
     const { held } = this.scene;
     const hand = held.right ? 'right' : held.left ? 'left' : null;
-    if (hand) this.perform([{ id: 'down', action: 'place', hand, target: this.errand.surface }]); else this.tell('There is nothing in her hands.');
+    if (hand) this.perform([{ id: 'down', action: 'place', hand, target: this.errand.surface }]); else this.tell('There is nothing to put down.');
   }
 
   /** Aloud where that can be heard. The sound is handed over as soon as the line has its turn. */

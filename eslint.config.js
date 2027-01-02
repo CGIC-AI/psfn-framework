@@ -16,6 +16,7 @@ const GLOBAL_IGNORES = [
   'logs/**',
   '**/logs/**',
   'import/**',
+  'artifacts/**',
   '**/import/**',
   'apps/satellite-hub/**',
   'tools/evals/**',

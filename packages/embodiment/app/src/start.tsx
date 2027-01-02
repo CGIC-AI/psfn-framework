@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useEngine } from './context.js';
 import type { Resumable } from './engine.js';
 import { Icon } from './icons.js';
@@ -15,9 +15,9 @@ export function Start({ onMore }: { readonly onMore: (section: Section) => void 
     <main className="start">
       <header>
         <h1>Embodiment</h1>
-        <p>A figure in a room of her own. Pose her, furnish the room, and let her move. Everything stays on this device.</p>
+        <p>A figure in a room of its own. Pose it, furnish the room, and let it move. Everything stays on this device.</p>
       </header>
-      <img src={picture} width={768} height={896} alt="" />
+      <Welcome />
       {noPicture && (
         <section className="notice problem" role="alert">
           <p>This browser cannot draw in 3D right now, so nobody can be shown. A current Chrome, Edge, Firefox or Safari with graphics acceleration can. Your worlds are safe, and can be exported here.</p>
@@ -40,6 +40,22 @@ export function Start({ onMore }: { readonly onMore: (section: Section) => void 
         <button type="button" className="plain" onClick={() => { onMore('diagnostics'); }}>Diagnostics</button>
       </nav>
     </main>
+  );
+}
+
+/** The sample in its room: a picture of it at once, and the living one in the same place as soon as it is there. */
+function Welcome() {
+  const { canvas, noPicture, welcomes } = useEngine();
+  const place = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (noPicture) return;
+    place.current!.prepend(canvas);
+    return () => { canvas.remove(); };
+  }, [canvas, noPicture]);
+  return (
+    <div className="welcome" data-alive={welcomes ? '' : undefined} inert aria-hidden="true">
+      <div ref={place}><img src={picture} width={768} height={896} alt="" /></div>
+    </div>
   );
 }
 

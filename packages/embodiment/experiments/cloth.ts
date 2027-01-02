@@ -5,9 +5,9 @@ import { VRMSpringBoneCollider, VRMSpringBoneColliderShapeCapsule, type VRM } fr
 import { guessPlan } from '../../../companion-ui/src/lib/embodiment/physics/guess.js';
 import { measureLimbs } from '../../../companion-ui/src/lib/embodiment/physics/limbs.js';
 import { Solver, type FigureShape } from '../../../companion-ui/src/lib/embodiment/physics/solver.js';
-import { LOOK, PARTS, pose, record, Seat, skinned, STEP, STEPS, type Recording } from './cloth-motion.js';
+import { Bench, LOOK, PARTS, pose, record, skinned, STEP, STEPS, type Recording } from './cloth-motion.js';
 import { meshOf, openFigure } from './figure.js';
-import { broken, depthIn, edgesOf, excess, farthest, normalsOf, round, spread, Watch, type Gates, type Spread } from './measure.js';
+import { broken, depthIn, depthInSeat, edgesOf, excess, farthest, normalsOf, round, spread, Watch, type Gates, type Spread } from './measure.js';
 import type { Rapier, Work } from './report.js';
 
 /** Decided before the first run. Depth and jitter in millimetres, stretch as a share, cost in milliseconds on this machine. */
@@ -102,12 +102,12 @@ const springs = (file: Uint8Array, roles: Readonly<Record<string, string>>, seed
   const manager = vrm.springBoneManager!;
   const own = new Set<Object3D>(guessPlan(vrm, roles, 1)!.springs as readonly Object3D[]);
   for (const joint of [...manager.joints]) if (!own.has(joint.bone)) manager.deleteJoint(joint);
-  const seat = new Seat();
-  if (rods) feel(vrm, seat);
+  const bench = new Bench(vrm);
+  if (rods) feel(vrm, bench);
   let now = 0;
   return {
     points: manager.joints.size,
-    step(step) { now = step; pose(vrm, step * STEP, seed); seat.follow(vrm, step * STEP); if (step === 0) manager.reset(); },
+    step(step) { now = step; pose(vrm, step * STEP, seed); bench.follow(step * STEP, false); if (step === 0) manager.reset(); },
     // What it costs is taken from here, because posing her is no part of it.
     show() { if (now > 0) manager.update(STEP); },
     places() { vrm.scene.updateMatrixWorld(true); return skinned(mesh as SkinnedMesh).places; },
@@ -116,19 +116,14 @@ const springs = (file: Uint8Array, roles: Readonly<Record<string, string>>, seed
 };
 
 /** Gives every joint the rods of her body and the seat to stay out of. */
-function feel(vrm: VRM, seat: Seat): void {
+function feel(vrm: VRM, bench: Bench): void {
   const shape = (offset: Vector3, tail: Vector3, radius: number): VRMSpringBoneCollider => new VRMSpringBoneCollider(new VRMSpringBoneColliderShapeCapsule({ offset, tail, radius }));
   const colliders = measureLimbs(vrm, [meshOf(vrm, 'Tights')], {}).filter(({ arm }) => !arm).map(({ from, to, radii }) => {
     const collider = shape(new Vector3(), from.worldToLocal(to.getWorldPosition(new Vector3())), (radii[0] + radii[1]) / 2);
     from.add(collider);
     return collider;
   });
-  for (const roll of seat.rolls) {
-    const collider = shape(new Vector3(-seat.half, 0, 0), new Vector3(seat.half, 0, 0), seat.radius);
-    roll.add(collider);
-    colliders.push(collider);
-  }
-  for (const joint of vrm.springBoneManager!.joints) joint.colliderGroups = [{ colliders }];
+  for (const joint of vrm.springBoneManager!.joints) joint.colliderGroups = [{ colliders }, bench.lap.group];
 }
 
 /** The solver that ships. `surface` also gives it the spots of her skin, as the stage does. */
@@ -142,7 +137,7 @@ const own = (skirt: Skirt, module: BufferSource, rate: number, surface: boolean)
   let now = 0;
   return {
     points: solver.points,
-    step(step) { now = step; solver.step(recording.bones[step]!, recording.rods[step]!, STEP, step === 0); },
+    step(step) { now = step; solver.step(recording.bones[step]!, recording.rods[step]!, STEP, step === 0, null, recording.seats[step]); },
     show() {
       solver.read(0, moved, ways);
       vertices.forEach((vertex, at) => { for (let axis = 0; axis < 3; axis += 1) { all[vertex * 3 + axis] = moved[at * 3 + axis]!; normals[vertex * 3 + axis] = ways[at * 3 + axis]!; } });
@@ -194,7 +189,7 @@ const soft = (skirt: Skirt, rapier: Rapier, { hertz, substeps, inner, hull, bend
   const body = world.createSoftBody(new rapier.SoftBodyDesc(places.slice()).setEdges(edges.flat()).setDihedrals(bend === null ? [] : foldsOf(cloth.index)).setSurface(Uint32Array.from(cloth.index))
     .setOriented(false).setMaterial(material).setMass(0.12).setPinnedParticles([...pinned]).setParticleRadius(cloth.settings.thickness / 2).setLinearDamping(damping)
     .setSurfaceCollider(rapier.ColliderDesc.ball(0.01).setFriction(friction).setCollisionGroups(touch ? 0xffffffff : 0)).setAdditionalPgsIterations(inner).setCanSleep(false));
-  const limbs = Array.from({ length: recording.body + recording.rolls }, (_, rod) => {
+  const limbs = Array.from({ length: recording.body }, (_, rod) => {
     const at = recording.rods[0]!.subarray(rod * 8, rod * 8 + 8);
     const limb = world.createRigidBody(rapier.RigidBodyDesc.kinematicPositionBased());
     const long = Math.hypot(at[4]! - at[0]!, at[5]! - at[1]!, at[6]! - at[2]!);
@@ -202,10 +197,15 @@ const soft = (skirt: Skirt, rapier: Rapier, { hertz, substeps, inner, hull, bend
     world.createCollider(desc.setFriction(friction), limb);
     return limb;
   });
+  const [, , , , , , , a, b, c] = recording.seats.find(seat => seat !== null)!;
+  const bench = world.createRigidBody(rapier.RigidBodyDesc.kinematicPositionBased());
+  world.createCollider(rapier.ColliderDesc.cuboid(a, b, c).setFriction(friction), bench);
   const [up, way] = [new Vector3(0, 1, 0), new Vector3()];
   let now = 0;
   const lead = (step: number, jump: boolean): void => {
     const rods = recording.rods[step]!;
+    const [x, y, z] = recording.seats[step] ?? [0, -9, 0];
+    bench.setTranslation({ x, y, z }, true);
     limbs.forEach((limb, rod) => {
       const at = rods.subarray(rod * 8, rod * 8 + 8);
       const turn = turned.setFromUnitVectors(up, way.set(at[4]! - at[0]!, at[5]! - at[1]!, at[6]! - at[2]!).normalize());
@@ -290,7 +290,7 @@ interface Quality {
   readonly shareInBody: number;
   /** How much longer a side is than at rest, as a share. Shorter ones are folds. */
   readonly stretch: Spread;
-  /** Millimetres that the liveliest corner goes in one step during the last two seconds, when she has stood still for two. */
+  /** Millimetres that the liveliest corner goes in one step during the last two seconds, when she has stood still for six. */
   readonly jitter: Spread;
   /** The worst of it while she is on her feet, and from sitting down to standing again. */
   readonly upright: number; readonly seated: number;
@@ -320,7 +320,7 @@ async function judge(open: Open, skirt: Skirt): Promise<Quality> {
       const depth = depthIn(rods, 0, recording.body, x, y, z) - allowed.get(at)!;
       if (depth > 0.001) deep += 1;
       most = Math.max(most, depth);
-      seat = Math.max(seat, depthIn(rods, recording.body, recording.rolls, x, y, z));
+      seat = Math.max(seat, depthInSeat(recording.seats[step]!, x, y, z));
     }
     if (step >= PARTS.sit / STEP && step < PARTS.rest / STEP) seated = Math.max(seated, most * 1000); else upright = Math.max(upright, most * 1000);
     inBody!.push(most * 1000);
@@ -407,7 +407,7 @@ export async function cloth({ sample, solver, seed, quick, only, rapier }: Work)
   const modes: { name: string; settings: object; open: Open; springy?: true }[] = [
     { name: 'nothing', settings: {}, open: still(skirt) },
     { name: 'springs', settings: { colliders: 'as authored' }, open: springs(file, roles, seed, false), springy: true },
-    { name: 'springs with the same rods', settings: { colliders: 'rods of her body and the seat' }, open: springs(file, roles, seed, true), springy: true },
+    { name: 'springs with the same rods', settings: { colliders: 'rods of her body, and her lap with the seat as the stage has them' }, open: springs(file, roles, seed, true), springy: true },
     ...[240, 160, 110].map(rate => ({ name: `own cloth ${rate}`, settings: { rate, surface: true }, open: own(skirt, module, rate, true) })),
     { name: 'own cloth 240, rods only', settings: { rate: 240, surface: false }, open: own(skirt, module, 240, false) },
     ...(quick ? changes.slice(0, 1) : changes).map((change) => {
@@ -427,7 +427,7 @@ export async function cloth({ sample, solver, seed, quick, only, rapier }: Work)
   }
   return {
     gates: GATES, garment: { corners: skirt.count, loose: skirt.loose.length, pinned: skirt.pinned.length, triangles: skirt.cloth.index.length / 3, bytesForEachPicture: skirt.count * 24 },
-    motion: { seconds: PARTS.end, steps: STEPS, parts: PARTS }, rods: { body: skirt.recording.body, seat: skirt.recording.rolls }, results,
+    motion: { seconds: PARTS.end, steps: STEPS, parts: PARTS }, rods: skirt.recording.body, results,
     roundTrip: await roundTrip(skirt), bare: only ? [] : [bare(rapier, 4, false), bare(rapier, 4, true), ...(quick ? [] : [bare(rapier, 12, true)])],
   };
 }

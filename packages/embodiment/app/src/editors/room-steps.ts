@@ -90,7 +90,7 @@ export function sizeRoom(world: World, change: Partial<Pick<Scene, 'size' | 'spa
   return problems.length ? { ok: false, reason: 'noPlace', problems } : { ok: true, world: { ...world, scene } };
 }
 /** No object can have this name. */
-const HER = 'she herself';
+const HER = 'the figure itself';
 
 /** Forgets files of the room that no object shows any more. */
 export function withoutSpareFiles(world: World): World {
@@ -99,11 +99,11 @@ export function withoutSpareFiles(world: World): World {
 }
 
 function problem({ id, reason }: RoomProblem): string {
-  const name = id === 'spawn' ? 'The place where she starts' : title(id);
+  const name = id === 'spawn' ? 'The place where the figure starts' : title(id);
   if (reason === 'outside') return `${name} would be outside of the room.`;
-  if (reason === 'noWay') return `${name}: she would find no way there.`;
+  if (reason === 'noWay') return `${name}: there would be no way to it.`;
   if (reason === 'noSupport') return `${name} hangs in the air and will fall.`;
-  return reason === 'belowFloor' ? `${name} would reach through the floor.` : `${name}: she would have no room to stand there.`;
+  return reason === 'belowFloor' ? `${name} would reach through the floor.` : `${name}: there would be no room to stand there.`;
 }
 
 /** What the person should know about a room that has been opened; null when everything in it is in order. */
@@ -114,13 +114,13 @@ export function warningOf(scene: Scene): string | null {
 
 type Refused = Extract<Edited<World>, { ok: false }>;
 export function whyNot(refused: Exclude<Refused, { reason: 'referenced' }>): string {
-  if (refused.reason === 'occupied') return `She sits on ${title(refused.seat)}. Let her stand up first.`;
+  if (refused.reason === 'occupied') return `The figure sits on ${title(refused.seat)}. Let it stand up first.`;
   return refused.reason === 'invalid' ? 'The room cannot have that.' : [...new Set(refused.problems.map(problem))].join(' ');
 }
 
 /** What an edit would take along, one line each. */
 export const losses = ({ references }: Extract<Refused, { reason: 'referenced' }>): readonly string[] => references.map(({ by, id, at, to }) => (
-  by === 'clip' ? `In the motion ${title(id)} she looks at ${title(to)}, from ${secondsOf(Number.parseInt(at, 10))} on.` : `${title(to)} has been carried to another place.`));
+  by === 'clip' ? `In the motion ${title(id)} the eyes are on ${title(to)}, from ${secondsOf(Number.parseInt(at, 10))} on.` : `${title(to)} has been carried to another place.`));
 
 /** The way she looks on the floor, in degrees. */
 export const headingOf = (q: Transform['q']): number => degreesOf(q)[1];

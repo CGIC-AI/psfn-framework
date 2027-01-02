@@ -14,7 +14,7 @@ import { useEditing, useHeard, useWorld } from './use.js';
 
 const STEPS = ['0', '0.05', '0.1', '0.25'] as const;
 const ANGLES = ['0', '5', '15', '45'] as const;
-const FULL = 'There is no free place for it near her. Make the room larger or move something.';
+const FULL = 'There is no free place for it nearby. Make the room larger or move something.';
 const DOING: Readonly<Record<RoomEdit['kind'], string>> = { add: 'Add', move: 'Move', resize: 'Resize', weigh: 'Change the weight of', anchors: 'Change the anchors of', remove: 'Remove', name: 'Rename' };
 const nameOf = (edit: RoomEdit): string => `${DOING[edit.kind]} ${title(edit.kind === 'add' ? edit.object.id : edit.id).toLowerCase()}`;
 
@@ -108,7 +108,7 @@ export function RoomPanel({ project, stage }: EditorProps) {
   const object = ownerOf(scene, room.selected);
   const { size: [width, depth], spawn } = scene;
   const heading = headingOf(spawn.q);
-  const start = (x: number, z: number, degrees: number): void => { resize('Move where she starts', { spawn: { p: [x, 0, z], q: turnOf([0, degrees, 0]) } }); };
+  const start = (x: number, z: number, degrees: number): void => { resize('Move the start', { spawn: { p: [x, 0, z], q: turnOf([0, degrees, 0]) } }); };
   const items = scene.objects.flatMap(({ id, name, mass, anchors }) => [
     { id, ...(name !== undefined && { name }), note: mass > 0 ? `${mass} kg` : 'Fixed' },
     ...(object?.id === id ? anchors.map(anchor => ({ id: anchor.id, note: title(anchor.kind), within: true })) : []),
@@ -145,13 +145,13 @@ export function RoomPanel({ project, stage }: EditorProps) {
         <NumberField label="Depth z" unit="m" value={depth} step={0.5} min={1} max={50} onCommit={(next) => { resize('Resize the room', { size: [width, next] }); }} />
       </fieldset>
       <fieldset className="editor-three">
-        <legend>Where she starts</legend>
+        <legend>Where the figure starts</legend>
         <NumberField label="x" unit="m" value={spawn.p[0]} step={0.1} min={-25} max={25} onCommit={(x) => { start(x, spawn.p[2], heading); }} />
         <NumberField label="z" unit="m" value={spawn.p[2]} step={0.1} min={-25} max={25} onCommit={(z) => { start(spawn.p[0], z, heading); }} />
         <NumberField label="Looks to" unit="°" value={heading} step={5} digits={1} min={-180} max={180} onCommit={(degrees) => { start(spawn.p[0], spawn.p[2], degrees); }} />
       </fieldset>
       <div className="editor-row">
-        <button type="button" disabled={!stage.standing} onClick={() => { const { x, z, yaw } = stage.standing!; start(x, z, yaw * 180 / Math.PI); }}>Start where she is now</button>
+        <button type="button" disabled={!stage.standing} onClick={() => { const { x, z, yaw } = stage.standing!; start(x, z, yaw * 180 / Math.PI); }}>Start where the figure is now</button>
       </div>
     </section>
   );

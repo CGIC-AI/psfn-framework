@@ -29,7 +29,7 @@ it('loads nothing for a headset where there is none', async () => {
 
 it('offers the way into one that is there', async () => {
   const { immersive } = begin(true);
-  await screen.findByRole('button', { name: 'Step into her room' });
+  await screen.findByRole('button', { name: 'Step into the room' });
   expect(immersive).toHaveBeenCalledOnce();
 });
 

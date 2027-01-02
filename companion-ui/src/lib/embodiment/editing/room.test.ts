@@ -4,6 +4,7 @@ import { changeScene, type RoomEdit } from '../documents/room-edits.js';
 import type { Figure } from '../framing.js';
 import { RoomView } from '../world/furniture.js';
 import { headingOf, type Standing } from '../world/place.js';
+import { asked } from '../reach/operations.js';
 import { Room } from '../world/room.js';
 import type { Scene } from '../world/scene.js';
 import { STUDIO } from '../world/studio.js';
@@ -183,6 +184,25 @@ describe('dragging', () => {
     else send('pointercancel', [x - 80, y]);
     expect(view.place('desk')!.p).toEqual([1.7, 0.38, 0]);
     expect([edits.length, editor.holding]).toEqual([way === 'null' ? 1 : 0, false]);
+  });
+
+  it.each(asked('room'))('answers the operation %s with the input %s', (operation, input) => {
+    agree();
+    const keys = input === 'arrow' || input === 'Enter';
+    const [x, y] = at('bench');
+    if (keys) editor.select('bench');
+    else if (operation !== 'select' && operation !== 'begin') send('pointerdown', [x, y]);
+    if (input === 'Enter') press('ArrowUp', true);
+    else if (['commit', 'cancel', 'release'].includes(operation)) send('pointermove', [x - 120, y + 40]);
+    ({
+      Tab: () => press('Tab'), Escape: () => press('Escape'), Enter: () => press('Enter'), arrow: () => press('ArrowUp', true), blur: () => window.dispatchEvent(new Event('blur')),
+      pointerdown: () => send('pointerdown', [x, y]), pointermove: () => send('pointermove', [x - 120, y + 40]), pointerup: () => send('pointerup', [x - 120, y + 40]),
+      pointercancel: () => send('pointercancel', [x, y]), lostpointercapture: () => send('lostpointercapture', [x, y]),
+    } as const)[input]();
+    const stays = operation === 'commit' || operation === 'release';
+    expect([editor.selected, editor.holding, edits.length]).toEqual(['bench', operation === 'update' || input === 'pointerdown', stays ? 1 : 0]);
+    const [nowX, , nowZ] = view.place('bench')!.p;
+    expect(Math.hypot(nowX, nowZ + 1.6) > 0.05).toBe(stays || operation === 'update');
   });
 
   it('keeps to steps, to the walls and to the ground', () => {

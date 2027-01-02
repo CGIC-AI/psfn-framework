@@ -5,10 +5,10 @@ import type { Engine, Panel } from './engine.js';
 import { title } from './words.js';
 
 /** What the person can work at from inside. Without one of them their hands move her and the things as in real life. */
-const MODES: readonly (readonly [Panel, string])[] = [['pose', 'Pose her'], ['room', 'Arrange room'], ['motion', 'Motions']];
+const MODES: readonly (readonly [Panel, string])[] = [['pose', 'Pose'], ['room', 'Arrange room'], ['motion', 'Motions']];
 /** Steps of a motion. */
 const SECOND = 60;
-const CANNOT = 'She cannot show this motion right now: she cannot be posed, or one of its poses does not fit her.';
+const CANNOT = 'This motion cannot be shown right now: the figure cannot be posed, or one of the poses does not fit it.';
 
 /** Shows her motions for the panel in the headset. Null until it is wanted and loaded. */
 function usePlayer(engine: Engine, wanted: boolean): ClipPlayer | null {
@@ -106,7 +106,7 @@ export function Headset() {
   return (
     <div className="group headset">
       <h3>Headset</h3>
-      <button type="button" onClick={() => { (active ? immersive.exit() : immersive.enter()).catch((error: unknown) => { engine.fail(error); }); }}>{active ? 'Leave the headset' : 'Step into her room'}</button>
+      <button type="button" onClick={() => { (active ? immersive.exit() : immersive.enter()).catch((error: unknown) => { engine.fail(error); }); }}>{active ? 'Leave the headset' : 'Step into the room'}</button>
     </div>
   );
 }

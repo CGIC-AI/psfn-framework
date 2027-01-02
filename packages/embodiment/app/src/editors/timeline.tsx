@@ -10,7 +10,7 @@ const ZOOMS = [1, 2, 4, 8, 16] as const;
 const MARK_ROOM = 44;
 const MARKS = [6, 15, 30, 60, 120, 300, 600, 1800] as const;
 
-export const focusName = (focus: string | undefined): string => (focus === undefined ? 'Where she likes' : focus === 'viewer' ? 'You' : title(focus));
+export const focusName = (focus: string | undefined): string => (focus === undefined ? 'Anywhere' : focus === 'viewer' ? 'You' : title(focus));
 export const faceOf = ({ expressions }: ClipKey): string => (
   expressions.length === 0 ? 'Calm' : expressions.map(({ id, weight }) => `${title(id)} ${Math.round(weight * 100)} %`).join(', '));
 
@@ -118,7 +118,7 @@ export function Timeline({ clip, mark, selected, onSelect, onMark, onMove, onRem
           <div className="editor-now" aria-hidden="true" style={{ left: at(mark) }} />
         </div>
       </div>
-      <p className="editor-hint">Below the keys: her pose, her face, and what she looks at.</p>
+      <p className="editor-hint">Below the keys: the pose, the face, and what the eyes are on.</p>
       <div className="editor-row" role="group" aria-label="Zoom">
         <button type="button" aria-label="Zoom out" disabled={zoom === ZOOMS[0]} onClick={() => { setZoom(ZOOMS[ZOOMS.indexOf(zoom) - 1]!); }}>−</button>
         <button type="button" aria-label="Zoom in" disabled={zoom === ZOOMS.at(-1)} onClick={() => { setZoom(ZOOMS[ZOOMS.indexOf(zoom) + 1]!); }}>+</button>

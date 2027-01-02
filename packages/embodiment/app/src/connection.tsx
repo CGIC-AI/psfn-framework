@@ -4,9 +4,9 @@ import { useEngine } from './context.js';
 
 const PHASES = { off: 'Not connected', opening: 'Connecting …', greeting: 'Connected, saying hello …', ready: 'Connected' } as const;
 const CONSENTS = [
-  ['commands', 'It may direct her'],
+  ['commands', 'It may direct the figure'],
   ['text', 'It gets what I write to it'],
-  ['contact', 'It hears where I touch her'],
+  ['contact', 'It hears where I touch the figure'],
 ] as const satisfies readonly (readonly [keyof Permissions, string])[];
 
 /** A program elsewhere that directs her. Nothing connects by itself, and the token stays in its field until it is sent. */
@@ -44,9 +44,10 @@ export function Connection() {
     <details className="group connection" open={on || undefined}>
       <summary><h3>Controller</h3><span className="soft" role="status" aria-label="Controller status">{PHASES[link]}</span></summary>
       {on && <p>At <code>{actions?.link.destination}</code></p>}
+      {on && <p className="soft">It is the only one that decides by itself what the figure does. Another controller would take its place. What you press here is done as well, and Stop ends everything.</p>}
       {on ? consents : (
         <form onSubmit={submit} autoComplete="off">
-          <p className="soft">A program of yours can direct her. It runs where you say, and nothing is sent anywhere before you connect.</p>
+          <p className="soft">A program of yours can direct the figure. It runs where you say, and nothing is sent anywhere before you connect. There is one at a time, and without one the figure only stands there, breathes and looks around.</p>
           <label className="field"><span>Address</span><input type="text" inputMode="url" required placeholder="ws://127.0.0.1:18431/" value={address} onChange={({ target }) => { setAddress(target.value.trim()); setAsking(false); }} /></label>
           <label className="field"><span>Token that it shows</span><input type="password" required autoComplete="off" ref={token} /></label>
           {consents}

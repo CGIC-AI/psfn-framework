@@ -7,7 +7,7 @@ import { materialOf } from '../roles.js';
 import { carriers, measureLimbs, type Limb } from './limbs.js';
 import { parsePhysicsPlan, type GarmentPlan, type HairPlan, type LooseArea, type NodeRef } from './plan.js';
 import { Skin } from './skin.js';
-import type { ClothShape, FigureShape, MeshShape, Touch } from './solver.js';
+import type { ClothShape, FigureShape, MeshShape, Seat, Touch } from './solver.js';
 import { spotsOn } from './spots.js';
 import type { FromWorker, Result, ToWorker } from './worker.js';
 
@@ -29,8 +29,6 @@ interface Part {
   readonly vertices: Uint32Array;
   /** From where each of them stands at rest to where the file has it; null when that is the same. */
   readonly back: Ways | null;
-  /** How much of each vertex hangs on the bones of a skirt, 0 to 1; null without one. */
-  readonly skirt: Float32Array | null;
 }
 
 const startEngine = (): Engine => new Worker(new URL('./worker.ts', import.meta.url), { type: 'module' });
@@ -56,8 +54,6 @@ const SPARED = 1 / 28;
  */
 const OVERDUE = { step: 0.5, settle: 5 } as const;
 const MISSES = 4;
-/** Round volumes besides her own limbs that cloth stays out of, such as a seat. Where there is none it lies far below the floor. */
-const OTHERS = 9;
 
 /**
  * Hands her pose to the solver and dresses her in what comes back. Results are in the resting pose: the graphics
@@ -67,10 +63,8 @@ export class Physics {
   /** Something still swings. */
   moving = false;
   milliseconds = 0;
-  /** Up to nine volumes in the room, as two ends with a radius each: x y z r, x y z r. */
-  others: readonly (readonly number[])[] = [];
-  /** How far the bones of a skirt have been laid over her lap, 0 to 1. It follows them instead of the simulation then. */
-  laid = 0;
+  /** What she sits on, from the moment she begins to sit down until she is up again. */
+  seat: Seat | null = null;
   /** What travels to the solver and back. Null while it is there. */
   private free: Pick<Extract<ToWorker, { kind: 'step' }>, 'bones' | 'capsules' | 'results'> | null;
   /** Counts how often she was put somewhere else. What was computed before that is not worn. */
@@ -109,7 +103,7 @@ export class Physics {
 
   private blank(): NonNullable<Physics['free']> {
     return {
-      bones: new Float32Array(this.joints.bones.length * 16), capsules: withOthers(this.limbs, []),
+      bones: new Float32Array(this.joints.bones.length * 16), capsules: writeLimbs(this.limbs),
       results: this.parts.map(({ vertices }) => ({ positions: new Float32Array(vertices.length * 3), normals: new Float32Array(vertices.length * 3) })),
     };
   }
@@ -138,16 +132,17 @@ export class Physics {
     const bare = meshes.filter(mesh => roles[materialOf(mesh)] === 'skin');
     const limbs = measureLimbs(vrm, bare, plan.limbs);
     const skin = new Skin(bare);
+    const replaced = new Set(await nodes(plan.springs));
     const resolved = async (areas: readonly LooseArea[]): Promise<readonly Area[]> =>
       Promise.all(areas.map(async area => ('nodes' in area ? { ...area, nodes: new Set(await nodes(area.nodes)) } : area)));
     const shapes = await Promise.all(moved.map(async ({ mesh, garment, hair, softness }) => shapeOf(vrm, mesh, {
       garment: garment && { ...garment, loose: await resolved(garment.loose) }, hair: hair && { ...hair, free: await resolved(hair.free) },
-    }, softness, skin, joints)));
+    }, softness, skin, joints, replaced)));
     const figure: FigureShape = {
-      bones: joints.bones.length, capsules: withOthers(limbs, []), arms: armsIn(limbs), breeze: plan.breeze, tissue: plan.tissue?.settings ?? null,
+      bones: joints.bones.length, capsules: writeLimbs(limbs), arms: armsIn(limbs), breeze: plan.breeze, tissue: plan.tissue?.settings ?? null,
       surface: spotsOn(outside.map((mesh) => {
         const known = moved.findIndex(one => one.mesh === mesh);
-        return shapes[known] ?? shapeOf(vrm, mesh, {}, new Float32Array(mesh.geometry.attributes.position?.count ?? 0), skin, joints);
+        return shapes[known] ?? shapeOf(vrm, mesh, {}, new Float32Array(mesh.geometry.attributes.position?.count ?? 0), skin, joints, replaced);
       }), limbs),
       meshes: shapes,
     };
@@ -163,7 +158,6 @@ export class Physics {
         };
         engine.postMessage({ kind: 'build', module: MODULE, figure }, []);
       });
-      const replaced = new Set(await nodes(plan.springs));
       const attributes = moved.map(({ mesh: { geometry } }) => (['position', 'normal'] as const).map((name) => {
         const attribute = new BufferAttribute(numbers(geometry.attributes[name]!, 3), 3).setUsage(DynamicDrawUsage);
         geometry.setAttribute(name, attribute);
@@ -171,9 +165,8 @@ export class Physics {
       }) as [BufferAttribute, BufferAttribute]);
       const parts = built.parts.map(({ mesh, vertices }): Part => {
         const [position, normal] = attributes[mesh]!;
-        const { mesh: one, garment } = moved[mesh]!;
-        const ways = standing(one);
-        return { position, normal, vertices, back: ways && backwards(ways, vertices), skirt: garment && skirtOf(vrm, one, vertices, replaced), rest: { positions: pick(position, vertices), normals: pick(normal, vertices) } };
+        const ways = standing(moved[mesh]!.mesh);
+        return { position, normal, vertices, back: ways && backwards(ways, vertices), rest: { positions: pick(position, vertices), normals: pick(normal, vertices) } };
       });
       const springs = vrm.springBoneManager;
       const retired: VRMSpringBoneJoint[] = [...springs?.joints ?? []].filter(({ bone }) => replaced.has(bone));
@@ -227,8 +220,8 @@ export class Physics {
     joints.bones.forEach((bone, index) => {
       matrix.multiplyMatrices(bone.matrixWorld, joints.home[index]!).toArray(free.bones, index * 16);
     });
-    withOthers(limbs, this.others, free.capsules);
-    this.engine.postMessage({ kind: 'step', generation: this.generation, tick: this.asked.tick, dt: this.owed, settle: this.settle, rate: RATES[this.pace]!, touch: hand && [...hand.origin.toArray(), ...hand.direction.toArray()] satisfies Touch, ...free },
+    writeLimbs(limbs, free.capsules);
+    this.engine.postMessage({ kind: 'step', generation: this.generation, tick: this.asked.tick, dt: this.owed, settle: this.settle, rate: RATES[this.pace]!, touch: hand && [...hand.origin.toArray(), ...hand.direction.toArray()] satisfies Touch, seat: this.seat, ...free },
       [free.bones.buffer, free.capsules.buffer, ...free.results.flatMap(({ positions, normals }) => [positions.buffer, normals.buffer])]);
     this.watched += this.settle ? 0 : this.owed;
     this.owed = 0;
@@ -260,7 +253,7 @@ export class Physics {
     if (!this.keepsUp()) return;
     if (this.still || message.generation !== this.generation) return;
     this.moving = message.moved > QUIET;
-    this.parts.forEach((part, index) => { unfold(part, results[index]!, this.laid); });
+    this.parts.forEach((part, index) => { unfold(part, results[index]!); });
     if (this.span > 1) this.lasts = this.span;
     else this.dress(results);
   }
@@ -308,14 +301,11 @@ export class Physics {
   }
 }
 
-/** What hangs on bones below her hips that used to swing. */
-function skirtOf(vrm: VRM, mesh: SkinnedMesh, vertices: Uint32Array, replaced: ReadonlySet<Object3D>): Float32Array | null {
+/** How much of each vertex hangs on bones below her hips that used to swing. */
+function skirtOf(vrm: VRM, mesh: SkinnedMesh, replaced: ReadonlySet<Object3D>): Float32Array<ArrayBuffer> {
   const hips = vrm.humanoid.getRawBoneNode('hips');
-  const shares = softnessOf(mesh, new Set(carriers(vrm, mesh.skeleton.bones).flatMap((carrier, at) => {
-    const bone = mesh.skeleton.bones[at]!;
-    return carrier === hips && replaced.has(bone) ? [bone] : [];
-  })), 0.3);
-  return shares.some(share => share > 0) ? Float32Array.from(vertices, vertex => shares[vertex]!) : null;
+  const { bones } = mesh.skeleton;
+  return softnessOf(mesh, new Set(carriers(vrm, bones).flatMap((carrier, at) => (carrier === hips && replaced.has(bones[at]!) ? [bones[at]!] : []))), 0.3);
 }
 
 /** Her hair springs are thin lines. This gives them the width of a lock. Arms stay out of it: a lock would lie on one like on a shelf. */
@@ -340,12 +330,6 @@ function armsIn(limbs: readonly Limb[]): [number, number] {
   return first < 0 ? [0, 0] : [first, first + limbs.filter(({ arm }) => arm).length];
 }
 
-function withOthers(limbs: readonly Limb[], others: Physics['others'], into = new Float32Array((limbs.length + OTHERS) * 8)): Float32Array<ArrayBuffer> {
-  writeLimbs(limbs, into);
-  for (let at = 0; at < OTHERS; at += 1) into.set(others[at] ?? [0, -50, 0, 0.01, 0, -50.1, 0, 0.01], (limbs.length + at) * 8);
-  return into;
-}
-
 function writeLimbs(limbs: readonly Limb[], into = new Float32Array(limbs.length * 8)): Float32Array<ArrayBuffer> {
   const [start, end] = [new Vector3(), new Vector3()];
   limbs.forEach(({ from, to, radii, beyond }, index) => {
@@ -357,16 +341,10 @@ function writeLimbs(limbs: readonly Limb[], into = new Float32Array(limbs.length
   return into;
 }
 
-/** From where the solver has the vertices to where the file counts them, and as far back to their bones as a skirt is `laid`. */
-function unfold({ back, skirt, rest }: Part, { positions, normals }: Result, laid: number): void {
+/** From where the solver has the vertices to where the file counts them. */
+function unfold({ back }: Part, { positions, normals }: Result): void {
   carry(positions, back);
   carry(normals, back, true);
-  if (!skirt || laid === 0) return;
-  for (let at = 0; at < positions.length; at += 1) {
-    const share = laid * skirt[Math.floor(at / 3)]!;
-    positions[at]! += (rest.positions[at]! - positions[at]!) * share;
-    normals[at]! += (rest.normals[at]! - normals[at]!) * share;
-  }
 }
 
 /** `share` is how far it goes from what is worn already. */
@@ -480,7 +458,7 @@ function softnessOf(mesh: SkinnedMesh, soft: ReadonlySet<Object3D>, full: number
   return softness;
 }
 
-function shapeOf(vrm: VRM, mesh: SkinnedMesh, { garment, hair }: { garment?: Loose<GarmentPlan> | null; hair?: Loose<HairPlan> | null }, soft: Float32Array<ArrayBuffer>, skin: Skin, joints: Joints): MeshShape {
+function shapeOf(vrm: VRM, mesh: SkinnedMesh, { garment, hair }: { garment?: Loose<GarmentPlan> | null; hair?: Loose<HairPlan> | null }, soft: Float32Array<ArrayBuffer>, skin: Skin, joints: Joints, replaced: ReadonlySet<Object3D>): MeshShape {
   const { attributes: { position, normal, skinIndex, skinWeight }, index } = mesh.geometry;
   if (!position || !normal || !skinIndex || !skinWeight) throw new Error('A mesh with physics needs normals and a skin.');
   const ways = standing(mesh);
@@ -488,7 +466,7 @@ function shapeOf(vrm: VRM, mesh: SkinnedMesh, { garment, hair }: { garment?: Loo
   return {
     positions: carry(numbers(position, 3), ways), normals: carry(numbers(normal, 3), ways, true), shares: numbers(skinWeight, 4), soft,
     bones: Uint16Array.from({ length: position.count * 4 }, (_, at) => numbered[skinIndex.getComponent(Math.floor(at / 4), at % 4)] ?? 0),
-    cloth: garment ? clothOf(vrm, mesh, garment, skin, ways) : null,
+    cloth: garment ? clothOf(vrm, mesh, garment, skin, ways, replaced) : null,
     drape: hair && index ? { free: shareOf(vrm, mesh, hair.free), index: Uint32Array.from(index.array), settings: hair.settings } : null,
   };
 }
@@ -537,7 +515,7 @@ function shareOf(vrm: VRM, mesh: SkinnedMesh, areas: readonly Area[], see?: (ver
   return shares;
 }
 
-function clothOf(vrm: VRM, mesh: SkinnedMesh, { loose: areas, settings, sink: deepest }: Loose<GarmentPlan>, skin: Skin, ways: Ways | null): ClothShape {
+function clothOf(vrm: VRM, mesh: SkinnedMesh, { loose: areas, settings, sink: deepest }: Loose<GarmentPlan>, skin: Skin, ways: Ways | null, replaced: ReadonlySet<Object3D>): ClothShape {
   const { attributes: { position, normal }, index } = mesh.geometry;
   if (!position || !normal || !index) throw new Error('A garment with physics needs an index.');
   const sink = new Float32Array(position.count);
@@ -551,5 +529,5 @@ function clothOf(vrm: VRM, mesh: SkinnedMesh, { loose: areas, settings, sink: de
     // A lining faces her. Without skin to ask, away from the middle of her body is out.
     else if (out.fromArray(outs, vertex * 3).dot(side.set(point.x - middle.x, 0, point.z - middle.z)) < 0) out.negate().toArray(outs, vertex * 3);
   });
-  return { outs, loose, sink, index: Uint32Array.from(index.array), settings };
+  return { outs, loose, sink, hangs: skirtOf(vrm, mesh, replaced), index: Uint32Array.from(index.array), settings };
 }

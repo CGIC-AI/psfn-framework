@@ -29,18 +29,18 @@ export function Interact() {
     <section className="panel" aria-label="Interact">
       <h2 className="hidden">Interact</h2>
       <div className="group">
-        <h3>Ask her</h3>
+        <h3>Ask for something</h3>
         <div className="chips">
           {shortcuts.filter(one => one !== 'Stop' && one !== 'Resume').map(one => <button key={one} type="button" disabled={stopped} onClick={() => { engine.enter(one); }}>{one}</button>)}
         </div>
-        {stage?.stuck && <p className="soft">She finds no way out of where she stands. <button type="button" disabled={stopped} onClick={() => { void engine.setFree(); }}>Set her free</button></p>}
+        {stage?.stuck && <p className="soft">There is no way out of this place. <button type="button" disabled={stopped} onClick={() => { void engine.setFree(); }}>Set free</button></p>}
         <form className="say" onSubmit={(event) => { event.preventDefault(); if (words.trim()) engine.enter(words); setWords(''); }}>
           <label className="hidden" htmlFor="words">The exact words</label>
           <input id="words" value={words} maxLength={1000} autoComplete="off" placeholder={link === 'ready' ? 'Words, or a message to the controller' : 'In words, such as “sit”'} onChange={({ target }) => { setWords(target.value); }} />
           <button type="submit" disabled={!words.trim()}>Ask</button>
         </form>
         <div className="outcomes" role="log" aria-label="What became of it">
-          {stopped ? <p>Everything is stopped. Resume lets her move on.</p> : outcomes.length === 0 ? <p>You see here what became of it.</p> : outcomes.map((line, index) => <p key={`${outcomes.length - index} ${line}`}>{line}</p>)}
+          {stopped ? <p>Everything is stopped. Resume lets the figure move on.</p> : outcomes.length === 0 ? <p>You see here what became of it.</p> : outcomes.map((line, index) => <p key={`${outcomes.length - index} ${line}`}>{line}</p>)}
         </div>
       </div>
       <div className="group">
@@ -52,13 +52,13 @@ export function Interact() {
         <h3>Gestures</h3>
         {abilities?.gestures.length
           ? <div className="chips">{abilities.gestures.map(({ name, hands }) => <button key={name} type="button" disabled={stopped} onClick={() => { engine.ask({ action: 'gesture', name, hand: hands[0] }); }}>{title(name)}</button>)}</div>
-          : <p className="soft">{stage?.abilities?.calm ? 'She keeps still, because less motion is wanted here.' : 'She has none.'}</p>}
+          : <p className="soft">{stage?.abilities?.calm ? 'The figure keeps still, because less motion is wanted here.' : 'This figure has none.'}</p>}
       </div>
       <div className="group">
         <h3>Voice and touch</h3>
         <div className="chips"><button type="button" disabled={muted || stopped || speaking} onClick={() => { void speak(); }}>Say hello aloud</button></div>
         {muted && <p className="soft">Sound is off until you turn it on with the button on the stage.</p>}
-        <label className="check"><input type="checkbox" disabled={stage?.stats?.profile === 'low'} checked={yielding} onChange={({ target }) => { stage?.setYielding(target.checked); setYielding(stage?.yielding ?? false); }} /><span>Her arms give way when they are pushed{stage?.stats?.profile === 'low' && ' (not in the light quality)'}</span></label>
+        <label className="check"><input type="checkbox" disabled={stage?.stats?.profile === 'low'} checked={yielding} onChange={({ target }) => { stage?.setYielding(target.checked); setYielding(stage?.yielding ?? false); }} /><span>The arms give way when they are pushed{stage?.stats?.profile === 'low' && ' (not in the light quality)'}</span></label>
       </div>
       <Connection />
     </section>

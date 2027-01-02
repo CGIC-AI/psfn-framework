@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 import { buildGatePlan, GATE_PHASE } from './local-delivery-contract.mjs';
@@ -56,6 +57,34 @@ test('companion UI changes execute browser behavior as well as component tests',
     assert.ok(gate, path);
     assert.deepEqual([gate.executable, ...gate.args], ['npm', 'run', 'verify:companion-browser']);
     assert.ok(gate.contentInputs.include.some(input => input.test(path)), `${path} must be part of what the result stands for`);
+  }
+});
+
+test('a change of the embodiment package runs its checks and its browser journeys, each of them once', () => {
+  const run = (path, name) => {
+    const gate = selectedGate(path, name);
+    return gate && [gate.executable, ...gate.args].join(' ');
+  };
+  const own = 'packages/embodiment/app/src/engine.ts';
+  assert.equal(run(own, 'embodiment'), 'npm run verify:embodiment');
+  assert.equal(run(own, 'embodiment-browser'), 'npm run verify:embodiment-browser');
+  assert.equal(selectedGate(own, 'embodiment-browser').phase, GATE_PHASE.HEAVY);
+  assert.equal(selectedGate(own, 'companion-ui'), undefined);
+
+  // A change of the stage runs the gates of companion-ui, which have the tests of the stage and all journeys in them.
+  const shared = 'companion-ui/src/lib/embodiment/stage.ts';
+  assert.equal(run(shared, 'embodiment'), 'npm run verify:embodiment -- --without engine');
+  assert.ok(selectedGate(shared, 'companion-ui') && selectedGate(shared, 'companion-browser'));
+  assert.equal(selectedGate(shared, 'embodiment-browser'), undefined);
+
+  for (const path of [own, shared, 'companion-ui/e2e/embodiment-app.spec.ts']) {
+    assert.ok(selectedGate(own, 'embodiment').contentInputs.include.some(input => input.test(path)), path);
+  }
+  const { scripts } = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8'));
+  const inside = JSON.parse(readFileSync(new URL('../../packages/embodiment/package.json', import.meta.url), 'utf8')).scripts;
+  for (const [gate, command] of [['verify:embodiment', 'check'], ['verify:embodiment-browser', 'test:e2e']]) {
+    assert.ok(scripts[gate].includes(`npm --prefix packages/embodiment run ${command}`), gate);
+    assert.ok(inside[command], command);
   }
 });
 

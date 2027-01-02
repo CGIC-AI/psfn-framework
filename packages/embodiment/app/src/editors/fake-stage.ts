@@ -1,5 +1,5 @@
 import {
-  EFFECTORS, type ClipPlayer, type Editing, type Effector, type EmbodimentStage, type GarmentEntry, type Outfit, type PartState, type PoseEditing, type RoomEditing, type SavedPose,
+  EFFECTORS, type ClipPlayer, type Editing, type Effector, type EmbodimentStage, type GarmentEntry, type Outfit, type PartState, type PoseEditing, type PoseFit, type RoomEditing, type SavedPose,
   type SpringTuning, type Wardrobe,
 } from '@cgic/psfn-embodiment';
 import {
@@ -14,6 +14,7 @@ const at = (x: number, y: number, z: number): Transform => ({ p: [x, y, z], q: [
 const PARTS: Readonly<Record<Effector, Transform>> = {
   leftHand: at(0.3, 0.85, 0), rightHand: at(-0.3, 0.85, 0), leftFoot: at(0.1, 0.08, 0), rightFoot: at(-0.1, 0.08, 0), hips: at(0, 0.9, 0), head: at(0, 1.45, 0),
 };
+const RIG = 'all/50/27';
 /** She reaches so far from her middle, in metres. */
 const REACH = 1.1;
 /** Told at most four times a second, as the real ones do. */
@@ -103,14 +104,14 @@ class FakePose implements PoseEditing {
   saved(): SavedPose {
     const angle = this.state.get('rightHand')!.actual.p[1];
     return {
-      schema: 'psfn.pose/1', height: 0.9, hips: [0, 0, 0], bones: { rightUpperArm: [0, 0, Math.sin(angle), Math.cos(angle)] },
+      schema: 'psfn.pose/1', height: 0.9, rig: RIG, hips: [0, 0, 0], bones: { rightUpperArm: [0, 0, Math.sin(angle), Math.cos(angle)] },
       pins: this.parts.flatMap(({ effector, pin, actual: { p, q } }) => (pin ? [{ effector, at: p, ...(pin.turned && { turn: q }), ...(pin.frame === 'world' && { frame: 'world' as const }) }] : [])),
     };
   }
   /** False, and no change, when a pin is out of her reach. */
-  take(pose: SavedPose | null): boolean {
-    if (this.away || pose?.pins.some(({ at: p }) => Math.hypot(p[0], p[1] - 0.9, p[2]) > REACH)) return false;
-    this.rest();
+  take(pose: SavedPose | null, keepsPins = false): boolean {
+    if (this.away || (pose && this.fit(pose).fit === 'refused')) return false;
+    if (!keepsPins) this.rest();
     this.held = pose;
     for (const { effector, at: p, turn, frame } of pose?.pins ?? []) {
       const place = { p, q: turn ?? [0, 0, 0, 1] as const };
@@ -118,6 +119,10 @@ class FakePose implements PoseEditing {
     }
     this.changes.tell();
     return true;
+  }
+  fit({ pins, rig }: SavedPose): PoseFit {
+    if (pins.some(({ at: p }) => Math.hypot(p[0], p[1] - 0.9, p[2]) > REACH)) return { fit: 'refused', reason: 'outOfReach' };
+    return { fit: rig === RIG ? 'same' : 'fits' };
   }
   private rest(): void { this.state = new Map(EFFECTORS.map(effector => [effector, { effector, pin: null, target: null, actual: PARTS[effector], missing: 0 }])); }
 }
@@ -265,7 +270,8 @@ export function fakeApp(change: (world: World) => World = world => world) {
   const standing = { x: 0, z: 0, yaw: 0 };
   const stage = {
     editing: async () => editing, standing, room: {}, wardrobe,
-    pose: () => (pose.away ? null : pose.saved()), takePose: (next: SavedPose | null) => pose.take(next),
+    pose: () => (pose.away ? null : pose.saved()), takePose: (next: SavedPose | null, options?: { readonly keepsPins?: boolean }) => pose.take(next, options?.keepsPins),
+    poseFit: (next: SavedPose) => (pose.away ? null : pose.fit(next)),
     setBackdrop: async () => undefined,
   } as unknown as EmbodimentStage;
   return { project, stage, pose, clips, room, wardrobe, standing, shown };

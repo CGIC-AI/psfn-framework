@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Embodiment bench</title>
+    <link rel="icon" href="data:,">
+    <style>
+      html, body { height: 100%; margin: 0; background: #20262a; color: #fff; font: 16px system-ui; }
+      canvas { position: fixed; inset: 0; width: 100%; height: 100%; }
+      #ask { position: fixed; inset: auto 0 24px; text-align: center; z-index: 1; }
+      button, a { min-height: 44px; padding: 10px 20px; color: inherit; background: #33424a; border: 1px solid #9ab; border-radius: 8px; font: inherit; }
+    </style>
+  </head>
+  <body>
+    <div id="ask"><p role="status">This measures for a long time. Keep the page in front and the device plugged in or not, and say which.</p><button type="button">Start</button></div>
+    <script type="module" src="./page.ts"></script>
+  </body>
+</html>

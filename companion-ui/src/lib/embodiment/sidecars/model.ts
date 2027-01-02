@@ -112,7 +112,7 @@ const SAME = 0.001;
 export function misfit(wanted: Rig, given: Rig): string | null {
   for (const [name, { above, inverse }] of wanted) {
     const mine = given.get(name);
-    if (!mine) return `she has no joint "${name}"`;
+    if (!mine) return `there is no joint "${name}"`;
     if (above !== null && mine.above !== above) return `"${name}" hangs on "${mine.above ?? 'nothing'}" and not on "${above}"`;
     if (inverse.some((value, at) => !(Math.abs(value - mine.inverse[at]!) <= SAME))) return `"${name}" stands somewhere else`;
   }

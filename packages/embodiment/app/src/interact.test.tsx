@@ -18,9 +18,9 @@ function begin(stuck: boolean) {
 
 it('offers the way out only to somebody who finds none', () => {
   begin(false);
-  expect(screen.queryByRole('button', { name: 'Set her free' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Set free' })).toBeNull();
   cleanup();
   const setFree = begin(true);
-  fireEvent.click(screen.getByRole('button', { name: 'Set her free' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Set free' }));
   expect(setFree).toHaveBeenCalledOnce();
 });

@@ -30,8 +30,8 @@ describe('The state of the stage', () => {
   it.each<[string, Partial<StageState>, RegExp | null]>([
     ['one that fits', { props: [{ id: 'cup', world: ELSEWHERE }] }, null],
     ['a seat', { posture: 'seated', seat: 'benchSeat' }, null],
-    ['sitting on nothing', { posture: 'seated' }, /sits on nothing/u],
-    ['a seat while standing', { seat: 'benchSeat' }, /sits on nothing/u],
+    ['sitting on nothing', { posture: 'seated' }, /seat belong together/u],
+    ['a seat while standing', { seat: 'benchSeat' }, /seat belong together/u],
     ['a seat that is none', { posture: 'seated', seat: 'deskPad' }, /no seat "deskPad"/u],
     ['a thing that is not there', { props: [{ id: 'vase', world: ELSEWHERE }] }, /no "vase"/u],
     ['furniture that moves', { props: [{ id: 'desk', world: ELSEWHERE }] }, /no "desk"/u],

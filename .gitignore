@@ -156,3 +156,6 @@ bus/runs/
 /packages/core/dist/
 /packages/core/config/
 /packages/core/LICENSE
+
+# What replay, bench, release and the check of a clean checkout of packages/embodiment write
+/artifacts/

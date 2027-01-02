@@ -6,8 +6,8 @@ const HERE = import.meta.dirname;
 const INTERFACE = resolve(HERE, '../../../companion-ui');
 
 /**
- * Opens the page in a folder beside this file in a browser with a graphics card. It can use the sources of the engine, and
- * finds the files of `sample` under `/sample/`. CHROME names the browser; otherwise it is the one of Playwright.
+ * Opens the page in a folder beside this file. It can use the sources of the engine, and finds the files of `sample` under
+ * `/sample/`. CHROME names a browser that draws on a graphics card; otherwise it is the one of Playwright, which draws in software.
  */
 export async function openPage({ folder, sample, port, cache, viewport }) {
   const requireThere = createRequire(join(INTERFACE, 'package.json'));
@@ -24,7 +24,10 @@ export async function openPage({ folder, sample, port, cache, viewport }) {
   });
   await server.listen();
   // With gl-egl some graphics drivers leave out whole meshes now and then, also without any garment.
-  const browser = await chromium.launch({ executablePath: process.env.CHROME, args: ['--enable-gpu', '--ignore-gpu-blocklist', '--use-angle=gl'] });
+  const { CHROME } = process.env;
+  const browser = await chromium.launch(CHROME
+    ? { executablePath: CHROME, args: ['--enable-gpu', '--ignore-gpu-blocklist', '--use-angle=gl'] }
+    : { args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
   const page = await browser.newPage({ viewport });
   page.on('pageerror', error => { console.error(error); });
   await page.goto(server.resolvedUrls.local[0]);

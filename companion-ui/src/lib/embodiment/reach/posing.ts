@@ -408,13 +408,13 @@ export class Posing {
     this.fresh = true;
   }
 
-  /** Holds a saved pose, or goes back to her motion. False when the pose is broken or does not fit her; then nothing changes. */
-  assume(value: unknown): boolean {
+  /** Holds a saved pose, or goes back to her motion, with `keepsPins` but for what is pinned. False when the pose is broken or does not fit her; then nothing changes. */
+  assume(value: unknown, keepsPins = false): boolean {
     if (value !== null && value === this.made) return true;
     if (value === null) {
       this.made = null;
       if (this.hold?.to) this.hold = { from: this.copy(this.posed), to: null, seconds: SETTLE, time: 0 };
-      this.unpin();
+      if (!keepsPins) this.unpin();
       return true;
     }
     const wanted = this.measure(value);

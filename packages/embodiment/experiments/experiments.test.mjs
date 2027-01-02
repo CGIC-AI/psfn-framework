@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, globSync, mkdtempSync, readFileSync } from 'node:fs';
+import { globSync, mkdtempSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { hostname, tmpdir, userInfo } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -10,7 +10,6 @@ const HERE = import.meta.dirname;
 const PACKAGE = resolve(HERE, '..');
 const REPOSITORY = resolve(PACKAGE, '../..');
 const requireThere = createRequire(join(REPOSITORY, 'companion-ui/package.json'));
-const CHROME = process.env.CHROME ?? '/usr/bin/google-chrome';
 const experiment = (name) => {
   const folder = mkdtempSync(join(tmpdir(), 'experiment-'));
   execFileSync(process.execPath, [join(HERE, 'run.mjs'), name, folder, '--quick'], { stdio: 'pipe' });
@@ -54,7 +53,7 @@ test('soft parts: ours gives way to a finger and comes back within its cost, a s
   assert.ok(of('Rapier').quality.inFinger < 3);
 });
 
-test('limbs: both arms keep every gate but time, and leave no joint behind', { skip: !existsSync(CHROME) && 'There is no Chrome here.' }, () => {
+test('limbs: both arms keep every gate but time, and leave no joint behind', () => {
   const { results, profiles } = experiment('limbs');
   const arms = results.find(({ name }) => name === 'both arms');
   // Another program may take the processor away in the middle of a step.
@@ -64,7 +63,7 @@ test('limbs: both arms keep every gate but time, and leave no joint behind', { s
   assert.deepEqual(Object.keys(profiles), ['high', 'standard', 'low']);
 });
 
-test('the WebGPU page goes back to WebGL 2 where there is none and where it breaks', { skip: !existsSync(CHROME) && 'There is no Chrome here.' }, () => {
+test('the WebGPU page goes back to WebGL 2 where there is none and where it breaks', { skip: !process.env.CHROME && 'CHROME does not say whose graphics card may be used.' }, () => {
   const { fallback, views } = experiment('webgpu');
   assert.equal(fallback.withoutWebgpu.used, 'webgl2');
   assert.ok(fallback.withoutWebgpu.why);

@@ -2,6 +2,7 @@ import { resolve } from 'node:path';
 import { expect, test, type CDPSession, type Page } from '@playwright/test';
 import type {} from './fixtures/embodiment-stage.js';
 import { startDevServer } from './fixtures/dev-server.js';
+import { needsChromium, REMARK } from './browsers.js';
 
 /** The 3D stage on its own, without the app, drawn by software with a companion made of a few triangles. */
 let server: Awaited<ReturnType<typeof startDevServer>>;
@@ -27,8 +28,7 @@ async function alive(browser: CDPSession): Promise<Record<string, number>> {
 async function open(page: Page) {
   const complaints: string[] = [];
   page.on('console', (message) => {
-    // Reading the picture back is this test's own doing.
-    if (['error', 'warning'].includes(message.type()) && !message.text().includes('ReadPixels')) complaints.push(message.text());
+    if (['error', 'warning'].includes(message.type()) && !REMARK.test(message.text())) complaints.push(message.text());
   });
   page.on('pageerror', (error) => { complaints.push(error.message); });
   await page.goto(`${server.origin}/companion-ui/e2e/fixtures/embodiment-stage.html`);
@@ -307,11 +307,21 @@ test('leaves nothing behind when models change and when the stage closes', async
         await new Promise(resolve => { setTimeout(resolve, 900); });
       }
     };
+    /** What is held once nothing fades any more, which takes as long as the pictures do. */
+    const rested = async () => {
+      let [last, since] = [JSON.stringify(fixture.held()), 0];
+      for (let wait = 0; wait < 40 && since < 4; wait += 1) {
+        await settle();
+        const now = JSON.stringify(fixture.held());
+        [last, since] = now === last ? [last, since + 1] : [now, 0];
+      }
+      return fixture.held();
+    };
     await change();
     await change();
-    const early = fixture.held();
+    const early = await rested();
     for (let index = 0; index < 4; index += 1) await change();
-    const late = fixture.held();
+    const late = await rested();
     const gone = new AbortController();
     const abandoned = stage.load({ data: fixture.companionModel() }, gone.signal).then(() => 'shown', () => 'dropped');
     gone.abort();
@@ -337,10 +347,15 @@ test('leaves nothing behind when models change and when the stage closes', async
   expect(found.outcome).toBe('dropped');
   expect(found.dropped).toEqual(found.early);
   expect(found).toMatchObject({ lost: true, drawnAfterwards: 0 });
-  expect(complaints.filter(text => !text.includes('Context Lost'))).toEqual([]);
+  // WebKit counts a context until its memory is cleared away. It may put an old one out then, and says that this one was given up before.
+  const [full, before] = ['There are too many active WebGL contexts', 'loseContext: context already lost'];
+  const saying = (words: string): number => complaints.filter(text => text.includes(words)).length;
+  expect(saying(before)).toBe(saying(full));
+  expect(complaints.filter(text => !['Context Lost', full, before].some(words => text.includes(words)))).toEqual([]);
 });
 
 test('holds as much after each of twenty changes of the figure as after the first, in a room with cloth, sound and somebody who acts', async ({ page }) => {
+  needsChromium(page, 'Only Chromium counts what a page holds.');
   test.setTimeout(240_000);
   const complaints = await open(page);
   const browser = await page.context().newCDPSession(page);
@@ -660,9 +675,9 @@ test('draws a phone with a fast screen sixty times a second and a small stage th
       await new Promise(resolve => { setTimeout(resolve, 500); });
       const from = { ...stage.stats!, at: performance.now() };
       await new Promise(resolve => { setTimeout(resolve, 2000); });
-      const { pictures, steps } = stage.stats!;
+      const { pictures, steps, level } = stage.stats!;
       const seconds = (performance.now() - from.at) / 1000;
-      found.push({ pictures: (pictures - from.pictures) / seconds, steps: (steps - from.steps) / seconds });
+      found.push({ level, pictures: (pictures - from.pictures) / seconds, steps: (steps - from.steps) / seconds });
       stage.dispose();
     }
     return found;
@@ -672,6 +687,8 @@ test('draws a phone with a fast screen sixty times a second and a small stage th
   expect(phone!.pictures).toBeLessThan(64);
   expect(small!.pictures).toBeGreaterThan(25);
   expect(small!.pictures).toBeLessThan(33);
+  // It draws less often on purpose, so nothing is taken from its picture.
+  expect(small!.level).toBe(1);
   for (const { steps } of seen) expect(Math.abs(steps - 60)).toBeLessThan(6);
 });
 
@@ -765,7 +782,9 @@ test('tells what a picture costs, and what it cannot find out', async ({ page })
     const measuring = fixture.measureStage(stage, { queuedSpeech: () => 0.5 });
     const pictures: Parameters<Parameters<typeof measuring.record>[0] & object>[0][] = [];
     measuring.record((picture) => { pictures.push(picture); });
-    await new Promise(resolve => { setTimeout(resolve, 1500); });
+    // Enough pictures to judge by, which takes a busy computer longer.
+    const taken = () => pictures.length > 5 && pictures.reduce((sum, { steps }) => sum + steps, 0) > 20;
+    for (let wait = 0; wait < 15 || (wait < 150 && !taken()); wait += 1) await new Promise(resolve => { setTimeout(resolve, 100); });
     stage.pin('head', true);
     const measured = measuring.read()!;
     const timed = fixture.graphics(canvas).getExtension('EXT_disjoint_timer_query_webgl2') !== null;
@@ -781,10 +800,13 @@ test('tells what a picture costs, and what it cannot find out', async ({ page })
   const { measured, pictures, timed } = seen;
   expect(pictures.length).toBeGreaterThan(5);
   expect(pictures.reduce((sum, { steps }) => sum + steps, 0)).toBeGreaterThan(20);
-  for (const { calls, drawMs, gpuMs } of pictures) { expect(calls).toBeGreaterThan(1); expect(drawMs).toBeGreaterThan(0); if (!timed) expect(gpuMs).toBe('unavailable'); }
+  for (const { calls, drawMs, gpuMs } of pictures) { expect(calls).toBeGreaterThan(1); expect(drawMs).toBeGreaterThanOrEqual(0); if (!timed) expect(gpuMs).toBe('unavailable'); }
   if (timed) expect(pictures.at(-1)!.gpuMs).toBeGreaterThan(0);
   expect(measured).toMatchObject({ compositorMs: 'unavailable', queuedSpeech: 0.5, views: 1, losses: 0, bodies: null, owners: [{ effector: 'head', pinned: true }] });
-  expect(measured.stepMs).toBeGreaterThan(0);
+  // The clock of some browsers counts whole milliseconds, and a small picture or a step is done sooner.
+  const fine = [...pictures.map(({ drawMs }) => drawMs), measured.stepMs!].some(ms => !Number.isInteger(ms));
+  if (fine) expect(Math.min(measured.stepMs!, pictures.reduce((sum, { drawMs }) => sum + drawMs, 0))).toBeGreaterThan(0);
+  else expect(measured.stepMs).toBeGreaterThanOrEqual(0);
   expect(measured.triangles).toBeGreaterThan(50);
   expect(measured.textures.bytes).toBeGreaterThan(1000);
   expect(measured.skeletons).toBeGreaterThan(0);

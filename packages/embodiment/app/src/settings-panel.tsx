@@ -25,10 +25,10 @@ export function SettingsPanel() {
       <h2>Settings</h2>
       <h3>This app</h3>
       {choice('theme', 'Colours', THEMES)}
-      {check('captions', 'Show what she says as text')}
-      {check('still', 'Less motion: she keeps one pose')}
+      {check('captions', 'Show what is said as text')}
+      {check('still', 'Less motion: the figure keeps one pose')}
       <h3>The picture</h3>
-      {choice('shot', 'How much of her', STAGE_SHOTS)}
+      {choice('shot', 'How much of the figure', STAGE_SHOTS)}
       {choice('light', 'Time of day', STAGE_LIGHTS)}
       {choice('look', 'Drawn as', STAGE_LOOKS)}
       {choice('quality', 'Quality', QUALITY_CHOICES)}

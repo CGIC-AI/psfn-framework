@@ -4,6 +4,7 @@ import { Drag } from './drag.js';
 import { Handles } from './handles.js';
 import { PERSON, type Posing } from './posing.js';
 import { EFFECTORS, type Effector } from './effectors.js';
+import { TAKEN_AWAY } from './operations.js';
 
 /** Two taps this close to each other, in milliseconds, pin a handle; a tap strays no further than this, in CSS pixels. */
 const DOUBLE_MS = 400;
@@ -127,7 +128,7 @@ export class Handling {
     const { canvas } = this;
     window.addEventListener('pointermove', (event) => { this.move(event); }, { signal });
     window.addEventListener('pointerup', (event) => { this.end(event.pointerId, true); }, { signal });
-    for (const type of ['pointercancel', 'lostpointercapture'] as const) {
+    for (const type of TAKEN_AWAY) {
       window.addEventListener(type, (event) => { this.end(event.pointerId, false); }, { signal });
     }
     window.addEventListener('blur', () => { this.stop(); }, { signal });

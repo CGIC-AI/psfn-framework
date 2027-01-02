@@ -3,8 +3,11 @@ import type { VRM, VRMHumanBoneName } from '@pixiv/three-vrm';
 import { materialOf } from '../roles.js';
 import type { Spots } from './volume.js';
 
-/** The parts of a body that can meet each other, and the loose cloth that hangs close around hips and legs. */
-export const REGIONS = ['torso', 'head', 'leftLeg', 'rightLeg', 'leftUpperArm', 'rightUpperArm', 'leftLowerArm', 'rightLowerArm', 'leftHand', 'rightHand', 'skirt'] as const;
+/**
+ * The parts of a body that can meet each other, and the loose cloth that hangs close around hips and legs. A hem is where that
+ * cloth goes on, further away from her: nothing rests on it, but the cloth above does not end there.
+ */
+export const REGIONS = ['torso', 'head', 'leftLeg', 'rightLeg', 'leftUpperArm', 'rightUpperArm', 'leftLowerArm', 'rightLowerArm', 'leftHand', 'rightHand', 'skirt', 'hem'] as const;
 export type Region = typeof REGIONS[number];
 
 /** The outside of a figure at rest: what a hand would feel, clothes and all. */
@@ -119,13 +122,17 @@ export function outsideOf(vrm: VRM, roles: Readonly<Record<string, string>>, spr
   });
   const shown = uncovered(found, COVER * size);
   const bodyPoints = shown.length;
-  shown.push(...closeCloth(garments, numberOf, springs, found, apart, CLOSE * size).filter(point => !facesIn(point, rods)));
+  const { close, further } = looseCloth(garments, numberOf, springs, found, apart, CLOSE * size);
+  const onCloth = (points: readonly Point[]): Point[] => points.filter(point => !facesIn(point, rods));
+  shown.push(...onCloth(close));
+  const hem = shown.length;
+  shown.push(...onCloth(further));
   const humanBones = shown.map(({ bones, shares }) => names[bones[heaviest(shares)]!]!);
   return {
     count: shown.length, carriers, boneNames: names, humanBones,
     positions: Float32Array.from(shown.flatMap(({ x, y, z }) => [x, y, z])), normals: Float32Array.from(shown.flatMap(({ nx, ny, nz }) => [nx, ny, nz])),
     bones: Uint16Array.from(shown.flatMap(({ bones }) => bones)), shares: Float32Array.from(shown.flatMap(({ shares }) => shares)),
-    regions: Uint8Array.from(humanBones, (name, at) => REGIONS.indexOf(at >= bodyPoints ? 'skirt' : name ? regionOf(name) : 'torso')),
+    regions: Uint8Array.from(humanBones, (name, at) => REGIONS.indexOf(at >= hem ? 'hem' : at >= bodyPoints ? 'skirt' : name ? regionOf(name) : 'torso')),
     soft: Float32Array.from(shown, ({ bones, shares }) => bones.reduce((sum, bone, lane) => sum + (springs.soft.has(carriers[bone]!) ? shares[lane]! : 0), 0)),
   };
 }
@@ -197,21 +204,22 @@ function pointsOn(mesh: SkinnedMesh, numberOf: (bone: Object3D) => number, sprin
   }
 }
 
-/** The loose parts of clothes that hang close to the body, one point in every cube. */
-function closeCloth(garments: readonly SkinnedMesh[], numberOf: (bone: Object3D) => number, springs: Swinging, body: readonly Point[], apart: number, close: number): Point[] {
+/** The loose parts of clothes, one point in every cube: those that hang close to the body, and the others. */
+function looseCloth(garments: readonly SkinnedMesh[], numberOf: (bone: Object3D) => number, springs: Swinging, body: readonly Point[], apart: number, close: number): { readonly close: Point[]; readonly further: Point[] } {
   const near = new Set<number>();
   for (const { x, y, z } of body) {
     const [cx, cy, cz] = [x, y, z].map(value => Math.floor(value / close)) as [number, number, number];
     for (let dx = -1; dx <= 1; dx += 1) for (let dy = -1; dy <= 1; dy += 1) for (let dz = -1; dz <= 1; dz += 1) near.add(keyOf(cx + dx, cy + dy, cz + dz));
   }
-  const taken = new Map<number, Point>();
+  const [taken, further] = [new Map<number, Point>(), new Map<number, Point>()];
   for (const mesh of garments) {
     pointsOn(mesh, numberOf, springs, true, apart, (place, carry) => {
       const key = cellOf(place, apart);
-      if (!taken.has(key) && near.has(cellOf(place, close))) taken.set(key, { ...place, ...carry(), layer: 0 });
+      const into = near.has(cellOf(place, close)) ? taken : further;
+      if (!into.has(key)) into.set(key, { ...place, ...carry(), layer: 0 });
     });
   }
-  return [...taken.values()];
+  return { close: [...taken.values()], further: [...further.values()] };
 }
 
 type Rod = readonly [Vector3, Vector3];

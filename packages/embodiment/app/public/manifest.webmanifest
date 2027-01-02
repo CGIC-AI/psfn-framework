@@ -1,7 +1,7 @@
 {
   "name": "Embodiment",
   "short_name": "Embodiment",
-  "description": "A figure in a room of her own, to pose, furnish and bring to life.",
+  "description": "A figure in a room of its own, to pose, furnish and bring to life.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

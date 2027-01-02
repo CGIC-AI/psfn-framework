@@ -169,6 +169,29 @@ it('ends each command once when the page stood still for longer than it lasts, w
   expect(results).toHaveLength(9);
 });
 
+it('takes nothing before somebody is there who could do it', () => {
+  const { stage, results, session } = setUp();
+  Object.assign(stage, { abilities: null });
+  session.submit({ id: 'g', action: 'gesture', name: 'wave', hand: 'right' });
+  session.submit(reach);
+  session.submit({ id: 'w', action: 'moveTo', target: 'cup' });
+  vi.advanceTimersByTime(500);
+  expect(results).toEqual(['g rejected unsupported', 'r rejected unsupported', 'w rejected unsupported']);
+  for (const way of [stage.act, stage.reach, stage.go]) expect(way).not.toHaveBeenCalled();
+});
+
+it('decides nothing by itself, so that whoever is connected is the only one that does', () => {
+  const { stage, actions, session } = setUp();
+  const local = new LocalController(actions.scheduler, () => undefined);
+  const asked = (): number => [stage.act, stage.reach, stage.go].reduce((sum, { mock }) => sum + mock.calls.length, 0);
+  vi.advanceTimersByTime(600_000);
+  expect(asked()).toBe(0);
+  session.submit(reach);
+  vi.advanceTimersByTime(100);
+  expect(asked()).toBeGreaterThan(0);
+  expect(local.choices).toContain('Hello');
+});
+
 it('moves with the loop of its stage and starts none of its own', () => {
   const ask = vi.spyOn(globalThis, 'requestAnimationFrame');
   const beat = new Beat();
@@ -393,7 +416,7 @@ it('fetches the cup step by step, each only after the one before, and sets it do
   state = 'succeeded';
   wait();
   local.enter('Pick up cup');
-  expect(tell).toHaveBeenLastCalledWith('She has something in her hand already.');
+  expect(tell).toHaveBeenLastCalledWith('One hand holds something already.');
   local.enter('Set it down');
   wait();
   expect(hands.place).toHaveBeenCalledExactlyOnceWith('right', 'deskPad');
@@ -401,7 +424,7 @@ it('fetches the cup step by step, each only after the one before, and sets it do
   state = 'succeeded';
   wait();
   local.enter('Set it down');
-  expect(tell).toHaveBeenLastCalledWith('There is nothing in her hands.');
+  expect(tell).toHaveBeenLastCalledWith('There is nothing to put down.');
   expect(tell).toHaveBeenCalledTimes(3);
 });
 
@@ -437,7 +460,7 @@ it('keeps her request for the cup until she stands, and drops it when she does n
   for (const [end, says] of [
     [() => { local.enter('Stop'); wait(); local.enter('Resume'); }, []],
     [() => { stage.going = 'blocked'; }, ['Standing up did not work: something is in the way.']],
-    [() => { actions.scheduler.suspend(true); }, ['She did not get up, so the cup stays where it is.']],
+    [() => { actions.scheduler.suspend(true); }, ['Getting up did not work, so the cup stays where it is.']],
   ] as const) {
     actions.scheduler.stop();
     actions.scheduler.resume();

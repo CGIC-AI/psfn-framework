@@ -32,13 +32,13 @@ export function LookPanel(props: EditorProps) {
   return (
     <section className="editor" aria-label="Look">
       <Problem>{problem}</Problem>
-      {stage.wardrobe ? <Clothes {...props} wardrobe={stage.wardrobe} onProblem={setProblem} /> : <p className="editor-hint">This figure came without a package, so she has no other clothes and no sliders.</p>}
+      {stage.wardrobe ? <Clothes {...props} wardrobe={stage.wardrobe} onProblem={setProblem} /> : <p className="editor-hint">This figure came without a package, so it has no other clothes and no sliders.</p>}
       <h3>Picture</h3>
       <Choice legend="Light" options={STAGE_LIGHTS} value={settings.light} onChoose={(light) => { engine.change({ light }); }} />
       <Choice legend="Drawn" options={STAGE_LOOKS} value={settings.look} onChoose={(look) => { engine.change({ look }); }} />
       <Choice legend="Backdrop" options={STAGE_BACKDROPS.filter(one => one !== 'picture')} value={backdrop} onChoose={show} />
       <div className="editor-row"><FileButton label="Your own picture" accept="image/*" onFile={(file) => { show('picture', file); }} /></div>
-      {stage.room && <p className="editor-hint">She is in a room. The backdrop shows when she is not.</p>}
+      {stage.room && <p className="editor-hint">The figure is in a room. The backdrop shows when it is not.</p>}
       <Choice legend="Quality" options={QUALITIES} value={settings.quality} name={one => QUALITY[one]} onChoose={(quality) => { engine.change({ quality }); }} />
       <p className="editor-hint">Another quality begins when the app is opened again.</p>
     </section>
@@ -67,7 +67,7 @@ function Clothes({ project, wardrobe, onProblem }: EditorProps & { readonly ward
         return looks ? withLooks(dressed, looks) : dressed;
       });
     } catch (error) {
-      onProblem(`${said(error)} She keeps what she has on.`);
+      onProblem(`${said(error)} The clothes stay as they are.`);
     } finally {
       // Somebody may have asked for the next change meanwhile.
       setWanted(now => (now === next ? null : now));
@@ -93,7 +93,7 @@ function Clothes({ project, wardrobe, onProblem }: EditorProps & { readonly ward
   return (
     <>
       <h3>Clothes</h3>
-      {slots.length === 0 && <p className="editor-hint">She brought nothing else to wear.</p>}
+      {slots.length === 0 && <p className="editor-hint">This figure brought nothing else to wear.</p>}
       {slots.map((slot) => {
         const choices = wardrobe.choices.filter(one => one.slot === slot).map(({ id }) => id);
         const on = choices.find(id => garments.includes(id)) ?? NOTHING;
@@ -108,18 +108,18 @@ function Clothes({ project, wardrobe, onProblem }: EditorProps & { readonly ward
           />
         );
       })}
-      <p className="editor-hint" role="status">{wanted ? 'She is changing …' : ''}</p>
+      <p className="editor-hint" role="status">{wanted ? 'Changing …' : ''}</p>
       {wardrobe.sliders.length > 0 && <h3>Shape</h3>}
       {wardrobe.sliders.map(({ id, min, max }) => (
         <RangeField key={id} label={title(id)} value={shape[id] ?? 0} min={min} max={max} say={percent} onCommit={(to) => { slide(id, to); }} />
       ))}
       {wardrobe.sliders.length > 0 && (
         <div className="editor-row">
-          <button type="button" disabled={Object.keys(shape).length === 0} onClick={() => { void change('Reset her shape', { garments, shape: {} }, () => wardrobe.wear({ shape: {} })); }}>Reset shape</button>
+          <button type="button" disabled={Object.keys(shape).length === 0} onClick={() => { void change('Reset the shape', { garments, shape: {} }, () => wardrobe.wear({ shape: {} })); }}>Reset shape</button>
         </div>
       )}
       <h3>Looks</h3>
-      <div className="editor-row" role="group" aria-label="Looks that came with her">
+      <div className="editor-row" role="group" aria-label="Looks that came with the figure">
         {wardrobe.presets.map(({ id, ...outfit }) => (
           <button key={id} type="button" onClick={() => { void change(`Wear ${title(id).toLowerCase()}`, outfit, () => wardrobe.wear(outfit)); }}>{title(id)}</button>
         ))}

@@ -31,7 +31,7 @@ async function borrowed(): Promise<readonly StageMotion[]> {
   return readMotions().catch((error: unknown) => { console.error('The motions could not be read.', error); return []; });
 }
 
-/** What she has to do without, in plain words. */
+/** What it has to do without, in plain words. */
 export async function lacks(world: World, assets: Assets): Promise<readonly string[]> {
   try {
     const { names, sidecars } = await packageOf(world, assets);

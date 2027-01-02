@@ -129,6 +129,39 @@ describe('View', () => {
     expect(view.camera.view?.enabled).toBeFalsy();
   });
 
+  it('turns around her with one finger, and comes nearer with the wheel and with two', () => {
+    canvas.setPointerCapture = canvas.releasePointerCapture = () => undefined;
+    Object.defineProperty(canvas, 'clientHeight', { value: 800, configurable: true });
+    const view = viewOf('full');
+    const finger = (type: string, pointerId: number, clientX: number, clientY: number): void => {
+      canvas.dispatchEvent(Object.defineProperties(new PointerEvent(type, { pointerId, pointerType: 'touch', clientX, clientY, button: 0, bubbles: true }), { pageX: { value: clientX }, pageY: { value: clientY } }));
+    };
+    const far = view.distance;
+    finger('pointerdown', 1, 200, 400);
+    finger('pointermove', 1, 300, 400);
+    watch(view, new Vector3());
+    expect(Math.abs(view.camera.position.x)).toBeGreaterThan(0.3);
+    expect(view.distance).toBeCloseTo(far, 2);
+    finger('pointerdown', 2, 300, 500);
+    finger('pointermove', 2, 300, 520);
+    watch(view, new Vector3());
+    const near = view.distance;
+    expect(near).toBeLessThan(far * 0.95);
+    for (const pointer of [1, 2]) finger('pointerup', pointer, 300, 500);
+    for (let turn = 0; turn < 4; turn += 1) canvas.dispatchEvent(new WheelEvent('wheel', { deltaY: 120, cancelable: true }));
+    watch(view, new Vector3());
+    expect(view.distance).toBeGreaterThan(near * 1.05);
+  });
+
+  it('never goes below the floor, from however far away somebody looks up at her', () => {
+    const view = viewOf('full');
+    view.setShot('full', { top: 0.2, bottom: 0.33 });
+    for (let press = 0; press < 9; press += 1) for (const key of ['-', 'ArrowDown']) canvas.dispatchEvent(new KeyboardEvent('keydown', { key }));
+    watch(view, new Vector3());
+    expect(view.distance).toBeGreaterThan(7);
+    expect(view.camera.position.y).toBeCloseTo(0.1, 2);
+  });
+
   it('stays with her while the person looks at her from another side', () => {
     const view = viewOf('bust');
     watch(view, new Vector3(0, -0.5, 0));

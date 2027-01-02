@@ -134,6 +134,9 @@ export class Arm {
   /** Where the wrist is for now. */
   get wrist(): Vector3 { return this.joints[2]; }
 
+  /** Forgets what was in the way. */
+  reset(): void { for (const gone of this.off) gone.set(0, 0, 0); }
+
   /** Takes the pose of the motion, moved by what was in the way a moment ago. */
   begin(dt: number): void {
     const { bones, start, joints, off, lengths, fingers } = this;

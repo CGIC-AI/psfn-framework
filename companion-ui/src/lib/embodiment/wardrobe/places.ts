@@ -65,7 +65,7 @@ export class Places {
    */
   async fix(id: string, data: ArrayBuffer | null): Promise<void> {
     const place = this.named.get(id);
-    if (!place) throw new AvatarModelError(`She has no place "${id}".`);
+    if (!place) throw new AvatarModelError(`There is no place "${id}".`);
     const mine = Symbol(id);
     this.coming.set(id, mine);
     const thing = data && await parse(data);
@@ -91,7 +91,7 @@ export class Places {
 /** Something that goes along with a bone and has the size of the room, whatever the scale of the bone. */
 function placeOn(vrm: VRM, { bone: name, id, local: { p, q } }: Attachment): Object3D {
   const bone = vrm.humanoid.getRawBoneNode(name as VRMHumanBoneName);
-  if (!bone) throw new AvatarModelError(`She has no bone "${name}".`);
+  if (!bone) throw new AvatarModelError(`There is no bone "${name}".`);
   const place = new Object3D();
   place.name = `place ${id}`;
   place.position.copy(bone.getWorldPosition(new Vector3()).add(new Vector3(...p)));

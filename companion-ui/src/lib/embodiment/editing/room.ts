@@ -3,6 +3,7 @@ import type { RoomEdit } from '../documents/room-edits.js';
 import { within } from '../world/place.js';
 import type { Room } from '../world/room.js';
 import type { Scene, Transform } from '../world/scene.js';
+import { TAKEN_AWAY } from '../reach/operations.js';
 import { findTarget, keyWay, localTo, RoomDrag, snapped, snappedInHand, turned, type Grip, type Snap, type Target } from './room-drag.js';
 import type { Point, RoomEditingHost, RoomSubject } from './room-host.js';
 import { pixelAt, RoomMarks } from './room-marks.js';
@@ -198,7 +199,7 @@ class Editor implements RoomEditor {
     const { canvas } = this.host;
     window.addEventListener('pointermove', (event) => { this.move(event); }, { signal });
     window.addEventListener('pointerup', (event) => { this.up(event); }, { signal });
-    for (const type of ['pointercancel', 'lostpointercapture'] as const) {
+    for (const type of TAKEN_AWAY) {
       window.addEventListener(type, (event) => { if (this.moving?.finger?.pointer === event.pointerId) this.cancel(); }, { signal });
     }
     window.addEventListener('blur', () => { if (!this.host.around?.()) this.cancel(); }, { signal });

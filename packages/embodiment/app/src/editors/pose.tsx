@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { EFFECTORS, parsePose, POSE_SCHEMA, type Effector, type PartState, type PinFrame, type SavedPose, type Tool } from '@cgic/psfn-embodiment';
 import type { Transform } from '@cgic/psfn-embodiment/worlds';
 import { said, title } from '../words.js';
@@ -10,16 +11,28 @@ import type { EditorProps } from './props.js';
 import { seenFrom } from './turns.js';
 import { useEditing, useHeard, useWorld } from './use.js';
 
-/** One press moves what is being dragged by this much, in metres. */
-const NEARER = 0.05;
-const DOES_NOT_FIT = 'She cannot hold this pose: where its pins are, her arms and legs do not reach. Nothing has changed.';
-const NOT_NOW = 'That did not work, and nothing has changed. She may not reach that far, something else may hold this part of her, or she sits or walks.';
+/** The slider brings what is being dragged nearer or farther by so much at most, in metres. */
+const DEPTH = 0.4;
+const DOES_NOT_FIT = 'This figure cannot hold the pose: its arms and legs do not reach the pins. Nothing has changed.';
+const NOT_NOW = 'That did not work, and nothing has changed. It may be too far away, something else may hold this part, or the figure sits or walks.';
+/** What there is to know about a saved pose before it is taken. */
+const FITS = {
+  same: 'It was made for a figure built like this one.',
+  fits: 'It was made for another figure, or it does not say for which. This one can hold it, and it may look a little different.',
+  refused: DOES_NOT_FIT,
+} as const;
 const isFoot = (effector: Effector): boolean => effector === 'leftFoot' || effector === 'rightFoot';
 
 function stateOf({ pin, missing }: PartState): string {
-  const how = !pin ? 'Free' : `Pinned to ${pin.frame === 'world' ? 'the room' : 'her'}${pin.turned ? ', turn locked' : ''}`;
+  const how = !pin ? 'Free' : `Pinned to ${pin.frame === 'world' ? 'the room' : 'the figure'}${pin.turned ? ', turn locked' : ''}`;
   const gap = Math.round(missing * 100);
   return gap > 0 ? `${how} · ${gap} cm off` : how;
+}
+/** Closer than this a part is where it shall be, in metres. */
+const THERE = 0.005;
+function limitOf({ target, missing }: PartState): string {
+  if (!target) return 'Nothing leads it, so it is free to move.';
+  return missing < THERE ? 'It is within its reach.' : 'It is at its limit: the joints let it go no further that way.';
 }
 
 /** Where she stands, as what is relative to her counts from there. */
@@ -44,7 +57,7 @@ export function PosePanel({ project, stage }: EditorProps) {
     pose.enable(true);
     const end = pose.onEdit((next) => {
       const { selected, tool } = pose;
-      const doing = label.current ?? `${title(tool)} ${selected ? title(selected).toLowerCase() : 'her'}`;
+      const doing = label.current ?? `${title(tool)} ${selected ? title(selected).toLowerCase() : 'the figure'}`;
       project.commit(doing, one => holdPose(one, next));
     });
     return () => { end(); pose.enable(false); };
@@ -70,10 +83,17 @@ export function PosePanel({ project, stage }: EditorProps) {
   const names = new Set(saved);
   const part = pose.parts.find(({ effector }) => effector === pose.selected);
 
+  const fits = new Map(saved.map(id => [id, stage.poseFit(poses.get(id)!)]));
+  const fitOfListed = listed === null ? null : fits.get(listed) ?? null;
+  const release = (): void => {
+    if (!stage.takePose(null, { keepsPins: true })) { setProblem(NOT_NOW); return; }
+    setProblem(null);
+    project.commit('Release all but the pins', one => takeSaved(one, null));
+  };
   const take = (id: string | null): void => {
     if (!stage.takePose(id === null ? null : poses.get(id)!)) { setProblem(DOES_NOT_FIT); return; }
     setProblem(null);
-    project.commit(id === null ? 'Back to her own movements' : `Take ${title(id)}`, one => takeSaved(one, id));
+    project.commit(id === null ? 'Back to its own movements' : `Take ${title(id)}`, one => takeSaved(one, id));
   };
   const keep = (id: string, held: SavedPose): void => {
     project.commit(`Save ${title(id)}`, one => savePose(one, id, held));
@@ -83,7 +103,7 @@ export function PosePanel({ project, stage }: EditorProps) {
   const save = (name: string): void => {
     const held = stage.pose();
     const id = idOf(name);
-    if (!held) setProblem('She cannot be posed right now, so there is nothing to save.');
+    if (!held) setProblem('The figure cannot be posed right now, so there is nothing to save.');
     else if (!id || isUnsaved(id)) setProblem('This name cannot be used. Begin it with a letter from A to Z.');
     else if (names.has(id)) setAsking({ text: `There is a pose called ${title(id)}. Motions that show it will show the new one.`, yes: 'Replace it', go: () => { keep(id, held); } });
     else keep(id, held);
@@ -93,11 +113,16 @@ export function PosePanel({ project, stage }: EditorProps) {
       const given = await readJson(file);
       const read = parsePose(given);
       if (!read) throw new Error(wrongFile(given, POSE_SCHEMA));
-      if (!stage.takePose(read)) throw new Error(DOES_NOT_FIT);
-      const id = freeId(stemOf(file), one => project.world.poses.has(one));
-      project.commit(`Import ${title(id)}`, one => savePose(one, id, read));
-      setListed(id);
-      setProblem(null);
+      const fit = stage.poseFit(read);
+      if (fit?.fit === 'refused') throw new Error(FITS.refused);
+      const go = (): void => {
+        if (!stage.takePose(read)) { setProblem(DOES_NOT_FIT); return; }
+        const id = freeId(stemOf(file), one => project.world.poses.has(one));
+        project.commit(`Import ${title(id)}`, one => savePose(one, id, read));
+        setListed(id);
+        setProblem(null);
+      };
+      if (fit?.fit === 'fits') setAsking({ text: `${FITS.fits} Nothing has changed yet.`, yes: 'Take it', go }); else go();
     } catch (error) { setProblem(said(error)); }
   };
   const remove = (id: string): void => {
@@ -120,33 +145,31 @@ export function PosePanel({ project, stage }: EditorProps) {
     <section className="editor" aria-label="Pose">
       <Problem>{problem}</Problem>
       {asking && <Question yes={asking.yes} onNo={() => { setAsking(null); }} onYes={() => { setAsking(null); asking.go(); }}>{asking.text}</Question>}
-      <h3>Parts of her</h3>
+      <h3>Parts of the figure</h3>
       <PickList
-        label="Parts of her" selected={pose.selected} empty="She cannot be posed right now. She has to stand still, and to have all of her limbs."
+        label="Parts of the figure" selected={pose.selected} empty="The figure cannot be posed right now. It has to stand still, and to have all of its limbs."
         items={EFFECTORS.flatMap((effector) => { const one = pose.parts.find(given => given.effector === effector); return one ? [{ id: effector, note: stateOf(one) }] : []; })}
         onSelect={(id) => { pose.select(id === pose.selected ? null : EFFECTORS.find(one => one === id)!); }}
       />
       <Choice<Tool> legend="Dragging" options={['move', 'turn']} value={pose.tool} name={tool => (tool === 'move' ? 'Moves it' : 'Turns it')} onChoose={(tool) => { pose.setTool(tool); }} />
-      <div className="editor-row" role="group" aria-label="While you drag">
-        <button type="button" onClick={() => { pose.depth(-NEARER); }}>Nearer</button>
-        <button type="button" onClick={() => { pose.depth(NEARER); }}>Farther</button>
-        <button type="button" onClick={() => { pose.cancel(); }}>Cancel</button>
-      </div>
+      <WhileDragging onDepth={pose.depth} onCancel={pose.cancel} />
       {part && <PartFields key={part.effector} part={part} root={rootOn(stage)} onPlace={(change, frame) => { place(part.effector, change, frame); }} onPin={(pin) => { edit(`${pin ? 'Pin' : 'Free'} ${title(part.effector).toLowerCase()}`, () => pose.pin(part.effector, pin)); }} />}
       <h3>Saved poses</h3>
-      <p className="editor-hint">{snapshot.pose === undefined ? 'She follows her own movements.' : isUnsaved(snapshot.pose) ? 'She holds a pose that is not saved yet.' : `She holds ${title(snapshot.pose)}.`}</p>
+      <p className="editor-hint">{snapshot.pose === undefined ? 'The figure follows its own movements.' : isUnsaved(snapshot.pose) ? 'The figure holds a pose that is not saved yet.' : `The figure holds ${title(snapshot.pose)}.`}</p>
       <NameForm label="Name" submit="Save pose" onName={save} />
       <SavedList
-        label="Saved poses" items={saved.map(id => ({ id, ...(snapshot.pose === id && { note: 'Now' }) }))} selected={listed} onSelect={setListed}
-        empty="Nothing saved yet. Drag one of her hands, give the pose a name and save it."
+        label="Saved poses" items={saved.map(id => ({ id, ...(snapshot.pose === id ? { note: 'Now' } : fits.get(id)?.fit === 'refused' && { note: 'Does not fit' }) }))} selected={listed} onSelect={setListed}
+        empty="Nothing saved yet. Drag a hand, give the pose a name and save it."
         onRename={rename} onRemove={remove}
         onDuplicate={(id) => { project.commit(`Duplicate ${title(id)}`, one => copyPose(one, id)); }}
         onExport={(id) => { saveJson(`${id}.pose.json`, poses.get(id)); }}
       >
-        <button type="button" className="editor-main" onClick={() => { take(listed); }}>Take it</button>
+        {fitOfListed && <p className="editor-hint editor-whole">{FITS[fitOfListed.fit]}</p>}
+        <button type="button" className="editor-main" disabled={fitOfListed?.fit === 'refused'} onClick={() => { take(listed); }}>Take it</button>
       </SavedList>
       <div className="editor-row">
-        <button type="button" disabled={snapshot.pose === undefined && !pose.parts.some(({ pin }) => pin)} onClick={() => { take(null); }}>Back to her own movements</button>
+        <button type="button" disabled={snapshot.pose === undefined && !pose.parts.some(({ pin }) => pin)} onClick={() => { take(null); }}>Back to its own movements</button>
+        <button type="button" disabled={snapshot.pose === undefined || !pose.parts.some(({ pin }) => pin)} onClick={release}>Release all but the pins</button>
         <FileButton label="Import a pose" accept=".json,application/json" onFile={(file) => { void open(file); }} />
       </div>
     </section>
@@ -160,7 +183,8 @@ interface PartFieldsProps {
   readonly onPin: (pin: PartState['pin']) => void;
 }
 
-function PartFields({ part: { effector, pin, target, actual, missing }, root, onPlace, onPin }: PartFieldsProps) {
+function PartFields({ part, root, onPlace, onPin }: PartFieldsProps) {
+  const { effector, pin, target, actual, missing } = part;
   /** What the next pin of a part that is free shall be. */
   const [next, setNext] = useState<NonNullable<PartState['pin']>>({ frame: 'world', turned: isFoot(effector) });
   const { frame, turned } = pin ?? next;
@@ -174,13 +198,38 @@ function PartFields({ part: { effector, pin, target, actual, missing }, root, on
   return (
     <div className="editor-box" role="group" aria-label={title(effector)}>
       <h4>{title(effector)}</h4>
-      <Choice<PinFrame> legend="Counted from" options={['world', 'root']} value={frame} name={one => (one === 'world' ? 'The room' : 'Her')} onChoose={(one) => { change({ frame: one }); }} />
-      <p className="editor-hint">{frame === 'world' ? 'x and z run along the floor, y is up.' : 'x is to her left, y is up, z is the way she looks.'}</p>
+      <Choice<PinFrame> legend="Counted from" options={['world', 'root']} value={frame} name={one => (one === 'world' ? 'The room' : 'The figure')} onChoose={(one) => { change({ frame: one }); }} />
+      <p className="editor-hint">{frame === 'world' ? 'x and z run along the floor, y is up.' : 'x is to the left of the figure, y is up, z is the way it looks.'}</p>
       <PlaceFields value={shown.p} onCommit={([x, y, z]) => { onPlace(({ p, q }) => ({ p: [x === shown.p[0] ? p[0] : x, y === shown.p[1] ? p[1] : y, z === shown.p[2] ? p[2] : z], q }), frame); }} />
       <TurnFields value={shown.q} onCommit={(q) => { onPlace(({ p }) => ({ p, q }), frame); }} />
-      <p className="editor-facts">It is at {real.map(one => one.toFixed(2)).join(', ')} m, <strong>{(missing * 100).toFixed(1)} cm</strong> from where it shall be.</p>
+      <p className="editor-facts">It is at {real.map(one => one.toFixed(2)).join(', ')} m, <strong>{(missing * 100).toFixed(1)} cm</strong> from where it shall be. {limitOf(part)}</p>
       <Switch label="Lock its turn" on={turned} onChange={(on) => { change({ turned: on }); }} />
       <Switch label="Pin it" on={pin !== null} onChange={(on) => { onPin(on ? { frame, turned } : null); }} />
     </div>
   );
+}
+
+/**
+ * Helps the finger that drags: another one changes the depth or gives it all up. With fingers it lies on the picture, where the other hand
+ * can reach it without the first one letting go.
+ */
+function WhileDragging({ onDepth, onCancel }: { readonly onDepth: (by: number) => void; readonly onCancel: () => void }) {
+  const [at, setAt] = useState(0);
+  const picture = globalThis.matchMedia?.('(any-pointer: coarse)').matches ? document.querySelector('.stage') : null;
+  const controls = (
+    <div className={picture ? 'editor editor-over' : 'editor-row'} role="group" aria-label="While you drag">
+      <label className="editor-depth">
+        <span>Nearer</span>
+        <input
+          type="range" aria-label="Depth of what you drag" aria-valuetext={`${Math.round(at * 100)} cm`} min={-DEPTH} max={DEPTH} step={0.01} value={at}
+          onChange={({ target }) => { const next = Number(target.value); setAt(next); onDepth(next - at); }}
+          onPointerUp={() => { setAt(0); }} onBlur={() => { setAt(0); }}
+        />
+        <span>Farther</span>
+      </label>
+      {/* A browser makes no click of a second finger, so its touch has to do. */}
+      <button type="button" onPointerDown={({ pointerType }) => { if (pointerType === 'touch') onCancel(); }} onClick={onCancel}>Cancel</button>
+    </div>
+  );
+  return picture ? createPortal(controls, picture) : controls;
 }

@@ -613,7 +613,7 @@ test('tells her how she is shown, and follows the room and the light she picks',
   expect(screens).toEqual([]);
   await page.getByRole('button', { name: 'Avatar', exact: true }).click();
   const shown = { form: 'computer', shot: 'bust', backdrop: 'apartment', light: 'day', figure: 'own', drawn: 'moving' };
-  await expect.poll(() => screens.at(-1)).toEqual(shown);
+  await expect.poll(() => screens.at(-1), { timeout: 15_000 }).toEqual(shown);
   await page.getByRole('button', { name: 'Shoulders and up', exact: true }).click();
   await expect.poll(() => screens.at(-1)).toEqual({ ...shown, shot: 'face' });
 

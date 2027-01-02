@@ -1,0 +1,769 @@
+{
+ "schema": "psfn.evidence-ledger/1",
+ "states": [
+  "passed",
+  "failed",
+  "blocked",
+  "skipped",
+  "unsupported",
+  "pending-device"
+ ],
+ "scenarios": [
+  {
+   "id": "G01",
+   "title": "Cold start, then a restart without a network",
+   "evidence": "artifacts/G01/<run>/evidence.json",
+   "status": "passed",
+   "run": "20270101T232056Z-5ea1d46c-7d73",
+   "commit": "5ea1d46c074111d43b5ceb97eb1ea58a37d540a5",
+   "dirty": true,
+   "sources": "6acfd5dc341c4b4cd88253ae73cffbe207e66a2db11d8b9a742670ccf0206a6e",
+   "passed": 6,
+   "checks": 6,
+   "retries": 0,
+   "open": []
+  },
+  {
+   "id": "G02",
+   "title": "A full figure, a sparse one, then one that is broken",
+   "evidence": "artifacts/G02/<run>/evidence.json",
+   "status": "passed",
+   "run": "20270101T232056Z-5ea1d46c-7d73",
+   "commit": "5ea1d46c074111d43b5ceb97eb1ea58a37d540a5",
+   "dirty": true,
+   "sources": "6acfd5dc341c4b4cd88253ae73cffbe207e66a2db11d8b9a742670ccf0206a6e",
+   "passed": 5,
+   "checks": 5,
+   "retries": 0,
+   "open": []
+  },
+  {
+   "id": "G03",
+   "title": "Smile, blink, speak, interrupt, speak again",
+   "evidence": "artifacts/G03/<run>/evidence.json",
+   "status": "pending-device",
+   "run": "20270101T232056Z-5ea1d46c-7d73",
+   "commit": "5ea1d46c074111d43b5ceb97eb1ea58a37d540a5",
+   "dirty": true,
+   "sources": "6acfd5dc341c4b4cd88253ae73cffbe207e66a2db11d8b9a742670ccf0206a6e",
+   "passed": 5,
+   "checks": 6,
+   "retries": 0,
+   "open": [
+    "pending-device: what a camera and a microphone record of the mark and of the sound lies together (a device with its own screen and loudspeaker, recorded from outside)"
+   ]
+  },
+  {
+   "id": "G04",
+   "title": "A reach with both ankles planted, on screens of 30, 60, 72 and 90 Hz",
+   "evidence": "artifacts/G04/<run>/evidence.json",
+   "status": "passed",
+   "run": "20270101T232056Z-5ea1d46c-7d73",
+   "commit": "5ea1d46c074111d43b5ceb97eb1ea58a37d540a5",
+   "dirty": true,
+   "sources": "6acfd5dc341c4b4cd88253ae73cffbe207e66a2db11d8b9a742670ccf0206a6e",
+   "passed": 9,
+   "checks": 9,
+   "retries": 0,
+   "open": []
+  },
+  {
+   "id": "G05",
+   "title": "Save a pose, give it up, load it, and try it on somebody else",
+   "evidence": "artifacts/G05/<run>/evidence.json",
+   "status": "passed",
+   "run": "20270101T232056Z-5ea1d46c-7d73",
+   "commit": "5ea1d46c074111d43b5ceb97eb1ea58a37d540a5",
+   "dirty": true,
+   "sources": "6acfd5dc341c4b4cd88253ae73cffbe207e66a2db11d8b9a742670ccf0206a6e",
+   "passed": 5,
+   "checks": 5,
+   "retries": 0,
+   "open": []
+  },
+  {
+   "id": "G06",
+   "title": "Sit, look, be interrupted, stand, find the way blocked, and try again",
+   "evidence": "artifacts/G06/<run>/evidence.json",
+   "status": "passed",
+   "run": "20270101T232056Z-5ea1d46c-7d73",
+   "commit": "5ea1d46c074111d43b5ceb97eb1ea58a37d540a5",
+   "dirty": true,
+   "sources": "6acfd5dc341c4b4cd88253ae73cffbe207e66a2db11d8b9a742670ccf0206a6e",
+   "passed": 7,
+   "checks": 7,
+   "retries": 0,
+   "open": []
+  },
+  {
+   "id": "G07",
+   "title": "Both conversations, broken messages, and a line that is cut off",
+   "evidence": "artifacts/G07/<run>/evidence.json",
+   "status": "passed",
+   "run": "20270101T232056Z-5ea1d46c-7d73",
+   "commit": "5ea1d46c074111d43b5ceb97eb1ea58a37d540a5",
+   "dirty": true,
+   "sources": "6acfd5dc341c4b4cd88253ae73cffbe207e66a2db11d8b9a742670ccf0206a6e",
+   "passed": 6,
+   "checks": 6,
+   "retries": 0,
+   "open": []
+  },
+  {
+   "id": "G08",
+   "title": "Fetch the cup and put it down, also with shorter arms",
+   "evidence": "artifacts/G08/<run>/evidence.json",
+   "status": "passed",
+   "run": "20270101T232056Z-5ea1d46c-7d73",
+   "commit": "5ea1d46c074111d43b5ceb97eb1ea58a37d540a5",
+   "dirty": true,
+   "sources": "6acfd5dc341c4b4cd88253ae73cffbe207e66a2db11d8b9a742670ccf0206a6e",
+   "passed": 4,
+   "checks": 4,
+   "retries": 0,
+   "open": []
+  },
+  {
+   "id": "G09",
+   "title": "An arm against the desk, led by the pose and by forces",
+   "evidence": "artifacts/G09/<run>/evidence.json",
+   "status": "passed",
+   "run": "20270101T232056Z-5ea1d46c-7d73",
+   "commit": "5ea1d46c074111d43b5ceb97eb1ea58a37d540a5",
+   "dirty": true,
+   "sources": "6acfd5dc341c4b4cd88253ae73cffbe207e66a2db11d8b9a742670ccf0206a6e",
+   "passed": 5,
+   "checks": 5,
+   "retries": 0,
+   "open": []
+  },
+  {
+   "id": "G10",
+   "title": "Change clothes and shape, then the figure twenty times",
+   "evidence": "artifacts/G10/<run>/evidence.json",
+   "status": "passed",
+   "run": "20270101T232056Z-5ea1d46c-7d73",
+   "commit": "5ea1d46c074111d43b5ceb97eb1ea58a37d540a5",
+   "dirty": true,
+   "sources": "6acfd5dc341c4b4cd88253ae73cffbe207e66a2db11d8b9a742670ccf0206a6e",
+   "passed": 5,
+   "checks": 5,
+   "retries": 0,
+   "open": []
+  },
+  {
+   "id": "G11",
+   "title": "Arrange the room, take it back, scrub a motion, be cut off while saving, and meet another tab",
+   "evidence": "artifacts/G11/<run>/evidence.json",
+   "status": "passed",
+   "run": "20270101T232056Z-5ea1d46c-7d73",
+   "commit": "5ea1d46c074111d43b5ceb97eb1ea58a37d540a5",
+   "dirty": true,
+   "sources": "6acfd5dc341c4b4cd88253ae73cffbe207e66a2db11d8b9a742670ccf0206a6e",
+   "passed": 7,
+   "checks": 7,
+   "retries": 0,
+   "open": []
+  },
+  {
+   "id": "G12",
+   "title": "Take a world to another browser and go on there",
+   "evidence": "artifacts/G12/<run>/evidence.json",
+   "status": "passed",
+   "run": "20270101T232056Z-5ea1d46c-7d73",
+   "commit": "5ea1d46c074111d43b5ceb97eb1ea58a37d540a5",
+   "dirty": true,
+   "sources": "6acfd5dc341c4b4cd88253ae73cffbe207e66a2db11d8b9a742670ccf0206a6e",
+   "passed": 4,
+   "checks": 4,
+   "retries": 0,
+   "open": []
+  },
+  {
+   "id": "G13",
+   "title": "A finger, keys and a headset; a lost picture, another size, out and in again",
+   "evidence": "artifacts/G13/<run>/evidence.json",
+   "status": "pending-device",
+   "run": "20270101T232056Z-5ea1d46c-7d73",
+   "commit": "5ea1d46c074111d43b5ceb97eb1ea58a37d540a5",
+   "dirty": true,
+   "sources": "6acfd5dc341c4b4cd88253ae73cffbe207e66a2db11d8b9a742670ccf0206a6e",
+   "passed": 5,
+   "checks": 7,
+   "retries": 0,
+   "open": [
+    "pending-device: the same with fingers on glass (a phone)",
+    "pending-device: the same with the controllers of a headset (a headset)"
+   ]
+  },
+  {
+   "id": "G14",
+   "title": "How long each profile lasts",
+   "evidence": "artifacts/G14/<run>/evidence.json",
+   "status": "skipped",
+   "run": "20270101T232056Z-5ea1d46c-7d73",
+   "commit": "5ea1d46c074111d43b5ceb97eb1ea58a37d540a5",
+   "dirty": true,
+   "sources": "6acfd5dc341c4b4cd88253ae73cffbe207e66a2db11d8b9a742670ccf0206a6e",
+   "passed": 2,
+   "checks": 7,
+   "retries": 0,
+   "open": [
+    "skipped: two minutes to warm up and fifteen to measure, in the profile low",
+    "skipped: two minutes to warm up and fifteen to measure, in the profile standard",
+    "skipped: two minutes to warm up and fifteen to measure, in the profile high",
+    "pending-device: the same for a quarter of an hour in the profile low (a phone)",
+    "pending-device: the same for a quarter of an hour at the rate of the headset, with the misses of its compositor (a headset)"
+   ]
+  },
+  {
+   "id": "G15",
+   "title": "Files and controllers that mean harm",
+   "evidence": "artifacts/G15/<run>/evidence.json",
+   "status": "passed",
+   "run": "20270101T232056Z-5ea1d46c-7d73",
+   "commit": "5ea1d46c074111d43b5ceb97eb1ea58a37d540a5",
+   "dirty": true,
+   "sources": "6acfd5dc341c4b4cd88253ae73cffbe207e66a2db11d8b9a742670ccf0206a6e",
+   "passed": 11,
+   "checks": 11,
+   "retries": 0,
+   "open": []
+  }
+ ],
+ "tasks": [
+  {
+   "id": "M0-01",
+   "title": "One workspace that runs",
+   "scenarios": [],
+   "evidence": "artifacts/M0-01/<run>/evidence.json",
+   "status": "skipped",
+   "run": "20270101T232056Z-5ea1d46c-7d73",
+   "commit": "5ea1d46c074111d43b5ceb97eb1ea58a37d540a5",
+   "dirty": true,
+   "sources": "6acfd5dc341c4b4cd88253ae73cffbe207e66a2db11d8b9a742670ccf0206a6e",
+   "passed": 2,
+   "checks": 3,
+   "retries": 0,
+   "open": [
+    "skipped: a fresh checkout installs, checks itself and draws"
+   ]
+  },
+  {
+   "id": "M0-02",
+   "title": "The contracts",
+   "scenarios": [
+    "G07",
+    "G15"
+   ],
+   "evidence": "artifacts/M0-02/<run>/evidence.json",
+   "status": "passed",
+   "run": "20270101T232056Z-5ea1d46c-7d73",
+   "commit": "5ea1d46c074111d43b5ceb97eb1ea58a37d540a5",
+   "dirty": true,
+   "sources": "6acfd5dc341c4b4cd88253ae73cffbe207e66a2db11d8b9a742670ccf0206a6e",
+   "passed": 21,
+   "checks": 21,
+   "retries": 0,
+   "open": []
+  },
+  {
+   "id": "M0-03",
+   "title": "One clock, and packages that go together",
+   "scenarios": [
+    "G04"
+   ],
+   "evidence": "artifacts/M0-03/<run>/evidence.json",
+   "status": "passed",
+   "run": "20270101T232056Z-5ea1d46c-7d73",
+   "commit": "5ea1d46c074111d43b5ceb97eb1ea58a37d540a5",
+   "dirty": true,
+   "sources": "6acfd5dc341c4b4cd88253ae73cffbe207e66a2db11d8b9a742670ccf0206a6e",
+   "passed": 14,
+   "checks": 14,
+   "retries": 0,
+   "open": []
+  },
+  {
+   "id": "M1-01",
+   "title": "Two figures of our own",
+   "scenarios": [
+    "G02",
+    "G15"
+   ],
+   "evidence": "artifacts/M1-01/<run>/evidence.json",
+   "status": "passed",
+   "run": "20270101T232056Z-5ea1d46c-7d73",
+   "commit": "5ea1d46c074111d43b5ceb97eb1ea58a37d540a5",
+   "dirty": true,
+   "sources": "6acfd5dc341c4b4cd88253ae73cffbe207e66a2db11d8b9a742670ccf0206a6e",
+   "passed": 19,
+   "checks": 19,
+   "retries": 0,
+   "open": []
+  },
+  {
+   "id": "M1-02",
+   "title": "A furnished room without a network",
+   "scenarios": [
+    "G01",
+    "G02",
+    "G13"
+   ],
+   "evidence": "artifacts/M1-02/<run>/evidence.json",
+   "status": "pending-device",
+   "run": "20270101T232056Z-5ea1d46c-7d73",
+   "commit": "5ea1d46c074111d43b5ceb97eb1ea58a37d540a5",
+   "dirty": true,
+   "sources": "6acfd5dc341c4b4cd88253ae73cffbe207e66a2db11d8b9a742670ccf0206a6e",
+   "passed": 18,
+   "checks": 20,
+   "retries": 0,
+   "open": [
+    "pending-device: G13: the same with fingers on glass (a phone)",
+    "pending-device: G13: the same with the controllers of a headset (a headset)"
+   ]
+  },
+  {
+   "id": "M1-03",
+   "title": "She comes to life",
+   "scenarios": [
+    "G02",
+    "G03"
+   ],
+   "evidence": "artifacts/M1-03/<run>/evidence.json",
+   "status": "pending-device",
+   "run": "20270101T232056Z-5ea1d46c-7d73",
+   "commit": "5ea1d46c074111d43b5ceb97eb1ea58a37d540a5",
+   "dirty": true,
+   "sources": "6acfd5dc341c4b4cd88253ae73cffbe207e66a2db11d8b9a742670ccf0206a6e",
+   "passed": 12,
+   "checks": 13,
+   "retries": 0,
+   "open": [
+    "pending-device: G03: what a camera and a microphone record of the mark and of the sound lies together (a device with its own screen and loudspeaker, recorded from outside)"
+   ]
+  },
+  {
+   "id": "M1-04",
+   "title": "She speaks, and can be interrupted",
+   "scenarios": [
+    "G01",
+    "G03"
+   ],
+   "evidence": "artifacts/M1-04/<run>/evidence.json",
+   "status": "pending-device",
+   "run": "20270101T232056Z-5ea1d46c-7d73",
+   "commit": "5ea1d46c074111d43b5ceb97eb1ea58a37d540a5",
+   "dirty": true,
+   "sources": "6acfd5dc341c4b4cd88253ae73cffbe207e66a2db11d8b9a742670ccf0206a6e",
+   "passed": 13,
+   "checks": 14,
+   "retries": 0,
+   "open": [
+    "pending-device: G03: what a camera and a microphone record of the mark and of the sound lies together (a device with its own screen and loudspeaker, recorded from outside)"
+   ]
+  },
+  {
+   "id": "M2-01",
+   "title": "Poses by numbers",
+   "scenarios": [
+    "G04"
+   ],
+   "evidence": "artifacts/M2-01/<run>/evidence.json",
+   "status": "passed",
+   "run": "20270101T232056Z-5ea1d46c-7d73",
+   "commit": "5ea1d46c074111d43b5ceb97eb1ea58a37d540a5",
+   "dirty": true,
+   "sources": "6acfd5dc341c4b4cd88253ae73cffbe207e66a2db11d8b9a742670ccf0206a6e",
+   "passed": 11,
+   "checks": 11,
+   "retries": 0,
+   "open": []
+  },
+  {
+   "id": "M2-02",
+   "title": "Take hold, and touch",
+   "scenarios": [
+    "G04",
+    "G09",
+    "G13"
+   ],
+   "evidence": "artifacts/M2-02/<run>/evidence.json",
+   "status": "pending-device",
+   "run": "20270101T232056Z-5ea1d46c-7d73",
+   "commit": "5ea1d46c074111d43b5ceb97eb1ea58a37d540a5",
+   "dirty": true,
+   "sources": "6acfd5dc341c4b4cd88253ae73cffbe207e66a2db11d8b9a742670ccf0206a6e",
+   "passed": 21,
+   "checks": 23,
+   "retries": 0,
+   "open": [
+    "pending-device: G13: the same with fingers on glass (a phone)",
+    "pending-device: G13: the same with the controllers of a headset (a headset)"
+   ]
+  },
+  {
+   "id": "M2-03",
+   "title": "Keep and edit poses",
+   "scenarios": [
+    "G05"
+   ],
+   "evidence": "artifacts/M2-03/<run>/evidence.json",
+   "status": "passed",
+   "run": "20270101T232056Z-5ea1d46c-7d73",
+   "commit": "5ea1d46c074111d43b5ceb97eb1ea58a37d540a5",
+   "dirty": true,
+   "sources": "6acfd5dc341c4b4cd88253ae73cffbe207e66a2db11d8b9a742670ccf0206a6e",
+   "passed": 8,
+   "checks": 8,
+   "retries": 0,
+   "open": []
+  },
+  {
+   "id": "M3-01",
+   "title": "Who may move what",
+   "scenarios": [
+    "G06",
+    "G07"
+   ],
+   "evidence": "artifacts/M3-01/<run>/evidence.json",
+   "status": "passed",
+   "run": "20270101T232056Z-5ea1d46c-7d73",
+   "commit": "5ea1d46c074111d43b5ceb97eb1ea58a37d540a5",
+   "dirty": true,
+   "sources": "6acfd5dc341c4b4cd88253ae73cffbe207e66a2db11d8b9a742670ccf0206a6e",
+   "passed": 15,
+   "checks": 15,
+   "retries": 0,
+   "open": []
+  },
+  {
+   "id": "M3-02",
+   "title": "Walk, sit and stand",
+   "scenarios": [
+    "G06"
+   ],
+   "evidence": "artifacts/M3-02/<run>/evidence.json",
+   "status": "passed",
+   "run": "20270101T232056Z-5ea1d46c-7d73",
+   "commit": "5ea1d46c074111d43b5ceb97eb1ea58a37d540a5",
+   "dirty": true,
+   "sources": "6acfd5dc341c4b4cd88253ae73cffbe207e66a2db11d8b9a742670ccf0206a6e",
+   "passed": 9,
+   "checks": 9,
+   "retries": 0,
+   "open": []
+  },
+  {
+   "id": "M3-03",
+   "title": "A controller that can be exchanged",
+   "scenarios": [
+    "G07",
+    "G15"
+   ],
+   "evidence": "artifacts/M3-03/<run>/evidence.json",
+   "status": "passed",
+   "run": "20270101T232056Z-5ea1d46c-7d73",
+   "commit": "5ea1d46c074111d43b5ceb97eb1ea58a37d540a5",
+   "dirty": true,
+   "sources": "6acfd5dc341c4b4cd88253ae73cffbe207e66a2db11d8b9a742670ccf0206a6e",
+   "passed": 20,
+   "checks": 20,
+   "retries": 0,
+   "open": []
+  },
+  {
+   "id": "M3-04",
+   "title": "A controller that hears what came of it",
+   "scenarios": [
+    "G03",
+    "G06",
+    "G07"
+   ],
+   "evidence": "artifacts/M3-04/<run>/evidence.json",
+   "status": "pending-device",
+   "run": "20270101T232056Z-5ea1d46c-7d73",
+   "commit": "5ea1d46c074111d43b5ceb97eb1ea58a37d540a5",
+   "dirty": true,
+   "sources": "6acfd5dc341c4b4cd88253ae73cffbe207e66a2db11d8b9a742670ccf0206a6e",
+   "passed": 20,
+   "checks": 21,
+   "retries": 0,
+   "open": [
+    "pending-device: G03: what a camera and a microphone record of the mark and of the sound lies together (a device with its own screen and loudspeaker, recorded from outside)"
+   ]
+  },
+  {
+   "id": "M4-01",
+   "title": "A cup",
+   "scenarios": [
+    "G08",
+    "G09"
+   ],
+   "evidence": "artifacts/M4-01/<run>/evidence.json",
+   "status": "passed",
+   "run": "20270101T232056Z-5ea1d46c-7d73",
+   "commit": "5ea1d46c074111d43b5ceb97eb1ea58a37d540a5",
+   "dirty": true,
+   "sources": "6acfd5dc341c4b4cd88253ae73cffbe207e66a2db11d8b9a742670ccf0206a6e",
+   "passed": 11,
+   "checks": 11,
+   "retries": 0,
+   "open": []
+  },
+  {
+   "id": "M4-02",
+   "title": "An arm that gives way",
+   "scenarios": [
+    "G04",
+    "G09"
+   ],
+   "evidence": "artifacts/M4-02/<run>/evidence.json",
+   "status": "passed",
+   "run": "20270101T232056Z-5ea1d46c-7d73",
+   "commit": "5ea1d46c074111d43b5ceb97eb1ea58a37d540a5",
+   "dirty": true,
+   "sources": "6acfd5dc341c4b4cd88253ae73cffbe207e66a2db11d8b9a742670ccf0206a6e",
+   "passed": 16,
+   "checks": 16,
+   "retries": 0,
+   "open": []
+  },
+  {
+   "id": "M4-03",
+   "title": "How much of her may be simulated",
+   "scenarios": [
+    "G04",
+    "G09",
+    "G14"
+   ],
+   "evidence": "artifacts/M4-03/<run>/evidence.json",
+   "status": "skipped",
+   "run": "20270101T232056Z-5ea1d46c-7d73",
+   "commit": "5ea1d46c074111d43b5ceb97eb1ea58a37d540a5",
+   "dirty": true,
+   "sources": "6acfd5dc341c4b4cd88253ae73cffbe207e66a2db11d8b9a742670ccf0206a6e",
+   "passed": 17,
+   "checks": 22,
+   "retries": 0,
+   "open": [
+    "skipped: G14: two minutes to warm up and fifteen to measure, in the profile low",
+    "skipped: G14: two minutes to warm up and fifteen to measure, in the profile standard",
+    "skipped: G14: two minutes to warm up and fifteen to measure, in the profile high",
+    "pending-device: G14: the same for a quarter of an hour in the profile low (a phone)",
+    "pending-device: G14: the same for a quarter of an hour at the rate of the headset, with the misses of its compositor (a headset)"
+   ]
+  },
+  {
+   "id": "M5-01",
+   "title": "What a figure may bring along",
+   "scenarios": [
+    "G02",
+    "G10",
+    "G15"
+   ],
+   "evidence": "artifacts/M5-01/<run>/evidence.json",
+   "status": "passed",
+   "run": "20270101T232056Z-5ea1d46c-7d73",
+   "commit": "5ea1d46c074111d43b5ceb97eb1ea58a37d540a5",
+   "dirty": true,
+   "sources": "6acfd5dc341c4b4cd88253ae73cffbe207e66a2db11d8b9a742670ccf0206a6e",
+   "passed": 24,
+   "checks": 24,
+   "retries": 0,
+   "open": []
+  },
+  {
+   "id": "M5-02",
+   "title": "Clothes and shape",
+   "scenarios": [
+    "G10"
+   ],
+   "evidence": "artifacts/M5-02/<run>/evidence.json",
+   "status": "passed",
+   "run": "20270101T232056Z-5ea1d46c-7d73",
+   "commit": "5ea1d46c074111d43b5ceb97eb1ea58a37d540a5",
+   "dirty": true,
+   "sources": "6acfd5dc341c4b4cd88253ae73cffbe207e66a2db11d8b9a742670ccf0206a6e",
+   "passed": 7,
+   "checks": 7,
+   "retries": 0,
+   "open": []
+  },
+  {
+   "id": "M5-03",
+   "title": "Cloth and what gives way, measured",
+   "scenarios": [
+    "G09",
+    "G10",
+    "G14"
+   ],
+   "evidence": "artifacts/M5-03/<run>/evidence.json",
+   "status": "skipped",
+   "run": "20270101T232056Z-5ea1d46c-7d73",
+   "commit": "5ea1d46c074111d43b5ceb97eb1ea58a37d540a5",
+   "dirty": true,
+   "sources": "6acfd5dc341c4b4cd88253ae73cffbe207e66a2db11d8b9a742670ccf0206a6e",
+   "passed": 14,
+   "checks": 19,
+   "retries": 0,
+   "open": [
+    "skipped: G14: two minutes to warm up and fifteen to measure, in the profile low",
+    "skipped: G14: two minutes to warm up and fifteen to measure, in the profile standard",
+    "skipped: G14: two minutes to warm up and fifteen to measure, in the profile high",
+    "pending-device: G14: the same for a quarter of an hour in the profile low (a phone)",
+    "pending-device: G14: the same for a quarter of an hour at the rate of the headset, with the misses of its compositor (a headset)"
+   ]
+  },
+  {
+   "id": "M6-01",
+   "title": "Saves that are whole or not there",
+   "scenarios": [
+    "G11",
+    "G12"
+   ],
+   "evidence": "artifacts/M6-01/<run>/evidence.json",
+   "status": "passed",
+   "run": "20270101T232056Z-5ea1d46c-7d73",
+   "commit": "5ea1d46c074111d43b5ceb97eb1ea58a37d540a5",
+   "dirty": true,
+   "sources": "6acfd5dc341c4b4cd88253ae73cffbe207e66a2db11d8b9a742670ccf0206a6e",
+   "passed": 13,
+   "checks": 13,
+   "retries": 0,
+   "open": []
+  },
+  {
+   "id": "M6-02",
+   "title": "Rooms and motions",
+   "scenarios": [
+    "G05",
+    "G11"
+   ],
+   "evidence": "artifacts/M6-02/<run>/evidence.json",
+   "status": "passed",
+   "run": "20270101T232056Z-5ea1d46c-7d73",
+   "commit": "5ea1d46c074111d43b5ceb97eb1ea58a37d540a5",
+   "dirty": true,
+   "sources": "6acfd5dc341c4b4cd88253ae73cffbe207e66a2db11d8b9a742670ccf0206a6e",
+   "passed": 14,
+   "checks": 14,
+   "retries": 0,
+   "open": []
+  },
+  {
+   "id": "M6-03",
+   "title": "Take a room along",
+   "scenarios": [
+    "G12",
+    "G15"
+   ],
+   "evidence": "artifacts/M6-03/<run>/evidence.json",
+   "status": "passed",
+   "run": "20270101T232056Z-5ea1d46c-7d73",
+   "commit": "5ea1d46c074111d43b5ceb97eb1ea58a37d540a5",
+   "dirty": true,
+   "sources": "6acfd5dc341c4b4cd88253ae73cffbe207e66a2db11d8b9a742670ccf0206a6e",
+   "passed": 17,
+   "checks": 17,
+   "retries": 0,
+   "open": []
+  },
+  {
+   "id": "M7-01",
+   "title": "In a window of its own",
+   "scenarios": [
+    "G01",
+    "G13",
+    "G15"
+   ],
+   "evidence": "artifacts/M7-01/<run>/evidence.json",
+   "status": "skipped",
+   "run": "20270101T232056Z-5ea1d46c-7d73",
+   "commit": "5ea1d46c074111d43b5ceb97eb1ea58a37d540a5",
+   "dirty": true,
+   "sources": "6acfd5dc341c4b4cd88253ae73cffbe207e66a2db11d8b9a742670ccf0206a6e",
+   "passed": 24,
+   "checks": 30,
+   "retries": 0,
+   "open": [
+    "skipped: it is packed for the desktop of this computer",
+    "skipped: that program is installed and used as a person does",
+    "skipped: the same in the other browsers",
+    "pending-device: on Windows and macOS (a computer with each of them)",
+    "pending-device: G13: the same with fingers on glass (a phone)",
+    "pending-device: G13: the same with the controllers of a headset (a headset)"
+   ]
+  },
+  {
+   "id": "M7-02",
+   "title": "How long it lasts",
+   "scenarios": [
+    "G10",
+    "G13",
+    "G14"
+   ],
+   "evidence": "artifacts/M7-02/<run>/evidence.json",
+   "status": "skipped",
+   "run": "20270101T232056Z-5ea1d46c-7d73",
+   "commit": "5ea1d46c074111d43b5ceb97eb1ea58a37d540a5",
+   "dirty": true,
+   "sources": "6acfd5dc341c4b4cd88253ae73cffbe207e66a2db11d8b9a742670ccf0206a6e",
+   "passed": 13,
+   "checks": 20,
+   "retries": 0,
+   "open": [
+    "pending-device: G13: the same with fingers on glass (a phone)",
+    "pending-device: G13: the same with the controllers of a headset (a headset)",
+    "skipped: G14: two minutes to warm up and fifteen to measure, in the profile low",
+    "skipped: G14: two minutes to warm up and fifteen to measure, in the profile standard",
+    "skipped: G14: two minutes to warm up and fifteen to measure, in the profile high",
+    "pending-device: G14: the same for a quarter of an hour in the profile low (a phone)",
+    "pending-device: G14: the same for a quarter of an hour at the rate of the headset, with the misses of its compositor (a headset)"
+   ]
+  },
+  {
+   "id": "M7-03",
+   "title": "From nothing to something that can be handed out",
+   "scenarios": [
+    "G01",
+    "G02",
+    "G03",
+    "G04",
+    "G05",
+    "G06",
+    "G07",
+    "G08",
+    "G09",
+    "G10",
+    "G11",
+    "G12",
+    "G13",
+    "G14",
+    "G15"
+   ],
+   "evidence": "artifacts/M7-03/<run>/evidence.json",
+   "status": "skipped",
+   "run": "20270101T232056Z-5ea1d46c-7d73",
+   "commit": "5ea1d46c074111d43b5ceb97eb1ea58a37d540a5",
+   "dirty": true,
+   "sources": "6acfd5dc341c4b4cd88253ae73cffbe207e66a2db11d8b9a742670ccf0206a6e",
+   "passed": 86,
+   "checks": 96,
+   "retries": 0,
+   "open": [
+    "skipped: everything from a fresh checkout",
+    "skipped: a package, an app and a desktop program with their digests",
+    "pending-device: G03: what a camera and a microphone record of the mark and of the sound lies together (a device with its own screen and loudspeaker, recorded from outside)",
+    "pending-device: G13: the same with fingers on glass (a phone)",
+    "pending-device: G13: the same with the controllers of a headset (a headset)",
+    "skipped: G14: two minutes to warm up and fifteen to measure, in the profile low",
+    "skipped: G14: two minutes to warm up and fifteen to measure, in the profile standard",
+    "skipped: G14: two minutes to warm up and fifteen to measure, in the profile high",
+    "pending-device: G14: the same for a quarter of an hour in the profile low (a phone)",
+    "pending-device: G14: the same for a quarter of an hour at the rate of the headset, with the misses of its compositor (a headset)"
+   ]
+  }
+ ]
+}

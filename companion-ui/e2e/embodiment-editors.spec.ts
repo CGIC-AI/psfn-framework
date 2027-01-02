@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { build, loadConfigFromFile, preview, type Plugin, type PreviewServer } from 'vite';
+import { HARMLESS, needsChromium } from './browsers.js';
 
 /** The editor panels of the engine's app, on a stage that only keeps its promises and draws nothing. */
 const APP = resolve(import.meta.dirname, '../../packages/embodiment/app/vite.config.ts');
@@ -32,8 +33,8 @@ test.afterAll(async () => {
 const problems: string[] = [];
 test.beforeEach(({ page }) => {
   problems.length = 0;
-  page.on('pageerror', (error) => { problems.push(error.message); });
-  page.on('console', (message) => { if (message.type() === 'error') problems.push(message.text()); });
+  page.on('pageerror', (error) => { if (!HARMLESS.test(error.message)) problems.push(error.message); });
+  page.on('console', (message) => { if (message.type() === 'error' && !HARMLESS.test(message.text())) problems.push(message.text()); });
 });
 test.afterEach(() => { expect(problems).toEqual([]); });
 
@@ -44,7 +45,7 @@ async function open(page: Page, panel: typeof PANELS[number]): Promise<void> {
 /** Everything that a page shows only after something was chosen. */
 async function unfold(page: Page, panel: typeof PANELS[number]): Promise<void> {
   if (panel === 'pose') { await page.getByRole('button', { name: /^Left hand/u }).click(); await page.getByRole('button', { name: 'Arm up' }).click(); }
-  if (panel === 'room') { await page.getByRole('button', { name: /^Cup/u }).click(); await page.getByRole('list', { name: 'Anchors' }).getByRole('button').click(); }
+  if (panel === 'room') { await page.getByRole('button', { name: /^Cup/u }).click(); await page.getByRole('list', { name: 'Anchors' }).getByRole('button').click(); await expect(page.getByRole('button', { name: 'Remove cup grip' })).toBeVisible(); }
   if (panel === 'motion') await page.getByRole('slider', { name: 'Key 2' }).focus();
 }
 /** What the fixture puts on the page, as far as this test looks at it. */
@@ -54,6 +55,7 @@ const middle = async (one: Locator): Promise<readonly [x: number, y: number]> =>
 
 test.describe('on a phone', () => {
   test.use({ viewport: { width: 360, height: 740 }, hasTouch: true, isMobile: true });
+  test.skip(({ browserName }) => browserName === 'firefox', 'unsupported: Playwright has no phone with Firefox.');
   for (const panel of PANELS) {
     test(`${panel}: nothing is too small for a finger, without a name, or wider than the screen`, async ({ page }, testInfo) => {
       await open(page, panel);
@@ -69,13 +71,14 @@ test.describe('on a phone', () => {
         return { small, wide: inspector.scrollWidth > inspector.clientWidth };
       });
       expect(wrong).toEqual({ small: [], wide: false });
-      const unnamed = await page.locator('.editor').ariaSnapshot();
+      const unnamed = (await Promise.all((await page.locator('.editor').all()).map(one => one.ariaSnapshot()))).join('\n');
       expect(unnamed).not.toMatch(/^\s*- (?:button|slider|spinbutton|combobox|textbox|checkbox|radio)(?::|$)/mu);
       await page.screenshot({ path: testInfo.outputPath(`${panel}.png`) });
     });
   }
 
   test('a finger drags a key, and the panel scrolls beside it', async ({ page }) => {
+    needsChromium(page, 'Only Chromium lets a test touch the screen with its fingers.');
     await open(page, 'motion');
     const key = page.getByRole('slider', { name: 'Key 2' });
     await key.scrollIntoViewIfNeeded();
@@ -110,7 +113,8 @@ test.describe('with a mouse and keys', () => {
     const [x, y] = await middle(key);
     await page.mouse.move(x, y);
     await page.mouse.down();
-    await page.mouse.move(x + 500, y, { steps: 4 });
+    // To the edge of the page, which is further than the last moment; beyond it a browser may say nothing of a mouse in a test.
+    await page.mouse.move(995, y, { steps: 4 });
     await page.mouse.up();
     expect(await keysOf(page)).toEqual([0, 60, 120]);
     await key.press('ArrowLeft');
@@ -150,6 +154,7 @@ test.describe('with a mouse and keys', () => {
     const text = await readFile(await download.path(), 'utf8');
     expect(JSON.parse(text)).toMatchObject({ schema: 'psfn.pose/1' });
     await page.getByLabel('Import a pose').setInputFiles({ name: 'arm-up.pose.json', mimeType: 'application/json', buffer: Buffer.from(text) });
+    await page.getByRole('alertdialog').getByRole('button', { name: 'Take it' }).click();
     await expect(page.getByRole('button', { name: 'Arm up 2' })).toBeVisible();
     await page.getByLabel('Import a pose').setInputFiles({ name: 'broken.json', mimeType: 'application/json', buffer: Buffer.from('{') });
     await expect(page.getByRole('alert')).toHaveText('broken.json is no JSON file.');
@@ -161,7 +166,8 @@ test.describe('with a mouse and keys', () => {
       await unfold(page, panel);
       // The Tab key goes over all keys of the motion and so chooses the last one.
       if (panel === 'motion') await page.getByRole('slider', { name: 'Key 3' }).click();
-      await page.evaluate(() => { (document.activeElement as HTMLElement | null)?.blur(); });
+      // The Tab key begins at the top of the page, whatever had it last.
+      await page.evaluate(() => { document.body.tabIndex = -1; document.body.focus(); });
       const groups = new Set<string>();
       const wanted = await page.evaluate(() => {
         // Of a group of radio buttons the Tab key finds one, and with the arrow keys it goes on.

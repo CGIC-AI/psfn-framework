@@ -7,7 +7,7 @@
  "machine": {
   "processor": "AMD Ryzen Threadripper PRO 7965WX 24-Cores",
   "threads": 48,
-  "system": "linux 6.8.0-155-generic"
+  "system": "linux 6.8.0-163-generic"
  },
  "versions": {
   "node": "24.24.0",
@@ -18,7 +18,7 @@
  },
  "files": {
   "figure": "d5f4d16a22b5e12b5bcd35a4c5d50b7aa2a7197a76f6130a9924ccd43b70ba8b",
-  "solver": "37b54810e2c87d3cecce0a56854d88bce44cb29afe2dafca49d3f317d45b3341",
+  "solver": "0efa4afd0f08a35b92981649af8d9fd78b976395eda887359113975c67ff0771",
   "rapier": "fca22b2f33d4e88d2992215f42df6312093476db7fea4197816fb8e4ce17cba4"
  },
  "gates": {
@@ -37,17 +37,17 @@
    "slower": 1,
    "budget": 1,
    "mean": {
-    "nothing": 0.014,
-    "one arm": 0.036,
-    "both arms": 0.036,
-    "arms and torso": 0.043,
-    "arms and torso, with weight": 0.043,
-    "hips on planted legs": 0.035,
-    "hips on planted legs, with weight": 0.035,
-    "both arms, and hips on planted legs": 0.064,
-    "all but planted feet": 0.063,
-    "all but planted feet, with weight": 0.065,
-    "all of her on loose feet, with weight": 0.079
+    "nothing": 0.011,
+    "one arm": 0.024,
+    "both arms": 0.029,
+    "arms and torso": 0.036,
+    "arms and torso, with weight": 0.035,
+    "hips on planted legs": 0.027,
+    "hips on planted legs, with weight": 0.029,
+    "both arms, and hips on planted legs": 0.046,
+    "all but planted feet": 0.049,
+    "all but planted feet, with weight": 0.053,
+    "all of her on loose feet, with weight": 0.062
    },
    "stable": [
     "one arm",
@@ -59,17 +59,17 @@
    "slower": 4,
    "budget": 2,
    "mean": {
-    "nothing": 0.066,
-    "one arm": 0.123,
-    "both arms": 0.148,
-    "arms and torso": 0.157,
-    "arms and torso, with weight": 0.18,
-    "hips on planted legs": 0.145,
-    "hips on planted legs, with weight": 0.134,
-    "both arms, and hips on planted legs": 0.233,
-    "all but planted feet": 0.257,
-    "all but planted feet, with weight": 0.283,
-    "all of her on loose feet, with weight": 0.325
+    "nothing": 0.043,
+    "one arm": 0.093,
+    "both arms": 0.123,
+    "arms and torso": 0.14,
+    "arms and torso, with weight": 0.142,
+    "hips on planted legs": 0.118,
+    "hips on planted legs, with weight": 0.12,
+    "both arms, and hips on planted legs": 0.192,
+    "all but planted feet": 0.216,
+    "all but planted feet, with weight": 0.225,
+    "all of her on loose feet, with weight": 0.266
    },
    "stable": [
     "one arm",
@@ -81,17 +81,17 @@
    "slower": 10,
    "budget": 2,
    "mean": {
-    "nothing": 0.131,
-    "one arm": 0.351,
-    "both arms": 0.367,
-    "arms and torso": 0.482,
-    "arms and torso, with weight": 0.479,
-    "hips on planted legs": 0.356,
-    "hips on planted legs, with weight": 0.365,
-    "both arms, and hips on planted legs": 0.657,
-    "all but planted feet": 0.756,
-    "all but planted feet, with weight": 0.729,
-    "all of her on loose feet, with weight": 0.865
+    "nothing": 0.121,
+    "one arm": 0.241,
+    "both arms": 0.298,
+    "arms and torso": 0.368,
+    "arms and torso, with weight": 0.374,
+    "hips on planted legs": 0.315,
+    "hips on planted legs, with weight": 0.305,
+    "both arms, and hips on planted legs": 0.491,
+    "all but planted feet": 0.557,
+    "all but planted feet, with weight": 0.597,
+    "all of her on loose feet, with weight": 0.661
    },
    "stable": [
     "one arm",
@@ -147,11 +147,11 @@
    "cost": {
     "runs": 3,
     "step": {
-     "least": 0.01146,
-     "p50": 0.01153,
-     "p95": 0.01813
+     "least": 0.01099,
+     "p50": 0.01119,
+     "p95": 0.01355
     },
-    "mean": 0.01256
+    "mean": 0.01155
    },
    "misses": [],
    "excess": null
@@ -186,11 +186,11 @@
    "cost": {
     "runs": 3,
     "step": {
-     "least": 0.02475,
-     "p50": 0.02563,
-     "p95": 0.04363
+     "least": 0.02323,
+     "p50": 0.0233,
+     "p95": 0.03164
     },
-    "mean": 0.02987
+    "mean": 0.02498
    },
    "misses": [],
    "excess": null
@@ -225,11 +225,11 @@
    "cost": {
     "runs": 3,
     "step": {
-     "least": 0.03236,
-     "p50": 0.03317,
-     "p95": 0.05829
+     "least": 0.03054,
+     "p50": 0.03058,
+     "p95": 0.04045
     },
-    "mean": 0.03978
+    "mean": 0.03255
    },
    "misses": [],
    "excess": null
@@ -275,11 +275,11 @@
    "cost": {
     "runs": 3,
     "step": {
-     "least": 0.03757,
-     "p50": 0.03888,
-     "p95": 0.05921
+     "least": 0.03522,
+     "p50": 0.0374,
+     "p95": 0.04675
     },
-    "mean": 0.04297
+    "mean": 0.03911
    },
    "misses": [
     "failures"
@@ -327,11 +327,11 @@
    "cost": {
     "runs": 3,
     "step": {
-     "least": 0.03764,
-     "p50": 0.03898,
-     "p95": 0.06924
+     "least": 0.03416,
+     "p50": 0.03643,
+     "p95": 0.04673
     },
-    "mean": 0.04569
+    "mean": 0.03801
    },
    "misses": [
     "failures",
@@ -370,11 +370,11 @@
    "cost": {
     "runs": 3,
     "step": {
-     "least": 0.03047,
-     "p50": 0.03117,
-     "p95": 0.05524
+     "least": 0.0274,
+     "p50": 0.03039,
+     "p95": 0.03768
     },
-    "mean": 0.03538
+    "mean": 0.03185
    },
    "misses": [
     "torn"
@@ -411,11 +411,11 @@
    "cost": {
     "runs": 3,
     "step": {
-     "least": 0.03054,
-     "p50": 0.03061,
-     "p95": 0.04997
+     "least": 0.02716,
+     "p50": 0.02735,
+     "p95": 0.03318
     },
-    "mean": 0.03366
+    "mean": 0.02854
    },
    "misses": [
     "torn"
@@ -452,11 +452,11 @@
    "cost": {
     "runs": 3,
     "step": {
-     "least": 0.05068,
-     "p50": 0.05625,
-     "p95": 0.10198
+     "least": 0.04459,
+     "p50": 0.0457,
+     "p95": 0.05678
     },
-    "mean": 0.06837
+    "mean": 0.04816
    },
    "misses": [
     "torn"
@@ -493,11 +493,11 @@
    "cost": {
     "runs": 3,
     "step": {
-     "least": 0.05958,
-     "p50": 0.06003,
-     "p95": 0.10304
+     "least": 0.05542,
+     "p50": 0.05805,
+     "p95": 0.06971
     },
-    "mean": 0.06881
+    "mean": 0.06002
    },
    "misses": [
     "returns",
@@ -556,11 +556,11 @@
    "cost": {
     "runs": 3,
     "step": {
-     "least": 0.06166,
-     "p50": 0.06433,
-     "p95": 0.12007
+     "least": 0.05522,
+     "p50": 0.05831,
+     "p95": 0.0784
     },
-    "mean": 0.07561
+    "mean": 0.0624
    },
    "misses": [
     "failures",
@@ -640,11 +640,11 @@
    "cost": {
     "runs": 3,
     "step": {
-     "least": 0.07446,
-     "p50": 0.07861,
-     "p95": 0.13592
+     "least": 0.06568,
+     "p50": 0.06741,
+     "p95": 0.07814
     },
-    "mean": 0.09264
+    "mean": 0.06896
    },
    "misses": [
     "failures",
@@ -656,8 +656,8 @@
   }
  ],
  "load": [
-  33.2,
-  32.8,
-  32.1
+  4.5,
+  4.2,
+  4.2
  ]
 }

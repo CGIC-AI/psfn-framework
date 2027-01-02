@@ -39,7 +39,7 @@
 
 .editor-choice { display: flex; flex-wrap: wrap; gap: .4rem; }
 /* Out of sight, but still there for the keyboard and for screen readers. */
-.editor-choice input, .editor-button input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+.editor-choice input, .editor-button input { position: absolute; width: 1px; height: 1px; overflow: hidden; opacity: 0; pointer-events: none; }
 .editor-choice label:has(:checked) { border-color: var(--accent); background: var(--accent); color: var(--on-accent); font-weight: 600; }
 .editor-choice label:has(:checked)::before { content: '✓'; margin-right: .35rem; }
 .editor-switch { display: flex; align-items: center; gap: .6rem; min-height: 2.75rem; cursor: pointer; }
@@ -87,4 +87,19 @@
 /* A mouse needs less room than a finger. */
 @media (hover: hover) and (pointer: fine) {
   .editor button:not(.editor-key), .editor-button, .editor-choice label, .editor-switch, .editor-range, .editor-time, .editor :is(input:is([type='number'], [type='text']), select) { min-height: 2.25rem; }
+}
+
+.editor-whole { flex: 1 1 100%; }
+.editor-depth { display: flex; flex: 1 1 12rem; align-items: center; gap: .5rem; color: var(--quiet); font-size: .85rem; }
+.editor-depth input { flex: 1; min-width: 0; min-height: 2.75rem; margin: 0; }
+/* On the picture, under the thumb of the hand that does not drag. Up is away. */
+.editor-over { position: absolute; top: .6rem; right: .6rem; align-items: center; gap: .3rem; padding: .5rem .3rem .3rem; border-radius: 1rem; background: color-mix(in srgb, var(--field) 92%, transparent); box-shadow: var(--shade); }
+.editor-over .editor-depth { flex: none; flex-direction: column-reverse; gap: .2rem; }
+.editor-over input { flex: none; width: 2.75rem; height: clamp(5rem, 18dvh, 10rem); writing-mode: vertical-lr; direction: rtl; touch-action: none; }
+.editor.editor-over button { padding: .3rem .5rem; font-size: .85rem; }
+/* Where the picture is low, it may not cover the buttons that are always at hand. */
+@media (max-height: 45rem) and (orientation: portrait) {
+  .editor-over { padding: .2rem; gap: 0; }
+  .editor-over .editor-depth span { display: none; }
+  .editor-over input { height: 4.25rem; min-height: 0; }
 }

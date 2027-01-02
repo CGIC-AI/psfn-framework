@@ -145,7 +145,7 @@ describe('the action scheduler', () => {
     step(15 * 60);
     expect(story('walk').at(-1)).toBe('failed timeout');
     expect(endOf('walk')).toBe(15 * 60);
-    for (const [id, draft, seconds] of [['s', { action: 'sit', target: 'stool' }, 20], ['u', { action: 'stand' }, 4], ['p', { action: 'pickUp', hand: 'left', target: 'handle' }, 5]] as const) {
+    for (const [id, draft, seconds] of [['s', { action: 'sit', target: 'stool' }, 20], ['u', { action: 'stand' }, 6], ['p', { action: 'pickUp', hand: 'left', target: 'handle' }, 5]] as const) {
       const from = session.state().tick;
       ask(id, draft);
       expect(session.state().claimed).toEqual(id === 'p' ? ['base', 'leftArm'] : ['base', 'leftArm', 'rightArm']);

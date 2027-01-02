@@ -52,7 +52,7 @@
     }
   },
   "files": [
-    {"path":"companion-ui/src/lib/embodiment/physics/solver.wasm","grant":"physics","sha256":"37b54810e2c87d3cecce0a56854d88bce44cb29afe2dafca49d3f317d45b3341"},
+    {"path":"companion-ui/src/lib/embodiment/physics/solver.wasm","grant":"physics","sha256":"0efa4afd0f08a35b92981649af8d9fd78b976395eda887359113975c67ff0771"},
     {"path":"companion-ui/src/lib/embodiment/room/apartment.glb","grant":"room","sha256":"8c23d440a640a1148c8631d0aa1667c5976fcda5167ae818631caca645127a07"},
     {"path":"companion-ui/src/lib/embodiment/room/light-high-sun.webp","grant":"room","sha256":"94dd374973ca50c078cdfb91330c530cce128b9aeb9989663bc0b740256e8684"},
     {"path":"companion-ui/src/lib/embodiment/room/light-lamp.webp","grant":"room","sha256":"6c0a6aa8bc4fe171fc0d558d2cc083f59c1d39bbe068f8ba0ea35a9e5ad648c9"},
@@ -64,7 +64,7 @@
     {"path":"packages/embodiment/app/public/icon-192.png","grant":"icon","sha256":"f1c3810b8650a3c8118c5425b64191d34f174e35705f1049feb5f100af29201a"},
     {"path":"packages/embodiment/app/public/icon-512.png","grant":"icon","sha256":"89eb833a78550615843ad2b38ae1b23c8b4f3f3bea8f0675515f4827699b8a4d"},
     {"path":"packages/embodiment/app/public/icon.svg","grant":"icon","sha256":"2c623b69fee50dcd77dace1ea60c017c4b7bcea732f1b5850f58feda255231f3"},
-    {"path":"packages/embodiment/app/src/start.webp","grant":"picture","sha256":"f624ca7da7d612989915131ca4a50c0fcac263282d5da66e38e7e8c9d503f898","shows":{"packages/embodiment/sample/figure.vrm":"d5f4d16a22b5e12b5bcd35a4c5d50b7aa2a7197a76f6130a9924ccd43b70ba8b"}},
+    {"path":"packages/embodiment/app/src/start.webp","grant":"picture","sha256":"b9284fd85d1385c46e01e02332d436d4408a77de2a9569e0c034536eac58e98e","shows":{"packages/embodiment/sample/figure.vrm":"d5f4d16a22b5e12b5bcd35a4c5d50b7aa2a7197a76f6130a9924ccd43b70ba8b"}},
     {"path":"packages/embodiment/demo/icon.svg","grant":"icon","sha256":"7edf95d41b9093631d9845af876030425aeea1afb4fd734a99775a7d99e8d758"},
     {"path":"packages/embodiment/desktop/icons/128x128.png","grant":"icon","sha256":"ba39cfd4e768fe851cac408a96df5d28d58dc8297d0808e3c4a7e92b2f41566b"},
     {"path":"packages/embodiment/desktop/icons/128x128@2x.png","grant":"icon","sha256":"a5f1c345e596334666593b8a56e59aa3711c7bdd083b134eb2ee3e79fac7557e"},

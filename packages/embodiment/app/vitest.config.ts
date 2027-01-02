@@ -11,6 +11,7 @@ export default {
     vitest: resolve(INTERFACE, 'node_modules/vitest'),
     '@testing-library/react': resolve(INTERFACE, 'node_modules/@testing-library/react'),
   } },
+  define: app.define,
   esbuild: app.esbuild,
   test: { environment: 'jsdom', include: ['src/**/*.test.{ts,tsx}'] },
 };

@@ -2,6 +2,7 @@ import { expect, test, type BrowserContext, type Page } from '@playwright/test';
 import type { Scene } from '../src/lib/embodiment/index.js';
 import { STUDIO } from '../src/lib/embodiment/world/studio.js';
 import type {} from './fixtures/embodied-world.js';
+import { REMARK } from './browsers.js';
 import { startDevServer } from './fixtures/dev-server.js';
 
 /**
@@ -22,7 +23,7 @@ const WALLED: Scene = { ...STUDIO, objects: [...STUDIO.objects, { id: 'wall', sh
 async function enter(context: BrowserContext): Promise<{ readonly page: Page; readonly complaints: string[]; readonly known: string }> {
   const page = await context.newPage();
   const complaints: string[] = [];
-  page.on('console', (message) => { if (['error', 'warning'].includes(message.type()) && !message.text().includes('ReadPixels')) complaints.push(message.text()); });
+  page.on('console', (message) => { if (['error', 'warning'].includes(message.type()) && !REMARK.test(message.text())) complaints.push(message.text()); });
   page.on('pageerror', (error) => { complaints.push(error.message); });
   await page.clock.install();
   await page.goto(`${server.origin}/companion-ui/e2e/fixtures/embodied-world.html`);

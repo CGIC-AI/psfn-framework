@@ -1,7 +1,10 @@
-import type { StageMotion } from '@cgic/psfn-embodiment';
-import { motionsOf, openAvatar } from '@cgic/psfn-embodiment/worlds';
+import { parsePose, type SavedPose, type StageMotion } from '@cgic/psfn-embodiment';
+import { motionsOf, openAvatar, parseClip, type Clip } from '@cgic/psfn-embodiment/worlds';
 import { fromPackage, type Candidate } from './candidate.js';
+import prepared from './sample-world.json';
 
+/** How the figure of the package is called in its list. */
+export const SAMPLE_ID = 'sampleFigure';
 const FOLDER = '../../sample/';
 /** Addresses of the files, by their path. */
 const ADDRESSES = import.meta.glob<string>(
@@ -14,8 +17,14 @@ async function read(path: string): Promise<ArrayBuffer> {
   return response.arrayBuffer();
 }
 
-/** The figure that comes with the package, with her clothes and motions. */
-export const readSample = (progress: (done: number, of: number) => void): Promise<Candidate> => fromPackage(read, true, progress);
+const POSES = new Map(Object.entries(prepared.poses).map(([id, pose]): [string, SavedPose] => [id, parsePose(pose)!]));
+const CLIPS = prepared.clips.map((clip): Clip => parseClip(clip)!);
+
+/** The figure that comes with the package, with her clothes and motions, and a few poses with a motion made of them to begin with. */
+export async function readSample(progress: (done: number, of: number) => void): Promise<Candidate> {
+  const candidate = await fromPackage(read, true, progress);
+  return { ...candidate, world: { ...candidate.world, poses: POSES, clips: CLIPS } };
+}
 
 let motions: Promise<readonly StageMotion[]> | undefined;
 /** Her motions fit every figure. */

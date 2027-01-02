@@ -69,6 +69,7 @@ test('detects specialist validation scopes', () => {
       supply_chain: true,
       admin_ui: true,
       companion_ui: true,
+      embodiment: false,
       satellite_hub: false,
       evals: false,
       root_build_contract: false,
@@ -86,6 +87,7 @@ test('leaves unrelated source changes on the core CI path', () => {
     supply_chain: false,
     admin_ui: false,
     companion_ui: false,
+    embodiment: false,
     satellite_hub: false,
     evals: false,
     root_build_contract: false,
@@ -179,6 +181,19 @@ test('selects imported packages and their explicit root dependency manifests', (
     assert.equal(detectChangeScope([path]).admin_ui, true, path);
   }
   assert.equal(detectChangeScope(['companion-ui/src/ui/App.tsx']).admin_ui, false);
+
+  for (const path of [
+    'packages/embodiment/app/src/engine.ts',
+    'packages/embodiment/sample/figure.vrm',
+    'companion-ui/src/lib/embodiment/stage.ts',
+    'companion-ui/package-lock.json',
+  ]) {
+    const scope = detectChangeScope([path]);
+    assert.equal(scope.embodiment, true, path);
+    assert.equal(scope.clean_environment, true, path);
+    assert.equal(scope.root_runtime, false, path);
+  }
+  assert.equal(detectChangeScope(['packages/core/src/index.ts']).embodiment, false);
 
   const protocol = detectChangeScope(['companion-ui/src/lib/protocol/events.ts']);
   assert.equal(protocol.companion_ui, true);

@@ -24,10 +24,10 @@ it('makes names that a document accepts', () => {
 it('reads who made a model and whether it may be passed on', () => {
   const meta = { name: 'Juno', authors: ['One', 'Two'], licenseUrl: 'https://example.org/licence', allowRedistribution: true };
   expect(readNotes(glb({ extensions: { VRMC_vrm: { meta } } }))).toMatchObject({
-    title: 'Juno', license: 'https://example.org/licence', mayShare: true, lines: ['Made by One, Two.', 'Licence: https://example.org/licence', 'Its author allows to pass it on.'],
+    title: 'Juno', license: 'https://example.org/licence', lines: ['Made by One, Two.', 'Licence: https://example.org/licence', 'Its author allows to pass it on.'],
   });
-  expect(readNotes(glb({ extensions: { VRM: { meta: { title: 'Old', licenseName: 'CC0' } } } }))).toMatchObject({ title: 'Old', license: 'CC0', mayShare: false });
-  expect(readNotes(new ArrayBuffer(3))).toMatchObject({ title: null, mayShare: false });
+  expect(readNotes(glb({ extensions: { VRM: { meta: { title: 'Old', licenseName: 'CC0' } } } }))).toMatchObject({ title: 'Old', license: 'CC0' });
+  expect(readNotes(new ArrayBuffer(3))).toMatchObject({ title: null, license: 'Not stated' });
 });
 
 it('makes a whole world around a single file', async () => {
@@ -37,6 +37,13 @@ it('makes a whole world around a single file', async () => {
   expect(brokenReferences(world)).toEqual([]);
   expect([...assets.keys()]).toEqual([world.files[0]!.sha256]);
   expect(world.files[0]!.mayShare).toBe(false);
+});
+
+it('leaves it to the person whether a figure may be passed on, whatever its file says', async () => {
+  const meta = { name: 'Juno', authors: ['One'], licenseUrl: 'https://example.org/licence', allowRedistribution: true };
+  const { world, notes } = await fromModel(file(glb({ extensions: { VRMC_vrm: { meta } } }), 'figure.vrm'));
+  expect(notes).toContain('Its author allows to pass it on.');
+  expect(world.files.map(({ mayShare }) => mayShare)).toEqual([false]);
 });
 
 it('refuses what is no figure, in words', async () => {

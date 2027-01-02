@@ -1,9 +1,13 @@
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { Euler, Vector3, type Object3D } from 'three';
 import { describe, expect, it } from 'vitest';
 import type { VRM, VRMHumanBoneName } from '@pixiv/three-vrm';
-import { loadModel } from '../load-model.js';
-import { solidModel } from '../model-fixture.js';
+import { seeded } from '../chance.js';
+import { Companion } from '../companion.js';
+import { loadModel, type LoadedModel } from '../load-model.js';
+import { modelBuffer, solidModel } from '../model-fixture.js';
 import { Hands } from '../hands.js';
 import { Contact } from './contact.js';
 import { swinging } from './figure.js';
@@ -149,5 +153,67 @@ describe('Contact', () => {
       const place = vrm.scene.getObjectByName(name)!.getWorldPosition(new Vector3());
       expect(shell.ask(place, ['torso'], probe) ? probe.distance : 1).toBeGreaterThan(0.006);
     }
+  });
+
+  const read = (name: string): Buffer => readFileSync(resolve(import.meta.dirname, '../../../../../packages/embodiment/sample', name));
+  /** The sample figure with her clothes, without their pictures, which nothing here could read. */
+  async function sample(): Promise<{ model: LoadedModel; vrm: VRM; materials: Record<string, string> }> {
+    const file = read('figure.vrm');
+    const size = file.readUInt32LE(12);
+    const json = JSON.parse(file.subarray(20, 20 + size).toString()) as { images?: unknown; textures?: unknown; materials: { name: string }[] };
+    delete json.images; delete json.textures;
+    json.materials = json.materials.map(({ name }) => ({ name }));
+    const model = await loadModel(modelBuffer(json, new Uint8Array(file.subarray(28 + size))), new AbortController().signal);
+    const { materials } = JSON.parse(read('sidecars/body.json').toString()) as { materials: Record<string, string> };
+    return { model, vrm: model.vrm!, materials };
+  }
+  async function dressed(feels: boolean): Promise<{ contact: Contact; hang: (pictures: number, turned: number) => Vector3[] }> {
+    const { vrm, materials } = await sample();
+    vrm.scene.updateMatrixWorld(true);
+    const contact = await Contact.of(vrm, materials, 1);
+    return {
+      contact,
+      hang: (pictures, turned) => Array.from({ length: pictures }, () => {
+        vrm.humanoid.resetNormalizedPose();
+        vrm.humanoid.getNormalizedBoneNode('leftUpperArm')!.rotation.z = turned;
+        vrm.humanoid.autoUpdateHumanBones = true;
+        vrm.humanoid.update();
+        if (feels) contact.advance(1 / 60, null);
+        vrm.humanoid.autoUpdateHumanBones = false;
+        vrm.update(1 / 60);
+        vrm.scene.updateMatrixWorld(true);
+        return vrm.humanoid.getRawBoneNode('leftHand')!.getWorldPosition(new Vector3());
+      }),
+    };
+  }
+
+  it('lets her hands hang still beside a wide skirt while she breathes', async () => {
+    const { model, vrm, materials } = await sample();
+    const companion = await Companion.from(model, vrm, { roles: materials, random: seeded(7) });
+    await companion.learn([{ id: 'breathing', kind: 'idle', loop: true, data: new Uint8Array(read('motions/breathing.vrma')).buffer }], new AbortController().signal);
+    let most = 0;
+    for (const side of ['left', 'right'] as const) {
+      const was = new Vector3();
+      for (let picture = 0; picture < 240; picture += 1) {
+        companion.advance(1 / 60, new Vector3(0, 1.3, 3), false);
+        const now = vrm.humanoid.getRawBoneNode(`${side}Hand`)!.getWorldPosition(new Vector3());
+        if (picture > 60) most = Math.max(most, now.distanceTo(was));
+        was.copy(now);
+      }
+    }
+    // The cloth goes on below where a hand could rest on it. Its edge there is none, and pushes nobody.
+    expect(most).toBeLessThan(0.002);
+  });
+
+  it('keeps a hand out of a skirt that it is led into, and forgets that with a new beginning', async () => {
+    const [feeling, free] = [await dressed(true), await dressed(false)];
+    const strayed = (turned: number): number[] => {
+      const [own] = free.hang(1, turned);
+      return feeling.hang(90, turned).slice(30).map(hand => hand.distanceTo(own!));
+    };
+    const led = strayed(-1.5);
+    expect(Math.min(...led)).toBeGreaterThan(0.03);
+    feeling.contact.reset();
+    expect(feeling.hang(1, -0.5)[0]!.distanceTo(free.hang(1, -0.5)[0]!)).toBeLessThan(1e-3);
   });
 });

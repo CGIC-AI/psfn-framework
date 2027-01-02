@@ -173,7 +173,8 @@ export function deadlineOf(command: Command): number {
     case 'say': return ticksFor(65_000);
     case 'moveTo': return ticksFor(15_000);
     case 'sit': return ticksFor(20_000);
-    case 'stand': return ticksFor(4000);
+    // It takes her 3.5 s, and a body that is drawn too rarely falls behind this clock.
+    case 'stand': return ticksFor(6000);
     case 'pickUp':
     case 'place': return ticksFor(5000);
   }

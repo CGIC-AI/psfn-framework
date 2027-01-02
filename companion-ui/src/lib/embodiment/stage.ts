@@ -279,8 +279,8 @@ export interface EmbodimentStage {
    * reach, or refused, and why. Null when nobody can be posed.
    */
   poseFit: (pose: SavedPose) => PoseFit | null;
-  /** Lets her hold a saved pose instead of her motion; null gives her back to it and frees all pins. Either ends a clip that she shows. False, and no change, when the pose is broken or does not fit her. */
-  takePose: (pose: SavedPose | null) => boolean;
+  /** Lets her hold a saved pose instead of her motion; null gives her back to it and frees all pins, unless `keepsPins` leaves those where they are. Either ends a clip that she shows. False, and no change, when the pose is broken or does not fit her. */
+  takePose: (pose: SavedPose | null, options?: { readonly keepsPins?: boolean }) => boolean;
   dispose: () => void;
 }
 
@@ -776,7 +776,7 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
       renderer, scene: studio.scene,
       refusal: () => ended.aborted || !performer ? 'Nobody is here yet.'
         : lost ? 'The 3D view was interrupted. Try again in a moment.'
-          : paused ? 'She is paused. Let her go on first.'
+          : paused ? 'The figure is paused. Let it go on first.'
             : live.busy || headsetBusy ? 'Close the camera view first.' : null,
       standing() {
         const { x = 0, z = 0, floor = 0 } = performer?.figure ?? {};
@@ -930,7 +930,7 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
       await warmUp(root, materialRoles, signal);
       return {
         root, companion, wardrobe, places, figure, dispose,
-        governor: new PictureGovernor(deviceClass),
+        governor: new PictureGovernor(deviceClass, rate),
         reset() {
           random = options.random ?? seeded(seed);
           companion?.reset();
@@ -1040,8 +1040,8 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
     const { garments, shape, props, pose, seat, root: { p: [x, , z], q } } = state;
     const why = !companion ? 'nobody is here'
       : misplaced(state, mine?.now.scene ?? null)
-        ?? (pose && (seat !== undefined || !companion.posing?.takes(movedPose(pose, state.root, rootAt(companion.standing)))) ? 'she cannot hold this pose' : null)
-        ?? (!wardrobe && (garments.length > 0 || Object.keys(shape).length > 0) ? 'she has no wardrobe' : null);
+        ?? (pose && (seat !== undefined || !companion.posing?.takes(movedPose(pose, state.root, rootAt(companion.standing)))) ? 'the figure cannot hold this pose' : null)
+        ?? (!wardrobe && (garments.length > 0 || Object.keys(shape).length > 0) ? 'it has no wardrobe' : null);
     if (why !== null) throw new AvatarModelError(`This cannot be brought back: ${why}.`);
     const worn = wardrobe?.outfit;
     await wardrobe?.wear({ garments, shape });
@@ -1379,12 +1379,12 @@ export function createEmbodimentStage(canvas: HTMLCanvasElement, options: StageO
     pose: () => performer?.companion?.posing?.saved() ?? null,
     debug,
     poseFit: pose => performer?.companion?.posing?.fit(pose) ?? null,
-    takePose(pose) {
+    takePose(pose, { keepsPins = false } = {}) {
       const companion = performer?.companion;
       if (!companion || (pose !== null && !companion.posing?.takes(pose))) return false;
       // A clip would give back the pose from before it.
       clips?.stop();
-      return companion.assume(pose);
+      return companion.assume(pose, keepsPins);
     },
     dispose() {
       if (ended.aborted) return;

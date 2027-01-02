@@ -7,7 +7,7 @@
  "machine": {
   "processor": "AMD Ryzen Threadripper PRO 7965WX 24-Cores",
   "threads": 48,
-  "system": "linux 6.8.0-155-generic"
+  "system": "linux 6.8.0-163-generic"
  },
  "versions": {
   "node": "24.24.0",
@@ -18,7 +18,7 @@
  },
  "files": {
   "figure": "d5f4d16a22b5e12b5bcd35a4c5d50b7aa2a7197a76f6130a9924ccd43b70ba8b",
-  "solver": "37b54810e2c87d3cecce0a56854d88bce44cb29afe2dafca49d3f317d45b3341",
+  "solver": "0efa4afd0f08a35b92981649af8d9fd78b976395eda887359113975c67ff0771",
   "rapier": "fca22b2f33d4e88d2992215f42df6312093476db7fea4197816fb8e4ce17cba4"
  },
  "gates": {
@@ -80,16 +80,16 @@
    "cost": {
     "runs": 3,
     "step": {
-     "least": 0.00016,
-     "p50": 0.00017,
-     "p95": 0.00033
-    },
-    "show": {
-     "least": 0.00016,
-     "p50": 0.00016,
+     "least": 0.00011,
+     "p50": 0.00013,
      "p95": 0.0003
     },
-    "processor": 0.00308
+    "show": {
+     "least": 0.00011,
+     "p50": 0.00011,
+     "p95": 0.00019
+    },
+    "processor": 0.00247
    },
    "misses": [
     "inFinger"
@@ -123,16 +123,16 @@
    "cost": {
     "runs": 3,
     "step": {
-     "least": 0.00091,
-     "p50": 0.00093,
-     "p95": 0.00199
+     "least": 0.00078,
+     "p50": 0.00085,
+     "p95": 0.00128
     },
     "show": {
-     "least": 0.00008,
-     "p50": 0.00009,
-     "p95": 0.00016
+     "least": 0.00007,
+     "p50": 0.00008,
+     "p95": 0.0001
     },
-    "processor": 0.00379
+    "processor": 0.00344
    },
    "misses": [
     "inFinger"
@@ -171,16 +171,16 @@
    "cost": {
     "runs": 3,
     "step": {
-     "least": 0.05228,
-     "p50": 0.06318,
-     "p95": 0.07925
+     "least": 0.05163,
+     "p50": 0.05181,
+     "p95": 0.06073
     },
     "show": {
-     "least": 0.00422,
-     "p50": 0.00733,
-     "p95": 0.00778
+     "least": 0.00382,
+     "p50": 0.00416,
+     "p95": 0.00435
     },
-    "processor": 0.07589
+    "processor": 0.06119
    },
    "misses": [],
    "excess": 0
@@ -217,16 +217,16 @@
    "cost": {
     "runs": 3,
     "step": {
-     "least": 0.08655,
-     "p50": 0.0941,
-     "p95": 0.12233
+     "least": 0.08466,
+     "p50": 0.08616,
+     "p95": 0.09471
     },
     "show": {
-     "least": 0.00437,
-     "p50": 0.00439,
-     "p95": 0.0076
+     "least": 0.00389,
+     "p50": 0.00421,
+     "p95": 0.00439
     },
-    "processor": 0.10422
+    "processor": 0.09528
    },
    "misses": [],
    "excess": 0
@@ -261,22 +261,22 @@
    "cost": {
     "runs": 3,
     "step": {
-     "least": 3.4639,
-     "p50": 3.56478,
-     "p95": 5.35499
+     "least": 3.09685,
+     "p50": 3.11964,
+     "p95": 3.66744
     },
     "show": {
-     "least": 0.04374,
-     "p50": 0.04613,
-     "p95": 0.07807
+     "least": 0.03963,
+     "p50": 0.04059,
+     "p95": 0.04958
     },
-    "processor": 3.73532
+    "processor": 3.19327
    },
    "misses": [
     "stretchP95",
     "costP95"
    ],
-   "excess": 4.72865
+   "excess": 4.02544
   },
   {
    "name": "Rapier tetrahedra, 30 mm, 10000, 4 substeps",
@@ -308,22 +308,22 @@
    "cost": {
     "runs": 1,
     "step": {
-     "least": 3.16659,
-     "p50": 3.16659,
-     "p95": 4.17696
+     "least": 2.91615,
+     "p50": 2.91615,
+     "p95": 3.81861
     },
     "show": {
-     "least": 0.04584,
-     "p50": 0.04584,
-     "p95": 0.07363
+     "least": 0.0412,
+     "p50": 0.0412,
+     "p95": 0.05563
     },
-    "processor": 3.31924
+    "processor": 3.06295
    },
    "misses": [
     "stretchP95",
     "costP95"
    ],
-   "excess": 3.88254
+   "excess": 3.50619
   },
   {
    "name": "Rapier tetrahedra, 30 mm, 30000, 4 substeps",
@@ -355,22 +355,22 @@
    "cost": {
     "runs": 1,
     "step": {
-     "least": 3.34946,
-     "p50": 3.34946,
-     "p95": 5.14912
+     "least": 2.55072,
+     "p50": 2.55072,
+     "p95": 3.57776
     },
     "show": {
-     "least": 0.04828,
-     "p50": 0.04828,
-     "p95": 0.0806
+     "least": 0.04012,
+     "p50": 0.04012,
+     "p95": 0.04653
     },
-    "processor": 3.54507
+    "processor": 2.85085
    },
    "misses": [
     "stretchP95",
     "costP95"
    ],
-   "excess": 4.35602
+   "excess": 2.75059
   },
   {
    "name": "Rapier tetrahedra, 20 mm, 10000, 4 substeps",
@@ -402,21 +402,21 @@
    "cost": {
     "runs": 1,
     "step": {
-     "least": 5.68122,
-     "p50": 5.68122,
-     "p95": 7.35803
+     "least": 5.16476,
+     "p50": 5.16476,
+     "p95": 5.97957
     },
     "show": {
-     "least": 0.04617,
-     "p50": 0.04617,
-     "p95": 0.07545
+     "least": 0.04155,
+     "p50": 0.04155,
+     "p95": 0.04784
     },
-    "processor": 6.01565
+    "processor": 5.4273
    },
    "misses": [
     "costP95"
    ],
-   "excess": 6.43348
+   "excess": 5.02741
   },
   {
    "name": "Rapier tetrahedra, 30 mm, 10000, 4 substeps, by its skin",
@@ -449,21 +449,21 @@
    "cost": {
     "runs": 1,
     "step": {
-     "least": 3.17896,
-     "p50": 3.17896,
-     "p95": 4.46004
+     "least": 2.9252,
+     "p50": 2.9252,
+     "p95": 4.00982
     },
     "show": {
-     "least": 0.04481,
-     "p50": 0.04481,
-     "p95": 0.07252
+     "least": 0.04058,
+     "p50": 0.04058,
+     "p95": 0.04846
     },
-    "processor": 3.37801
+    "processor": 3.08494
    },
    "misses": [
     "costP95"
    ],
-   "excess": 3.53256
+   "excess": 3.05828
   },
   {
    "name": "Rapier tetrahedra, 30 mm, 10000, 1 substeps, by its skin",
@@ -496,22 +496,22 @@
    "cost": {
     "runs": 3,
     "step": {
-     "least": 1.37757,
-     "p50": 1.41939,
-     "p95": 3.75555
+     "least": 1.21162,
+     "p50": 1.24177,
+     "p95": 2.56803
     },
     "show": {
-     "least": 0.04434,
-     "p50": 0.04618,
-     "p95": 0.07791
+     "least": 0.03961,
+     "p50": 0.04058,
+     "p95": 0.0478
     },
-    "processor": 1.88742
+    "processor": 1.59462
    },
    "misses": [
     "stretchP95",
     "costP95"
    ],
-   "excess": 1.97964
+   "excess": 1.62838
   },
   {
    "name": "Rapier finite elements, 30 mm, 3000, 4 substeps",
@@ -543,22 +543,22 @@
    "cost": {
     "runs": 1,
     "step": {
-     "least": 8.06478,
-     "p50": 8.06478,
-     "p95": 68.31843
+     "least": 5.032,
+     "p50": 5.032,
+     "p95": 39.63492
     },
     "show": {
-     "least": 0.07722,
-     "p50": 0.07722,
-     "p95": 0.09828
+     "least": 0.04099,
+     "p50": 0.04099,
+     "p95": 0.05709
     },
-    "processor": 21.85464
+    "processor": 14.67749
    },
    "misses": [
     "stretchP95",
     "costP95"
    ],
-   "excess": 68.39456
+   "excess": 39.66986
   },
   {
    "name": "Rapier finite elements, 30 mm, 10000, 4 substeps",
@@ -590,22 +590,22 @@
    "cost": {
     "runs": 1,
     "step": {
-     "least": 7.94324,
-     "p50": 7.94324,
-     "p95": 71.15682
+     "least": 4.84348,
+     "p50": 4.84348,
+     "p95": 42.72446
     },
     "show": {
-     "least": 0.07762,
-     "p50": 0.07762,
-     "p95": 0.09969
+     "least": 0.04137,
+     "p50": 0.04137,
+     "p95": 0.05278
     },
-    "processor": 23.59722
+    "processor": 15.25814
    },
    "misses": [
     "stretchP95",
     "costP95"
    ],
-   "excess": 71.20251
+   "excess": 42.72324
   },
   {
    "name": "Rapier finite elements, 30 mm, 30000, 4 substeps",
@@ -637,22 +637,22 @@
    "cost": {
     "runs": 1,
     "step": {
-     "least": 5.95493,
-     "p50": 5.95493,
-     "p95": 63.57616
+     "least": 4.48249,
+     "p50": 4.48249,
+     "p95": 42.10604
     },
     "show": {
-     "least": 0.05885,
-     "p50": 0.05885,
-     "p95": 0.09653
+     "least": 0.04129,
+     "p50": 0.04129,
+     "p95": 0.05299
     },
-    "processor": 19.43301
+    "processor": 14.30867
    },
    "misses": [
     "stretchP95",
     "costP95"
    ],
-   "excess": 63.69279
+   "excess": 42.17913
   },
   {
    "name": "Rapier finite elements, 30 mm, 10000, 2 substeps",
@@ -684,22 +684,22 @@
    "cost": {
     "runs": 1,
     "step": {
-     "least": 3.1152,
-     "p50": 3.1152,
-     "p95": 65.55798
+     "least": 2.61076,
+     "p50": 2.61076,
+     "p95": 40.80601
     },
     "show": {
-     "least": 0.05852,
-     "p50": 0.05852,
-     "p95": 0.09967
+     "least": 0.04135,
+     "p50": 0.04135,
+     "p95": 0.05372
     },
-    "processor": 18.98966
+    "processor": 13.01811
    },
    "misses": [
     "stretchP95",
     "costP95"
    ],
-   "excess": 65.6612
+   "excess": 40.86328
   },
   {
    "name": "Rapier shape matching, 0 mm, 4, 4 substeps",
@@ -731,16 +731,16 @@
    "cost": {
     "runs": 1,
     "step": {
-     "least": 1.56295,
-     "p50": 1.56295,
-     "p95": 2.48037
+     "least": 1.4208,
+     "p50": 1.4208,
+     "p95": 1.87799
     },
     "show": {
-     "least": 0.04583,
-     "p50": 0.04583,
-     "p95": 0.07422
+     "least": 0.03813,
+     "p50": 0.03813,
+     "p95": 0.04447
     },
-    "processor": 1.81564
+    "processor": 1.51106
    },
    "misses": [
     "jitterMost",
@@ -749,7 +749,7 @@
     "volume",
     "costP95"
    ],
-   "excess": 47.20265
+   "excess": 46.57052
   },
   {
    "name": "Rapier shape matching, 0 mm, 8, 4 substeps",
@@ -781,16 +781,16 @@
    "cost": {
     "runs": 1,
     "step": {
-     "least": 1.73669,
-     "p50": 1.73669,
-     "p95": 3.0309
+     "least": 1.41455,
+     "p50": 1.41455,
+     "p95": 1.97107
     },
     "show": {
-     "least": 0.04703,
-     "p50": 0.04703,
-     "p95": 0.07867
+     "least": 0.03748,
+     "p50": 0.03748,
+     "p95": 0.04278
     },
-    "processor": 1.98335
+    "processor": 1.54078
    },
    "misses": [
     "jitterMost",
@@ -798,7 +798,7 @@
     "volume",
     "costP95"
    ],
-   "excess": 19.49962
+   "excess": 18.4039
   },
   {
    "name": "Rapier shape matching, 0 mm, 16, 4 substeps",
@@ -830,29 +830,29 @@
    "cost": {
     "runs": 1,
     "step": {
-     "least": 2.04118,
-     "p50": 2.04118,
-     "p95": 3.06032
+     "least": 1.43344,
+     "p50": 1.43344,
+     "p95": 1.96656
     },
     "show": {
-     "least": 0.06276,
-     "p50": 0.06276,
-     "p95": 0.08366
+     "least": 0.0406,
+     "p50": 0.0406,
+     "p95": 0.04634
     },
-    "processor": 2.10148
+    "processor": 1.61963
    },
    "misses": [
     "jitterMost",
     "volume",
     "costP95"
    ],
-   "excess": 15.00328
+   "excess": 13.8722
   }
  ],
  "nearestOfRapier": "Rapier tetrahedra, 30 mm, 10000, 1 substeps, by its skin",
  "load": [
-  33.4,
-  31.9,
-  34.3
+  4,
+  5.2,
+  5.1
  ]
 }

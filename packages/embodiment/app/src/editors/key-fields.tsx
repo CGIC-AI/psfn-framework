@@ -47,7 +47,7 @@ export function KeyFields({ name, first, at, poses, scene, onMove, onChange, onD
       </div>
       {first && <p className="editor-hint">The first key stays at the beginning.</p>}
       <h5>Expressions</h5>
-      {expressions.length === 0 && <p className="editor-hint">None: her face is calm here.</p>}
+      {expressions.length === 0 && <p className="editor-hint">None: the face is calm here.</p>}
       {expressions.map(({ id, weight }) => (
         <div key={id} className="editor-with-button">
           <RangeField

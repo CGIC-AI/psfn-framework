@@ -394,6 +394,24 @@ describe('a saved pose', () => {
     expect(scene.posing.active).toBe(false);
   });
 
+  it('is given up without what is pinned in it', async () => {
+    const { scene, saved } = await posedFigure('1');
+    const arm = (): Quaternion => scene.vrm.humanoid.getNormalizedBoneNode('rightUpperArm')!.quaternion;
+    const free = arm().clone();
+    expect(scene.posing.assume({ ...saved, bones: { ...saved.bones, rightUpperArm: [0, 0, Math.sin(0.5), Math.cos(0.5)] } })).toBe(true);
+    run(scene, 1);
+    expect(arm().angleTo(free)).toBeGreaterThan(0.5);
+    const hand = place(scene.vrm, 'leftHand');
+    expect(scene.posing.assume(null, true)).toBe(true);
+    run(scene, 1.5);
+    expect(scene.posing.held.map(({ effector, pinned }) => [effector, pinned]).sort()).toEqual([['hips', true], ['leftHand', true], ['rightFoot', true]]);
+    expect(place(scene.vrm, 'leftHand').distanceTo(hand)).toBeLessThan(0.03);
+    expect(arm().angleTo(free)).toBeLessThan(0.25);
+    for (const part of ['hips', 'leftHand', 'rightFoot'] as const) scene.posing.pin(part, false);
+    run(scene, 0.8);
+    expect(scene.posing.active).toBe(false);
+  });
+
   it('does not change with her breath', async () => {
     const { scene, saved } = await posedFigure('1');
     expect(scene.posing.assume(saved)).toBe(true);

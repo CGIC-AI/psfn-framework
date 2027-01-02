@@ -137,6 +137,7 @@ export function buildGatePlan({
   const fullLint = fullRoot || matches(/^eslint[^/]*\.[cm]?[jt]s$/);
   const adminUi = canary || scope.admin_ui;
   const companionUi = canary || scope.companion_ui;
+  const embodiment = canary || scope.embodiment;
   const satelliteHub = canary || scope.satellite_hub;
   const evals = fullRoot || scope.evals;
   const ubsPaths = scannablePaths.filter((path) => /\.(?:[cm]?[jt]s|[jt]sx|svelte)$/.test(path));
@@ -350,6 +351,19 @@ export function buildGatePlan({
       phase: GATE_PHASE.HEAVY,
       contentInputs: specialistInputs('companion-ui', { shared: [/^admin-ui\//] }),
     }));
+  }
+  if (embodiment) {
+    const contentInputs = specialistInputs('packages/embodiment', { rootSource: false, shared: [/^companion-ui\//] });
+    // The gates of companion-ui hold every test of the stage and every browser journey already.
+    plan.push(command('embodiment', 'npm', [
+      'run', 'verify:embodiment', ...(companionUi ? ['--', '--without', 'engine'] : []),
+    ], { contentInputs }));
+    if (!companionUi) {
+      plan.push(command('embodiment-browser', 'npm', ['run', 'verify:embodiment-browser'], {
+        phase: GATE_PHASE.HEAVY,
+        contentInputs,
+      }));
+    }
   }
   if (canary || matches(/^shakedown\/harness\//)) {
     plan.push(command('shakedown-harness', 'npm', ['run', 'test:shakedown-harness'], {

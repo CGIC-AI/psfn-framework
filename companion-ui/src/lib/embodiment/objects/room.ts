@@ -211,11 +211,14 @@ export class ObjectRoom {
     this.poses.delete(id);
   }
 
-  /** Lets a hand near something without pushing it, and its arm with it: that lies close by, and would sweep the thing away as it goes home. */
+  /**
+   * Lets a hand near something without pushing it, and its arm with it: that lies close by, and would sweep the thing away as it
+   * goes home. Until she has it, the other arm does not push it either, because on its way out of there it would knock it over.
+   */
   own(prop: Prop, side: Side, hand: Collider): void {
     prop.owner = side;
     prop.spares = hand;
-    prop.collider.setCollisionGroups(groups('prop', KIND[side]));
+    prop.collider.setCollisionGroups(groups('prop', KIND.left | KIND.right));
   }
 
   /** Ties something to the hand that owns it, exactly as the two are right now. */
@@ -225,6 +228,7 @@ export class ObjectRoom {
     const joint = this.world.createImpulseJoint(JointData.fixed(held.place, held.turn, { x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: 0, w: 1 }), hand, prop.body, true);
     prop.tie = { hand, held, free: () => { if (joint.isValid()) this.world.removeImpulseJoint(joint, true); } };
     prop.calm = 0;
+    if (prop.owner) prop.collider.setCollisionGroups(groups('prop', KIND[prop.owner]));
     // Her arm carries it, so it does not fall. What an arm that yields feels of its weight comes from `RoomObjects`.
     prop.body.setGravityScale(0, true);
   }

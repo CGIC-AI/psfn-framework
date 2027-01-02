@@ -15,8 +15,8 @@ export interface PictureStep {
   readonly spare: boolean;
 }
 
-/** Where a picture begins, how far up it may go from there, and the longest typical frame that still looks fluid, in seconds. */
-export interface Range<Step> { readonly steps: readonly Step[]; readonly first: number; readonly slow: number }
+/** Where a picture begins, the longest typical frame that still looks fluid, in seconds, and how far up it may go: to the top, or to `best`. */
+export interface Range<Step> { readonly steps: readonly Step[]; readonly first: number; readonly slow: number; readonly best?: number }
 
 /**
  * Every step is cheaper than the one before. What a picture has beyond its first step is an extra and goes first. Below that
@@ -125,9 +125,10 @@ export class Governor<Step> {
       this.slowSamples = 0;
       this.exhausted = this.helpless = false;
       // The step that was looked for.
-      if (descent || level === 0) this.settle();
+      const best = this.range.best ?? 0;
+      if (descent || level === best) this.settle();
       this.descent = null;
-      if (level === 0 || this.fluid < this.patience) return level;
+      if (level === best || this.fluid < this.patience) return level;
       this.climbed = true;
       return level - 1;
     }
@@ -155,7 +156,15 @@ export class Governor<Step> {
   }
 }
 
-/** The one for a stage on a page. */
+/** So much longer than its own pace a frame may take, as a share, before a picture counts as slow. Screens do not refresh just when it asks. */
+const LATE = 1.2;
+
+/** The one for a stage on a page, which draws `rate` pictures a second at most. */
 export class PictureGovernor extends Governor<PictureStep> {
-  constructor(deviceClass: DeviceClass) { super(RANGE[deviceClass]); }
+  constructor(deviceClass: DeviceClass, rate = Infinity) {
+    const range = RANGE[deviceClass];
+    const unhurried = LATE / rate > range.slow;
+    // Whoever draws less often on purpose wants to spare the device, so there are no extras either.
+    super(unhurried ? { ...range, slow: LATE / rate, best: range.first } : range);
+  }
 }

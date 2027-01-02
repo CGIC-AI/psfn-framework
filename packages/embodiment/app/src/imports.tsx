@@ -30,7 +30,7 @@ export function ImportFigure() {
   return (
     <div className="split">
       <FileButton label="Import a figure" accept=".vrm,.glb,.zip" className="card" take={([file]) => { void engine.tryOut(progress => (/\.zip$/iu.test(file!.name) ? fromArchive(file!, progress) : fromModel(file!))); }}>
-        <Icon name="figure" /><span><strong>Import a figure</strong><small>A .vrm or .glb file, or a package as .zip. You see her before anything is kept</small></span>
+        <Icon name="figure" /><span><strong>Import a figure</strong><small>A .vrm or .glb file, or a package as .zip. You see it before anything is kept</small></span>
       </FileButton>
       <FileButton label="Import the folder of an avatar package" folder className="card side" take={(files) => { void engine.tryOut(progress => fromFolder(files, progress)); }}>
         <Icon name="folder" /><small>Package folder</small>

@@ -2,6 +2,7 @@ import { writeFileSync } from 'node:fs';
 import { expect, test, type Page, type TestInfo } from '@playwright/test';
 import type {} from './fixtures/embodied-headset.js';
 import type {} from './fixtures/embodied-immersive.js';
+import { REMARK } from './browsers.js';
 import { startDevServer } from './fixtures/dev-server.js';
 
 /**
@@ -68,7 +69,7 @@ async function keep(page: Page, info: TestInfo, name: string): Promise<void> {
 test('goes into the room and out of it three times, and the flat page never notices', async ({ page }, info) => {
   test.setTimeout(180_000);
   const complaints: string[] = [];
-  page.on('console', (message) => { if (['error', 'warning'].includes(message.type()) && !message.text().includes('ReadPixels')) complaints.push(message.text()); });
+  page.on('console', (message) => { if (['error', 'warning'].includes(message.type()) && !REMARK.test(message.text())) complaints.push(message.text()); });
   page.on('pageerror', (error) => { complaints.push(error.message); });
   await page.goto(`${server.origin}/companion-ui/e2e/fixtures/embodied-immersive.html`);
   await page.waitForFunction(() => 'immersed' in window);

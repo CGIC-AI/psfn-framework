@@ -17,6 +17,12 @@
       "typescript": [
         "../../companion-ui/node_modules/typescript"
       ],
+      "three": [
+        "../../companion-ui/node_modules/@types/three"
+      ],
+      "@pixiv/three-vrm": [
+        "../../companion-ui/node_modules/@pixiv/three-vrm"
+      ],
       "vitest": [
         "../../companion-ui/node_modules/vitest"
       ],
@@ -44,6 +50,7 @@
     "app/**/*.tsx",
     "demo/**/*.ts",
     "peer/**/*.ts",
+    "proof/**/*.ts",
     "in-repository.ts",
     "vite.config.ts"
   ],

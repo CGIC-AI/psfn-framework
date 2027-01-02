@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { expect, it, vi } from 'vitest';
-import { Box3, BoxGeometry, Mesh, MeshStandardMaterial, Texture, Vector3, type Object3D } from 'three';
+import { Box3, BoxGeometry, Mesh, MeshStandardMaterial, PerspectiveCamera, Raycaster, Texture, Vector2, Vector3, type Object3D } from 'three';
 import { changeScene, type RoomEdit } from '../documents/room-edits.js';
 import { RoomView } from './furniture.js';
 import { Room } from './room.js';
@@ -83,8 +83,30 @@ it('builds another floor and other walls for a room of another size', () => {
   const view = new RoomView(room);
   room.change({ ...STUDIO, size: [8, 4] });
   view.follow();
-  const size = new Box3().setFromObject(view.root).getSize(new Vector3());
-  expect([size.x, size.z].map(Math.round)).toEqual([8, 4]);
+  view.root.updateMatrixWorld(true);
+  const wallTo = (x: number, z: number): number => new Raycaster(new Vector3(0, 2, 0), new Vector3(x, 0, z)).intersectObject(view.root, true)[0]!.distance;
+  expect([wallTo(1, 0), wallTo(-1, 0), wallTo(0, 1), wallTo(0, -1)].map(far => Math.round(far * 10) / 10)).toEqual([4, 4, 2, 2]);
+});
+
+it('leaves no empty space in the picture, from wherever somebody looks at a room of any size', () => {
+  const ray = new Raycaster();
+  for (const size of [[2, 2], [3, 9], [6, 6], [20, 4]] as const) {
+    const view = new RoomView(new Room({ ...STUDIO, size: [...size], objects: [] }));
+    view.root.updateMatrixWorld(true);
+    for (const aspect of [0.4, 1.8]) {
+      const camera = new PerspectiveCamera(26, aspect, 0.05, 40);
+      for (const far of [1, 4, 9]) for (let turn = 0; turn < 360; turn += 15) for (const from of [58, 90, 97]) {
+        camera.position.setFromSphericalCoords(far, Math.PI / 2, turn * Math.PI / 180).setY(Math.max(0.1, 0.7 + far * Math.cos(from * Math.PI / 180)));
+        camera.lookAt(0, 0.7, 0);
+        camera.updateMatrixWorld();
+        for (const x of [-1, 0, 1]) for (const y of [-1, 1]) {
+          ray.setFromCamera(new Vector2(x, y), camera);
+          expect(ray.intersectObject(view.root, true).length, `${size.join(' x ')} m, from ${far} m and ${turn} degrees`).toBeGreaterThan(0);
+        }
+      }
+    }
+    view.dispose();
+  }
 });
 
 it('puts a model in place of the plain shape, keeps it through other edits, and frees it with its object', () => {

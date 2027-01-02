@@ -75,7 +75,7 @@ async function onProfiles(result) {
   const { chromium } = requireThere('@playwright/test');
   const page = join(scratch, 'page.js');
   await bundle('limbs-page.ts', page, { platform: 'browser', format: 'iife' });
-  const browser = await chromium.launch({ executablePath: process.env.CHROME ?? '/usr/bin/google-chrome' });
+  const browser = await chromium.launch({ executablePath: process.env.CHROME });
   const profiles = {};
   try {
     for (const [profile, { slower, budget }] of Object.entries(result.profiles)) {

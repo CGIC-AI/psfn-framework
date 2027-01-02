@@ -61,7 +61,7 @@ function hang(mesh: SkinnedMesh, vrm: VRM, name: string): void {
   const wanted = rigOf(skeleton, skeleton.bones.filter((_, at) => used.has(at)));
   const live = new Set<Skeleton>();
   vrm.scene.traverse((object) => { if (object instanceof SkinnedMesh) live.add(object.skeleton); });
-  let why: string | null = 'she has no skeleton';
+  let why: string | null = 'there is no skeleton';
   for (const one of live) {
     why = misfit(wanted, rigOf(one));
     if (why !== null) continue;
@@ -75,7 +75,7 @@ function hang(mesh: SkinnedMesh, vrm: VRM, name: string): void {
     mesh.frustumCulled = false;
     return;
   }
-  throw new AvatarModelError(`The garment "${name}" does not fit her skeleton: ${why}.`);
+  throw new AvatarModelError(`The garment "${name}" does not fit the skeleton: ${why}.`);
 }
 
 /** Opens a GLB from which nothing can reach the network. `loadModel` is not for clothes: it would look for a person in them. */

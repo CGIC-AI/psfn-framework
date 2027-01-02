@@ -45,7 +45,7 @@ export async function fromPackage(read: (path: string) => Promise<ArrayBuffer>, 
   return { title: manifest.id, world: furnished(manifest, assets, mayShare), assets, notes: [`Licence: ${manifest.license}`] };
 }
 
-/** Somebody who came as a single file gets a list of contents of her own. */
+/** Somebody who came as a single file gets a list of contents of her own. Whatever it says about its use, only the person decides that it is passed on. */
 export async function fromModel(file: File): Promise<Candidate> {
   const ending = /\.(vrm|glb)$/iu.exec(file.name)?.[1]?.toLowerCase();
   if (!ending) throw new Error('Choose a .vrm or .glb file, or the folder of an avatar package.');
@@ -54,11 +54,11 @@ export async function fromModel(file: File): Promise<Candidate> {
   // What an export would refuse is refused before she is kept.
   checkFile(path, new Uint8Array(data));
   const sha256 = await digestOf(data);
-  const { title, license, lines, mayShare } = readNotes(data);
+  const { title, license, lines } = readNotes(data);
   const name = title ?? file.name.replace(/\.[^.]+$/u, '');
   const avatar: AvatarDocument = { id: nameFrom(name), version: 1, model: path, rigId: await rigIdOf(data), license, files: [{ path, sha256 }] };
   const assets = new Map([[sha256, data]]);
-  return { title: name, world: furnished(avatar, assets, mayShare), assets, notes: lines };
+  return { title: name, world: furnished(avatar, assets, false), assets, notes: lines };
 }
 
 /** An avatar package as one archive. Nothing in it is trusted more than in a folder. */

@@ -51,10 +51,10 @@ export function movedIn({ scene }: Room, rest: (id: string) => Transform, before
 /** Why this room cannot take a state; null when it can. Garments and the pose are for her to judge. */
 export function misplaced({ root: { p: [x, , z] }, posture, seat, props }: StageState, scene: Scene | null): string | null {
   const objects = scene?.objects ?? [];
-  if ((posture === 'seated') !== (seat !== undefined)) return 'she sits on nothing';
+  if ((posture === 'seated') !== (seat !== undefined)) return 'sitting and a seat belong together';
   if (seat !== undefined && !objects.some(({ anchors }) => anchors.some(({ id, kind }) => id === seat && kind === 'seat'))) return `there is no seat "${seat}"`;
   const lost = props.find(({ id }) => !objects.some(object => object.id === id && object.mass > 0));
   if (lost) return `there is no "${lost.id}" to put in its place`;
-  if (scene && (Math.abs(x) > scene.size[0] / 2 || Math.abs(z) > scene.size[1] / 2)) return 'she would be outside of the room';
+  if (scene && (Math.abs(x) > scene.size[0] / 2 || Math.abs(z) > scene.size[1] / 2)) return 'the figure would be outside of the room';
   return null;
 }

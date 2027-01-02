@@ -8,11 +8,13 @@ import type { Room } from './room.js';
 import type { AnchorKind, Scene, SceneObject, Transform } from './scene.js';
 
 /** How high the walls are, and the board along their foot, in metres. */
-const WALL = { high: 3, board: 0.09, thick: 0.014 } as const;
+const WALL = { high: 6, board: 0.09, thick: 0.014 } as const;
 /** The floor lies this much below 0, so that the shadows right on the ground of the stage stay above it. */
 const BELOW = 0.002;
 /** How wide the boards of the floor are, and how much wood one picture shows, in metres. */
 const PICTURE = 1.6;
+/** So many metres the floor and the walls go on outside of the room, for whoever looks at it from there. Whole pictures, so that none is moved. */
+const BEYOND = 8 * PICTURE;
 /** Edges are broken by this much, in metres. */
 const ROUND = 0.012;
 
@@ -169,22 +171,24 @@ export class RoomView {
   /** The floor, and one group for every wall. */
   private buildShell(): Group {
     const [width, depth] = this.scene.size;
+    const [wide, deep] = [width + 2 * BEYOND, depth + 2 * BEYOND];
     const shell = new Group();
-    this.planks.repeat.set(width / PICTURE, depth / PICTURE);
-    const floor = new Mesh(new PlaneGeometry(width, depth), plain('floor', '#b58d68', 0.55, this.planks));
+    this.planks.repeat.set(wide / PICTURE, deep / PICTURE);
+    const floor = new Mesh(new PlaneGeometry(wide, deep), plain('floor', '#b58d68', 0.55, this.planks));
     floor.rotation.x = -Math.PI / 2;
     floor.position.y = -BELOW;
     const [paint, white] = [plain('wall', '#d8cfc4', 0.95), plain('wall', '#efe9e0', 0.7)];
     shell.add(floor);
-    for (const [turn, long, away] of [[0, width, depth], [1, depth, width], [2, width, depth], [3, depth, width]] as const) {
+    for (const [turn, long, away] of [[0, wide, depth], [1, deep, width], [2, wide, depth], [3, deep, width]] as const) {
       // Seen from inside only.
       const wall = new Group();
       const sheet = new Mesh(new PlaneGeometry(long, WALL.high), paint);
       sheet.position.set(0, WALL.high / 2, -away / 2);
       const board = new Mesh(new PlaneGeometry(long, WALL.board), white);
       board.position.set(0, WALL.board / 2, -away / 2 + WALL.thick);
-      const ledge = new Mesh(new PlaneGeometry(long, WALL.thick).rotateX(-Math.PI / 2), white);
-      ledge.position.set(0, WALL.board, (WALL.thick - away) / 2);
+      // It leans into the room. Level, it would be a white line on the floor for whoever looks over this wall from outside.
+      const ledge = new Mesh(new PlaneGeometry(long, WALL.thick * Math.SQRT2).rotateX(-Math.PI / 4), white);
+      ledge.position.set(0, WALL.board + WALL.thick / 2, (WALL.thick - away) / 2);
       wall.add(sheet, board, ledge);
       wall.rotation.y = turn * Math.PI / 2;
       shell.add(wall);

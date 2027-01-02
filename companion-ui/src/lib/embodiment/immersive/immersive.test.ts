@@ -7,6 +7,7 @@ import { createRoomEditing } from '../editing/room.js';
 import type { SpatialControl, SpatialRail } from '../editing/types.js';
 import { SAMPLE, Workshop } from '../objects/figure-fixture.js';
 import type { Effector } from '../reach/effectors.js';
+import { asked } from '../reach/operations.js';
 import { RoomView } from '../world/furniture.js';
 import { FakeHeadset, type FakeHand } from './headset-fixture.js';
 import { createArranging, createCarrying, createGrabbing, createImmersive, type Grabbing, type ImmersiveHost, type RoomThings } from './index.js';
@@ -256,6 +257,58 @@ describe('a hand that takes her', () => {
     pictures(2);
     expect(ends).toEqual(['rightHand meant']);
     expect(posing!.held).toEqual([]);
+  });
+
+  it.each(asked('headset'))('answers the operation %s with the input %s', async (operation, input) => {
+    const { headset, pictures, enter, seen, edited, local, press } = stage;
+    const { right } = headset.hands;
+    const posing = shop.companion.posing!;
+    seen.editor = true;
+    await enter();
+    const ray = input.startsWith('select') || input === 'stick';
+    const button = ray ? 'select' : 'squeeze';
+    if (ray) right.pointAt(local(wrist())); else right.place.copy(local(wrist()));
+    pictures(1);
+    const before = posing.place('rightHand');
+    right.press(button);
+    pictures(2);
+    if (['commit', 'cancel', 'release'].includes(operation)) { right.place.y += 0.1; pictures(40); }
+    ({
+      selectstart: () => undefined, squeezestart: () => undefined, controller: () => { right.place.y += 0.1; }, stick: () => { right.axes[3] = 1; },
+      select: () => { right.release('select'); }, squeeze: () => { right.release('squeeze'); }, selectend: () => { right.release('select', false); }, squeezeend: () => { right.release('squeeze', false); },
+      inputsourceschange: () => { headset.disconnect(right); }, Cancel: () => { press('@cancel'); }, Pin: () => { press('@pin'); },
+    } as const)[input]();
+    if (operation === 'select') right.release(button);
+    pictures(30);
+    const stays = operation === 'commit' || operation === 'release';
+    expect([posing.held.some(({ effector, pinned }) => effector === 'rightHand' && !pinned), edited.mock.calls.length]).toEqual([operation === 'begin' || operation === 'update' || stays, stays ? 1 : 0]);
+    expect(posing.pinned('rightHand')).toBe(operation === 'pin');
+    if (stays || operation === 'update') expect(posing.place('rightHand').distanceTo(before)).toBeGreaterThan(0.05);
+    posing.pin('rightHand', false);
+  });
+
+  it('gives a handle to one hand at a time', async () => {
+    const { headset: { hands: { left, right } }, pictures, enter, ends, local } = stage;
+    await enter();
+    take();
+    pictures(2);
+    const at = shop.companion.posing!.place('rightHand');
+    // The other hand closes on the same wrist, and after that its ray points there.
+    left.place.copy(local(wrist()));
+    left.press('squeeze');
+    left.place.y += 0.1;
+    pictures(40);
+    left.release('squeeze');
+    left.place.set(-0.3, 1, 0);
+    left.pointAt(local(wrist()));
+    left.press('select');
+    left.place.y += 0.1;
+    pictures(40);
+    left.release('select');
+    expect(ends.filter(end => end.startsWith('rightHand'))).toEqual([]);
+    expect(shop.companion.posing!.place('rightHand').distanceTo(at)).toBeLessThan(0.01);
+    right.release('squeeze');
+    expect(ends.filter(end => end.startsWith('rightHand'))).toHaveLength(1);
   });
 
   it('only chooses a handle when it is pressed and not moved', async () => {

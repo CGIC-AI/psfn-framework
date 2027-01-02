@@ -31,6 +31,12 @@ export function depthIn(rods: ArrayLike<number>, first: number, count: number, x
   return deepest;
 }
 
+/** How deep a place is in a box that is not turned, in metres. */
+export function depthInSeat(seat: readonly number[] | null, x: number, y: number, z: number): number {
+  if (!seat) return 0;
+  return Math.max(0, Math.min(seat[7]! - Math.abs(x - seat[0]!), seat[8]! - Math.abs(y - seat[1]!), seat[9]! - Math.abs(z - seat[2]!)));
+}
+
 /** The largest distance that any of the places has between two moments, in metres. */
 export function farthest(one: ArrayLike<number>, other: ArrayLike<number>, only?: readonly number[]): number {
   let most = 0;

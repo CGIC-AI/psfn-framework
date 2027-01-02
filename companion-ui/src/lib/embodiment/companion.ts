@@ -151,8 +151,8 @@ export class Companion {
   support: Support = { at: HOME, seat: null };
   private stood: { before: Standing; after: Standing } = { before: HOME, after: HOME };
   private stray = false;
-  /** Her lap and the seat, for simulated cloth. */
-  private around: Physics['others'] = [];
+  /** What she sits on, for simulated cloth. */
+  private bench: Physics['seat'] = null;
   /** How far she is from where the file has her, in the last picture. */
   readonly travelled = new Vector3();
   private jump = false;
@@ -222,6 +222,7 @@ export class Companion {
     this.mouth.cue(null);
     this.wake();
     this.accessories.reset();
+    this.senses.contact?.reset();
     this.lean.rest();
     this.flush = new Flush();
     Object.assign(this.crane, { yaw: 0, pitch: 0 });
@@ -412,10 +413,10 @@ export class Companion {
     const { FigureBody, LiveObjects } = await import('./objects/index.js');
     await this.fitting;
     if (mine !== this.taking) return;
-    // Her own bones as her motion has them, without what her body objected.
-    this.restore();
-    this.vrm.humanoid.update();
+    // Measured in the middle of a motion, she would be another one every time.
+    const back = this.beAtRest();
     const body = new FigureBody(this.vrm, posing, this.size);
+    back();
     const live = await LiveObjects.open(room, body);
     if (mine !== this.taking) { live.dispose(); return; }
     this.live = live;
@@ -493,9 +494,9 @@ export class Companion {
   }
 
   /** As `Posing.assume`. A saved pose stands on its own feet, so she has to stand too. */
-  assume(pose: unknown): boolean {
+  assume(pose: unknown, keepsPins = false): boolean {
     if (pose !== null && this.posture !== 'standing') return false;
-    const taken = this.posing?.assume(pose) ?? false;
+    const taken = this.posing?.assume(pose, keepsPins) ?? false;
     if (taken) this.posed = parsePose(pose);
     return taken;
   }
@@ -582,8 +583,7 @@ export class Companion {
     }
     if (this.physics) {
       this.vrm.scene.updateMatrixWorld();
-      this.physics.others = this.around;
-      this.physics.laid = this.lap?.laid ?? 0;
+      this.physics.seat = this.bench;
       // Where a moment is held and no time passes, her cloth hangs as it did until somebody lets it fall anew.
       if (seconds > 0 || !still) this.physics.advance(shown, still, this.hand);
     }
@@ -620,6 +620,7 @@ export class Companion {
   private land(still: boolean): void {
     this.jump = false;
     this.restore();
+    this.lap?.reset();
     this.vrm.scene.updateMatrixWorld();
     this.vrm.springBoneManager?.reset();
     // A figure that keeps still forgets how her cloth hung, and lets it settle anew afterwards.
@@ -700,14 +701,16 @@ export class Companion {
     // What the motion asks for goes to her own bones first, where her body can still object.
     const { humanoid } = this.vrm;
     humanoid.update();
-    this.senses.contact?.advance(dt, still || pose ? null : hands);
+    const { contact } = this.senses;
+    if (contact) for (const side of SIDES) contact.working[side] = this.things?.busy(side) ?? false;
+    contact?.advance(dt, still || pose ? null : hands);
     // What stands in the room has the last word on her arms.
     if (this.live && !this.stray) {
       this.live.press(this.hand);
       this.live.step();
     }
     if (sits) { this.vrm.scene.updateMatrixWorld(); sits.follow(this.room!, seat!); }
-    this.around = sits?.volumes ?? [];
+    this.bench = sits?.box(carriage?.seated ?? 0) ?? null;
     humanoid.autoUpdateHumanBones = false;
     this.vrm.update(dt);
     humanoid.autoUpdateHumanBones = true;

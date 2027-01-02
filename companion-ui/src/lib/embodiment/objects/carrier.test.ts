@@ -13,6 +13,7 @@ const read: ReadSample = name => readFileSync(resolve(import.meta.dirname, SAMPL
 const SIDES = ['left', 'right'] as const;
 const CUP = STUDIO.objects.find(({ id }) => id === 'cup')!;
 const DESK = STUDIO.objects.find(({ id }) => id === 'desk')!;
+const BENCH = STUDIO.objects.find(({ id }) => id === 'bench')!;
 const START = new Vector3(...CUP.world.p);
 /** The studio with its cup changed, and other things in it. */
 const studio = (cup: Partial<SceneObject>, ...more: readonly SceneObject[]): Scene =>
@@ -28,6 +29,26 @@ function expectStanding({ objects }: Workshop, place: Vector3, within: number): 
   // A hand that rests close by feels it again only once it has gone.
   if (!prop.spares) expect(prop.collider.collisionGroups() & (KIND.left | KIND.right)).toBe(KIND.left | KIND.right);
 }
+
+it('takes the cup although her other hand lies on the one that goes', async () => {
+  const moved = studio({ world: { p: [1.5403, 0.80996, -0.1197], q: CUP.world.q } }, BENCH);
+  // So long she sits before she comes to the desk. Her hands are folded differently each time, and in the last one the other hand
+  // leaves by way of the cup.
+  for (const [scene, pictures] of [[moved, 30], [moved, 50], [moved, 65], [STUDIO, 168]] as const) {
+    const shop = await Workshop.open(read, { scene });
+    const { companion, objects } = shop;
+    const draw = (count: number, goes: () => boolean = () => true): void => { for (let at = 0; at < count && goes(); at += 1) shop.picture(1 / 15); };
+    for (const [order, more] of [[{ to: 'seat', target: 'benchSeat' }, pictures], [{ to: 'standing' }, 0], [{ to: 'approach', target: 'deskFront' }, 0]] as const) {
+      expect(companion.go(order)).toBe(true);
+      draw(200, () => companion.going === 'going');
+      expect(companion.going).toBe('there');
+      draw(more);
+    }
+    expect(objects.pickUp('right', 'cupGrip')).toBeNull();
+    draw(100, () => objects.state('right') === 'running');
+    expect(objects.state('right'), `after ${pictures} pictures on the bench`).toBe('succeeded');
+  }
+});
 
 describe.each(SIDES)('the %s hand', (side) => {
   const other = side === 'left' ? 'right' : 'left';

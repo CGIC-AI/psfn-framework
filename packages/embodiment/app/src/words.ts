@@ -32,7 +32,7 @@ function what(command: Command): string {
 }
 const WHY: Readonly<Record<Reason, string>> = {
   unsupported: 'this figure cannot do that',
-  busy: 'she is busy with something else',
+  busy: 'something else is still going on there',
   missingTarget: 'the target is not there',
   audioUnavailable: 'sound is off',
   localStop: 'everything is stopped',

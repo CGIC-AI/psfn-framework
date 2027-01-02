@@ -99,7 +99,7 @@ export class Wardrobe {
 
   private async change({ garments, shape }: Outfit): Promise<void> {
     const why = clash(garments, shape, this.garments, this.sliders);
-    if (why) throw new AvatarModelError(`She cannot wear that: ${why}.`);
+    if (why) throw new AvatarModelError(`This cannot be worn: ${why}.`);
     const { port, life: { signal } } = this;
     const before = this.state;
     const fresh: Garment[] = [];

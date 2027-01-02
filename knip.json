@@ -30,6 +30,7 @@
         "companion-ui/**",
         "apps/satellite-hub/**",
         "packages/embodiment/contracts/**",
+        "packages/embodiment/proof/numbers/**",
         "tools/evals/**"
       ],
       "ignoreDependencies": [

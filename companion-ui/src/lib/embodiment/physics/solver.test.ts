@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { Solver, type FigureShape, type MeshShape, type PlainShape } from './solver.js';
+import { Solver, type Seat, type FigureShape, type MeshShape, type PlainShape } from './solver.js';
 
 const module = new Uint8Array(readFileSync(join(import.meta.dirname, 'solver.wasm')));
 beforeAll(() => { expect(WebAssembly.validate(module)).toBe(true); });
@@ -27,7 +27,7 @@ function sheet(): MeshShape {
     ...held(points.flatMap(([x, z]) => [(x / (SIDE - 1) - 0.5) * WIDTH, 1, z / (SIDE - 1) * WIDTH]), [0, 1, 0], 0), drape: null,
     cloth: {
       outs: Float32Array.from({ length: points.length * 3 }, (_, at) => (at % 3 === 1 ? 1 : 0)), loose: Float32Array.from(points, ([, z]) => (z === 0 ? 0 : 1)),
-      sink: new Float32Array(points.length).fill(1),
+      sink: new Float32Array(points.length).fill(1), hangs: new Float32Array(points.length).fill(1),
       index: Uint32Array.from(points.flatMap(([x, z], at) => (x < SIDE - 1 && z < SIDE - 1 ? [at, at + SIDE, at + 1, at + 1, at + SIDE, at + SIDE + 1] : []))),
       settings: { reach: 2, stretch: 0, fold: 1e-5, damping: 1.2, drag: 1, friction: 0.3, thickness: 0.005, stitch: 0, gravity: 9.81 },
     },
@@ -69,15 +69,32 @@ describe('Solver', () => {
     expect(Math.abs(z)).toBeLessThan(0.1);
   });
 
+  it('lays a skirt onto a seat, where it comes to rest, and lets it hang again', async () => {
+    const solver = await Solver.start(module, figure([sheet()]));
+    // The seat begins a hand's breadth in front of the rail, and the bones want the skirt five centimetres below its top.
+    const [top, front, low] = [0.8, 0.1, STANDING.slice()];
+    low[13] = top - 0.05 - 1;
+    const seat: Seat = [0, top - 0.2, front + 0.3, 0, 0, 0, 1, 0.6, 0.2, 0.3, 1];
+    const run = (steps: number, on: Seat | null, each: () => void = () => { /* Only time passes. */ }): void => {
+      for (let count = 0; count < steps; count += 1) { solver.step(low, NOWHERE, STEP, false, null, on); each(); }
+    };
+    const inRoom = (): number[][] => [...solver.parts[0]!.vertices].map(shown(solver)).map(([x, y, z]) => [x, y + low[13]!, z]);
+    run(300, seat, () => { for (const [, y, z] of inRoom()) expect(y! > top || z! < front).toBe(true); });
+    const lies = inRoom();
+    for (const [, y, z] of lies) if (z! > front + 0.05) expect(y).toBeLessThan(top + 0.02);
+    run(1, seat);
+    inRoom().forEach((place, at) => { expect(Math.hypot(...place.map((value, axis) => value - lies[at]![axis]!))).toBeLessThan(1e-4); });
+    run(400, null);
+    expect(shown(solver)(last)[1]).toBeLessThan(1 - WIDTH * 0.95);
+  });
+
   it('keeps cloth outside of a limb', async () => {
     const limb = Float32Array.of(-1, 0.8, 0.2, 0.1, 1, 0.8, 0.2, 0.1);
     const solver = await Solver.start(module, figure([sheet()], { capsules: limb }));
-    for (let count = 0; count < 240; count += 1) solver.step(STANDING, limb, STEP);
-    const at = shown(solver);
-    for (const vertex of solver.parts[0]!.vertices) {
-      const [, y, z] = at(vertex);
-      expect(Math.hypot(y - 0.8, z - 0.2)).toBeGreaterThan(0.1);
-    }
+    const closest = (): number => { const at = shown(solver); return Math.min(...[...solver.parts[0]!.vertices].map((vertex) => { const [, y, z] = at(vertex); return Math.hypot(y - 0.8, z - 0.2); })); };
+    // Also in the moment in which it falls onto it.
+    for (let count = 0; count < 240; count += 1) { solver.step(STANDING, limb, STEP); expect(closest()).toBeGreaterThan(0.098); }
+    expect(closest()).toBeGreaterThan(0.1);
   });
 
   it('lays an arm on cloth that hangs over it', async () => {

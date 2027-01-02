@@ -82,6 +82,14 @@ export function removeClip(world: World, id: string): World {
   return { ...world, clips: world.clips.filter(clip => clip.id !== id), snapshot: { ...snapshot, ...(activity && (activity.of || activity.clip !== id) && { activity }) } };
 }
 
+/** A world is opened for the next time within a day, in milliseconds, with a motion. The engine takes no longer promise. */
+const A_DAY = 24 * 60 * 60_000 - 1000;
+/** The motion that she goes on with when the world is opened again, or null for none. */
+export function openWith(world: World, clip: string | null, now: number): World {
+  const { activity: _before, ...snapshot } = world.snapshot;
+  return { ...world, snapshot: clip === null ? snapshot : { ...snapshot, activity: { clip, until: now + A_DAY } } };
+}
+
 export const freeClip = (world: World, name: string): string => freeId(name, id => world.clips.some(clip => clip.id === id));
 
 /** What a motion from a file names that this world does not have. */

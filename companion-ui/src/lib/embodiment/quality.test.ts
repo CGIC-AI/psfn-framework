@@ -191,6 +191,17 @@ describe('PictureGovernor', () => {
     expect(governor.step.pixels).toBe(1);
   });
 
+  it('does not take a small stage that draws thirty pictures a second on purpose for a slow one, and still helps it when it is', () => {
+    for (const deviceClass of ['desktop', 'phone'] as const) {
+      const governor = new PictureGovernor(deviceClass, 30);
+      expect(draw(governor, 300, 0.006, 1 / 30)).toHaveLength(1);
+      expect(governor.level).toBe(1);
+      draw(governor, 30, 0.07, 1 / 30);
+      expect(governor.level).toBeGreaterThan(1);
+      expect(draw(new PictureGovernor(deviceClass, 60), 30, 0.07)).toEqual(draw(new PictureGovernor(deviceClass), 30, 0.07));
+    }
+  });
+
   it('accepts a phone at 40 frames a second and helps one at 25', () => {
     const fine = governorFor('phone');
     for (let count = 0; count < 120; count += 1) expect(fine.frame(1 / 40)).toBe(false);

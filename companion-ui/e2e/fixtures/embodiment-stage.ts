@@ -107,6 +107,8 @@ const fixture = {
     for (let time = 0; time < 30 && pixels.every(part => part === 0); time += 1) {
       // Asked for after the stage did, so this runs right after its drawing, before the picture is gone.
       await new Promise(requestAnimationFrame);
+      // While the stage waits for the light of a room, three.js leaves the buffer bound that the answer goes into, and binds it again itself.
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
       gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
     }
     let purple = 0;

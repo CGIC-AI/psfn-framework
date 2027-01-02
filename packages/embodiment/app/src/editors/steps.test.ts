@@ -132,7 +132,7 @@ it('refuses a room that is too small for what is in it, or for her', () => {
   expect(small).toMatchObject({ ok: false, reason: 'noPlace' });
   expect(whyNot(small as never)).toMatch(/^Bench would be outside of the room\./u);
   const aside = { ...world, snapshot: { ...world.snapshot, root: { p: [0, 0, 2.8] as const, q: [0, 0, 0, 1] as const } } };
-  expect(whyNot(sizeRoom(aside, { size: [6, 5] }) as never)).toBe('She herself would be outside of the room.');
+  expect(whyNot(sizeRoom(aside, { size: [6, 5] }) as never)).toBe('The figure itself would be outside of the room.');
   const large = sizeRoom(world, { size: [8, 7] });
   expect(large.ok && parseScene(large.world.scene)?.size).toEqual([8, 7]);
   expect(whyNot(sizeRoom(world, { spawn: { p: [1.7, 0, 0], q: [0, 0, 0, 1] } }) as never)).toMatch(/no room to stand/u);

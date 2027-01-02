@@ -6,7 +6,7 @@ import type { BodyRegion } from '../touch.js';
 import type { ObjectBody } from './body.js';
 import type { ArmShapes } from './guard.js';
 import { newPose, relative, UP, type Pose } from './pose.js';
-import { groups, type ObjectRoom } from './room.js';
+import { groups, still, type ObjectRoom } from './room.js';
 
 /** One rigid part of her. */
 interface SegmentPlan {
@@ -99,6 +99,9 @@ export class Segments {
 
   /** Takes over the pose of this step. */
   read(): void { for (const { joint, wanted } of this.parts.values()) this.figure.read(joint, wanted); }
+
+  /** Puts every part there at once, without pushing anything on the way. */
+  settle(): void { for (const { body, wanted } of this.parts.values()) still(body, wanted); }
 
   /** Leads every part that is not moved by forces there. */
   lead(): void {

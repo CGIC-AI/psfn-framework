@@ -1,7 +1,7 @@
 import { StrictMode, type ReactNode } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import type { Assets } from '@cgic/psfn-embodiment/worlds';
+import { goesOnWith, type Assets } from '@cgic/psfn-embodiment/worlds';
 import { EngineContext } from '../context.js';
 import type { Engine } from '../engine.js';
 import { fakeApp } from './fake-stage.js';
@@ -40,7 +40,7 @@ async function open(panel: ReactNode, heading: string): Promise<void> {
 
 it('turns the handles on while a panel is there, and off when it goes', async () => {
   const app = fakeApp();
-  await open(<PosePanel {...app} />, 'Parts of her');
+  await open(<PosePanel {...app} />, 'Parts of the figure');
   await waitFor(() => { expect(app.pose.enabled).toBe(true); });
   cleanup();
   expect(app.pose.enabled).toBe(false);
@@ -50,11 +50,11 @@ it('turns the handles on while a panel is there, and off when it goes', async ()
 
 it('says of every part how it is held and how far off it is', async () => {
   const app = fakeApp();
-  await open(<PosePanel {...app} />, 'Parts of her');
-  const parts = (): readonly (string | null)[] => within(screen.getByRole('list', { name: 'Parts of her' })).getAllByRole('button').map(({ textContent }) => textContent);
+  await open(<PosePanel {...app} />, 'Parts of the figure');
+  const parts = (): readonly (string | null)[] => within(screen.getByRole('list', { name: 'Parts of the figure' })).getAllByRole('button').map(({ textContent }) => textContent);
   expect(parts()).toEqual(['Left handFree', 'Right handFree', 'Left footFree', 'Right footFree', 'HipsFree', 'HeadFree']);
   act(() => { app.pose.pin('leftFoot', { frame: 'root', turned: true }); app.pose.lead('rightHand', { p: [-2.1, 0.9, 0], q: [0, 0, 0, 1] }); });
-  await waitFor(() => { expect(parts()).toEqual(['Left handFree', 'Right handFree · 100 cm off', 'Left footPinned to her, turn locked', 'Right footFree', 'HipsFree', 'HeadFree']); });
+  await waitFor(() => { expect(parts()).toEqual(['Left handFree', 'Right handFree · 100 cm off', 'Left footPinned to the figure, turn locked', 'Right footFree', 'HipsFree', 'HeadFree']); });
   press('Cancel');
   await waitFor(() => { expect(parts()[1]).toBe('Right handFree'); });
 });
@@ -62,13 +62,13 @@ it('says of every part how it is held and how far off it is', async () => {
 it('places and pins a part by numbers, and takes each of it back alone', async () => {
   const app = fakeApp();
   Object.assign(app.standing, { x: 1, yaw: Math.PI / 2 });
-  await open(<PosePanel {...app} />, 'Parts of her');
+  await open(<PosePanel {...app} />, 'Parts of the figure');
   press(/^Left hand/u);
   const hand = await screen.findByRole('group', { name: 'Left hand' });
   const field = (name: RegExp): HTMLInputElement => within(hand).getByRole('spinbutton', { name });
   expect(field(/^x m/u).value).toBe('0.3');
   // She stands one metre aside and looks along x.
-  fireEvent.click(within(hand).getByRole('radio', { name: 'Her' }));
+  fireEvent.click(within(hand).getByRole('radio', { name: 'The figure' }));
   expect([field(/^x m/u).value, field(/^z m/u).value]).toEqual(['0', '-0.7']);
   fireEvent.click(within(hand).getByRole('radio', { name: 'The room' }));
   type(field(/^y m/u), '1.2');
@@ -87,7 +87,7 @@ it('places and pins a part by numbers, and takes each of it back alone', async (
   expect(app.pose.parts[0]!.pin).toEqual({ frame: 'world', turned: true });
   expect(app.project.undoable).toBe('Pin left hand');
   type(field(/^y m/u), '9');
-  expect(problem()).toMatch(/may not reach that far/u);
+  expect(problem()).toMatch(/may be too far away/u);
   expect(app.project.undoable).toBe('Pin left hand');
 });
 
@@ -119,7 +119,7 @@ it('keeps the number under the hand of somebody who is about to write', () => {
 
 it('is one step for as long as an arrow key is held, and none for a field that was only looked at', async () => {
   const app = fakeApp();
-  await open(<PosePanel {...app} />, 'Parts of her');
+  await open(<PosePanel {...app} />, 'Parts of the figure');
   press(/^Head/u);
   const y = within(await screen.findByRole('group', { name: 'Head' })).getByRole('spinbutton', { name: /^y m/u });
   fireEvent.focus(y);
@@ -136,7 +136,7 @@ it('is one step for as long as an arrow key is held, and none for a field that w
 
 it('saves, replaces, renames, duplicates and removes a pose', async () => {
   const app = fakeApp();
-  await open(<PosePanel {...app} />, 'Parts of her');
+  await open(<PosePanel {...app} />, 'Parts of the figure');
   const poses = (): readonly string[] => [...app.project.world.poses.keys()];
   const save = (name: string): void => { type(screen.getByRole('textbox', { name: 'Name' }), name); press('Save pose'); };
   act(() => { app.pose.lead('rightHand', { p: [-0.4, 1.3, 0.1], q: [0, 0, 0, 1] }); app.pose.finish(); });
@@ -159,7 +159,7 @@ it('saves, replaces, renames, duplicates and removes a pose', async () => {
 
 it('asks before it removes a pose that a motion shows', async () => {
   const app = fakeApp();
-  await open(<PosePanel {...app} />, 'Parts of her');
+  await open(<PosePanel {...app} />, 'Parts of the figure');
   press('Arm low');
   press('Remove');
   const question = screen.getByRole('alertdialog');
@@ -175,20 +175,72 @@ it('asks before it removes a pose that a motion shows', async () => {
 
 it('takes a saved pose, and gives her back to her own movements', async () => {
   const app = fakeApp();
-  await open(<PosePanel {...app} />, 'Parts of her');
-  expect((screen.getByRole('button', { name: 'Back to her own movements' }) as HTMLButtonElement).disabled).toBe(true);
+  await open(<PosePanel {...app} />, 'Parts of the figure');
+  expect((screen.getByRole('button', { name: 'Back to its own movements' }) as HTMLButtonElement).disabled).toBe(true);
   press('Arm up');
   press('Take it');
   expect(app.pose.held).toBe(app.project.world.poses.get('arm-up'));
   expect(app.project.world.snapshot.pose).toBe('arm-up');
-  press('Back to her own movements');
+  press('Back to its own movements');
   expect(app.pose.held).toBeNull();
   expect(app.project.world.snapshot).not.toHaveProperty('pose');
 });
 
+it('lets go of a pose and keeps the pins, as one step', async () => {
+  const app = fakeApp();
+  await open(<PosePanel {...app} />, 'Parts of the figure');
+  const release = (): HTMLButtonElement => screen.getByRole('button', { name: 'Release all but the pins' });
+  expect(release().disabled).toBe(true);
+  act(() => { app.pose.pin('leftHand', { frame: 'world', turned: false }); });
+  expect(app.project.world.snapshot.pose).toBeDefined();
+  await waitFor(() => { expect(release().disabled).toBe(false); });
+  fireEvent.click(release());
+  expect(app.project.undoable).toBe('Release all but the pins');
+  expect(app.project.world.snapshot).not.toHaveProperty('pose');
+  expect(app.pose.held).toBeNull();
+  expect(app.pose.parts[0]!.pin).toEqual({ frame: 'world', turned: false });
+});
+
+it('says whether a saved pose fits before it is taken, and offers none that does not', async () => {
+  const other = (at: number, rig: string) => ({ schema: 'psfn.pose/1' as const, height: 0.9, rig, hips: [0, 0, 0] as const, bones: {}, pins: [{ effector: 'head' as const, at: [0, at, 0] as const }] });
+  const app = fakeApp(world => ({ ...world, poses: new Map([...world.poses, ['foreign', other(1.4, 'short/40/20')], ['giant', other(3, 'short/40/20')], ['own', other(1.4, 'all/50/27')]]) }));
+  await open(<PosePanel {...app} />, 'Parts of the figure');
+  const take = (): HTMLButtonElement => screen.getByRole('button', { name: 'Take it' });
+  press('Own');
+  expect(screen.getByText(/made for a figure built like this one/u)).toBeTruthy();
+  press('Foreign');
+  expect(screen.getByText(/made for another figure/u)).toBeTruthy();
+  expect(take().disabled).toBe(false);
+  press(/^Giant.*Does not fit/u);
+  expect(screen.getByText(/do not reach the pins/u)).toBeTruthy();
+  expect(take().disabled).toBe(true);
+  // From a file it is asked first, and nothing has changed until then.
+  give('Import a pose', 'guest.json', JSON.stringify(other(1.4, 'short/40/20')));
+  const question = await screen.findByRole('alertdialog');
+  expect(question.textContent).toContain('made for another figure');
+  expect(app.project.undoable).toBeNull();
+  press('Take it', within(question));
+  expect(app.project.world.snapshot.pose).toBe('guest');
+});
+
+it('says when a part is at its limit, and brings it nearer with a slider while it is dragged', async () => {
+  const app = fakeApp();
+  await open(<PosePanel {...app} />, 'Parts of the figure');
+  act(() => { app.pose.lead('rightHand', { p: [-0.5, 1, 0], q: [0, 0, 0, 1] }); });
+  expect(await screen.findByText(/within its reach/u)).toBeTruthy();
+  const depth = screen.getByRole<HTMLInputElement>('slider', { name: 'Depth of what you drag' });
+  for (const value of ['-0.1', '-0.25']) fireEvent.change(depth, { target: { value } });
+  expect(app.pose.parts[1]!.target!.p[2]).toBeCloseTo(0.25);
+  fireEvent.pointerUp(depth);
+  expect(depth.value).toBe('0');
+  expect(app.pose.parts[1]!.target!.p[2]).toBeCloseTo(0.25);
+  act(() => { app.pose.lead('rightHand', { p: [-2, 1, 0], q: [0, 0, 0, 1] }); });
+  await waitFor(() => { expect(screen.getByText(/at its limit/u)).toBeTruthy(); });
+});
+
 it('exports a pose that it can import again, with both of its pins', async () => {
   const app = fakeApp();
-  await open(<PosePanel {...app} />, 'Parts of her');
+  await open(<PosePanel {...app} />, 'Parts of the figure');
   act(() => { app.pose.pin('leftHand', { frame: 'world', turned: true }); app.pose.pin('leftFoot', { frame: 'root', turned: false }); });
   type(screen.getByRole('textbox', { name: 'Name' }), 'two pins');
   press('Save pose');
@@ -207,7 +259,7 @@ it.each([
   ['does not fit her', '{"schema":"psfn.pose/1","height":0.9,"hips":[0,0,0],"bones":{},"pins":[{"effector":"head","at":[3,1,0]}]}', /do not reach/u],
 ])('refuses a pose that %s, and changes nothing', async (_, contents, why) => {
   const app = fakeApp();
-  await open(<PosePanel {...app} />, 'Parts of her');
+  await open(<PosePanel {...app} />, 'Parts of the figure');
   const before = app.project.world;
   give('Import a pose', 'x.json', contents);
   await waitFor(() => { expect(problem()).toMatch(why); });
@@ -218,8 +270,8 @@ it.each([
 it('says that she cannot be posed when she cannot', async () => {
   const app = fakeApp();
   app.pose.away = true;
-  await open(<PosePanel {...app} />, 'Parts of her');
-  expect(screen.getByText(/^She cannot be posed right now\./u)).toBeTruthy();
+  await open(<PosePanel {...app} />, 'Parts of the figure');
+  expect(screen.getByText(/^The figure cannot be posed right now\./u)).toBeTruthy();
   type(screen.getByRole('textbox', { name: 'Name' }), 'x');
   press('Save pose');
   expect(problem()).toMatch(/nothing to save/u);
@@ -306,7 +358,7 @@ it('leaves her the bench that she sits on', async () => {
   await open(<RoomPanel {...app} />, 'Things');
   press(/^Bench/u);
   press(await screen.findByRole('button', { name: 'Remove bench' }).then(() => 'Remove bench'));
-  expect(problem()).toBe('She sits on Bench seat. Let her stand up first.');
+  expect(problem()).toBe('The figure sits on Bench seat. Let it stand up first.');
   expect(app.project.world.scene.objects).toHaveLength(3);
 });
 
@@ -316,7 +368,7 @@ it('asks before it takes the references to a thing along', async () => {
   press(/^Cup/u);
   await screen.findByRole('button', { name: 'Remove cup' });
   press('Remove cup');
-  expect(screen.getByRole('alertdialog').textContent).toContain('In the motion Greeting she looks at Cup grip, from 1.00 s on.');
+  expect(screen.getByRole('alertdialog').textContent).toContain('In the motion Greeting the eyes are on Cup grip, from 1.00 s on.');
   press('Cancel', within(screen.getByRole('alertdialog')));
   expect(app.project.world.scene.objects).toHaveLength(3);
   press('Remove cup');
@@ -385,7 +437,7 @@ it('keeps to the steps that are chosen, and changes the room and her start', asy
   type(screen.getByRole('spinbutton', { name: /Depth z/u }), '2');
   expect(problem()).toMatch(/Bench would be outside/u);
   Object.assign(app.standing, { x: -1, z: 1, yaw: Math.PI / 2 });
-  press('Start where she is now');
+  press('Start where the figure is now');
   expect(app.project.world.scene.spawn.p).toEqual([-1, 0, 1]);
   expect((screen.getByRole('spinbutton', { name: /Looks to/u }) as HTMLInputElement).value).toBe('90');
 });
@@ -573,10 +625,10 @@ it('changes clothes by their slot, and keeps them when that fails', async () => 
   await waitFor(() => { expect(app.project.world.snapshot.garments).toEqual(['jacket']); });
   fireEvent.click(group('Outer').getByRole('radio', { name: 'Raincoat' }));
   await waitFor(() => { expect(app.project.world.snapshot.garments).toEqual(['raincoat']); });
-  app.wardrobe.failing = 'She cannot wear that.';
+  app.wardrobe.failing = 'This cannot be worn.';
   const before = app.project.world;
   fireEvent.click(group('Legs').getByRole('radio', { name: 'Dungarees' }));
-  await waitFor(() => { expect(problem()).toBe('She cannot wear that. She keeps what she has on.'); });
+  await waitFor(() => { expect(problem()).toBe('This cannot be worn. The clothes stay as they are.'); });
   expect(app.project.world).toBe(before);
   expect((group('Legs').getByRole('radio', { name: 'Nothing' }) as HTMLInputElement).checked).toBe(true);
   fireEvent.click(group('Outer').getByRole('radio', { name: 'Nothing' }));
@@ -650,7 +702,7 @@ it('passes light and quality on to the app', async () => {
 
 it('takes poses and clothes back with undo', async () => {
   const app = fakeApp();
-  await open(<PosePanel {...app} />, 'Parts of her');
+  await open(<PosePanel {...app} />, 'Parts of the figure');
   act(() => { app.pose.lead('head', { p: [0.2, 1.4, 0], q: [0, 0, 0, 1] }); app.pose.finish(); });
   expect(app.project.undoable).toBe('Move head');
   act(() => { app.project.undo(); });
@@ -663,4 +715,19 @@ it('takes poses and clothes back with undo', async () => {
   await waitFor(() => { expect(app.project.world.snapshot.garments).toEqual(['jacket']); });
   act(() => { app.project.undo(); });
   expect(app.wardrobe.outfit.garments).toEqual([]);
+});
+
+it('opens the world with a motion the next time, for a day, if the figure can go on with it', async () => {
+  const app = fakeApp();
+  await open(<MotionPanel {...app} />, 'Greeting');
+  const box = (): HTMLInputElement => screen.getByRole('checkbox', { name: 'Play it when this world is opened again' });
+  fireEvent.click(box());
+  const { activity } = app.project.world.snapshot;
+  expect(activity).toMatchObject({ clip: 'greeting' });
+  expect((activity!.until - Date.now()) / 3_600_000).toBeCloseTo(24, 1);
+  expect(goesOnWith(app.project.world)?.id).toBe('greeting');
+  fireEvent.click(box());
+  expect(app.project.world.snapshot).not.toHaveProperty('activity');
+  act(() => { app.project.commit('Hold', world => ({ ...world, snapshot: { ...world.snapshot, pose: 'arm-up' } })); });
+  expect(box().disabled).toBe(true);
 });

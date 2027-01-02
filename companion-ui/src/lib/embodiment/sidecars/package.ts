@@ -100,8 +100,8 @@ function check(manifest: AvatarPackageManifest, names: ModelNames, sidecars: Par
   for (const mix of Object.values(expressions?.vowels ?? {})) for (const name of Object.keys(mix)) if (/^(?:blink|look)/u.test(name)) wrong(inside('expressions'), `"${name}" is no shape for a mouth`);
   const places = [...body?.attachments ?? [], ...senses?.anchors ?? []].map(one => one.id);
   const twice = places.find((name, at) => places.indexOf(name) !== at);
-  if (twice !== undefined) wrong(inside('senses'), `"${twice}" is the name of two places on her`);
-  if (senses?.anchors.some(({ sense, bone }) => sense === 'sight' && bone !== 'head')) wrong(inside('senses'), 'she sees from somewhere else than her head');
+  if (twice !== undefined) wrong(inside('senses'), `"${twice}" is the name of two places`);
+  if (senses?.anchors.some(({ sense, bone }) => sense === 'sight' && bone !== 'head')) wrong(inside('senses'), 'the eyes are somewhere else than in the head');
   const clips = new Set(animations?.clips.map(({ id: clip }) => clip));
   for (const { path: name } of animations?.clips ?? []) file(name, inside('animations'));
   need('behavior', clips, 'clip', Object.keys(behavior?.idle ?? {}));
@@ -123,7 +123,7 @@ function checkGarment(garment: GarmentEntry, names: ModelNames, rigId: string, b
   const where = `${at}: garment "${garment.id}"`;
   if (!garment.rigs.includes(rigId)) wrong(where, `was not made for the rig "${rigId}"`);
   const why = misfit(names.rig, body.rig);
-  if (why) wrong(where, `does not fit her skeleton: ${why}`);
+  if (why) wrong(where, `does not fit the skeleton: ${why}`);
   if (names.rig.size === 0) wrong(where, 'hangs on no skeleton');
   for (const material of names.materials) {
     if (!Object.hasOwn(garment.materials, material)) wrong(where, `says nothing about its material "${material}"`);
@@ -165,11 +165,11 @@ export const motionsOf = ({ sidecars, file }: AvatarPackage): readonly StageMoti
 export function missingIn({ bones, expressions, springs }: ModelNames, { expressions: said }: Partial<Sidecars> = {}): readonly string[] {
   const without = (known: ReadonlySet<string>, wanted: readonly string[]): boolean => !wanted.some(name => known.has(name));
   return [
-    ...(without(bones, ['leftEye', 'rightEye']) ? ['eye bones: she turns only her head to look at somebody'] : []),
-    ...(without(expressions, VOWELS) && Object.keys(said?.vowels ?? {}).length === 0 ? ['mouth shapes: her lips stay closed while she speaks'] : []),
+    ...(without(bones, ['leftEye', 'rightEye']) ? ['eye bones: only the head turns to look at somebody'] : []),
+    ...(without(expressions, VOWELS) && Object.keys(said?.vowels ?? {}).length === 0 ? ['mouth shapes: the lips stay closed during speech'] : []),
     ...(without(expressions, ['blink', 'blinkLeft', 'blinkRight']) ? ['a blink'] : []),
-    ...(without(bones, ['leftIndexProximal', 'rightIndexProximal']) ? ['finger bones: her hands keep their shape'] : []),
-    ...(springs.size === 0 ? ['springs: nothing about her swings'] : []),
+    ...(without(bones, ['leftIndexProximal', 'rightIndexProximal']) ? ['finger bones: the hands keep their shape'] : []),
+    ...(springs.size === 0 ? ['springs: nothing swings'] : []),
   ];
 }
 

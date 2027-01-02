@@ -29,6 +29,8 @@ const spread = (values) => { const sorted = values.toSorted((one, other) => one 
 const round = value => Math.round(value * 1e5) / 1e5;
 
 export async function webgpu({ folder, sample, quick, runs }) {
+  const executablePath = process.env.CHROME;
+  if (!executablePath) throw new Error('CHROME has to name the Chrome whose graphics card may be used.');
   const { chromium } = requireThere('@playwright/test');
   const { createServer } = await import(requireThere.resolve('vite').replace(/index\.cjs$/u, 'dist/node/index.js'));
   const pictures = join(folder, 'pictures');
@@ -45,7 +47,6 @@ export async function webgpu({ folder, sample, quick, runs }) {
   });
   await server.listen();
   const url = server.resolvedUrls.local[0];
-  const executablePath = process.env.CHROME ?? '/usr/bin/google-chrome';
   const open = async (args) => {
     const browser = await chromium.launch({ executablePath, args });
     const page = await browser.newPage({ viewport: { width: 512, height: 640 } });

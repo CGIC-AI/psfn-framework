@@ -5,14 +5,13 @@ export interface ModelNotes {
   readonly license: string;
   /** In plain words, for whoever is about to open it. */
   readonly lines: readonly string[];
-  /** Its author allows to pass it on. */
-  readonly mayShare: boolean;
 }
 
-type Json = Readonly<Record<string, unknown>>;
-const NONE: ModelNotes = { title: null, license: 'Not stated', lines: ['The file says nothing about its licence.'], mayShare: false };
+export type Json = Readonly<Record<string, unknown>>;
+const NONE: ModelNotes = { title: null, license: 'Not stated', lines: ['The file says nothing about its licence.'] };
 
-const inside = (value: unknown, ...keys: readonly string[]): Json => {
+/** Goes down into something read from a file. What is not there is empty. */
+export const inside = (value: unknown, ...keys: readonly string[]): Json => {
   const found = keys.reduce<unknown>((at, key) => (at as Json | null | undefined)?.[key], value);
   return typeof found === 'object' && found !== null ? found as Json : {};
 };
@@ -23,7 +22,7 @@ function line(value: unknown): string | null {
 }
 
 /** Reads the description at the beginning of a GLB. Whether the file is sound is checked elsewhere. */
-function descriptionOf(data: ArrayBuffer): Json {
+export function descriptionOf(data: ArrayBuffer): Json {
   try {
     const length = new DataView(data).getUint32(12, true);
     return JSON.parse(new TextDecoder().decode(new Uint8Array(data, 20, length))) as Json;
@@ -37,14 +36,13 @@ export function readNotes(data: ArrayBuffer): ModelNotes {
   const author = line(now.authors) ?? line(old.author);
   const license = line(now.licenseUrl) ?? line(old.otherLicenseUrl) ?? line(old.licenseName);
   if (!title && !author && !license) return NONE;
-  const mayShare = now.allowRedistribution === true;
   return {
-    title, mayShare, license: license ?? NONE.license,
+    title, license: license ?? NONE.license,
     lines: [
       ...(author ? [`Made by ${author}.`] : []),
       license ? `Licence: ${license}` : NONE.lines[0]!,
       ...(line(now.copyrightInformation) ? [line(now.copyrightInformation)!] : []),
-      mayShare ? 'Its author allows to pass it on.' : 'It does not say that it may be passed on.',
+      now.allowRedistribution === true ? 'Its author allows to pass it on.' : 'It does not say that it may be passed on.',
     ],
   };
 }

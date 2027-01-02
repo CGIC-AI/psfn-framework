@@ -13,6 +13,8 @@ const WIDEST = 0.5;
 const DEGREE = Math.PI / 180;
 /** Level with her, a little above at most, and never from under the floor. */
 const POLAR = { min: 58 * DEGREE, max: 97 * DEGREE };
+/** The camera stays so many metres above the floor, from however far away it looks. */
+const ABOVE = 0.1;
 
 /** Where the camera is, seen from the point it looks at. */
 interface Place { theta: number; phi: number; radius: number; height: number }
@@ -117,6 +119,7 @@ export class View {
       controls.target.add(step);
       this.camera.position.add(step);
     }
+    controls.maxPolarAngle = Math.min(POLAR.max, Math.acos(clamp(((this.figure?.floor ?? 0) + ABOVE - controls.target.y) / radius, -1, 1)));
     return controls.update() || glide !== null || opened;
   }
 

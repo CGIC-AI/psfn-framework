@@ -9,6 +9,7 @@ mod flesh;
 mod links;
 mod math;
 mod mesh;
+mod seat;
 mod skin;
 mod surface;
 mod tissue;
@@ -18,6 +19,7 @@ use cloth::Cloth;
 use drape::{Drape, Hand};
 use flesh::Flesh;
 use math::*;
+use seat::Seat;
 use skin::Skin;
 use surface::Surface;
 use tissue::Tissue;
@@ -28,6 +30,12 @@ pub struct World {
     pub capsules_before: Vec<Capsule>,
     /// Which of them are arms and hands. They lie on what she wears elsewhere, and never below it.
     pub arms: core::ops::Range<usize>,
+    /// What she sits on, and how much of a skirt lies there freely, from 0 to 1, instead of keeping near its bones.
+    pub seat: Option<Seat>,
+    pub lying: f32,
+    /// How much her bones lead it there: fully on her way down and up, not at all when she sits.
+    pub led: f32,
+    sat: f32,
     breeze: V,
     time: f32,
 }
@@ -52,6 +60,11 @@ const BALL: f32 = 0.045;
 const PUSHED: f32 = 0.02;
 const FOLLOWS: f32 = 0.05;
 const COMES: f32 = 0.12;
+/// How soon a skirt is free to lie on a seat, and how soon it hangs on its bones again, in seconds.
+const LIES: f32 = 0.1;
+const HANGS: f32 = 0.5;
+/// How soon the bones of a skirt let go of it when she sits, in seconds.
+const LETS_GO: f32 = 0.3;
 /// Where a hand waits that touches nobody.
 const AWAY: Capsule = Capsule { a: FAR, b: FAR };
 const FAR: V = core::arch::wasm32::f32x4(0.0, -99.0, 0.0, 0.01);
@@ -82,6 +95,7 @@ pub extern "C" fn scene_new(bones: usize, capsules: usize, rate: f32) -> *mut Sc
             capsules: vec![AWAY; capsules + 1],
             capsules_before: vec![AWAY; capsules + 1],
             arms: 0..0,
+            seat: None, lying: 0.0, led: 1.0, sat: 0.0,
             breeze: all(0.0), time: 0.0,
         },
         tissue: None, surface: None, touch: Touch { ray: None, hand: Hand { at: all(0.0), way: all(0.0), there: 0.0 } }, parts: Vec::new(), bones_in: vec![0.0; bones * 16], capsules_in: vec![0.0; capsules * 8], rate, started: false,
@@ -102,6 +116,13 @@ pub extern "C" fn scene_capsules(scene: &mut Scene) -> *mut f32 { scene.capsules
 
 #[no_mangle]
 pub extern "C" fn scene_breeze(scene: &mut Scene, x: f32, y: f32, z: f32) { scene.world.breeze = v(x, y, z, 0.0); }
+
+/// What she sits on: its middle, its turn and half its size, and in `lying` how far she has sat down, from 0 to 1. None when `on` is 0.
+#[no_mangle]
+pub extern "C" fn scene_seat(scene: &mut Scene, on: u32, x: f32, y: f32, z: f32, qx: f32, qy: f32, qz: f32, qw: f32, a: f32, b: f32, c: f32, lying: f32) {
+    scene.world.sat = lying;
+    scene.world.seat = (on != 0).then(|| Seat::from(&[x, y, z, qx, qy, qz, qw, a, b, c]));
+}
 
 /// Says which capsules are arms and hands. Comes before the garments.
 #[no_mangle]
@@ -180,10 +201,10 @@ pub unsafe extern "C" fn tissue_add(scene: &mut Scene, settings: &tissue::Settin
 /// Adds a loose garment; returns its number, or the largest number there is when the index leads nowhere.
 ///
 /// # Safety
-/// As `tissue_add`; `outs` leads to a direction, `loose`, `sink` and `soft` to a number for each vertex, `index` to `corners` indices.
+/// As `tissue_add`; `outs` leads to a direction, `loose`, `sink`, `hangs` and `soft` to a number for each vertex, `index` to `corners` indices.
 #[no_mangle]
 pub unsafe extern "C" fn cloth_add(
-    scene: &mut Scene, settings: &cloth::Settings, mesh: &Mesh, outs: *const f32, loose: *const f32, sink: *const f32, soft: *const f32,
+    scene: &mut Scene, settings: &cloth::Settings, mesh: &Mesh, outs: *const f32, loose: *const f32, sink: *const f32, hangs: *const f32, soft: *const f32,
     corners: usize, index: *const u32,
 ) -> u32 {
     let Read { points, normals, skins } = mesh.read(scene.world.bones.len());
@@ -191,7 +212,7 @@ pub unsafe extern "C" fn cloth_add(
     if index.iter().any(|&corner| corner as usize >= mesh.count) { return u32::MAX; }
     let numbers = |from: *const f32| core::slice::from_raw_parts(from, mesh.count);
     let cloth = Cloth::new(
-        *settings, &points, &normals, &three(outs, mesh.count), &skins, numbers(loose), numbers(sink), index, &rods(&scene.capsules_in, AWAY), &scene.world.arms,
+        *settings, &points, &normals, &three(outs, mesh.count), &skins, numbers(loose), numbers(sink), numbers(hangs), index, &rods(&scene.capsules_in, AWAY), &scene.world.arms,
         scene.tissue.as_ref().map(|tissue| (tissue, numbers(soft))), scene.surface.as_ref(),
     );
     scene.parts.push(Part::Cloth(cloth));
@@ -287,6 +308,10 @@ pub extern "C" fn step(scene: &mut Scene, dt: f32) -> f32 {
     if !before || touch.hand.there < 0.01 { *world.capsules_before.last_mut().unwrap() = *world.capsules.last().unwrap(); }
     let hand = (touch.hand.there >= 0.01).then_some(touch.hand);
     world.time = (world.time + dt) % 1000.0;
+    let (lies, soon) = if world.seat.is_some() && world.sat > 0.0 { (1.0, LIES) } else { (0.0, HANGS) };
+    world.lying += (lies - world.lying) * (1.0 - (-dt / soon).exp());
+    world.led = if world.sat < 1.0 { 1.0 } else { world.led * (-dt / LETS_GO).exp() };
+    if world.lying < 0.01 && lies == 0.0 { world.lying = 0.0; }
     let substeps = ((dt * *rate).round() as u32).clamp(1, 16);
     if let Some(tissue) = tissue { tissue.step(world, dt, substeps); }
     if let Some(surface) = surface { surface.update(world, tissue.as_ref()); }

@@ -26,7 +26,7 @@ export async function speakSampleLine(actions: StageActions, tell: (line: string
         if (status === 'accepted') begin();
         return;
       }
-      tell(status === 'succeeded' ? 'She has said hello.' : 'The line broke off.');
+      tell(status === 'succeeded' ? 'The greeting is over.' : 'The line broke off.');
       resolve();
     }).submit({ id: 'line', action: 'say', text: recorded.text, mode: 'sound' });
   });

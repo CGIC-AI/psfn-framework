@@ -202,7 +202,7 @@ describe('the places on her that a package names', () => {
     await places.fix('leftPalm', null);
     expect(vrm.scene.getObjectByName('place leftPalm')!.children).toHaveLength(0);
     expect(shownAgain).toHaveBeenCalledTimes(3);
-    await expect(places.fix('nose', null)).rejects.toThrow('She has no place "nose"');
+    await expect(places.fix('nose', null)).rejects.toThrow('There is no place "nose"');
     expect(places.at('nose')).toBeNull();
   });
 
@@ -251,7 +251,7 @@ describe('the places on her that a package names', () => {
 
   it('refuses one name for two places, and eyes that are not in her head', async () => {
     await expect(packed((files) => { edit(files, 'sidecars/senses.json', (json) => { (json.anchors as Json[])[0]!.id = 'brooch'; }); })).rejects.toThrow('"brooch" is the name of two places');
-    await expect(packed((files) => { edit(files, 'sidecars/senses.json', (json) => { (json.anchors as Json[])[0]!.bone = 'leftHand'; }); })).rejects.toThrow('somewhere else than her head');
+    await expect(packed((files) => { edit(files, 'sidecars/senses.json', (json) => { (json.anchors as Json[])[0]!.bone = 'leftHand'; }); })).rejects.toThrow('somewhere else than in the head');
   });
 });
 

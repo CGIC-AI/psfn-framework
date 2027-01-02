@@ -7,6 +7,7 @@ import { loadModel } from '../load-model.js';
 import { humanoidModel, motionFile } from '../model-fixture.js';
 import { EFFECTORS, type Effector } from '../reach/effectors.js';
 import { Handling } from '../reach/handling.js';
+import { asked } from '../reach/operations.js';
 import type { Posing } from '../reach/posing.js';
 import { parsePose, type SavedPose } from '../reach/saved-pose.js';
 import { createPoseEditing, type StagePoseEditing } from './pose-editing.js';
@@ -321,6 +322,26 @@ describe('PoseEditing', () => {
     end();
     editing.select('head');
     expect(second()).toBe(0);
+  });
+
+  it.each(asked('pose'))('answers the operation %s with the input %s', (operation, input) => {
+    const before = bone('leftHand');
+    const [x, y] = at('leftHand');
+    const tap = (): void => { send('pointerdown', [x, y]); send('pointerup', [x, y]); };
+    if (!(operation === 'select' || operation === 'begin' || operation === 'pin' || input === 'arrow')) send('pointerdown', [x, y]);
+    if (operation === 'cancel' || operation === 'commit' || operation === 'release') { send('pointermove', [x + 40, y - 140]); run(0.5); }
+    if (input === 'arrow' || input === 'P') press('Tab');
+    ({
+      Tab: () => press('Tab'), Escape: () => press('Escape'), P: () => press('p'), arrow: () => press('ArrowUp', true), blur: () => window.dispatchEvent(new Event('blur')),
+      wheel: () => canvas.dispatchEvent(new WheelEvent('wheel', { deltaY: 240, cancelable: true })), 'two taps': () => { tap(); tap(); },
+      pointerdown: () => send('pointerdown', [x, y]), pointermove: () => send('pointermove', [x + 40, y - 140]), pointerup: () => send('pointerup', [x + 40, y - 140]),
+      pointercancel: () => send('pointercancel', [x, y]), lostpointercapture: () => send('lostpointercapture', [x, y]),
+    } as const)[input]();
+    run(0.6);
+    const stays = operation === 'commit' || operation === 'release';
+    expect([editing.selected, handling.holding, state('leftHand').pin !== null, edits.length])
+      .toEqual(['leftHand', operation === 'begin' || operation === 'update' || input === 'pointerdown', operation === 'pin', stays || operation === 'pin' ? 1 : 0]);
+    if (stays || operation === 'update') expect(bone('leftHand').distanceTo(before)).toBeGreaterThan(0.05); else expect(bone('leftHand').distanceTo(before)).toBeLessThan(0.02);
   });
 
   it('has no parts and takes nothing while she cannot be posed', () => {

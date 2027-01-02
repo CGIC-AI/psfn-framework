@@ -21,7 +21,7 @@ const AROUND: Readonly<Partial<Record<Region, readonly Region[]>>> = {
   leftLeg: ['torso'], rightLeg: ['torso'],
   leftUpperArm: ['torso', 'leftLowerArm'], rightUpperArm: ['torso', 'rightLowerArm'],
   leftLowerArm: ['leftUpperArm', 'leftHand'], rightLowerArm: ['rightUpperArm', 'rightHand'],
-  skirt: ['torso', 'leftLeg', 'rightLeg'],
+  skirt: ['torso', 'leftLeg', 'rightLeg', 'hem'],
 };
 const BONES: Readonly<Partial<Record<Region, readonly VRMHumanBoneName[]>>> = {
   torso: ['hips', 'spine', 'chest', 'upperChest', 'neck'], head: ['head'],

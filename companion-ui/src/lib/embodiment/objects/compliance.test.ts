@@ -6,6 +6,7 @@ import { PERSON } from '../reach/posing.js';
 import type { RigidBody } from '@dimforge/rapier3d-compat';
 import { ContactLog, type ContactEvent } from '../actions/policy.js';
 import { SAMPLE, Workshop, type ReadSample } from './figure-fixture.js';
+import { Lap, Legs, Travel } from '../world/index.js';
 import { KIND } from './room.js';
 
 const read: ReadSample = name => readFileSync(resolve(import.meta.dirname, SAMPLE, name));
@@ -173,4 +174,19 @@ it('gives the same pose again for the same steps', async () => {
     return [...shop.objects.poses.get('cup')!.place.toArray(), ...shop.bone('leftHand').toArray()];
   };
   expect(await run()).toEqual(await run());
+});
+
+it('has its arms where hers are from the first step in another place, also when forces move them', async () => {
+  const shop = await Workshop.open(read);
+  shop.companion.yielding = true;
+  const [x, , z] = shop.room.scene.objects.find(({ id }) => id === 'desk')!.world.p;
+  shop.companion.enter({ room: shop.room, Lap, Legs, Travel }, { x: x - 1.6, z, yaw: -Math.PI / 2 });
+  await shop.companion.takeUp();
+  for (let step = 0; step < 20; step += 1) {
+    shop.picture(1 / 60);
+    for (const { yields, wanted, actual } of shop.companion.things!.seen().arms) {
+      expect(yields).toBe(true);
+      wanted.forEach((place, at) => { expect(place.distanceTo(actual[at]!)).toBeLessThan(0.03); });
+    }
+  }
 });

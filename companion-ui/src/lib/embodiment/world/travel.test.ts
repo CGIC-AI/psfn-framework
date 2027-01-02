@@ -4,6 +4,7 @@ import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Quaternion, Vector3, type Object3D } from 'three';
 import type { VRM, VRMHumanBoneName } from '@pixiv/three-vrm';
+import { deadlineOf } from '../actions/catalog.js';
 import { Companion, type Home } from '../companion.js';
 import { loadModel } from '../load-model.js';
 import { humanoidModel, modelBuffer, motionFile } from '../model-fixture.js';
@@ -181,6 +182,16 @@ describe('Travel', () => {
     expect(held.standing).toBe(6);
     expect(held.seated).toBe(6);
     stage.expectSteady();
+  });
+
+  it('is on her feet before the action has to be over, also where only seven pictures are drawn in a second', async () => {
+    const stage = await Stage.open('the sample');
+    stage.go({ to: 'seat', target: 'benchSeat' }, 20);
+    const { companion } = stage;
+    companion.go({ to: 'standing' });
+    const took = stage.run(20, { rate: 7, until: () => companion.going !== 'going' });
+    expect(companion.going).toBe('there');
+    expect(took * 60).toBeLessThan(deadlineOf({ id: 'up', action: 'stand' }));
   });
 
   it('goes on to the closer end when an order is taken back halfway down or up', async () => {

@@ -31,6 +31,8 @@ export interface ClothShape {
   readonly loose: Float32Array<ArrayBuffer>;
   /** Metres a vertex may sink below the place its bones give it before it meets skin. */
   readonly sink: Float32Array<ArrayBuffer>;
+  /** How much of a skirt each vertex is, from 0 to 1. That part lies freely on a seat. */
+  readonly hangs: Float32Array<ArrayBuffer>;
   readonly index: Uint32Array<ArrayBuffer>;
   readonly settings: ClothSettings;
 }
@@ -60,6 +62,9 @@ export interface FigureShape {
 /** The ray through a finger that is on her: a place and a direction. */
 export type Touch = readonly [x: number, y: number, z: number, toX: number, toY: number, toZ: number];
 
+/** What she sits on, as a box: its middle, its turn and half its size, and how far she has sat down, from 0 to 1. */
+export type Seat = readonly [x: number, y: number, z: number, qx: number, qy: number, qz: number, qw: number, a: number, b: number, c: number, sat: number];
+
 /** Vertices that change, by their number in the mesh. A garment over soft tissue has two such parts. */
 export interface PartView {
   readonly mesh: number;
@@ -80,8 +85,9 @@ interface Exports {
   tissue_add(scene: number, settings: number, mesh: number, soft: number): void;
   surface_add(scene: number, mesh: number, soft: number): void;
   drape_add(scene: number, settings: number, mesh: number, free: number, corners: number, index: number): number;
+  scene_seat(scene: number, on: number, ...seat: Seat): void;
   scene_touch(scene: number, on: number, ...ray: Touch): void;
-  cloth_add(scene: number, settings: number, mesh: number, outs: number, loose: number, sink: number, soft: number, corners: number, index: number): number;
+  cloth_add(scene: number, settings: number, mesh: number, outs: number, loose: number, sink: number, hangs: number, soft: number, corners: number, index: number): number;
   flesh_add(scene: number, mesh: number, soft: number, cloth: number): number;
   scene_points(scene: number): number;
   part_size(scene: number, part: number): number;
@@ -158,10 +164,10 @@ export class Solver {
     }
     if (cloth) {
       const vertices = mesh.soft.length;
-      if (cloth.outs.length !== vertices * 3 || cloth.loose.length !== vertices || cloth.sink.length !== vertices) throw new Error(UNFIT);
+      if (cloth.outs.length !== vertices * 3 || cloth.loose.length !== vertices || cloth.sink.length !== vertices || cloth.hangs.length !== vertices) throw new Error(UNFIT);
       const id = this.lend((put) => {
         const [shape, soft] = given(mesh, put);
-        return wasm.cloth_add(scene, put(Float32Array.from(CLOTH, name => cloth.settings[name])), shape, put(cloth.outs), put(cloth.loose), put(cloth.sink), soft,
+        return wasm.cloth_add(scene, put(Float32Array.from(CLOTH, name => cloth.settings[name])), shape, put(cloth.outs), put(cloth.loose), put(cloth.sink), put(cloth.hangs), soft,
           cloth.index.length, put(cloth.index));
       });
       if (id >>> 0 === REFUSED) throw new Error(ASTRAY);
@@ -175,12 +181,13 @@ export class Solver {
    * Moves everything on by `dt` seconds and returns how far the liveliest point went over the body, in metres.
    * `settle` first lets everything come to rest in this pose.
    */
-  step(bones: Float32Array, capsules: Float32Array, dt: number, settle = false, touch: Touch | null = null): number {
+  step(bones: Float32Array, capsules: Float32Array, dt: number, settle = false, touch: Touch | null = null, seat: Seat | null = null): number {
     const { wasm, scene, figure } = this;
     if (bones.length !== figure.bones * 16 || capsules.length !== figure.capsules.length) throw new Error('This pose belongs to another figure.');
     this.write(wasm.scene_bones(scene), bones);
     this.write(wasm.scene_capsules(scene), capsules);
     wasm.scene_touch(scene, touch ? 1 : 0, ...touch ?? [0, 0, 0, 0, 0, 0]);
+    wasm.scene_seat(scene, seat ? 1 : 0, ...seat ?? [0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0]);
     if (!settle) return wasm.step(scene, dt);
     wasm.scene_reset(scene);
     let moved = 0;

@@ -35,6 +35,12 @@ export class Contact {
     return new Contact(vrm, shell, arms, size);
   }
 
+  /** Hands that take, carry or put down something. One that does not gets out of the way of one that does. */
+  readonly working: Record<Side, boolean> = { left: false, right: false };
+
+  /** An arm that met something stays on that side of it. This lets her begin without it. */
+  reset(): void { for (const side of SIDES) this.arms[side]?.reset(); }
+
   /** After the motion has moved her bones, and before hair and cloth follow them. `hands` know which fingers tap, and hear which ones lie on something. */
   advance(dt: number, hands: Hands | null): void {
     this.vrm.scene.updateMatrixWorld();
@@ -43,7 +49,7 @@ export class Contact {
     const arms = [left, right].filter(arm => arm !== null);
     for (const arm of arms) arm.begin(dt);
     for (let round = 0; round < ROUNDS; round += 1) {
-      if (left && right && left.wrist.distanceTo(right.wrist) < (left.hand + right.hand) * 2.4) for (let turn = 0; turn < 3 && part(left, right); turn += 1);
+      if (left && right && left.wrist.distanceTo(right.wrist) < (left.hand + right.hand) * 2.4) for (let turn = 0; turn < 3 && part(left, right, this.working); turn += 1);
       for (const arm of arms) arm.avoidBody();
     }
     for (const arm of arms) arm.finish();
@@ -56,8 +62,8 @@ export class Contact {
   }
 }
 
-/** Moves two hands apart where they are deepest in each other, each by half unless one of them lies on her. False when they are free. */
-function part(left: Arm, right: Arm): boolean {
+/** Moves two hands apart where they are deepest in each other, each by half unless one of them has something to do or lies on her. False when they are free. */
+function part(left: Arm, right: Arm, working: Readonly<Record<Side, boolean>>): boolean {
   left.takeFingers();
   right.takeFingers();
   let deepest = CLASP;
@@ -74,7 +80,7 @@ function part(left: Arm, right: Arm): boolean {
     });
   });
   if (deepest <= CLASP) return false;
-  const share = left.blocked === right.blocked ? 0.5 : left.blocked ? 0.1 : 0.9;
+  const share = working.left !== working.right ? Number(working.right) : left.blocked === right.blocked ? 0.5 : left.blocked ? 0.1 : 0.9;
   left.push(alongLeft, out, (deepest - CLASP) * share);
   right.push(alongRight, out.negate(), (deepest - CLASP) * (1 - share));
   return true;

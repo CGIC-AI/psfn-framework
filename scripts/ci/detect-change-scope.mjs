@@ -17,6 +17,10 @@ export function detectChangeScope(paths) {
   // The Garden's Presence page is built from the PWA's own files.
   const adminUi = matches(/^(?:admin-ui\/|companion-ui\/(?:src\/lib\/|package(?:-lock)?\.json$))/);
   const companionUi = matches(/^companion-ui\//);
+  // The package is built from the sources of the stage, and its tools come with companion-ui.
+  const embodiment = matches(
+    /^(?:packages\/embodiment\/|companion-ui\/(?:src\/lib\/embodiment\/|package(?:-lock)?\.json$))/,
+  );
   const satelliteHub = matches(
     /^(?:apps\/satellite-hub\/|docker\/satellite-hub\/|companion-ui\/src\/lib\/protocol\/)/,
   );
@@ -48,6 +52,7 @@ export function detectChangeScope(paths) {
     ),
     admin_ui: adminUi,
     companion_ui: companionUi,
+    embodiment,
     satellite_hub: satelliteHub,
     evals,
     root_build_contract: rootBuildContract,
@@ -58,6 +63,7 @@ export function detectChangeScope(paths) {
       rootValidation ||
       adminUi ||
       companionUi ||
+      embodiment ||
       satelliteHub ||
       matches(/^tools\/evals\//),
   };
